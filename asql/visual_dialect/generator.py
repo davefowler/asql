@@ -1016,11 +1016,15 @@ class VisualASQLGenerator(Generator):
             and len(join_table_expr.expressions) == 1
             and join_table_expr.alias
             and not join_table_expr.args.get("offset")
-            and not (join_table_expr.args.get("alias") or exp.TableAlias()).args.get(
-                "columns"
-            )
+            and [
+                column.name
+                for column in (
+                    join_table_expr.args.get("alias") or exp.TableAlias()
+                ).columns
+            ]
+            == [join_table_expr.alias]
         ):
-            # `explode tags as tag`
+            # `explode tags as tag`: the alias names the element, `tag(tag)`
             transform = {
                 "type": "explode",
                 "column": self._name_or_text(join_table_expr.expressions[0]),

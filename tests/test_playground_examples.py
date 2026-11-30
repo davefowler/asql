@@ -76,6 +76,11 @@ DIALECT_LIMITATIONS = {
         (dialect, "Percentage Sample"): f"{dialect} has no TABLESAMPLE"
         for dialect in ("mysql", "redshift", "sqlite")
     },
+    # SQLite has no UNNEST
+    **{
+        ("sqlite", example): "sqlite has no UNNEST"
+        for example in ("Explode Array", "Explode and Aggregate")
+    },
     # A date spine needs a series generator
     **{
         (dialect, example): f"{dialect} has no date series generator"
@@ -259,18 +264,9 @@ class TestVisualASQLExamples:
     def test_visual_asql_example_compiles_to_asql(
         self, example: dict[str, Any]
     ) -> None:
-        """Test that Visual ASQL examples can be compiled to ASQL text.
-
-        Three stored examples ("Customer Orders Report", "Complete Analytics
-        Dashboard", "Monthly Revenue by Channel") select `orders.*` or
-        `customers.*` after a `stash` that closed over those tables. That
-        used to compile, to SQL no database accepts (`SELECT __tmp1.*,
-        orders.* FROM __tmp1`); the compiler now refuses it (audit L3). They
-        are reported as xfail until the stored JSON is regenerated.
-        """
+        """Test that Visual ASQL examples can be compiled to ASQL text."""
         import json
 
-        from asql.errors import ASQLCompilationError
         from asql.json_schema import json_to_asql
 
         query = example.get("query", "")
@@ -288,10 +284,6 @@ class TestVisualASQLExamples:
             result = transpile(asql, dialect="snowflake", pretty=True)
             assert result is not None
 
-        except ASQLCompilationError as e:
-            if "cannot be read here" not in str(e):
-                raise
-            pytest.xfail(f"the stored example reads a table out of scope: {e}")
         except Exception as e:  # noqa: BLE001
             pytest.fail(
                 f"Visual ASQL example '{example.get('title')}' failed to compile: {e}"

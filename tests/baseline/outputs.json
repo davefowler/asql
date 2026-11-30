@@ -308,7 +308,7 @@
    "SELECT a.*, b.* FROM a JOIN b USING (id)"
   ],
   "asql<-duckdb": [
-   "from a\n& b\nselect a.*, b.*"
+   "from a\n& b on a.id = b.id\nselect a.*, b.*"
   ]
  },
  "reserved_word_names": {
@@ -1724,16 +1724,16 @@
    "SELECT a, SUM(b) AS s FROM t GROUP BY a HAVING s > 1"
   ],
   "postgres": [
-   "SELECT a, SUM(b) AS s FROM t GROUP BY a HAVING s > 1"
+   "SELECT a, SUM(b) AS s FROM t GROUP BY a HAVING SUM(b) > 1"
   ],
   "snowflake": [
-   "SELECT a, SUM(b) AS s FROM t GROUP BY a HAVING s > 1"
+   "SELECT a, SUM(b) AS s FROM t GROUP BY a HAVING SUM(b) > 1"
   ],
   "bigquery": [
-   "SELECT a, SUM(b) AS s FROM t GROUP BY a HAVING s > 1"
+   "SELECT a, SUM(b) AS s FROM t GROUP BY a HAVING SUM(b) > 1"
   ],
   "mysql": [
-   "SELECT a, SUM(b) AS s FROM t GROUP BY a HAVING s > 1"
+   "SELECT a, SUM(b) AS s FROM t GROUP BY a HAVING SUM(b) > 1"
   ],
   "asql<-duckdb": [
    "from t\ngroup by a\nhaving s > 1\nselect a, SUM(b) AS s"
@@ -2201,22 +2201,22 @@
  },
  "explode": {
   "duckdb": [
-   "SELECT post_id, tag FROM posts CROSS JOIN UNNEST(tags) AS tag"
+   "SELECT post_id, tag FROM posts CROSS JOIN UNNEST(tags) AS tag(tag)"
   ],
   "postgres": [
-   "SELECT post_id, tag FROM posts CROSS JOIN UNNEST(tags) AS tag"
+   "SELECT post_id, tag FROM posts CROSS JOIN UNNEST(tags) AS tag(tag)"
   ],
   "snowflake": [
-   "SELECT post_id, tag FROM posts CROSS JOIN TABLE(FLATTEN(INPUT => tags)) AS tag(seq, key, path, index, value, this)"
+   "SELECT post_id, tag FROM posts CROSS JOIN TABLE(FLATTEN(INPUT => tags)) AS tag(seq, key, path, index, tag, this)"
   ],
   "bigquery": [
-   "SELECT post_id, tag FROM posts CROSS JOIN UNNEST(tags)"
-  ],
-  "mysql": [
    "SELECT post_id, tag FROM posts CROSS JOIN UNNEST(tags) AS tag"
   ],
+  "mysql": [
+   "SELECT post_id, tag FROM posts CROSS JOIN UNNEST(tags) AS tag(tag)"
+  ],
   "asql<-duckdb": [
-   "from posts\ncross join UNNEST(tags) AS tag\nselect post_id, tag"
+   "from posts\ncross join UNNEST(tags) AS tag(tag)\nselect post_id, tag"
   ]
  },
  "order_limit_offset": {
@@ -2276,7 +2276,7 @@
    "SELECT * FROM t ORDER BY CASE WHEN a IS NULL THEN 1 ELSE 0 END, a, CASE WHEN b IS NULL THEN 1 ELSE 0 END DESC, b DESC"
   ],
   "asql<-duckdb": [
-   "from t\norder by a, -b"
+   "from t\norder by a nulls last, -b nulls first"
   ]
  },
  "order_expression": {
@@ -2336,7 +2336,7 @@
    "WITH __tmp1 AS (SELECT * FROM orders ORDER BY RAND() LIMIT 100) SELECT * FROM __tmp1"
   ],
   "asql<-duckdb": [
-   "from orders\norder by RAND()\nlimit 100 stash as __tmp1\n\nfrom __tmp1"
+   "from orders\norder by RAND() nulls last\nlimit 100 stash as __tmp1\n\nfrom __tmp1"
   ]
  },
  "sample_pct": {
@@ -2374,7 +2374,7 @@
    "WITH __tmp1 AS (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY category ORDER BY RAND()) AS _w FROM products) AS _t WHERE _w <= 100) SELECT * FROM __tmp1"
   ],
   "asql<-duckdb": [
-   "from products stash as __tmp1\n\nfrom __tmp1"
+   "from products\nqualify ROW_NUMBER() OVER (PARTITION BY category ORDER BY RAND() nulls last) <= 100 stash as __tmp1\n\nfrom __tmp1"
   ]
  },
  "qualify": {
@@ -2394,7 +2394,7 @@
    "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY a ORDER BY b) AS _w FROM t) AS _t WHERE _w = 1"
   ],
   "asql<-duckdb": [
-   "from t"
+   "from t\nqualify ROW_NUMBER() OVER (PARTITION BY a ORDER BY b) = 1"
   ]
  },
  "per_first": {
@@ -2414,7 +2414,7 @@
    "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY CASE WHEN created_at IS NULL THEN 1 ELSE 0 END, created_at ASC) AS _w FROM events) AS _t WHERE _w = 1"
   ],
   "asql<-duckdb": [
-   "from events"
+   "from events\nqualify ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY created_at nulls last) = 1"
   ]
  },
  "window_select": {
@@ -2556,7 +2556,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from orders\nselect MIN(created_at) AS min_d, MAX(created_at) AS max_d stash as bounds\n\nfrom bounds\n& GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(created_at)\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_created_at, SUM(amount) AS s"
+   "from orders\nselect MIN(created_at) AS min_d, MAX(created_at) AS max_d stash as bounds\n\nfrom bounds\ncross join GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(created_at)\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_created_at, SUM(amount) AS s"
   ]
  },
  "pivot": {
@@ -2674,7 +2674,7 @@
    "WITH __tmp1 AS (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id, region ORDER BY created_at DESC) AS _w FROM orders WHERE status = 'paid') AS _t WHERE _w = 1) SELECT id, amount FROM __tmp1"
   ],
   "asql<-duckdb": [
-   "from orders\nwhere status = 'paid' stash as __tmp1\n\nfrom __tmp1\nselect id, amount"
+   "from orders\nwhere status = 'paid'\nqualify ROW_NUMBER() OVER (PARTITION BY customer_id, region ORDER BY -created_at) = 1 stash as __tmp1\n\nfrom __tmp1\nselect id, amount"
   ]
  },
  "def_shared_by_statements": {
@@ -2701,6 +2701,738 @@
   "asql<-duckdb": [
    "from a\nselect (x * 2) AS y",
    "from b\nselect (z * 2) AS w"
+  ]
+ },
+ "def_body_is_a_call": {
+  "duckdb": [
+   "SELECT DATE_TRUNC('MONTH', d) AS month_d, COUNT(*) AS n FROM t GROUP BY DATE_TRUNC('MONTH', d)"
+  ],
+  "postgres": [
+   "SELECT DATE_TRUNC('MONTH', d) AS month_d, COUNT(*) AS n FROM t GROUP BY DATE_TRUNC('MONTH', d)"
+  ],
+  "snowflake": [
+   "SELECT DATE_TRUNC('MONTH', d) AS month_d, COUNT(*) AS n FROM t GROUP BY DATE_TRUNC('MONTH', d)"
+  ],
+  "bigquery": [
+   "SELECT DATE_TRUNC(d, MONTH) AS month_d, COUNT(*) AS n FROM t GROUP BY DATE_TRUNC(d, MONTH)"
+  ],
+  "mysql": [
+   "SELECT STR_TO_DATE(CONCAT(YEAR(d), ' ', MONTH(d), ' 1'), '%Y %c %e') AS month_d, COUNT(*) AS n FROM t GROUP BY STR_TO_DATE(CONCAT(YEAR(d), ' ', MONTH(d), ' 1'), '%Y %c %e')"
+  ],
+  "asql<-duckdb": [
+   "from t\ngroup by month(d)\nselect month(d) AS month_d, # AS n"
+  ]
+ },
+ "def_body_nested_calls": {
+  "duckdb": [
+   "SELECT TRIM(REGEXP_REPLACE(LOWER(DATE_TRUNC('MONTH', d)), '[^a-z0-9]+', '-', 'g'), '-') AS m, DATE_DIFF('DAY', d, CURRENT_TIMESTAMP) AS s FROM t"
+  ],
+  "postgres": [
+   "SELECT TRIM(BOTH '-' FROM REGEXP_REPLACE(LOWER(DATE_TRUNC('MONTH', d)), '[^a-z0-9]+', '-', 'g')) AS m, CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(d AS TIMESTAMP)) / 86400 AS BIGINT) AS s FROM t"
+  ],
+  "snowflake": [
+   "SELECT TRIM(REGEXP_REPLACE(LOWER(DATE_TRUNC('MONTH', d)), '[^a-z0-9]+', '-'), '-') AS m, DATEDIFF(DAY, d, CURRENT_TIMESTAMP()) AS s FROM t"
+  ],
+  "bigquery": [
+   "SELECT TRIM(REGEXP_REPLACE(LOWER(DATE_TRUNC(d, MONTH)), '[^a-z0-9]+', '-'), '-') AS m, DATE_DIFF(CURRENT_TIMESTAMP(), d, DAY) AS s FROM t"
+  ],
+  "mysql": [
+   "SELECT TRIM(BOTH '-' FROM REGEXP_REPLACE(LOWER(STR_TO_DATE(CONCAT(YEAR(d), ' ', MONTH(d), ' 1'), '%Y %c %e')), '[^a-z0-9]+', '-')) AS m, DATEDIFF(CURRENT_TIMESTAMP(), d) AS s FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect TRIM(REGEXP_REPLACE(LOWER(month(d)), '[^a-z0-9]+', '-', 'g'), '-') AS m, DATEDIFF(CURRENT_TIMESTAMP(), d, DAY) AS s"
+  ]
+ },
+ "count_entity_select": {
+  "duckdb": [
+   "SELECT COUNT(users) AS c FROM orders"
+  ],
+  "postgres": [
+   "SELECT COUNT(users) AS c FROM orders"
+  ],
+  "snowflake": [
+   "SELECT COUNT(users) AS c FROM orders"
+  ],
+  "bigquery": [
+   "SELECT COUNT(users) AS c FROM orders"
+  ],
+  "mysql": [
+   "SELECT COUNT(users) AS c FROM orders"
+  ],
+  "asql<-duckdb": [
+   "from orders\nselect COUNT(users) AS c"
+  ]
+ },
+ "count_entity_having": {
+  "duckdb": [
+   "SELECT status, COUNT(*) AS n FROM orders GROUP BY status HAVING COUNT(users) > 2"
+  ],
+  "postgres": [
+   "SELECT status, COUNT(*) AS n FROM orders GROUP BY status HAVING COUNT(users) > 2"
+  ],
+  "snowflake": [
+   "SELECT status, COUNT(*) AS n FROM orders GROUP BY status HAVING COUNT(users) > 2"
+  ],
+  "bigquery": [
+   "SELECT status, COUNT(*) AS n FROM orders GROUP BY status HAVING COUNT(users) > 2"
+  ],
+  "mysql": [
+   "SELECT status, COUNT(*) AS n FROM orders GROUP BY status HAVING COUNT(users) > 2"
+  ],
+  "asql<-duckdb": [
+   "from orders\ngroup by status\nhaving COUNT(users) > 2\nselect status, # AS n"
+  ]
+ },
+ "set_before_query": {
+  "duckdb": [
+   "SELECT (DATE_TRUNC('WEEK', d + INTERVAL '1' DAY) - INTERVAL '1' DAY) AS week_d, COUNT(*) AS n FROM t GROUP BY (DATE_TRUNC('WEEK', d + INTERVAL '1' DAY) - INTERVAL '1' DAY)"
+  ],
+  "postgres": [
+   "SELECT (DATE_TRUNC('WEEK', d + INTERVAL '1 DAY') - INTERVAL '1 DAY') AS week_d, COUNT(*) AS n FROM t GROUP BY (DATE_TRUNC('WEEK', d + INTERVAL '1 DAY') - INTERVAL '1 DAY')"
+  ],
+  "snowflake": [
+   "SELECT (DATE_TRUNC('WEEK', d + INTERVAL '1 DAY') - INTERVAL '1 DAY') AS week_d, COUNT(*) AS n FROM t GROUP BY (DATE_TRUNC('WEEK', d + INTERVAL '1 DAY') - INTERVAL '1 DAY')"
+  ],
+  "bigquery": [
+   "SELECT (DATE_TRUNC(d + INTERVAL '1' DAY, WEEK(MONDAY)) - INTERVAL '1' DAY) AS week_d, COUNT(*) AS n FROM t GROUP BY (DATE_TRUNC(d + INTERVAL '1' DAY, WEEK(MONDAY)) - INTERVAL '1' DAY)"
+  ],
+  "mysql": [
+   "SELECT (STR_TO_DATE(CONCAT(YEAR(d + INTERVAL '1' DAY), ' ', WEEK(d + INTERVAL '1' DAY, 1), ' 1'), '%Y %u %w') - INTERVAL '1' DAY) AS week_d, COUNT(*) AS n FROM t GROUP BY (STR_TO_DATE(CONCAT(YEAR(d + INTERVAL '1' DAY), ' ', WEEK(d + INTERVAL '1' DAY, 1), ' 1'), '%Y %u %w') - INTERVAL '1' DAY)"
+  ],
+  "asql<-duckdb": [
+   "from t\ngroup by (week_monday(d + INTERVAL '1' DAY) - INTERVAL '1' DAY)\nselect (week_monday(d + INTERVAL '1' DAY) - INTERVAL '1' DAY) AS week_d, # AS n"
+  ]
+ },
+ "set_between_statements": {
+  "duckdb": [
+   "SELECT x FROM a",
+   "SELECT (DATE_TRUNC('WEEK', d + INTERVAL '1' DAY) - INTERVAL '1' DAY) AS week_d, COUNT(*) AS n FROM t GROUP BY (DATE_TRUNC('WEEK', d + INTERVAL '1' DAY) - INTERVAL '1' DAY)"
+  ],
+  "postgres": [
+   "SELECT x FROM a",
+   "SELECT (DATE_TRUNC('WEEK', d + INTERVAL '1 DAY') - INTERVAL '1 DAY') AS week_d, COUNT(*) AS n FROM t GROUP BY (DATE_TRUNC('WEEK', d + INTERVAL '1 DAY') - INTERVAL '1 DAY')"
+  ],
+  "snowflake": [
+   "SELECT x FROM a",
+   "SELECT (DATE_TRUNC('WEEK', d + INTERVAL '1 DAY') - INTERVAL '1 DAY') AS week_d, COUNT(*) AS n FROM t GROUP BY (DATE_TRUNC('WEEK', d + INTERVAL '1 DAY') - INTERVAL '1 DAY')"
+  ],
+  "bigquery": [
+   "SELECT x FROM a",
+   "SELECT (DATE_TRUNC(d + INTERVAL '1' DAY, WEEK(MONDAY)) - INTERVAL '1' DAY) AS week_d, COUNT(*) AS n FROM t GROUP BY (DATE_TRUNC(d + INTERVAL '1' DAY, WEEK(MONDAY)) - INTERVAL '1' DAY)"
+  ],
+  "mysql": [
+   "SELECT x FROM a",
+   "SELECT (STR_TO_DATE(CONCAT(YEAR(d + INTERVAL '1' DAY), ' ', WEEK(d + INTERVAL '1' DAY, 1), ' 1'), '%Y %u %w') - INTERVAL '1' DAY) AS week_d, COUNT(*) AS n FROM t GROUP BY (STR_TO_DATE(CONCAT(YEAR(d + INTERVAL '1' DAY), ' ', WEEK(d + INTERVAL '1' DAY, 1), ' 1'), '%Y %u %w') - INTERVAL '1' DAY)"
+  ],
+  "asql<-duckdb": [
+   "from a\nselect x",
+   "from t\ngroup by (week_monday(d + INTERVAL '1' DAY) - INTERVAL '1' DAY)\nselect (week_monday(d + INTERVAL '1' DAY) - INTERVAL '1' DAY) AS week_d, # AS n"
+  ]
+ },
+ "set_after_def": {
+  "duckdb": [
+   "SELECT (DATE_TRUNC('WEEK', d + INTERVAL '1' DAY) - INTERVAL '1' DAY) AS week_d, (DATE_TRUNC('WEEK', e + INTERVAL '1' DAY) - INTERVAL '1' DAY) AS week_e, COUNT(*) AS n FROM t GROUP BY (DATE_TRUNC('WEEK', d + INTERVAL '1' DAY) - INTERVAL '1' DAY), (DATE_TRUNC('WEEK', e + INTERVAL '1' DAY) - INTERVAL '1' DAY)"
+  ],
+  "postgres": [
+   "SELECT (DATE_TRUNC('WEEK', d + INTERVAL '1 DAY') - INTERVAL '1 DAY') AS week_d, (DATE_TRUNC('WEEK', e + INTERVAL '1 DAY') - INTERVAL '1 DAY') AS week_e, COUNT(*) AS n FROM t GROUP BY (DATE_TRUNC('WEEK', d + INTERVAL '1 DAY') - INTERVAL '1 DAY'), (DATE_TRUNC('WEEK', e + INTERVAL '1 DAY') - INTERVAL '1 DAY')"
+  ],
+  "snowflake": [
+   "SELECT (DATE_TRUNC('WEEK', d + INTERVAL '1 DAY') - INTERVAL '1 DAY') AS week_d, (DATE_TRUNC('WEEK', e + INTERVAL '1 DAY') - INTERVAL '1 DAY') AS week_e, COUNT(*) AS n FROM t GROUP BY (DATE_TRUNC('WEEK', d + INTERVAL '1 DAY') - INTERVAL '1 DAY'), (DATE_TRUNC('WEEK', e + INTERVAL '1 DAY') - INTERVAL '1 DAY')"
+  ],
+  "bigquery": [
+   "SELECT (DATE_TRUNC(d + INTERVAL '1' DAY, WEEK(MONDAY)) - INTERVAL '1' DAY) AS week_d, (DATE_TRUNC(e + INTERVAL '1' DAY, WEEK(MONDAY)) - INTERVAL '1' DAY) AS week_e, COUNT(*) AS n FROM t GROUP BY (DATE_TRUNC(d + INTERVAL '1' DAY, WEEK(MONDAY)) - INTERVAL '1' DAY), (DATE_TRUNC(e + INTERVAL '1' DAY, WEEK(MONDAY)) - INTERVAL '1' DAY)"
+  ],
+  "mysql": [
+   "SELECT (STR_TO_DATE(CONCAT(YEAR(d + INTERVAL '1' DAY), ' ', WEEK(d + INTERVAL '1' DAY, 1), ' 1'), '%Y %u %w') - INTERVAL '1' DAY) AS week_d, (STR_TO_DATE(CONCAT(YEAR(e + INTERVAL '1' DAY), ' ', WEEK(e + INTERVAL '1' DAY, 1), ' 1'), '%Y %u %w') - INTERVAL '1' DAY) AS week_e, COUNT(*) AS n FROM t GROUP BY (STR_TO_DATE(CONCAT(YEAR(d + INTERVAL '1' DAY), ' ', WEEK(d + INTERVAL '1' DAY, 1), ' 1'), '%Y %u %w') - INTERVAL '1' DAY), (STR_TO_DATE(CONCAT(YEAR(e + INTERVAL '1' DAY), ' ', WEEK(e + INTERVAL '1' DAY, 1), ' 1'), '%Y %u %w') - INTERVAL '1' DAY)"
+  ],
+  "asql<-duckdb": [
+   "from t\ngroup by (week_monday(d + INTERVAL '1' DAY) - INTERVAL '1' DAY), (week_monday(e + INTERVAL '1' DAY) - INTERVAL '1' DAY)\nselect (week_monday(d + INTERVAL '1' DAY) - INTERVAL '1' DAY) AS week_d, (week_monday(e + INTERVAL '1' DAY) - INTERVAL '1' DAY) AS week_e, # AS n"
+  ]
+ },
+ "set_before_def": {
+  "duckdb": [
+   "SELECT (DATE_TRUNC('WEEK', d + INTERVAL '1' DAY) - INTERVAL '1' DAY) AS week_d, COUNT(*) AS n FROM t GROUP BY (DATE_TRUNC('WEEK', d + INTERVAL '1' DAY) - INTERVAL '1' DAY)"
+  ],
+  "postgres": [
+   "SELECT (DATE_TRUNC('WEEK', d + INTERVAL '1 DAY') - INTERVAL '1 DAY') AS week_d, COUNT(*) AS n FROM t GROUP BY (DATE_TRUNC('WEEK', d + INTERVAL '1 DAY') - INTERVAL '1 DAY')"
+  ],
+  "snowflake": [
+   "SELECT (DATE_TRUNC('WEEK', d + INTERVAL '1 DAY') - INTERVAL '1 DAY') AS week_d, COUNT(*) AS n FROM t GROUP BY (DATE_TRUNC('WEEK', d + INTERVAL '1 DAY') - INTERVAL '1 DAY')"
+  ],
+  "bigquery": [
+   "SELECT (DATE_TRUNC(d + INTERVAL '1' DAY, WEEK(MONDAY)) - INTERVAL '1' DAY) AS week_d, COUNT(*) AS n FROM t GROUP BY (DATE_TRUNC(d + INTERVAL '1' DAY, WEEK(MONDAY)) - INTERVAL '1' DAY)"
+  ],
+  "mysql": [
+   "SELECT (STR_TO_DATE(CONCAT(YEAR(d + INTERVAL '1' DAY), ' ', WEEK(d + INTERVAL '1' DAY, 1), ' 1'), '%Y %u %w') - INTERVAL '1' DAY) AS week_d, COUNT(*) AS n FROM t GROUP BY (STR_TO_DATE(CONCAT(YEAR(d + INTERVAL '1' DAY), ' ', WEEK(d + INTERVAL '1' DAY, 1), ' 1'), '%Y %u %w') - INTERVAL '1' DAY)"
+  ],
+  "asql<-duckdb": [
+   "from t\ngroup by (week_monday(d + INTERVAL '1' DAY) - INTERVAL '1' DAY)\nselect (week_monday(d + INTERVAL '1' DAY) - INTERVAL '1' DAY) AS week_d, # AS n"
+  ]
+ },
+ "limit_percent": {
+  "duckdb": [
+   "SELECT * FROM t LIMIT 10 PERCENT"
+  ],
+  "postgres": [
+   "SELECT * FROM t LIMIT 10 PERCENT"
+  ],
+  "snowflake": [
+   "SELECT * FROM t LIMIT 10 PERCENT"
+  ],
+  "bigquery": [
+   "SELECT * FROM t LIMIT 10 PERCENT"
+  ],
+  "mysql": [
+   "SELECT * FROM t LIMIT 10 PERCENT"
+  ],
+  "asql<-duckdb": "ERROR ASQLCompilationError"
+ },
+ "limit_percent_sql": {
+  "duckdb": [
+   "SELECT * FROM t LIMIT 10 PERCENT"
+  ],
+  "postgres": [
+   "SELECT * FROM t LIMIT 10 PERCENT"
+  ],
+  "snowflake": [
+   "SELECT * FROM t LIMIT 10 PERCENT"
+  ],
+  "bigquery": [
+   "SELECT * FROM t LIMIT 10 PERCENT"
+  ],
+  "mysql": [
+   "SELECT * FROM t LIMIT 10 PERCENT"
+  ],
+  "asql<-duckdb": "ERROR ASQLCompilationError"
+ },
+ "fetch_with_ties": {
+  "duckdb": [
+   "SELECT * FROM t ORDER BY a NULLS FIRST LIMIT 5"
+  ],
+  "postgres": [
+   "SELECT * FROM t ORDER BY a NULLS FIRST FETCH FIRST 5 ROWS WITH TIES"
+  ],
+  "snowflake": [
+   "SELECT * FROM t ORDER BY a NULLS FIRST FETCH FIRST 5 ROWS WITH TIES"
+  ],
+  "bigquery": [
+   "SELECT * FROM t ORDER BY a LIMIT 5"
+  ],
+  "mysql": [
+   "SELECT * FROM t ORDER BY a LIMIT 5"
+  ],
+  "asql<-duckdb": [
+   "from t\norder by a\nlimit 5"
+  ]
+ },
+ "fetch_rows_only": {
+  "duckdb": [
+   "SELECT a FROM t ORDER BY a NULLS FIRST LIMIT 5 OFFSET 2"
+  ],
+  "postgres": [
+   "SELECT a FROM t ORDER BY a NULLS FIRST OFFSET 2 FETCH FIRST 5 ROWS ONLY"
+  ],
+  "snowflake": [
+   "SELECT a FROM t ORDER BY a NULLS FIRST OFFSET 2 FETCH FIRST 5 ROWS ONLY"
+  ],
+  "bigquery": [
+   "SELECT a FROM t ORDER BY a LIMIT 5 OFFSET 2"
+  ],
+  "mysql": [
+   "SELECT a FROM t ORDER BY a LIMIT 5 OFFSET 2"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect a\norder by a\nlimit 5\noffset 2"
+  ]
+ },
+ "try_cast": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT TRY_CAST(a AS INT) AS b FROM t) SELECT * FROM __tmp1 WHERE TRY_CAST(c AS DATE) > d"
+  ],
+  "postgres": [
+   "WITH __tmp1 AS (SELECT CAST(a AS INT) AS b FROM t) SELECT * FROM __tmp1 WHERE CAST(c AS DATE) > d"
+  ],
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT CAST(a AS INT) AS b FROM t) SELECT * FROM __tmp1 WHERE CAST(c AS DATE) > d"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT SAFE_CAST(a AS INT64) AS b FROM t) SELECT * FROM __tmp1 WHERE SAFE_CAST(c AS DATE) > d"
+  ],
+  "mysql": [
+   "WITH __tmp1 AS (SELECT CAST(a AS SIGNED) AS b FROM t) SELECT * FROM __tmp1 WHERE CAST(c AS DATE) > d"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect TRY_CAST(a AS INT) AS b stash as __tmp1\n\nfrom __tmp1\nwhere TRY_CAST(c AS DATE) > d"
+  ]
+ },
+ "left_after_comma": {
+  "duckdb": [
+   "SELECT a, LEFT(name, 2) AS left_name FROM t"
+  ],
+  "postgres": [
+   "SELECT a, LEFT(name, 2) AS left_name FROM t"
+  ],
+  "snowflake": [
+   "SELECT a, LEFT(name, 2) AS left_name FROM t"
+  ],
+  "bigquery": [
+   "SELECT a, LEFT(name, 2) AS left_name FROM t"
+  ],
+  "mysql": [
+   "SELECT a, LEFT(name, 2) AS left_name FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect a, LEFT(name, 2) AS left_name"
+  ]
+ },
+ "step_words_as_functions": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT a, LEFT(name, 2) AS l, RIGHT(name, 1) AS r, REPLACE(name, 'a', 'b') AS swapped FROM t) SELECT * FROM __tmp1 WHERE a > 1"
+  ],
+  "postgres": [
+   "WITH __tmp1 AS (SELECT a, LEFT(name, 2) AS l, RIGHT(name, 1) AS r, REPLACE(name, 'a', 'b') AS swapped FROM t) SELECT * FROM __tmp1 WHERE a > 1"
+  ],
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT a, LEFT(name, 2) AS l, RIGHT(name, 1) AS r, REPLACE(name, 'a', 'b') AS swapped FROM t) SELECT * FROM __tmp1 WHERE a > 1"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT a, LEFT(name, 2) AS l, RIGHT(name, 1) AS r, REPLACE(name, 'a', 'b') AS swapped FROM t) SELECT * FROM __tmp1 WHERE a > 1"
+  ],
+  "mysql": [
+   "WITH __tmp1 AS (SELECT a, LEFT(name, 2) AS l, RIGHT(name, 1) AS r, REPLACE(name, 'a', 'b') AS swapped FROM t) SELECT * FROM __tmp1 WHERE a > 1"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect a,\n    LEFT(name, 2) AS l,\n    RIGHT(name, 1) AS r,\n    REPLACE(name, 'a', 'b') AS swapped stash as __tmp1\n\nfrom __tmp1\nwhere a > 1"
+  ]
+ },
+ "string_agg_order": {
+  "duckdb": [
+   "SELECT k, LISTAGG(a, ',' ORDER BY b NULLS FIRST) AS s FROM t GROUP BY k"
+  ],
+  "postgres": [
+   "SELECT k, STRING_AGG(a, ',' ORDER BY b NULLS FIRST) AS s FROM t GROUP BY k"
+  ],
+  "snowflake": [
+   "SELECT k, LISTAGG(a, ',') WITHIN GROUP (ORDER BY b NULLS FIRST) AS s FROM t GROUP BY k"
+  ],
+  "bigquery": [
+   "SELECT k, STRING_AGG(a, ',' ORDER BY b) AS s FROM t GROUP BY k"
+  ],
+  "mysql": [
+   "SELECT k, GROUP_CONCAT(a ORDER BY b SEPARATOR ',') AS s FROM t GROUP BY k"
+  ],
+  "asql<-duckdb": [
+   "from t\ngroup by k\nselect k, GROUP_CONCAT(a ORDER BY b, ',') AS s"
+  ]
+ },
+ "string_agg_forms": {
+  "duckdb": [
+   "SELECT LISTAGG(a, ',') AS s, LISTAGG(a, ',') AS s3, LISTAGG(DISTINCT a, ',' ORDER BY a NULLS FIRST) AS s2 FROM t"
+  ],
+  "postgres": [
+   "SELECT STRING_AGG(a, ',') AS s, STRING_AGG(a, ',') AS s3, STRING_AGG(DISTINCT a, ',' ORDER BY a NULLS FIRST) AS s2 FROM t"
+  ],
+  "snowflake": [
+   "SELECT LISTAGG(a, ',') AS s, LISTAGG(a) AS s3, LISTAGG(DISTINCT a, ',') WITHIN GROUP (ORDER BY a NULLS FIRST) AS s2 FROM t"
+  ],
+  "bigquery": [
+   "SELECT STRING_AGG(a, ',') AS s, STRING_AGG(a) AS s3, STRING_AGG(DISTINCT a, ',' ORDER BY a) AS s2 FROM t"
+  ],
+  "mysql": [
+   "SELECT GROUP_CONCAT(a SEPARATOR ',') AS s, GROUP_CONCAT(a SEPARATOR ',') AS s3, GROUP_CONCAT(DISTINCT a ORDER BY a SEPARATOR ',') AS s2 FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect GROUP_CONCAT(a, ',') AS s, GROUP_CONCAT(a, ',') AS s3, GROUP_CONCAT(DISTINCT a ORDER BY a, ',') AS s2"
+  ]
+ },
+ "double_negative": {
+  "duckdb": [
+   "SELECT - -d AS e FROM t WHERE a = - -1 AND b = -(-c)"
+  ],
+  "postgres": [
+   "SELECT - -d AS e FROM t WHERE a = - -1 AND b = -(-c)"
+  ],
+  "snowflake": [
+   "SELECT - -d AS e FROM t WHERE a = - -1 AND b = -(-c)"
+  ],
+  "bigquery": [
+   "SELECT - -d AS e FROM t WHERE a = - -1 AND b = -(-c)"
+  ],
+  "mysql": [
+   "SELECT - -d AS e FROM t WHERE a = - -1 AND b = -(-c)"
+  ],
+  "asql<-duckdb": [
+   "from t\nwhere a = - -1 AND b = -(-c)\nselect - -d AS e"
+  ]
+ },
+ "order_by_negated_desc": {
+  "duckdb": [
+   "SELECT * FROM t ORDER BY -y DESC, (-x) DESC"
+  ],
+  "postgres": [
+   "SELECT * FROM t ORDER BY -y DESC NULLS LAST, (-x) DESC NULLS LAST"
+  ],
+  "snowflake": [
+   "SELECT * FROM t ORDER BY -y DESC NULLS LAST, (-x) DESC NULLS LAST"
+  ],
+  "bigquery": [
+   "SELECT * FROM t ORDER BY -y DESC, (-x) DESC"
+  ],
+  "mysql": [
+   "SELECT * FROM t ORDER BY -y DESC, (-x) DESC"
+  ],
+  "asql<-duckdb": [
+   "from t\norder by --y, -(-x)"
+  ]
+ },
+ "explode_twice": {
+  "duckdb": [
+   "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag(tag) CROSS JOIN UNNEST(cats) AS cat(cat)"
+  ],
+  "postgres": [
+   "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag(tag) CROSS JOIN UNNEST(cats) AS cat(cat)"
+  ],
+  "snowflake": [
+   "SELECT * FROM posts CROSS JOIN TABLE(FLATTEN(INPUT => tags)) AS tag(seq, key, path, index, tag, this) CROSS JOIN TABLE(FLATTEN(INPUT => cats)) AS cat(seq, key, path, index, cat, this)"
+  ],
+  "bigquery": [
+   "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag CROSS JOIN UNNEST(cats) AS cat"
+  ],
+  "mysql": [
+   "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag(tag) CROSS JOIN UNNEST(cats) AS cat(cat)"
+  ],
+  "asql<-duckdb": [
+   "from posts\ncross join UNNEST(tags) AS tag(tag)\ncross join UNNEST(cats) AS cat(cat)"
+  ]
+ },
+ "explode_twice_then_steps": {
+  "duckdb": [
+   "SELECT post_id FROM posts CROSS JOIN UNNEST(tags) AS tag(tag) CROSS JOIN UNNEST(tag) AS t2(t2) WHERE t2 > 1"
+  ],
+  "postgres": [
+   "SELECT post_id FROM posts CROSS JOIN UNNEST(tags) AS tag(tag) CROSS JOIN UNNEST(tag) AS t2(t2) WHERE t2 > 1"
+  ],
+  "snowflake": [
+   "SELECT post_id FROM posts CROSS JOIN TABLE(FLATTEN(INPUT => tags)) AS tag(seq, key, path, index, tag, this) CROSS JOIN TABLE(FLATTEN(INPUT => tag)) AS t2(seq, key, path, index, t2, this) WHERE t2 > 1"
+  ],
+  "bigquery": [
+   "SELECT post_id FROM posts CROSS JOIN UNNEST(tags) AS tag CROSS JOIN UNNEST(tag) AS t2 WHERE t2 > 1"
+  ],
+  "mysql": [
+   "SELECT post_id FROM posts CROSS JOIN UNNEST(tags) AS tag(tag) CROSS JOIN UNNEST(tag) AS t2(t2) WHERE t2 > 1"
+  ],
+  "asql<-duckdb": [
+   "from posts\ncross join UNNEST(tags) AS tag(tag)\ncross join UNNEST(tag) AS t2(t2)\nwhere t2 > 1\nselect post_id"
+  ]
+ },
+ "sql_join_then_explode": {
+  "duckdb": [
+   "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag CROSS JOIN UNNEST(cats) AS cat(cat)"
+  ],
+  "postgres": [
+   "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag CROSS JOIN UNNEST(cats) AS cat(cat)"
+  ],
+  "snowflake": [
+   "SELECT * FROM posts CROSS JOIN TABLE(FLATTEN(INPUT => tags)) AS tag(seq, key, path, index, value, this) CROSS JOIN TABLE(FLATTEN(INPUT => cats)) AS cat(seq, key, path, index, cat, this)"
+  ],
+  "bigquery": [
+   "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag CROSS JOIN UNNEST(cats) AS cat"
+  ],
+  "mysql": [
+   "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag CROSS JOIN UNNEST(cats) AS cat(cat)"
+  ],
+  "asql<-duckdb": [
+   "from posts\ncross join UNNEST(tags) AS tag\ncross join UNNEST(cats) AS cat(cat)"
+  ]
+ },
+ "positional_parameter": {
+  "duckdb": [
+   "SELECT * FROM t WHERE a = $1 AND b > $2"
+  ],
+  "postgres": [
+   "SELECT * FROM t WHERE a = $1 AND b > $2"
+  ],
+  "snowflake": [
+   "SELECT * FROM t WHERE a = $1 AND b > $2"
+  ],
+  "bigquery": [
+   "SELECT * FROM t WHERE a = $1 AND b > $2"
+  ],
+  "mysql": [
+   "SELECT * FROM t WHERE a = $1 AND b > $2"
+  ],
+  "asql<-duckdb": [
+   "from t\nwhere a = :1 AND b > :2"
+  ]
+ },
+ "positional_parameter_names": {
+  "duckdb": [
+   "SELECT $1, SUM($2) AS n FROM t WHERE $1 = 1 GROUP BY $1 ORDER BY $1 DESC"
+  ],
+  "postgres": [
+   "SELECT $1, SUM($2) AS n FROM t WHERE $1 = 1 GROUP BY $1 ORDER BY $1 DESC NULLS LAST"
+  ],
+  "snowflake": [
+   "SELECT $1, SUM($2) AS n FROM t WHERE $1 = 1 GROUP BY $1 ORDER BY $1 DESC NULLS LAST"
+  ],
+  "bigquery": [
+   "SELECT $1, SUM($2) AS n FROM t WHERE $1 = 1 GROUP BY $1 ORDER BY $1 DESC"
+  ],
+  "mysql": [
+   "SELECT $1, SUM($2) AS n FROM t WHERE $1 = 1 GROUP BY $1 ORDER BY $1 DESC"
+  ],
+  "asql<-duckdb": [
+   "from t\nwhere :1 = 1\ngroup by :1\nselect :1, SUM(:2) AS n\norder by -:1"
+  ]
+ },
+ "quoted_plain_names": {
+  "duckdb": [
+   "SELECT \"Bar\".x AS \"Total\", \"Bar\".\"Z\" FROM \"Foo\" AS \"Bar\" INNER JOIN \"Baz\" AS \"Q\" ON \"Bar\".x = \"Q\".\"Y\""
+  ],
+  "postgres": [
+   "SELECT \"Bar\".x AS \"Total\", \"Bar\".\"Z\" FROM \"Foo\" AS \"Bar\" INNER JOIN \"Baz\" AS \"Q\" ON \"Bar\".x = \"Q\".\"Y\""
+  ],
+  "snowflake": [
+   "SELECT \"Bar\".x AS \"Total\", \"Bar\".\"Z\" FROM \"Foo\" AS \"Bar\" INNER JOIN \"Baz\" AS \"Q\" ON \"Bar\".x = \"Q\".\"Y\""
+  ],
+  "bigquery": [
+   "SELECT `Bar`.x AS `Total`, `Bar`.`Z` FROM `Foo` AS `Bar` INNER JOIN `Baz` AS `Q` ON `Bar`.x = `Q`.`Y`"
+  ],
+  "mysql": [
+   "SELECT `Bar`.x AS `Total`, `Bar`.`Z` FROM `Foo` AS `Bar` INNER JOIN `Baz` AS `Q` ON `Bar`.x = `Q`.`Y`"
+  ],
+  "asql<-duckdb": [
+   "from `Foo` AS `Bar`\n& `Baz` AS `Q` on `Bar`.x = `Q`.`Y`\nselect `Bar`.x AS `Total`, `Bar`.`Z`"
+  ]
+ },
+ "quoted_plain_names_grouped": {
+  "duckdb": [
+   "SELECT \"Foo\", \"Bar\" AS \"G\", SUM(\"Amt\") AS \"S\", COUNT(\"x y\") AS n FROM t WHERE \"Foo\" = 1 GROUP BY \"Foo\", G ORDER BY \"Foo\" DESC"
+  ],
+  "postgres": [
+   "SELECT \"Foo\", \"Bar\" AS \"G\", SUM(\"Amt\") AS \"S\", COUNT(\"x y\") AS n FROM t WHERE \"Foo\" = 1 GROUP BY \"Foo\", G ORDER BY \"Foo\" DESC NULLS LAST"
+  ],
+  "snowflake": [
+   "SELECT \"Foo\", \"Bar\" AS \"G\", SUM(\"Amt\") AS \"S\", COUNT(\"x y\") AS n FROM t WHERE \"Foo\" = 1 GROUP BY \"Foo\", G ORDER BY \"Foo\" DESC NULLS LAST"
+  ],
+  "bigquery": [
+   "SELECT `Foo`, `Bar` AS `G`, SUM(`Amt`) AS `S`, COUNT(`x y`) AS n FROM t WHERE `Foo` = 1 GROUP BY `Foo`, G ORDER BY `Foo` DESC"
+  ],
+  "mysql": [
+   "SELECT `Foo`, `Bar` AS `G`, SUM(`Amt`) AS `S`, COUNT(`x y`) AS n FROM t WHERE `Foo` = 1 GROUP BY `Foo`, G ORDER BY `Foo` DESC"
+  ],
+  "asql<-duckdb": [
+   "from t\nwhere `Foo` = 1\ngroup by `Foo`, G\nselect `Foo`,\n    `Bar` AS `G`,\n    SUM(`Amt`) AS `S`,\n    COUNT(`x y`) AS n\norder by -`Foo`"
+  ]
+ },
+ "quoted_operator_names": {
+  "duckdb": [
+   "SELECT \"a+b\", \"$1\", \"123\", \"x.y\", \"a b\" FROM t WHERE \"a+b\" = 1 ORDER BY \"a+b\" DESC"
+  ],
+  "postgres": [
+   "SELECT \"a+b\", \"$1\", \"123\", \"x.y\", \"a b\" FROM t WHERE \"a+b\" = 1 ORDER BY \"a+b\" DESC NULLS LAST"
+  ],
+  "snowflake": [
+   "SELECT \"a+b\", \"$1\", \"123\", \"x.y\", \"a b\" FROM t WHERE \"a+b\" = 1 ORDER BY \"a+b\" DESC NULLS LAST"
+  ],
+  "bigquery": [
+   "SELECT `a+b`, `$1`, `123`, `x.y`, `a b` FROM t WHERE `a+b` = 1 ORDER BY `a+b` DESC"
+  ],
+  "mysql": [
+   "SELECT `a+b`, `$1`, `123`, `x.y`, `a b` FROM t WHERE `a+b` = 1 ORDER BY `a+b` DESC"
+  ],
+  "asql<-duckdb": [
+   "from t\nwhere `a+b` = 1\nselect `a+b`,\n    `$1`,\n    `123`,\n    `x.y`,\n    `a b`\norder by -`a+b`"
+  ]
+ },
+ "quoted_operator_names_grouped": {
+  "duckdb": [
+   "SELECT \"a+b\", SUM(\"c-d\") AS s FROM t GROUP BY \"a+b\""
+  ],
+  "postgres": [
+   "SELECT \"a+b\", SUM(\"c-d\") AS s FROM t GROUP BY \"a+b\""
+  ],
+  "snowflake": [
+   "SELECT \"a+b\", SUM(\"c-d\") AS s FROM t GROUP BY \"a+b\""
+  ],
+  "bigquery": [
+   "SELECT `a+b`, SUM(`c-d`) AS s FROM t GROUP BY `a+b`"
+  ],
+  "mysql": [
+   "SELECT `a+b`, SUM(`c-d`) AS s FROM t GROUP BY `a+b`"
+  ],
+  "asql<-duckdb": [
+   "from t\ngroup by `a+b`\nselect `a+b`, SUM(`c-d`) AS s"
+  ]
+ },
+ "unquoted_unicode_name": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT caf\u00e9, \"caf\u00e9\" AS c2 FROM t) SELECT * FROM __tmp1 WHERE caf\u00e9 = 1"
+  ],
+  "postgres": [
+   "WITH __tmp1 AS (SELECT caf\u00e9, \"caf\u00e9\" AS c2 FROM t) SELECT * FROM __tmp1 WHERE caf\u00e9 = 1"
+  ],
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT caf\u00e9, \"caf\u00e9\" AS c2 FROM t) SELECT * FROM __tmp1 WHERE caf\u00e9 = 1"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT caf\u00e9, `caf\u00e9` AS c2 FROM t) SELECT * FROM __tmp1 WHERE caf\u00e9 = 1"
+  ],
+  "mysql": [
+   "WITH __tmp1 AS (SELECT caf\u00e9, `caf\u00e9` AS c2 FROM t) SELECT * FROM __tmp1 WHERE caf\u00e9 = 1"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect caf\u00e9, `caf\u00e9` AS c2 stash as __tmp1\n\nfrom __tmp1\nwhere caf\u00e9 = 1"
+  ]
+ },
+ "unquoted_keyword_names": {
+  "duckdb": [
+   "SELECT a AS \"case\", format, t.comment, b AS \"case\" FROM t WHERE format = 1 ORDER BY format DESC"
+  ],
+  "postgres": [
+   "SELECT a AS case, format, t.comment, b AS \"case\" FROM t WHERE format = 1 ORDER BY format DESC NULLS LAST"
+  ],
+  "snowflake": [
+   "SELECT a AS case, format, t.comment, b AS \"case\" FROM t WHERE format = 1 ORDER BY format DESC NULLS LAST"
+  ],
+  "bigquery": [
+   "SELECT a AS `case`, format, t.comment, b AS `case` FROM t WHERE format = 1 ORDER BY format DESC"
+  ],
+  "mysql": [
+   "SELECT a AS `case`, format, t.comment, b AS `case` FROM t WHERE format = 1 ORDER BY format DESC"
+  ],
+  "asql<-duckdb": [
+   "from t\nwhere format = 1\nselect a AS `case`,\n    format,\n    t.comment,\n    b AS `case`\norder by -format"
+  ]
+ },
+ "unquoted_keyword_names_grouped": {
+  "duckdb": [
+   "SELECT format, x + 1 AS \"end\", SUM(key) AS \"all\", MAX(y) AS top FROM t GROUP BY format, \"end\""
+  ],
+  "postgres": [
+   "SELECT format, x + 1 AS end, SUM(key) AS all, MAX(y) AS top FROM t GROUP BY format, end"
+  ],
+  "snowflake": [
+   "SELECT format, x + 1 AS end, SUM(key) AS all, MAX(y) AS top FROM t GROUP BY format, end"
+  ],
+  "bigquery": [
+   "SELECT format, x + 1 AS `end`, SUM(key) AS `all`, MAX(y) AS top FROM t GROUP BY format, `end`"
+  ],
+  "mysql": [
+   "SELECT format, x + 1 AS end, SUM(`key`) AS `all`, MAX(y) AS top FROM t GROUP BY format, end"
+  ],
+  "asql<-duckdb": [
+   "from t\ngroup by format, `end`\nselect format,\n    x + 1 AS `end`,\n    SUM(key) AS `all`,\n    MAX(y) AS top"
+  ]
+ },
+ "quoted_names_column_ops": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT * EXCLUDE (Foo, \"a+b\") FROM t) SELECT * EXCLUDE (bar), bar AS \"Baz\" FROM __tmp1"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT * EXCLUDE (Foo, \"a+b\") FROM t) SELECT * EXCLUDE (bar), bar AS \"Baz\" FROM __tmp1"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT * EXCEPT (Foo, `a+b`) FROM t) SELECT * EXCEPT (bar), bar AS `Baz` FROM __tmp1"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\nselect * EXCEPT (Foo, `a+b`) stash as __tmp1\n\nfrom __tmp1\nselect * EXCEPT (bar), bar AS `Baz`"
+  ]
+ },
+ "tablesample_no_method": {
+  "duckdb": [
+   "SELECT * FROM t TABLESAMPLE (10 PERCENT)"
+  ],
+  "postgres": [
+   "SELECT * FROM t TABLESAMPLE (10)"
+  ],
+  "snowflake": [
+   "SELECT * FROM t TABLESAMPLE (10)"
+  ],
+  "bigquery": [
+   "SELECT * FROM t TABLESAMPLE (10 PERCENT)"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t TABLESAMPLE SYSTEM (10 PERCENT)"
+  ]
+ },
+ "tablesample_bernoulli": {
+  "duckdb": [
+   "SELECT * FROM t TABLESAMPLE BERNOULLI (10 PERCENT)"
+  ],
+  "postgres": [
+   "SELECT * FROM t TABLESAMPLE BERNOULLI (10)"
+  ],
+  "snowflake": [
+   "SELECT * FROM t TABLESAMPLE BERNOULLI (10)"
+  ],
+  "bigquery": [
+   "SELECT * FROM t TABLESAMPLE BERNOULLI (10 PERCENT)"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t TABLESAMPLE BERNOULLI (10 PERCENT)"
+  ]
+ },
+ "tablesample_system": {
+  "duckdb": [
+   "SELECT * FROM t TABLESAMPLE SYSTEM (10 PERCENT)"
+  ],
+  "postgres": [
+   "SELECT * FROM t TABLESAMPLE SYSTEM (10)"
+  ],
+  "snowflake": [
+   "SELECT * FROM t TABLESAMPLE SYSTEM (10)"
+  ],
+  "bigquery": [
+   "SELECT * FROM t TABLESAMPLE SYSTEM (10 PERCENT)"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t TABLESAMPLE SYSTEM (10 PERCENT)"
+  ]
+ },
+ "with_recursive": {
+  "duckdb": [
+   "WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 5) SELECT * FROM r"
+  ],
+  "postgres": [
+   "WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 5) SELECT * FROM r"
+  ],
+  "snowflake": [
+   "WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 5) SELECT * FROM r"
+  ],
+  "bigquery": [
+   "WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 5) SELECT * FROM r"
+  ],
+  "mysql": [
+   "WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 5) SELECT * FROM r"
+  ],
+  "asql<-duckdb": [
+   "with recursive r as (\nselect 1 AS n UNION ALL from r\nwhere n < 5\nselect n + 1\n)\n\nfrom r"
+  ]
+ },
+ "comments_everywhere": {
+  "duckdb": [
+   "/* header */ SELECT region, SUM(amount) AS total FROM orders /* source */ INNER JOIN customers ON orders.cid = customers.id /* join */ WHERE amount > 10 /* filter */ AND status = 'x' /* two\nlines */ GROUP BY region HAVING total > 5 /* having */ ORDER BY total /* order */ DESC LIMIT 10 /* limit */"
+  ],
+  "postgres": [
+   "/* header */ SELECT region, SUM(amount) AS total FROM orders /* source */ INNER JOIN customers ON orders.cid = customers.id /* join */ WHERE amount > 10 /* filter */ AND status = 'x' /* two\nlines */ GROUP BY region HAVING SUM(amount) > 5 /* having */ ORDER BY total /* order */ DESC NULLS LAST LIMIT 10 /* limit */"
+  ],
+  "snowflake": [
+   "/* header */ SELECT region, SUM(amount) AS total FROM orders /* source */ INNER JOIN customers ON orders.cid = customers.id /* join */ WHERE amount > 10 /* filter */ AND status = 'x' /* two\nlines */ GROUP BY region HAVING SUM(amount) > 5 /* having */ ORDER BY total /* order */ DESC NULLS LAST LIMIT 10 /* limit */"
+  ],
+  "bigquery": [
+   "/* header */ SELECT region, SUM(amount) AS total FROM orders /* source */ INNER JOIN customers ON orders.cid = customers.id /* join */ WHERE amount > 10 /* filter */ AND status = 'x' /* two\nlines */ GROUP BY region HAVING SUM(amount) > 5 /* having */ ORDER BY total /* order */ DESC LIMIT 10 /* limit */"
+  ],
+  "mysql": [
+   "/* header */ SELECT region, SUM(amount) AS total FROM orders /* source */ INNER JOIN customers ON orders.cid = customers.id /* join */ WHERE amount > 10 /* filter */ AND status = 'x' /* two\nlines */ GROUP BY region HAVING SUM(amount) > 5 /* having */ ORDER BY total /* order */ DESC LIMIT 10 /* limit */"
+  ],
+  "asql<-duckdb": [
+   "/* header */\nfrom /* source */\norders\n& customers on orders.cid = /* join */\ncustomers.id\nwhere amount > /* filter */\n10 AND status = /* two\nlines */\n'x'\ngroup by region\nhaving total > /* having */\n5\nselect region, SUM(amount) AS total\norder by -/* order */\ntotal\nlimit /* limit */\n10"
   ]
  },
  "playground:pipe:Complete Analytics Query": {
@@ -2960,7 +3692,7 @@
    "WITH __tmp1 AS (/* sample N returns N random rows */ /* Useful for data exploration and testing */ SELECT * FROM orders ORDER BY RAND() LIMIT 100) SELECT * FROM __tmp1"
   ],
   "asql<-duckdb": [
-   "from orders\norder by RAND()\nlimit 100 stash as __tmp1\n\nfrom __tmp1"
+   "from orders\norder by RAND() nulls last\nlimit 100 stash as __tmp1\n\nfrom __tmp1"
   ]
  },
  "playground:sampling:Percentage Sample": {
@@ -2998,7 +3730,7 @@
    "WITH __tmp1 AS (/* sample N per column: stratified sampling */ /* Gets N random rows for each distinct value of the column */ SELECT * FROM (/* sample N per column: stratified sampling */ /* Gets N random rows for each distinct value of the column */ SELECT *, ROW_NUMBER() OVER (PARTITION BY category ORDER BY RAND()) AS _w FROM products) AS _t WHERE _w <= 100) SELECT * FROM __tmp1"
   ],
   "asql<-duckdb": [
-   "from products stash as __tmp1\n\nfrom __tmp1"
+   "from products\nqualify ROW_NUMBER() OVER (PARTITION BY category ORDER BY RAND() nulls last) <= 100 stash as __tmp1\n\nfrom __tmp1"
   ]
  },
  "playground:sampling:Sample with Filter": {
@@ -3018,7 +3750,7 @@
    "WITH __tmp1 AS (/* Combine filtering with sampling */ /* Filter first, then sample from the results */ SELECT * FROM orders WHERE status = 'completed' ORDER BY RAND() LIMIT 500) SELECT * FROM __tmp1"
   ],
   "asql<-duckdb": [
-   "from orders\nwhere status = 'completed'\norder by RAND()\nlimit 500 stash as __tmp1\n\nfrom __tmp1"
+   "from orders\nwhere status = 'completed'\norder by RAND() nulls last\nlimit 500 stash as __tmp1\n\nfrom __tmp1"
   ]
  },
  "playground:reshaping:Pivot Rows to Columns": {
@@ -3055,42 +3787,42 @@
  },
  "playground:reshaping:Explode Array": {
   "duckdb": [
-   "/* explode expands array elements into rows */ /* Each array element becomes a separate row */ SELECT post_id, title, tag FROM posts CROSS JOIN UNNEST(tags) AS tag"
+   "/* explode expands array elements into rows */ /* Each array element becomes a separate row */ SELECT post_id, title, tag FROM posts CROSS JOIN UNNEST(tags) AS tag(tag)"
   ],
   "postgres": [
-   "/* explode expands array elements into rows */ /* Each array element becomes a separate row */ SELECT post_id, title, tag FROM posts CROSS JOIN UNNEST(tags) AS tag"
+   "/* explode expands array elements into rows */ /* Each array element becomes a separate row */ SELECT post_id, title, tag FROM posts CROSS JOIN UNNEST(tags) AS tag(tag)"
   ],
   "snowflake": [
-   "/* explode expands array elements into rows */ /* Each array element becomes a separate row */ SELECT post_id, title, tag FROM posts CROSS JOIN TABLE(FLATTEN(INPUT => tags)) AS tag(seq, key, path, index, value, this)"
+   "/* explode expands array elements into rows */ /* Each array element becomes a separate row */ SELECT post_id, title, tag FROM posts CROSS JOIN TABLE(FLATTEN(INPUT => tags)) AS tag(seq, key, path, index, tag, this)"
   ],
   "bigquery": [
-   "/* explode expands array elements into rows */ /* Each array element becomes a separate row */ SELECT post_id, title, tag FROM posts CROSS JOIN UNNEST(tags)"
-  ],
-  "mysql": [
    "/* explode expands array elements into rows */ /* Each array element becomes a separate row */ SELECT post_id, title, tag FROM posts CROSS JOIN UNNEST(tags) AS tag"
   ],
+  "mysql": [
+   "/* explode expands array elements into rows */ /* Each array element becomes a separate row */ SELECT post_id, title, tag FROM posts CROSS JOIN UNNEST(tags) AS tag(tag)"
+  ],
   "asql<-duckdb": [
-   "/* explode expands array elements into rows */ /* Each array element becomes a separate row */\nfrom posts\ncross join UNNEST(tags) AS tag\nselect post_id, title, tag"
+   "/* explode expands array elements into rows */ /* Each array element becomes a separate row */\nfrom posts\ncross join UNNEST(tags) AS tag(tag)\nselect post_id, title, tag"
   ]
  },
  "playground:reshaping:Explode and Aggregate": {
   "duckdb": [
-   "/* Common pattern: explode then aggregate */ /* Find most used tags across all posts */ SELECT tag, COUNT(*) AS post_count FROM posts CROSS JOIN UNNEST(tags) AS tag GROUP BY tag ORDER BY post_count DESC"
+   "/* Common pattern: explode then aggregate */ /* Find most used tags across all posts */ SELECT tag, COUNT(*) AS post_count FROM posts CROSS JOIN UNNEST(tags) AS tag(tag) GROUP BY tag ORDER BY post_count DESC"
   ],
   "postgres": [
-   "/* Common pattern: explode then aggregate */ /* Find most used tags across all posts */ SELECT tag, COUNT(*) AS post_count FROM posts CROSS JOIN UNNEST(tags) AS tag GROUP BY tag ORDER BY post_count DESC NULLS LAST"
+   "/* Common pattern: explode then aggregate */ /* Find most used tags across all posts */ SELECT tag, COUNT(*) AS post_count FROM posts CROSS JOIN UNNEST(tags) AS tag(tag) GROUP BY tag ORDER BY post_count DESC NULLS LAST"
   ],
   "snowflake": [
-   "/* Common pattern: explode then aggregate */ /* Find most used tags across all posts */ SELECT tag, COUNT(*) AS post_count FROM posts CROSS JOIN TABLE(FLATTEN(INPUT => tags)) AS tag(seq, key, path, index, value, this) GROUP BY tag ORDER BY post_count DESC NULLS LAST"
+   "/* Common pattern: explode then aggregate */ /* Find most used tags across all posts */ SELECT tag, COUNT(*) AS post_count FROM posts CROSS JOIN TABLE(FLATTEN(INPUT => tags)) AS tag(seq, key, path, index, tag, this) GROUP BY tag ORDER BY post_count DESC NULLS LAST"
   ],
   "bigquery": [
-   "/* Common pattern: explode then aggregate */ /* Find most used tags across all posts */ SELECT tag, COUNT(*) AS post_count FROM posts CROSS JOIN UNNEST(tags) GROUP BY tag ORDER BY post_count DESC"
-  ],
-  "mysql": [
    "/* Common pattern: explode then aggregate */ /* Find most used tags across all posts */ SELECT tag, COUNT(*) AS post_count FROM posts CROSS JOIN UNNEST(tags) AS tag GROUP BY tag ORDER BY post_count DESC"
   ],
+  "mysql": [
+   "/* Common pattern: explode then aggregate */ /* Find most used tags across all posts */ SELECT tag, COUNT(*) AS post_count FROM posts CROSS JOIN UNNEST(tags) AS tag(tag) GROUP BY tag ORDER BY post_count DESC"
+  ],
   "asql<-duckdb": [
-   "/* Common pattern: explode then aggregate */ /* Find most used tags across all posts */\nfrom posts\ncross join UNNEST(tags) AS tag\ngroup by tag\nselect tag, # AS post_count\norder by -post_count"
+   "/* Common pattern: explode then aggregate */ /* Find most used tags across all posts */\nfrom posts\ncross join UNNEST(tags) AS tag(tag)\ngroup by tag\nselect tag, # AS post_count\norder by -post_count"
   ]
  },
  "playground:column_operators:Exclude Columns": {
@@ -3252,7 +3984,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from orders\nwhere created_at >= '2024-01-01'::DATE\nselect MIN(created_at) AS min_d, MAX(created_at) AS max_d stash as bounds\n\nfrom bounds\n& GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? (from orders\nselect *, 1 AS __asql_row) AS orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(created_at) AND created_at >= '2024-01-01'::DATE\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_created_at, SUM(amount) AS sum_amount, COUNT(orders.__asql_row) AS order_count"
+   "from orders\nwhere created_at >= '2024-01-01'::DATE\nselect MIN(created_at) AS min_d, MAX(created_at) AS max_d stash as bounds\n\nfrom bounds\ncross join GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? (from orders\nselect *, 1 AS __asql_row) AS orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(created_at) AND created_at >= '2024-01-01'::DATE\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_created_at, SUM(amount) AS sum_amount, COUNT(orders.__asql_row) AS order_count"
   ]
  },
  "playground:spine:Spine with Multiple Dimensions": {
@@ -3270,7 +4002,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from orders\nwhere created_at >= '2024-01-01'::DATE\nselect MIN(created_at) AS min_d, MAX(created_at) AS max_d stash as bounds\n\nfrom bounds\n& GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? (from orders\nselect *, 1 AS __asql_row) AS orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(created_at) AND created_at >= '2024-01-01'::DATE\ngroup by spine_col_0_spine.spine_col_0_key, region\nselect spine_col_0_spine.spine_col_0_key AS month_created_at,\n    region,\n    SUM(amount) AS sum_amount,\n    COUNT(orders.__asql_row) AS order_count\norder by month_created_at, region"
+   "from orders\nwhere created_at >= '2024-01-01'::DATE\nselect MIN(created_at) AS min_d, MAX(created_at) AS max_d stash as bounds\n\nfrom bounds\ncross join GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? (from orders\nselect *, 1 AS __asql_row) AS orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(created_at) AND created_at >= '2024-01-01'::DATE\ngroup by spine_col_0_spine.spine_col_0_key, region\nselect spine_col_0_spine.spine_col_0_key AS month_created_at,\n    region,\n    SUM(amount) AS sum_amount,\n    COUNT(orders.__asql_row) AS order_count\norder by month_created_at, region"
   ]
  },
  "playground:spine:Weekly Spine": {
@@ -3288,7 +4020,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from transactions\nwhere transaction_date >= '2024-01-01'::DATE\nselect MIN(transaction_date) AS min_d, MAX(transaction_date) AS max_d stash as bounds\n\nfrom bounds\n& GENERATE_SERIES(week_monday(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' WEEK) AS t(d)\nselect week_monday(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? (from transactions\nselect *, 1 AS __asql_row) AS transactions on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM week_monday(transaction_date) AND transaction_date >= '2024-01-01'::DATE\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS week_transaction_date, SUM(amount) AS weekly_revenue, COUNT(transactions.__asql_row) AS transaction_count\norder by week_transaction_date"
+   "from transactions\nwhere transaction_date >= '2024-01-01'::DATE\nselect MIN(transaction_date) AS min_d, MAX(transaction_date) AS max_d stash as bounds\n\nfrom bounds\ncross join GENERATE_SERIES(week_monday(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' WEEK) AS t(d)\nselect week_monday(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? (from transactions\nselect *, 1 AS __asql_row) AS transactions on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM week_monday(transaction_date) AND transaction_date >= '2024-01-01'::DATE\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS week_transaction_date, SUM(amount) AS weekly_revenue, COUNT(transactions.__asql_row) AS transaction_count\norder by week_transaction_date"
   ]
  },
  "playground:spine:Spine with Filters": {
@@ -3704,7 +4436,7 @@
    "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY user_id, event_type ORDER BY created_at DESC) AS _w FROM events) AS _t WHERE _w = 1"
   ],
   "asql<-duckdb": [
-   "from events"
+   "from events\nqualify ROW_NUMBER() OVER (PARTITION BY user_id, event_type ORDER BY -created_at) = 1"
   ]
  },
  "docs:coming-from/dbt.md#4": {
@@ -3812,7 +4544,7 @@
    "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY user_id, event_type ORDER BY created_at DESC) AS _w FROM events) AS _t WHERE _w = 1"
   ],
   "asql<-duckdb": [
-   "from events"
+   "from events\nqualify ROW_NUMBER() OVER (PARTITION BY user_id, event_type ORDER BY -created_at) = 1"
   ]
  },
  "docs:coming-from/dbt.md#10": {
@@ -3948,13 +4680,13 @@
    "SELECT *, DATE_TRUNC('YEAR', order_date) AS year, DATE_TRUNC('MONTH', order_date) AS month, DAYOFWEEK(order_date) AS day_of_week, DATE_DIFF('DAY', order_date, CURRENT_TIMESTAMP) AS days_ago FROM orders"
   ],
   "postgres": [
-   "SELECT *, DATE_TRUNC('YEAR', order_date) AS year, DATE_TRUNC('MONTH', order_date) AS month, DAY_OF_WEEK(order_date) AS day_of_week, CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(order_date AS TIMESTAMP)) / 86400 AS BIGINT) AS days_ago FROM orders"
+   "SELECT *, DATE_TRUNC('YEAR', order_date) AS year, DATE_TRUNC('MONTH', order_date) AS month, EXTRACT(DOW FROM order_date) AS day_of_week, CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(order_date AS TIMESTAMP)) / 86400 AS BIGINT) AS days_ago FROM orders"
   ],
   "snowflake": [
    "SELECT *, DATE_TRUNC('YEAR', order_date) AS year, DATE_TRUNC('MONTH', order_date) AS month, DAYOFWEEK(order_date) AS day_of_week, DATEDIFF(DAY, order_date, CURRENT_TIMESTAMP()) AS days_ago FROM orders"
   ],
   "bigquery": [
-   "SELECT *, DATE_TRUNC(order_date, YEAR) AS year, DATE_TRUNC(order_date, MONTH) AS month, DAY_OF_WEEK(order_date) AS day_of_week, DATE_DIFF(CURRENT_TIMESTAMP(), order_date, DAY) AS days_ago FROM orders"
+   "SELECT *, DATE_TRUNC(order_date, YEAR) AS year, DATE_TRUNC(order_date, MONTH) AS month, EXTRACT(DAYOFWEEK FROM order_date) AS day_of_week, DATE_DIFF(CURRENT_TIMESTAMP(), order_date, DAY) AS days_ago FROM orders"
   ],
   "mysql": [
    "SELECT *, STR_TO_DATE(CONCAT(YEAR(order_date), ' 1 1'), '%Y %c %e') AS year, STR_TO_DATE(CONCAT(YEAR(order_date), ' ', MONTH(order_date), ' 1'), '%Y %c %e') AS month, DAYOFWEEK(order_date) AS day_of_week, DATEDIFF(CURRENT_TIMESTAMP(), order_date) AS days_ago FROM orders"
@@ -4060,7 +4792,7 @@
    "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC) AS _w FROM orders) AS _t WHERE _w = 1"
   ],
   "asql<-duckdb": [
-   "from orders"
+   "from orders\nqualify ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY -order_date) = 1"
   ]
  },
  "docs:coming-from/r.md#6": {
@@ -4254,7 +4986,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from orders\nselect MIN(order_date) AS min_d, MAX(order_date) AS max_d stash as bounds\n\nfrom bounds\n& GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(order_date)\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_order_date, SUM(amount) ?? 0 AS revenue"
+   "from orders\nselect MIN(order_date) AS min_d, MAX(order_date) AS max_d stash as bounds\n\nfrom bounds\ncross join GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(order_date)\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_order_date, SUM(amount) ?? 0 AS revenue"
   ]
  },
  "docs:concepts/guaranteed-groups.md#2": {
@@ -4272,7 +5004,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from orders\nselect MIN(order_date) AS min_d, MAX(order_date) AS max_d stash as bounds\n\nfrom bounds\n& GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? (from orders\nselect *, 1 AS __asql_row) AS orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(order_date)\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_order_date,\n    SUM(amount) ?? 0 AS revenue,\n    COUNT(orders.__asql_row) ?? 0 AS orders,\n    AVG(amount) AS avg_order"
+   "from orders\nselect MIN(order_date) AS min_d, MAX(order_date) AS max_d stash as bounds\n\nfrom bounds\ncross join GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? (from orders\nselect *, 1 AS __asql_row) AS orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(order_date)\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_order_date,\n    SUM(amount) ?? 0 AS revenue,\n    COUNT(orders.__asql_row) ?? 0 AS orders,\n    AVG(amount) AS avg_order"
   ]
  },
  "docs:concepts/guaranteed-groups.md#3": {
@@ -4290,7 +5022,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from sales\nwhere EXTRACT(YEAR FROM sale_date) = 2024\nselect distinct region AS spine_col_0_key stash as spine_col_0_spine\n\nfrom sales\nwhere EXTRACT(YEAR FROM sale_date) = 2024\nselect MIN(sale_date) AS min_d, MAX(sale_date) AS max_d stash as bounds\n\nfrom bounds\n& GENERATE_SERIES(quarter(min_d::DATE)::DATE, max_d::DATE, INTERVAL '3' MONTHS) AS t(d)\nselect quarter(d) AS quarter_key stash as quarter_spine\n\nfrom spine_col_0_spine\ncross join quarter_spine\n&? sales on (spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM region AND quarter_spine.quarter_key IS NOT DISTINCT FROM quarter(sale_date)) AND EXTRACT(YEAR FROM sale_date) = 2024\ngroup by spine_col_0_spine.spine_col_0_key, quarter\nselect spine_col_0_spine.spine_col_0_key AS region, quarter_spine.quarter_key AS quarter, SUM(amount) ?? 0 AS revenue\norder by spine_col_0_spine.spine_col_0_key, quarter"
+   "from sales\nwhere EXTRACT(YEAR FROM sale_date) = 2024\nselect distinct region AS spine_col_0_key stash as spine_col_0_spine\n\nfrom sales\nwhere EXTRACT(YEAR FROM sale_date) = 2024\nselect MIN(sale_date) AS min_d, MAX(sale_date) AS max_d stash as bounds\n\nfrom bounds\ncross join GENERATE_SERIES(quarter(min_d::DATE)::DATE, max_d::DATE, INTERVAL '3' MONTHS) AS t(d)\nselect quarter(d) AS quarter_key stash as quarter_spine\n\nfrom spine_col_0_spine\ncross join quarter_spine\n&? sales on (spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM region AND quarter_spine.quarter_key IS NOT DISTINCT FROM quarter(sale_date)) AND EXTRACT(YEAR FROM sale_date) = 2024\ngroup by spine_col_0_spine.spine_col_0_key, quarter\nselect spine_col_0_spine.spine_col_0_key AS region, quarter_spine.quarter_key AS quarter, SUM(amount) ?? 0 AS revenue\norder by spine_col_0_spine.spine_col_0_key nulls last, quarter"
   ]
  },
  "docs:concepts/pipe-semantics.md#1": {
@@ -5374,16 +6106,16 @@
    "WITH __tmp1 AS (SELECT DATE_TRUNC('MONTH', customers.first_order_date) AS cohort, DATE_DIFF('MONTH', CAST(customers.first_order_date AS DATE), CAST(orders.order_date AS DATE)) + CASE WHEN DAY(CAST(orders.order_date AS DATE)) = DAY(LAST_DAY(CAST(orders.order_date AS DATE))) AND DAY(CAST(customers.first_order_date AS DATE)) = DAY(LAST_DAY(CAST(customers.first_order_date AS DATE))) THEN 0 ELSE (DAY(CAST(orders.order_date AS DATE)) - DAY(CAST(customers.first_order_date AS DATE))) / 31.0 END AS period, SUM(total) AS revenue, COUNT(DISTINCT orders.customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period) SELECT *, FIRST_VALUE(customers) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST) AS cohort_size, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY cohort NULLS FIRST, period NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) / cohort_size AS ltv FROM __tmp1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
   ],
   "postgres": [
-   "WITH _alias0_0 AS (WITH __tmp1 AS (SELECT DATE_TRUNC('MONTH', customers.first_order_date) AS cohort, MONTHS_BETWEEN(orders.order_date, customers.first_order_date) AS period, SUM(total) AS revenue, COUNT(DISTINCT orders.customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period) SELECT *, FIRST_VALUE(customers) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, CAST(COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY cohort NULLS FIRST, period NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS DOUBLE PRECISION) / cohort_size AS ltv FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
+   "WITH __tmp1 AS (SELECT DATE_TRUNC('MONTH', customers.first_order_date) AS cohort, MONTHS_BETWEEN(orders.order_date, customers.first_order_date) AS period, SUM(total) AS revenue, COUNT(DISTINCT orders.customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period), _alias0_0 AS (SELECT *, FIRST_VALUE(customers) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, CAST(COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY cohort NULLS FIRST, period NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS DOUBLE PRECISION) / cohort_size AS ltv FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
   ],
   "snowflake": [
-   "WITH _alias0_0 AS (WITH __tmp1 AS (SELECT DATE_TRUNC('MONTH', customers.first_order_date) AS cohort, MONTHS_BETWEEN(orders.order_date, customers.first_order_date) AS period, SUM(total) AS revenue, COUNT(DISTINCT orders.customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period) SELECT *, FIRST_VALUE(customers) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY cohort NULLS FIRST, period NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) / cohort_size AS ltv FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
+   "WITH __tmp1 AS (SELECT DATE_TRUNC('MONTH', customers.first_order_date) AS cohort, MONTHS_BETWEEN(orders.order_date, customers.first_order_date) AS period, SUM(total) AS revenue, COUNT(DISTINCT orders.customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period), _alias0_0 AS (SELECT *, FIRST_VALUE(customers) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY cohort NULLS FIRST, period NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) / cohort_size AS ltv FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
   ],
   "bigquery": [
-   "WITH _alias0_0 AS (WITH __tmp1 AS (SELECT DATE_TRUNC(customers.first_order_date, MONTH) AS cohort, MONTHS_BETWEEN(orders.order_date, customers.first_order_date) AS period, SUM(total) AS revenue, COUNT(DISTINCT orders.customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period) SELECT *, FIRST_VALUE(customers) OVER (PARTITION BY cohort ORDER BY period) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY cohort, period ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) / cohort_size AS ltv FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort, period"
+   "WITH __tmp1 AS (SELECT DATE_TRUNC(customers.first_order_date, MONTH) AS cohort, MONTHS_BETWEEN(orders.order_date, customers.first_order_date) AS period, SUM(total) AS revenue, COUNT(DISTINCT orders.customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period), _alias0_0 AS (SELECT *, FIRST_VALUE(customers) OVER (PARTITION BY cohort ORDER BY period) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY cohort, period ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) / cohort_size AS ltv FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort, period"
   ],
   "mysql": [
-   "WITH _alias0_0 AS (WITH __tmp1 AS (SELECT STR_TO_DATE(CONCAT(YEAR(customers.first_order_date), ' ', MONTH(customers.first_order_date), ' 1'), '%Y %c %e') AS cohort, MONTHS_BETWEEN(orders.order_date, customers.first_order_date) AS period, SUM(total) AS revenue, COUNT(DISTINCT orders.customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period) SELECT *, FIRST_VALUE(customers) OVER (PARTITION BY cohort ORDER BY period) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY cohort, period ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) / cohort_size AS ltv FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort, period"
+   "WITH __tmp1 AS (SELECT STR_TO_DATE(CONCAT(YEAR(customers.first_order_date), ' ', MONTH(customers.first_order_date), ' 1'), '%Y %c %e') AS cohort, MONTHS_BETWEEN(orders.order_date, customers.first_order_date) AS period, SUM(total) AS revenue, COUNT(DISTINCT orders.customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period), _alias0_0 AS (SELECT *, FIRST_VALUE(customers) OVER (PARTITION BY cohort ORDER BY period) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY cohort, period ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) / cohort_size AS ltv FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort, period"
   ],
   "asql<-duckdb": [
    "from orders\n& customers on orders.customer_id = customers.id\ngroup by cohort, period\nselect month(customers.first_order_date) AS cohort,\n    DATEDIFF(orders.order_date::DATE, customers.first_order_date::DATE, MONTH) + CASE WHEN EXTRACT(DAY FROM orders.order_date::DATE) = EXTRACT(DAY FROM LAST_DAY(orders.order_date::DATE)) AND EXTRACT(DAY FROM customers.first_order_date::DATE) = EXTRACT(DAY FROM LAST_DAY(customers.first_order_date::DATE)) THEN 0 ELSE (EXTRACT(DAY FROM orders.order_date::DATE) - EXTRACT(DAY FROM customers.first_order_date::DATE)) / 31.0 END AS period,\n    SUM(total) AS revenue,\n    COUNT(DISTINCT orders.customer_id) AS customers stash as __tmp1\n\nfrom __tmp1\nselect *, FIRST_VALUE(customers) OVER (PARTITION BY cohort ORDER BY period) AS cohort_size, SUM(revenue) OVER (PARTITION BY cohort ORDER BY cohort, period ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) ?? 0 / cohort_size AS ltv\norder by cohort, period"
@@ -5394,16 +6126,16 @@
    "WITH __tmp1 AS (SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, DATE_DIFF('MONTH', CAST(users.signup_date AS DATE), CAST(events.event_date AS DATE)) + CASE WHEN DAY(CAST(events.event_date AS DATE)) = DAY(LAST_DAY(CAST(events.event_date AS DATE))) AND DAY(CAST(users.signup_date AS DATE)) = DAY(LAST_DAY(CAST(users.signup_date AS DATE))) THEN 0 ELSE (DAY(CAST(events.event_date AS DATE)) - DAY(CAST(users.signup_date AS DATE))) / 31.0 END AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period) SELECT *, FIRST_VALUE(active) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST) AS cohort_size, ROUND(CAST(active AS DECIMAL) / cohort_size * 100, 1) AS retention_pct FROM __tmp1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
   ],
   "postgres": [
-   "WITH _alias0_0 AS (WITH __tmp1 AS (SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period) SELECT *, FIRST_VALUE(active) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, ROUND(CAST(active AS DECIMAL) / cohort_size * 100, 1) AS retention_pct FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
+   "WITH __tmp1 AS (SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period), _alias0_0 AS (SELECT *, FIRST_VALUE(active) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, ROUND(CAST(active AS DECIMAL) / cohort_size * 100, 1) AS retention_pct FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
   ],
   "snowflake": [
-   "WITH _alias0_0 AS (WITH __tmp1 AS (SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period) SELECT *, FIRST_VALUE(active) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, ROUND(CAST(active AS DECIMAL) / cohort_size * 100, 1) AS retention_pct FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
+   "WITH __tmp1 AS (SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period), _alias0_0 AS (SELECT *, FIRST_VALUE(active) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, ROUND(CAST(active AS DECIMAL) / cohort_size * 100, 1) AS retention_pct FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
   ],
   "bigquery": [
-   "WITH _alias0_0 AS (WITH __tmp1 AS (SELECT DATE_TRUNC(users.signup_date, MONTH) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period) SELECT *, FIRST_VALUE(active) OVER (PARTITION BY cohort ORDER BY period) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, ROUND(CAST(active AS NUMERIC) / cohort_size * 100, 1) AS retention_pct FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort, period"
+   "WITH __tmp1 AS (SELECT DATE_TRUNC(users.signup_date, MONTH) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period), _alias0_0 AS (SELECT *, FIRST_VALUE(active) OVER (PARTITION BY cohort ORDER BY period) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, ROUND(CAST(active AS NUMERIC) / cohort_size * 100, 1) AS retention_pct FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort, period"
   ],
   "mysql": [
-   "WITH _alias0_0 AS (WITH __tmp1 AS (SELECT STR_TO_DATE(CONCAT(YEAR(users.signup_date), ' ', MONTH(users.signup_date), ' 1'), '%Y %c %e') AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period) SELECT *, FIRST_VALUE(active) OVER (PARTITION BY cohort ORDER BY period) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, ROUND(CAST(active AS DECIMAL) / cohort_size * 100, 1) AS retention_pct FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort, period"
+   "WITH __tmp1 AS (SELECT STR_TO_DATE(CONCAT(YEAR(users.signup_date), ' ', MONTH(users.signup_date), ' 1'), '%Y %c %e') AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period), _alias0_0 AS (SELECT *, FIRST_VALUE(active) OVER (PARTITION BY cohort ORDER BY period) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, ROUND(CAST(active AS DECIMAL) / cohort_size * 100, 1) AS retention_pct FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort, period"
   ],
   "asql<-duckdb": [
    "from events\n& users on events.user_id = users.id\ngroup by cohort, period\nselect month(users.signup_date) AS cohort, DATEDIFF(events.event_date::DATE, users.signup_date::DATE, MONTH) + CASE WHEN EXTRACT(DAY FROM events.event_date::DATE) = EXTRACT(DAY FROM LAST_DAY(events.event_date::DATE)) AND EXTRACT(DAY FROM users.signup_date::DATE) = EXTRACT(DAY FROM LAST_DAY(users.signup_date::DATE)) THEN 0 ELSE (EXTRACT(DAY FROM events.event_date::DATE) - EXTRACT(DAY FROM users.signup_date::DATE)) / 31.0 END AS period, COUNT(DISTINCT events.user_id) AS active stash as __tmp1\n\nfrom __tmp1\nselect *, FIRST_VALUE(active) OVER (PARTITION BY cohort ORDER BY period) AS cohort_size, ROUND(active::DECIMAL(18, 3) / cohort_size * 100, 1) AS retention_pct\norder by cohort, period"
@@ -5504,7 +6236,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from orders\nselect MIN(order_date) AS min_d, MAX(order_date) AS max_d stash as bounds\n\nfrom bounds\n& GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(order_date)\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_order_date, SUM(amount) AS revenue stash as __tmp1\n\nfrom __tmp1\nwhere revenue > 0"
+   "from orders\nselect MIN(order_date) AS min_d, MAX(order_date) AS max_d stash as bounds\n\nfrom bounds\ncross join GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(order_date)\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_order_date, SUM(amount) AS revenue stash as __tmp1\n\nfrom __tmp1\nwhere revenue > 0"
   ]
  },
  "docs:group_by.md#5": {
@@ -5664,7 +6396,7 @@
    "/* Most recent order per customer */ SELECT * FROM (/* Most recent order per customer */ SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC) AS _w FROM orders) AS _t WHERE _w = 1"
   ],
   "asql<-duckdb": [
-   "/* Most recent order per customer */\nfrom orders"
+   "/* Most recent order per customer */\nfrom orders\nqualify ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY -order_date) = 1"
   ]
  },
  "docs:index.md#7": {
@@ -5810,7 +6542,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from orders\nselect MIN(order_date) AS min_d, MAX(order_date) AS max_d stash as bounds\n\nfrom bounds\n& GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(order_date)\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_order_date, SUM(amount) ?? 0 AS revenue"
+   "from orders\nselect MIN(order_date) AS min_d, MAX(order_date) AS max_d stash as bounds\n\nfrom bounds\ncross join GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(order_date)\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_order_date, SUM(amount) ?? 0 AS revenue"
   ]
  },
  "docs:quick_start.md#1": {
@@ -6110,7 +6842,7 @@
    "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY customer_id, order_date DESC) AS _row_number FROM orders) AS _t WHERE _row_number = 1"
   ],
   "asql<-duckdb": [
-   "from orders\norder by customer_id, -order_date"
+   "from orders\nper customer_id first by -order_date\norder by customer_id, -order_date"
   ]
  },
  "docs:quick_start.md#16": {
@@ -6375,22 +7107,22 @@
  },
  "docs:reference/keywords.md#10": {
   "duckdb": [
-   "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag"
+   "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag(tag)"
   ],
   "postgres": [
-   "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag"
+   "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag(tag)"
   ],
   "snowflake": [
-   "SELECT * FROM posts CROSS JOIN TABLE(FLATTEN(INPUT => tags)) AS tag(seq, key, path, index, value, this)"
+   "SELECT * FROM posts CROSS JOIN TABLE(FLATTEN(INPUT => tags)) AS tag(seq, key, path, index, tag, this)"
   ],
   "bigquery": [
-   "SELECT * FROM posts CROSS JOIN UNNEST(tags)"
-  ],
-  "mysql": [
    "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag"
   ],
+  "mysql": [
+   "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag(tag)"
+  ],
   "asql<-duckdb": [
-   "from posts\ncross join UNNEST(tags) AS tag"
+   "from posts\ncross join UNNEST(tags) AS tag(tag)"
   ]
  },
  "docs:reference/keywords.md#11": {
@@ -6430,7 +7162,7 @@
    "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY user_id, event_type ORDER BY timestamp DESC) AS _w FROM events) AS _t WHERE _w = 1"
   ],
   "asql<-duckdb": [
-   "from events"
+   "from events\nqualify ROW_NUMBER() OVER (PARTITION BY user_id, event_type ORDER BY -timestamp) = 1"
   ]
  },
  "docs:reference/keywords.md#13": {
@@ -6490,7 +7222,7 @@
    "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC) AS _w FROM orders) AS _t WHERE _w = 1"
   ],
   "asql<-duckdb": [
-   "from orders"
+   "from orders\nqualify ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY -order_date) = 1"
   ]
  },
  "docs:reference/keywords.md#16": {
@@ -6510,7 +7242,7 @@
    "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY customer_id, order_date DESC) AS _row_number FROM orders) AS _t WHERE _row_number = 1"
   ],
   "asql<-duckdb": [
-   "from orders\norder by customer_id, -order_date"
+   "from orders\nper customer_id first by -order_date\norder by customer_id, -order_date"
   ]
  },
  "docs:style_guide.md#1": {
@@ -6898,16 +7630,16 @@
    "SELECT country, COUNT(*) AS total FROM users WHERE is_active GROUP BY country HAVING total > 100 ORDER BY total DESC"
   ],
   "postgres": [
-   "SELECT country, COUNT(*) AS total FROM users WHERE is_active GROUP BY country HAVING total > 100 ORDER BY total DESC NULLS LAST"
+   "SELECT country, COUNT(*) AS total FROM users WHERE is_active GROUP BY country HAVING COUNT(*) > 100 ORDER BY total DESC NULLS LAST"
   ],
   "snowflake": [
-   "SELECT country, COUNT(*) AS total FROM users WHERE is_active GROUP BY country HAVING total > 100 ORDER BY total DESC NULLS LAST"
+   "SELECT country, COUNT(*) AS total FROM users WHERE is_active GROUP BY country HAVING COUNT(*) > 100 ORDER BY total DESC NULLS LAST"
   ],
   "bigquery": [
-   "SELECT country, COUNT(*) AS total FROM users WHERE is_active GROUP BY country HAVING total > 100 ORDER BY total DESC"
+   "SELECT country, COUNT(*) AS total FROM users WHERE is_active GROUP BY country HAVING COUNT(*) > 100 ORDER BY total DESC"
   ],
   "mysql": [
-   "SELECT country, COUNT(*) AS total FROM users WHERE is_active GROUP BY country HAVING total > 100 ORDER BY total DESC"
+   "SELECT country, COUNT(*) AS total FROM users WHERE is_active GROUP BY country HAVING COUNT(*) > 100 ORDER BY total DESC"
   ],
   "asql<-duckdb": [
    "from users\nwhere is_active\ngroup by country\nhaving total > 100\nselect country, # AS total\norder by -total"
@@ -7110,7 +7842,7 @@
    "WITH __tmp1 AS (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY created_at DESC) AS _w FROM orders WHERE status = 'paid') AS _t WHERE _w = 1) SELECT customer_id, amount, created_at FROM __tmp1"
   ],
   "asql<-duckdb": [
-   "from orders\nwhere status = 'paid' stash as __tmp1\n\nfrom __tmp1\nselect customer_id, amount, created_at"
+   "from orders\nwhere status = 'paid'\nqualify ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY -created_at) = 1 stash as __tmp1\n\nfrom __tmp1\nselect customer_id, amount, created_at"
   ]
  },
  "docs:syntax/definitions.md#7": {
@@ -7591,62 +8323,62 @@
  },
  "docs:syntax/pivot-unpivot.md#7": {
   "duckdb": [
-   "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag"
+   "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag(tag)"
   ],
   "postgres": [
-   "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag"
+   "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag(tag)"
   ],
   "snowflake": [
-   "SELECT * FROM posts CROSS JOIN TABLE(FLATTEN(INPUT => tags)) AS tag(seq, key, path, index, value, this)"
+   "SELECT * FROM posts CROSS JOIN TABLE(FLATTEN(INPUT => tags)) AS tag(seq, key, path, index, tag, this)"
   ],
   "bigquery": [
-   "SELECT * FROM posts CROSS JOIN UNNEST(tags)"
-  ],
-  "mysql": [
    "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag"
   ],
+  "mysql": [
+   "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag(tag)"
+  ],
   "asql<-duckdb": [
-   "from posts\ncross join UNNEST(tags) AS tag"
+   "from posts\ncross join UNNEST(tags) AS tag(tag)"
   ]
  },
  "docs:syntax/pivot-unpivot.md#8": {
   "duckdb": [
-   "SELECT post_id, title, tag FROM posts CROSS JOIN UNNEST(tags) AS tag"
+   "SELECT post_id, title, tag FROM posts CROSS JOIN UNNEST(tags) AS tag(tag)"
   ],
   "postgres": [
-   "SELECT post_id, title, tag FROM posts CROSS JOIN UNNEST(tags) AS tag"
+   "SELECT post_id, title, tag FROM posts CROSS JOIN UNNEST(tags) AS tag(tag)"
   ],
   "snowflake": [
-   "SELECT post_id, title, tag FROM posts CROSS JOIN TABLE(FLATTEN(INPUT => tags)) AS tag(seq, key, path, index, value, this)"
+   "SELECT post_id, title, tag FROM posts CROSS JOIN TABLE(FLATTEN(INPUT => tags)) AS tag(seq, key, path, index, tag, this)"
   ],
   "bigquery": [
-   "SELECT post_id, title, tag FROM posts CROSS JOIN UNNEST(tags)"
-  ],
-  "mysql": [
    "SELECT post_id, title, tag FROM posts CROSS JOIN UNNEST(tags) AS tag"
   ],
+  "mysql": [
+   "SELECT post_id, title, tag FROM posts CROSS JOIN UNNEST(tags) AS tag(tag)"
+  ],
   "asql<-duckdb": [
-   "from posts\ncross join UNNEST(tags) AS tag\nselect post_id, title, tag"
+   "from posts\ncross join UNNEST(tags) AS tag(tag)\nselect post_id, title, tag"
   ]
  },
  "docs:syntax/pivot-unpivot.md#9": {
   "duckdb": [
-   "SELECT tag, COUNT(*) AS post_count FROM posts CROSS JOIN UNNEST(tags) AS tag GROUP BY tag ORDER BY post_count DESC LIMIT 10"
+   "SELECT tag, COUNT(*) AS post_count FROM posts CROSS JOIN UNNEST(tags) AS tag(tag) GROUP BY tag ORDER BY post_count DESC LIMIT 10"
   ],
   "postgres": [
-   "SELECT tag, COUNT(*) AS post_count FROM posts CROSS JOIN UNNEST(tags) AS tag GROUP BY tag ORDER BY post_count DESC NULLS LAST LIMIT 10"
+   "SELECT tag, COUNT(*) AS post_count FROM posts CROSS JOIN UNNEST(tags) AS tag(tag) GROUP BY tag ORDER BY post_count DESC NULLS LAST LIMIT 10"
   ],
   "snowflake": [
-   "SELECT tag, COUNT(*) AS post_count FROM posts CROSS JOIN TABLE(FLATTEN(INPUT => tags)) AS tag(seq, key, path, index, value, this) GROUP BY tag ORDER BY post_count DESC NULLS LAST LIMIT 10"
+   "SELECT tag, COUNT(*) AS post_count FROM posts CROSS JOIN TABLE(FLATTEN(INPUT => tags)) AS tag(seq, key, path, index, tag, this) GROUP BY tag ORDER BY post_count DESC NULLS LAST LIMIT 10"
   ],
   "bigquery": [
-   "SELECT tag, COUNT(*) AS post_count FROM posts CROSS JOIN UNNEST(tags) GROUP BY tag ORDER BY post_count DESC LIMIT 10"
-  ],
-  "mysql": [
    "SELECT tag, COUNT(*) AS post_count FROM posts CROSS JOIN UNNEST(tags) AS tag GROUP BY tag ORDER BY post_count DESC LIMIT 10"
   ],
+  "mysql": [
+   "SELECT tag, COUNT(*) AS post_count FROM posts CROSS JOIN UNNEST(tags) AS tag(tag) GROUP BY tag ORDER BY post_count DESC LIMIT 10"
+  ],
   "asql<-duckdb": [
-   "from posts\ncross join UNNEST(tags) AS tag\ngroup by tag\nselect tag, # AS post_count\norder by -post_count\nlimit 10"
+   "from posts\ncross join UNNEST(tags) AS tag(tag)\ngroup by tag\nselect tag, # AS post_count\norder by -post_count\nlimit 10"
   ]
  },
  "docs:syntax/pivot-unpivot.md#10": {
@@ -7790,7 +8522,7 @@
    "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY customer_id, order_date DESC) AS _row_number FROM orders) AS _t WHERE _row_number = 1"
   ],
   "asql<-duckdb": [
-   "from orders\norder by customer_id, -order_date"
+   "from orders\nper customer_id first by -order_date\norder by customer_id, -order_date"
   ]
  },
  "docs:syntax/window-functions.md#6": {
@@ -7810,7 +8542,7 @@
    "WITH __tmp1 AS (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC) AS _w FROM orders) AS _t WHERE _w = 1) SELECT customer_id, order_id, amount, order_date FROM __tmp1"
   ],
   "asql<-duckdb": [
-   "from orders stash as __tmp1\n\nfrom __tmp1\nselect customer_id,\n    order_id,\n    amount,\n    order_date"
+   "from orders\nqualify ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY -order_date) = 1 stash as __tmp1\n\nfrom __tmp1\nselect customer_id,\n    order_id,\n    amount,\n    order_date"
   ]
  },
  "docs:tutorial.md#1": {
@@ -7910,7 +8642,7 @@
    "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY customer_id, order_date DESC) AS _row_number FROM orders) AS _t WHERE _row_number = 1"
   ],
   "asql<-duckdb": [
-   "from orders\norder by customer_id, -order_date"
+   "from orders\nper customer_id first by -order_date\norder by customer_id, -order_date"
   ]
  }
 }

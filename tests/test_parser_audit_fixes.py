@@ -28,7 +28,7 @@ def test_auto_alias_stays_out_of_in_lists_and_explode() -> None:
         "SELECT * FROM t WHERE name IN (LOWER(a), 'b')"
     )
     assert transpile("from posts explode split(tags_csv, ',') as tag select tag") == (
-        "SELECT tag FROM posts CROSS JOIN UNNEST(STR_SPLIT(tags_csv, ',')) AS tag"
+        "SELECT tag FROM posts CROSS JOIN UNNEST(STR_SPLIT(tags_csv, ',')) AS tag(tag)"
     )
 
 

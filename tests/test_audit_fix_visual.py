@@ -341,7 +341,7 @@ def test_explode_after_a_sql_join_is_not_dropped() -> None:
         "from posts cross join unnest(tags) as tag explode cats as cat"
     )
     assert sql == [
-        "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag CROSS JOIN UNNEST(cats) AS cat"
+        "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag CROSS JOIN UNNEST(cats) AS cat(cat)"
     ]
 
 

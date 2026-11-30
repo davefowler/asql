@@ -81,7 +81,12 @@ def explode(p: ASQLParser, query: exp.Select) -> exp.Select:
 
     unnest = exp.Unnest(
         expressions=[array_expr],
-        alias=exp.TableAlias(this=exp.to_identifier(alias.name)),
+        # The name is the element's: with only a table alias, DuckDB reads
+        # `tag` as the row (a struct) and Snowflake has no such column.
+        alias=exp.TableAlias(
+            this=exp.to_identifier(alias.name),
+            columns=[exp.to_identifier(alias.name)],
+        ),
     )
 
     return query.join(unnest, join_type="CROSS", copy=False)
