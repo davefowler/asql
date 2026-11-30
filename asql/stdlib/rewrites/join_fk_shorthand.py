@@ -7,6 +7,7 @@ Handles two cases:
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from sqlglot import exp
@@ -44,6 +45,26 @@ def transform_fk_shorthand(
     return stmt
 
 
+@dataclass(frozen=True)
+class _Source:
+    """A table in a select's FROM/JOIN chain.
+
+    `table` is the name the schema knows it by; `alias` is the name the query
+    refers to it by (the same when the table is not aliased).
+    """
+
+    alias: str
+    table: str
+
+
+def _source(node: exp.Expr) -> _Source | None:
+    if isinstance(node, exp.Table):
+        return _Source(alias=node.alias_or_name, table=node.name) if node.name else None
+    # A subquery has no schema table: its alias is the only name it has.
+    alias = node.alias_or_name
+    return _Source(alias=alias, table=alias) if alias else None
+
+
 def _resolve_select_joins(
     select: exp.Select, schema: Schema | None, infer_join_keys: bool
 ) -> None:
@@ -52,7 +73,9 @@ def _resolve_select_joins(
         return
 
     # An unaliased subquery has no name to qualify a condition with.
-    left_table = from_clause.this.alias_or_name
+    first = _source(from_clause.this)
+    # Every table a join can attach to, nearest (most recently joined) first.
+    scope: list[_Source] = [first] if first else []
 
     # A nested FROM-first query attaches its joins to the FROM table itself.
     joins = [
@@ -60,22 +83,20 @@ def _resolve_select_joins(
         *(select.args.get("joins") or []),
     ]
     for join in joins:
-        # CROSS joins need no ON condition.
-        if join.kind and "CROSS" in join.kind.upper():
-            continue
+        right = _source(join.this) if isinstance(join.this, exp.Table) else None
         on_cond = join.args.get("on")
-        # Only ASQL joins carry a kind, so a plain SQL `JOIN`/comma join is passed
-        # through unless it uses the `on <column>` shorthand (a bare column is not
-        # a join condition in any dialect's SQL).
-        if not join.kind and not isinstance(on_cond, exp.Column):
+        # CROSS joins need no ON condition. Only ASQL joins carry a kind, so a
+        # plain SQL `JOIN`/comma join is passed through unless it uses the
+        # `on <column>` shorthand (a bare column is not a join condition in
+        # any dialect's SQL).
+        if (join.kind and "CROSS" in join.kind.upper()) or (
+            not join.kind and not isinstance(on_cond, exp.Column)
+        ):
+            if right:
+                scope.insert(0, right)
             continue
 
-        right_table = (
-            join.this.alias or join.this.name
-            if isinstance(join.this, exp.Table)
-            else None
-        )
-        if not right_table:
+        if not right:
             if join.kind and on_cond is None and not join.args.get("using"):
                 raise ASQLResolutionError(
                     "Cannot infer the join condition for a subquery: write it, "
@@ -83,28 +104,115 @@ def _resolve_select_joins(
                 )
             continue
 
-        if not left_table and (on_cond is None or isinstance(on_cond, exp.Column)):
+        if not scope and (on_cond is None or isinstance(on_cond, exp.Column)):
             raise ASQLResolutionError(
-                f"Cannot infer the join condition for '{right_table}': the FROM "
+                f"Cannot infer the join condition for '{right.alias}': the FROM "
                 "subquery has no alias. Alias it, e.g. "
-                f"`from (from orders ...) as o & {right_table} on ...`, or write "
+                f"`from (from orders ...) as o & {right.alias} on ...`, or write "
                 "the full condition."
             )
 
         if isinstance(on_cond, exp.Column):
             # Case 1: FK shorthand - single column like `ON user_id`
             _expand_fk_shorthand(
-                join, on_cond.name, left_table, right_table, schema, infer_join_keys
+                join, on_cond.name, scope, right, schema, infer_join_keys
             )
 
         elif on_cond is None:
             # Case 2: No ON clause - try to auto-infer
-            _auto_infer_join_condition(
-                join, left_table, right_table, schema, infer_join_keys
-            )
+            _auto_infer_join_condition(join, scope, right, schema, infer_join_keys)
 
-        # Update left_table for chained joins
-        left_table = right_table
+        scope.insert(0, right)
+
+
+def _same(a: str, b: str) -> bool:
+    return a.lower() == b.lower()
+
+
+def _resolve(
+    left: _Source,
+    right: _Source,
+    schema: Schema | None,
+    hint_column: str | None,
+) -> JoinCondition | None:
+    """`resolve_join_condition` by table name, answered in the query's aliases.
+
+    None too when the schema lists the columns of a table and the column the
+    condition needs is not among them.
+    """
+    if _same(left.table, right.table):
+        # A self join: the schema cannot say which of the two aliases holds
+        # the key and which the reference.
+        return None
+    found = resolve_join_condition(left.table, right.table, schema, hint_column)
+    if found is None:
+        return None
+    if schema:
+        for table, column in (
+            (found.left_table, found.left_column),
+            (found.right_table, found.right_column),
+        ):
+            known = schema.get_table(table)
+            if known and known.columns and not known.has_column(column):
+                return None
+
+    def alias(table: str) -> str:
+        return left.alias if _same(table, left.table) else right.alias
+
+    return JoinCondition(
+        left_table=alias(found.left_table),
+        left_column=found.left_column,
+        right_table=alias(found.right_table),
+        right_column=found.right_column,
+        source=found.source,
+    )
+
+
+_RELATIONSHIPS = ("explicit", "inferred")
+
+
+def _from_schema(
+    scope: list[_Source],
+    right: _Source,
+    schema: Schema,
+    hint_column: str | None,
+    sources: tuple[str, ...],
+) -> JoinCondition | None:
+    """The condition the schema gives for joining `right` to a table in scope.
+
+    The previous table in the chain is tried first (`from a & b & c` reads as
+    a chain); when the schema has nothing for it, the earlier tables are
+    tried, and two of them qualifying is an error rather than a guess.
+    """
+    found: list[JoinCondition] = []
+    for position, left in enumerate(scope):
+        condition = _resolve(left, right, schema, hint_column)
+        if condition is None or condition.source not in sources:
+            continue
+        if position == 0:
+            return condition
+        found.append(condition)
+    if len(found) > 1:
+        options = " or ".join(f"`on {condition.as_sql()}`" for condition in found)
+        raise ASQLResolutionError(
+            f"Cannot tell which table '{right.alias}' joins to: write the "
+            f"condition, {options}."
+        )
+    return found[0] if found else None
+
+
+def _from_convention(
+    scope: list[_Source],
+    right: _Source,
+    schema: Schema | None,
+    hint_column: str | None,
+) -> JoinCondition | None:
+    """The `{table}_id` guess, for the nearest table the schema does not rule out."""
+    for left in scope:
+        condition = _resolve(left, right, schema, hint_column)
+        if condition:
+            return condition
+    return None
 
 
 def _on_clause(condition: JoinCondition) -> exp.EQ:
@@ -117,25 +225,34 @@ def _on_clause(condition: JoinCondition) -> exp.EQ:
 def _expand_fk_shorthand(
     join: exp.Join,
     fk_col: str,
-    left: str,
-    right: str,
+    scope: list[_Source],
+    right: _Source,
     schema: Schema | None,
     infer_join_keys: bool,
 ) -> None:
     """Expand FK shorthand: `ON user_id` → `ON orders.user_id = users.id`.
 
-    Without a schema the column is only resolved by naming convention, which is
-    opt-in via `infer_join_keys`.
+    The left side is whichever table already in the chain the schema says the
+    key belongs to, the previous one first. Without a schema the column is
+    only resolved by naming convention, which is opt-in via `infer_join_keys`
+    and reads the join as a chain (the previous table is the left side).
     """
     condition = None
-    if schema or infer_join_keys:
-        condition = resolve_join_condition(left, right, schema, hint_column=fk_col)
+    if schema:
+        condition = _from_schema(
+            scope, right, schema, fk_col, (*_RELATIONSHIPS, "column_detection")
+        )
+    if condition is None and (schema or infer_join_keys):
+        condition = _from_convention(scope, right, schema, fk_col)
     if condition is None:
+        left = scope[0]
         raise ASQLResolutionError(
-            f"Cannot expand `on {fk_col}` to join '{left}' to '{right}': "
+            f"Cannot expand `on {fk_col}` to join '{left.alias}' to "
+            f"'{right.alias}': "
             "no schema relationship or column metadata identifies the key, and "
             "the column name does not match exactly one of the two tables. "
-            f"Write the full condition, e.g. `on {left}.{fk_col} = {right}.id`, "
+            "Write the full condition, e.g. "
+            f"`on {left.alias}.{fk_col} = {right.alias}.id`, "
             "provide a schema, or enable `infer_join_keys` "
             "(`SET infer_join_keys = true`) to use the `{table}_id` naming convention."
         )
@@ -144,34 +261,37 @@ def _expand_fk_shorthand(
 
 def _auto_infer_join_condition(
     join: exp.Join,
-    left: str,
-    right: str,
+    scope: list[_Source],
+    right: _Source,
     schema: Schema | None,
     infer_join_keys: bool,
 ) -> None:
     """Infer the join condition when no ON clause is provided.
 
-    Resolution order: schema relationship (explicit, then inferred), then the
-    `{table}_id` naming convention if `infer_join_keys` is on. Anything else is an
-    error: a join with no condition would silently become a cross join.
+    Resolution order: schema relationship (explicit, then inferred) with a
+    table already in the chain, then the `{table}_id` naming convention if
+    `infer_join_keys` is on. Anything else is an error: a join with no
+    condition would silently become a cross join.
     """
     condition = None
     if schema:
-        found = resolve_join_condition(left, right, schema, hint_column=None)
-        if found and found.source in ("explicit", "inferred"):
-            condition = found
+        condition = _from_schema(scope, right, schema, None, _RELATIONSHIPS)
     if condition is None and infer_join_keys:
-        condition = resolve_join_condition(left, right, schema=None, hint_column=None)
+        condition = _from_convention(scope, right, schema, None)
 
     if condition is None:
-        guess = resolve_join_condition(left, right, schema=None)
+        left = scope[0]
+        guess = resolve_join_condition(left.table, right.table, schema=None)
         assert guess is not None  # convention always yields a candidate
+        example = (
+            f"{left.alias}.{guess.left_column} = {right.alias}.{guess.right_column}"
+        )
         raise ASQLResolutionError(
-            f"Cannot infer how to join '{left}' to '{right}': no `on` clause, "
-            "and no relationship between the tables in the schema. "
-            f"Add one, e.g. `join {right} on {guess.as_sql()}`, "
+            f"Cannot infer how to join '{left.alias}' to '{right.alias}': no `on` "
+            "clause, and no relationship between the tables in the schema. "
+            f"Add one, e.g. `join {right.alias} on {example}`, "
             "or define the relationship in your schema. To guess keys from the "
             f"`{{table}}_id` naming convention instead, enable `infer_join_keys` "
-            f"(`SET infer_join_keys = true`). For a cartesian product use `* {right}`."
+            f"(`SET infer_join_keys = true`). For a cartesian product use `* {right.alias}`."
         )
     join.set("on", _on_clause(condition))
