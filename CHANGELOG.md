@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `asql.transpile()` recognizes any `ASQL` subclass (instance or class) as ASQL; it used to compare the class name to `"asql"`, so a subclass was parsed as ASQL but skipped every compile-stage pass (alias reuse, spine, fanout, ...)
+
 ## [0.2.0] - 2026-11-04
 
 ### Added

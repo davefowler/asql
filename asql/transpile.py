@@ -23,7 +23,7 @@ if t.TYPE_CHECKING:
 
 def transpile(
     sql: str,
-    read: str | Dialect | None = "asql",
+    read: str | Dialect | type[Dialect] | None = "asql",
     write: str | Dialect | None = "duckdb",
     pretty: bool = False,
     schema: dict[str, t.Any] | Schema | None = None,
@@ -60,35 +60,31 @@ def transpile(
         >>> asql.transpile("from orders spine by month(date) (sum(amount))", write="snowflake")[0]
         'WITH date_spine AS (...) SELECT ...'
     """
-    # Determine if this is ASQL input
-    read_name = _get_dialect_name(read)
-
-    # Non-ASQL: passthrough to sqlglot (forward all parameters)
-    if read_name not in ("asql", "visual_asql", "visualasql"):
-        return sqlglot.transpile(sql, read=read, write=write, pretty=pretty, **kwargs)
-
     from asql.dialect import ASQL
     from asql.schema import Schema
+
+    # Non-ASQL: passthrough to sqlglot (forward all parameters)
+    if not _reads_asql(read):
+        return sqlglot.transpile(sql, read=read, write=write, pretty=pretty, **kwargs)
 
     # Every stage (parser transforms included) expects a Schema, never a dict.
     if isinstance(schema, dict):
         schema = Schema.from_dict(schema)
 
-    # Build ASQL dialect with settings
-
     # Always a fresh instance: inline SET statements mutate the dialect the
     # parser runs with, and the compile stage reads its settings back. A
     # caller's instance is copied so neither SET nor `schema` leaks into it.
     asql_dialect: Dialect
-    if isinstance(read, str) or read is None:
-        if schema:
-            kwargs["schema"] = schema
-        asql_dialect = ASQL(**kwargs)
-    else:
+    if isinstance(read, Dialect):
         settings = dict(read.settings)
         if schema:
             settings["schema"] = schema
         asql_dialect = type(read)(**settings)
+    else:
+        if schema:
+            kwargs["schema"] = schema
+        dialect_class = read if isinstance(read, type) else ASQL
+        asql_dialect = dialect_class(**kwargs)
 
     # Parse with ASQL (runs parser-stage transforms)
     asts = sqlglot.parse(sql, dialect=asql_dialect)
@@ -122,7 +118,7 @@ def transpile(
 
 def transpile_one(
     sql: str,
-    read: str | Dialect | None = "asql",
+    read: str | Dialect | type[Dialect] | None = "asql",
     write: str | Dialect | None = "duckdb",
     pretty: bool = False,
     schema: dict[str, t.Any] | Schema | None = None,
@@ -484,18 +480,29 @@ def _strip_comments(ast: exp.Expr) -> exp.Expr:
     return ast
 
 
-def _get_dialect_name(dialect: str | Dialect | None) -> str:
-    """Extract dialect name string from dialect or Dialect instance."""
+_ASQL_NAMES = frozenset({"asql", "visual_asql", "visualasql"})
+
+
+def _reads_asql(read: str | Dialect | type[Dialect] | None) -> bool:
+    """Whether `read` is ASQL: by registered name, or any dialect that parses
+    with ASQLParser (so a subclass of ASQL counts whatever it is called)."""
+    from asql.dialect.parser import ASQLParser
+
+    if isinstance(read, str):
+        return read.lower() in _ASQL_NAMES
+    dialect_class = read if isinstance(read, type) else type(read)
+    parser_class = getattr(dialect_class, "parser_class", None)
+    return isinstance(parser_class, type) and issubclass(parser_class, ASQLParser)
+
+
+def _get_dialect_name(dialect: str | Dialect | type[Dialect] | None) -> str:
+    """Lowercase name of a target dialect given by name, class or instance."""
     if dialect is None:
         return ""
     if isinstance(dialect, str):
         return dialect.lower()
-    # Handle Dialect class instances
-    if hasattr(dialect, "__class__"):
-        class_name = dialect.__class__.__name__
-        # ASQL class → "asql"
-        return class_name.lower()
-    return str(dialect).lower()
+    dialect_class = dialect if isinstance(dialect, type) else type(dialect)
+    return dialect_class.__name__.lower()
 
 
 def _get_setting(dialect: t.Any, key: str, default: t.Any) -> t.Any:

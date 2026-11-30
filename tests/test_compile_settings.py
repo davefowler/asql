@@ -9,6 +9,7 @@ Tests the settings system which allows configuration via:
 import pytest
 import sqlglot
 
+import asql
 from asql import CompileSettings
 from asql.config import KNOWN_COMPILE_SETTINGS, ASQLConfig
 from asql.dialect import ASQL
@@ -312,3 +313,32 @@ class TestKnownSettings:
         assert "week_start" in KNOWN_COMPILE_SETTINGS
         assert "dialect" in KNOWN_COMPILE_SETTINGS
         assert "fanout_protection" in KNOWN_COMPILE_SETTINGS
+
+
+class TestDialectSubclass:
+    """asql.transpile() treats any ASQL subclass as ASQL, whatever its name."""
+
+    # Postgres has no same-row alias reuse, so the compile stage adds a CTE chain.
+    QUERY = "from t select a + 1 as b, b + 1 as c"
+
+    def test_subclass_instance_gets_compile_stage_passes(self):
+        class Extended(ASQL):
+            pass
+
+        (sql,) = asql.transpile(self.QUERY, read=Extended(), write="postgres")
+        assert sql.startswith("WITH ")
+
+    def test_subclass_type_is_accepted(self):
+        class Extended(ASQL):
+            pass
+
+        (sql,) = asql.transpile(self.QUERY, read=Extended, write="postgres")
+        assert sql.startswith("WITH ")
+
+    def test_subclass_instance_is_not_mutated_by_inline_set(self):
+        class Extended(ASQL):
+            pass
+
+        dialect = Extended()
+        asql.transpile("SET week_start = 'sunday'; from orders", read=dialect)
+        assert dialect.settings.get("week_start") == "monday"
