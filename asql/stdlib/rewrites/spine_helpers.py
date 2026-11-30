@@ -1,12 +1,9 @@
-"""Spine generation helpers.
+"""Builders for the spine CTEs that `spine.py` joins a query to.
 
-This module contains helper functions for generating spine CTEs used for
-gap-filling in GROUP BY queries.
-
-Contains:
-- Date spine generation (generate_series, etc.)
-- Categorical spine generation (DISTINCT values or explicit values)
-- Utility functions for extracting bounds and detecting date truncations
+- Date spines: a generated series between bounds, or between the data's
+  MIN and MAX.
+- Categorical spines: the DISTINCT values of the key.
+- Reading date bounds from a WHERE clause and the comment put on a spine CTE.
 """
 
 from __future__ import annotations
@@ -53,8 +50,8 @@ def generate_spine_comment(metadata: dict[str, Any]) -> str:
     """Generate a descriptive comment for a spine CTE.
 
     Args:
-        metadata: Dict with keys: alias, is_date, trunc_unit, explicit_values,
-                  source_column, source_table, needs_data_bounds
+        metadata: Dict with keys: alias, is_date, trunc_unit, source_column,
+                  source_table, needs_data_bounds
 
     Returns:
         Comment text (without /* */ markers - SQLGlot adds those)
@@ -62,19 +59,9 @@ def generate_spine_comment(metadata: dict[str, Any]) -> str:
     alias = metadata.get("alias", "column")
     is_date = metadata.get("is_date", False)
     trunc_unit = metadata.get("trunc_unit")
-    explicit_values = metadata.get("explicit_values")
     source_column = metadata.get("source_column")
     source_table = metadata.get("source_table", "table")
     needs_data_bounds = metadata.get("needs_data_bounds", False)
-
-    if explicit_values:
-        # Explicit values from guarantee()
-        values_preview = explicit_values[:3]
-        if len(explicit_values) > 3:
-            values_str = ", ".join(f"'{v}'" for v in values_preview) + ", ..."
-        else:
-            values_str = ", ".join(f"'{v}'" for v in values_preview)
-        return f"Guaranteed values for {alias}: [{values_str}]"
 
     if is_date and trunc_unit:
         # Date spine

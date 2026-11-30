@@ -31,10 +31,8 @@ def week_start_of(trunc: exp.Expr) -> str | None:
     return unit.name.lower() if isinstance(unit, exp.WeekStart) else None
 
 
-def transform_day_of_year(stmt: exp.Expr, dialect: str) -> exp.Expr:
+def transform_day_of_year(stmt: exp.Expr) -> exp.Expr:
     """BigQuery spells day-of-year DAYOFYEAR; sqlglot passes DOY through."""
-    if dialect.lower() != "bigquery":
-        return stmt
 
     def _rewrite(node: exp.Expr) -> exp.Expr:
         if isinstance(node, exp.Extract) and node.name.upper() == "DOY":
@@ -44,10 +42,8 @@ def transform_day_of_year(stmt: exp.Expr, dialect: str) -> exp.Expr:
     return stmt.transform(_rewrite)
 
 
-def transform_timezone_source(stmt: exp.Expr, dialect: str) -> exp.Expr:
+def transform_timezone_source(stmt: exp.Expr) -> exp.Expr:
     """MySQL's CONVERT_TZ needs the source zone; DATETIME values carry none, so UTC."""
-    if dialect.lower() != "mysql":
-        return stmt
     for node in stmt.find_all(exp.ConvertTimezone):
         if node.args.get("source_tz") is None:
             node.set("source_tz", exp.Literal.string("UTC"))
@@ -104,7 +100,7 @@ def _is_relative_date(node: exp.Expr) -> bool:
 
 
 def transform_bigquery_relative_date_comparisons(
-    stmt: exp.Expr, dialect: str, schema: t.Any
+    stmt: exp.Expr, schema: t.Any
 ) -> exp.Expr:
     """Count a relative date from today when BigQuery compares it with a DATE.
 
@@ -113,8 +109,6 @@ def transform_bigquery_relative_date_comparisons(
     against a DATETIME from CURRENT_DATETIME(). Only relative dates move;
     comparing a DATE with another TIMESTAMP is left for BigQuery to reject.
     """
-    if dialect.lower() != "bigquery":
-        return stmt
     pairs: list[tuple[exp.Expr, exp.Expr]] = []
     for cmp in stmt.find_all(exp.GT, exp.GTE, exp.LT, exp.LTE, exp.EQ, exp.NEQ):
         left, right = cmp.this, cmp.expression
@@ -154,17 +148,13 @@ def transform_bigquery_relative_date_comparisons(
     return stmt
 
 
-def transform_bigquery_calendar_intervals(
-    stmt: exp.Expr, dialect: str, schema: t.Any
-) -> exp.Expr:
+def transform_bigquery_calendar_intervals(stmt: exp.Expr, schema: t.Any) -> exp.Expr:
     """Route BigQuery TIMESTAMP ± MONTH/QUARTER/YEAR through DATETIME.
 
     BigQuery type-checks `ts - INTERVAL 1 MONTH` and then rejects it at run
     time; DATE and DATETIME accept it. An unknown type is an error: a DATE
     wrapped as a TIMESTAMP stops comparing with DATE columns.
     """
-    if dialect.lower() != "bigquery":
-        return stmt
     targets = [
         node
         for node in stmt.find_all(exp.Add, exp.Sub)
@@ -202,14 +192,9 @@ def retarget_spine_weeks(spine: exp.Expr, start: str) -> exp.Expr:
     return spine
 
 
-_TIMESTAMP_FUNC_IS_INVALID = frozenset({"postgres", "redshift"})
-
-
-def transform_timestamp_literals(ast: exp.Expr, dialect: str) -> exp.Expr:
+def transform_timestamp_literals(ast: exp.Expr) -> exp.Expr:
     """Spell `@2024-01-03T06:00:00` as a cast where `TIMESTAMP('…')` is not a
-    function: PostgreSQL has the type but no such function."""
-    if dialect.lower() not in _TIMESTAMP_FUNC_IS_INVALID:
-        return ast
+    function: PostgreSQL and Redshift have the type but no such function."""
     for node in list(ast.find_all(exp.Timestamp)):
         if isinstance(node.this, exp.Literal) and node.args.get("zone") is None:
             node.replace(exp.cast(node.this.copy(), exp.DataType.Type.TIMESTAMP))

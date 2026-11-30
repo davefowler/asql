@@ -1,7 +1,8 @@
 """Auto-aliasing for function calls without explicit aliases.
 
-This module implements Phase 1 (prefix-based) and Phase 2 (template-based)
-auto-aliasing for ASQL function calls.
+An unaliased call gets a name from a template (`alias_templates`,
+`alias_template`) when one renders, else from its prefix and argument names
+(`sum(amount)` → `sum_amount`).
 """
 
 from __future__ import annotations
@@ -311,7 +312,7 @@ def _generate_alias(
         if alias:
             return alias
 
-    # Fallback: Simple prefix-based generation (Phase 1)
+    # No template rendered: prefix-based generation
     # Default pattern: {prefix}_{col} for single-arg, {prefix}_{arg1}_{arg2} for multi-arg
     if is_count_star:
         # count(*) -> just prefix (e.g., "num")
@@ -456,8 +457,5 @@ def apply_auto_aliasing(
         return node
 
     result = visit(statement.copy())
-
-    # Note: We previously had a hack here to preserve _cohort_info attribute.
-    # Now that cohort uses CohortBy AST node (stored in args), it survives .copy() automatically.
 
     return result

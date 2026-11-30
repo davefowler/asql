@@ -445,10 +445,10 @@ class ASQLParser(Parser):
         # is not SQL, so they all go to one WITH at the head of the operation.
         ctes: list[exp.Expr] = []
         for side_query in (this, expression):
-            staged = side_query.args.get("with_") if side_query else None
-            if staged is not None:
-                ctes.extend(staged.expressions)
-                side_query.set("with_", None)
+            if side_query is None or side_query.args.get("with_") is None:
+                continue
+            ctes.extend(side_query.args["with_"].expressions)
+            side_query.set("with_", None)
         if ctes:
             combined.set("with_", exp.With(expressions=ctes))
         return combined

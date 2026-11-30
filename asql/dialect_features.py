@@ -1,7 +1,7 @@
 """ASQL Dialect Feature Support Registry.
 
-This module tracks which ASQL features are supported by each SQL dialect,
-enabling compile-time validation to catch unsupported feature + dialect combinations.
+Which ASQL features each target dialect has natively, so a pass can choose
+between the native form and a fallback.
 """
 
 from enum import Enum
@@ -11,63 +11,14 @@ class Feature(Enum):
     """ASQL features that have varying dialect support."""
 
     COLUMN_EXCLUDE = "column_exclude"  # except, rename, replace operators
-    AUTO_SPINE = "auto_spine"  # Automatic gap-filling for date GROUP BY
-    AUTO_SPINE_ROLLUP = "auto_spine_rollup"  # Auto-spine with ROLLUP/CUBE (edge cases)
-    GENERATE_SERIES = "generate_series"  # generate_series() function for spines
-    SLICE_SYNTAX = "slice_syntax"  # Python-style slice syntax [1:5]
 
 
-# Dialect feature support matrix
-# Based on: docs/dialect-limitations.md
+# Which target dialects have each feature natively; a dialect not listed has
+# none of them.
 DIALECT_SUPPORT: dict[str, set[Feature]] = {
-    "bigquery": {
-        Feature.COLUMN_EXCLUDE,
-        Feature.AUTO_SPINE,
-        Feature.AUTO_SPINE_ROLLUP,  # ⚠️ Partial support
-        Feature.GENERATE_SERIES,
-        Feature.SLICE_SYNTAX,  # ✅ Converted to SUBSTRING by the parser
-    },
-    "snowflake": {
-        Feature.COLUMN_EXCLUDE,
-        Feature.AUTO_SPINE,
-        Feature.AUTO_SPINE_ROLLUP,  # ⚠️ Partial support
-        Feature.GENERATE_SERIES,
-        Feature.SLICE_SYNTAX,  # ✅ Converted to SUBSTRING by the parser
-    },
-    "duckdb": {
-        Feature.COLUMN_EXCLUDE,
-        Feature.AUTO_SPINE,
-        Feature.AUTO_SPINE_ROLLUP,  # ⚠️ Partial support
-        Feature.GENERATE_SERIES,
-        Feature.SLICE_SYNTAX,  # ✅ Fully supported (native + SUBSTRING)
-    },
-    "postgres": {
-        Feature.AUTO_SPINE,
-        Feature.AUTO_SPINE_ROLLUP,  # ⚠️ Partial support
-        Feature.GENERATE_SERIES,
-        Feature.SLICE_SYNTAX,  # ✅ Converted to SUBSTRING by the parser
-        # Feature.COLUMN_EXCLUDE - ❌ Not supported
-    },
-    "mysql": {
-        Feature.AUTO_SPINE,
-        Feature.AUTO_SPINE_ROLLUP,  # ⚠️ Partial support
-        Feature.SLICE_SYNTAX,  # ✅ Converted to SUBSTRING by the parser
-        # Feature.COLUMN_EXCLUDE - ❌ Not supported
-        # Feature.GENERATE_SERIES - ❌ Not supported
-    },
-    "sqlite": {
-        Feature.SLICE_SYNTAX,  # ✅ Converted to SUBSTRING by the parser
-        # Feature.AUTO_SPINE - ❌ Not supported
-        # Feature.COLUMN_EXCLUDE - ❌ Not supported
-        # Feature.GENERATE_SERIES - ❌ Not supported
-    },
-    "redshift": {
-        Feature.AUTO_SPINE,
-        Feature.AUTO_SPINE_ROLLUP,  # ⚠️ Partial support
-        Feature.GENERATE_SERIES,
-        Feature.SLICE_SYNTAX,  # ✅ Converted to SUBSTRING by the parser
-        # Feature.COLUMN_EXCLUDE - ❌ Not supported
-    },
+    "bigquery": {Feature.COLUMN_EXCLUDE},
+    "snowflake": {Feature.COLUMN_EXCLUDE},
+    "duckdb": {Feature.COLUMN_EXCLUDE},
 }
 
 

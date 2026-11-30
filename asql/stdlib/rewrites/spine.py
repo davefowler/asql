@@ -1,15 +1,11 @@
-"""Spine transformation for explicit spine() expressions.
+"""Gap-filling for GROUP BY keys marked with spine.
 
-This module processes exp.Spine nodes in GROUP BY clauses and generates
-gap-filling CTEs. It replaces the auto-detection approach with explicit
-spine marking.
-
-Usage:
     from orders spine by month(created_at) (sum(amount))
     from orders group by spine(month(created_at)), region (sum(amount))
 
-Both syntaxes create Spine() wrapped columns in GROUP BY, which this
-module processes to generate gap-filling CTEs.
+Both spellings wrap the key in a `Spine` node (`asql.expressions.Spine`). This
+pass builds one CTE of all values per spined key and makes those CTEs drive
+the query, so periods and categories with no rows still appear.
 """
 
 from __future__ import annotations
@@ -20,8 +16,6 @@ from asql.config import CompileSettings
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 from asql.functions import week_trunc
-
-# Import helpers from spine_helpers
 from asql.stdlib.rewrites.spine_helpers import (
     DATE_TRUNC_FUNCTIONS,
     TRUNC_TO_INTERVAL,
@@ -173,19 +167,14 @@ def _find_spine_columns(
         return results
 
     for i, group_expr in enumerate(group_by.expressions):
-        spine_node = None
-        alias = None
-
-        # Handle Spine directly or wrapped in Alias
+        # Spine directly, or wrapped in an Alias
         if isinstance(group_expr, Spine):
             spine_node = group_expr
             alias = f"spine_col_{i}"
-        elif isinstance(group_expr, exp.Alias):
-            if isinstance(group_expr.this, Spine):
-                spine_node = group_expr.this
-                alias = group_expr.alias
-
-        if spine_node is None:
+        elif isinstance(group_expr, exp.Alias) and isinstance(group_expr.this, Spine):
+            spine_node = group_expr.this
+            alias = group_expr.alias
+        else:
             continue
 
         # Extract the inner expression from Spine
@@ -199,15 +188,6 @@ def _find_spine_columns(
         # Determine if this is a date truncation
         trunc_unit = _get_trunc_unit(inner_expr)
         is_date = trunc_unit is not None
-
-        if alias is None:
-            # Generate alias from inner expression
-            if isinstance(inner_expr, exp.Column):
-                alias = inner_expr.name
-            elif isinstance(inner_expr, exp.Alias):
-                alias = inner_expr.alias
-            else:
-                alias = f"spine_col_{i}"
 
         results.append((alias, inner_expr, trunc_unit, is_date))
 
@@ -259,12 +239,8 @@ def _apply_spine_transform(
     spine_columns: list[tuple[str, exp.Expr, str | None, bool]],
     dialect: str,
     settings: CompileSettings,
-) -> exp.Expr:
-    """Apply spine transformation to the statement.
-
-    This is a simplified version that handles the most common cases.
-    For complex queries, we delegate to the existing auto_spine machinery.
-    """
+) -> None:
+    """Add a spine CTE per spined key to `stmt` and rewire it to read from them."""
 
     # Get existing CTEs
     existing_ctes = []
@@ -418,7 +394,6 @@ def _apply_spine_transform(
     stmt.set("with_", new_with)
 
     _rewire_to_spines(stmt, spine_keys)
-    return stmt
 
 
 def _rewire_to_spines(stmt: exp.Select, spine_keys: list[_SpineKey]) -> None:

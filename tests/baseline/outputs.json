@@ -1839,6 +1839,146 @@
    "from t\nwhere a = 1 stash as act\n\nfrom act\nselect b"
   ]
  },
+ "union_three": {
+  "duckdb": [
+   "SELECT * FROM a UNION SELECT * FROM b UNION ALL SELECT * FROM c"
+  ],
+  "postgres": [
+   "SELECT * FROM a UNION SELECT * FROM b UNION ALL SELECT * FROM c"
+  ],
+  "snowflake": [
+   "SELECT * FROM a UNION SELECT * FROM b UNION ALL SELECT * FROM c"
+  ],
+  "bigquery": [
+   "SELECT * FROM a UNION DISTINCT SELECT * FROM b UNION ALL SELECT * FROM c"
+  ],
+  "mysql": [
+   "SELECT * FROM a UNION SELECT * FROM b UNION ALL SELECT * FROM c"
+  ],
+  "asql<-duckdb": [
+   "from a UNION from b UNION ALL from c"
+  ]
+ },
+ "intersect_then_union": {
+  "duckdb": [
+   "SELECT * FROM a INTERSECT SELECT * FROM b UNION SELECT * FROM c"
+  ],
+  "postgres": [
+   "SELECT * FROM a INTERSECT SELECT * FROM b UNION SELECT * FROM c"
+  ],
+  "snowflake": [
+   "SELECT * FROM a INTERSECT SELECT * FROM b UNION SELECT * FROM c"
+  ],
+  "bigquery": [
+   "SELECT * FROM a INTERSECT DISTINCT SELECT * FROM b UNION DISTINCT SELECT * FROM c"
+  ],
+  "mysql": [
+   "SELECT * FROM a INTERSECT SELECT * FROM b UNION SELECT * FROM c"
+  ],
+  "asql<-duckdb": [
+   "from a INTERSECT from b UNION from c"
+  ]
+ },
+ "union_order_limit": {
+  "duckdb": [
+   "SELECT * FROM a UNION SELECT * FROM b ORDER BY x NULLS FIRST LIMIT 2"
+  ],
+  "postgres": [
+   "SELECT * FROM a UNION SELECT * FROM b ORDER BY x NULLS FIRST LIMIT 2"
+  ],
+  "snowflake": [
+   "SELECT * FROM a UNION SELECT * FROM b ORDER BY x NULLS FIRST LIMIT 2"
+  ],
+  "bigquery": [
+   "SELECT * FROM a UNION DISTINCT SELECT * FROM b ORDER BY x LIMIT 2"
+  ],
+  "mysql": [
+   "SELECT * FROM a UNION SELECT * FROM b ORDER BY x LIMIT 2"
+  ],
+  "asql<-duckdb": [
+   "from a UNION from b ORDER BY x LIMIT 2"
+  ]
+ },
+ "union_by_name": {
+  "duckdb": [
+   "SELECT * FROM a UNION BY NAME SELECT * FROM b"
+  ],
+  "postgres": [
+   "SELECT * FROM a UNION BY NAME SELECT * FROM b"
+  ],
+  "snowflake": [
+   "SELECT * FROM a UNION BY NAME SELECT * FROM b"
+  ],
+  "bigquery": [
+   "SELECT * FROM a UNION DISTINCT BY NAME SELECT * FROM b"
+  ],
+  "mysql": [
+   "SELECT * FROM a UNION BY NAME SELECT * FROM b"
+  ],
+  "asql<-duckdb": [
+   "from a UNION BY NAME from b"
+  ]
+ },
+ "union_with_stash": {
+  "duckdb": [
+   "WITH s AS (SELECT * FROM a WHERE x = 1) SELECT y FROM s UNION SELECT * FROM b"
+  ],
+  "postgres": [
+   "WITH s AS (SELECT * FROM a WHERE x = 1) SELECT y FROM s UNION SELECT * FROM b"
+  ],
+  "snowflake": [
+   "WITH s AS (SELECT * FROM a WHERE x = 1) SELECT y FROM s UNION SELECT * FROM b"
+  ],
+  "bigquery": [
+   "WITH s AS (SELECT * FROM a WHERE x = 1) SELECT y FROM s UNION DISTINCT SELECT * FROM b"
+  ],
+  "mysql": [
+   "WITH s AS (SELECT * FROM a WHERE x = 1) SELECT y FROM s UNION SELECT * FROM b"
+  ],
+  "asql<-duckdb": [
+   "from a\nwhere x = 1 stash as s from s\nselect y UNION from b"
+  ]
+ },
+ "union_staged_both_sides": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT *, a + 1 AS d FROM t), __tmp2 AS (SELECT *, a + 1 AS d FROM u) SELECT * FROM __tmp1 WHERE d > 2 UNION ALL SELECT * FROM __tmp2"
+  ],
+  "postgres": [
+   "WITH __tmp1 AS (SELECT *, a + 1 AS d FROM t), __tmp2 AS (SELECT *, a + 1 AS d FROM u) SELECT * FROM __tmp1 WHERE d > 2 UNION ALL SELECT * FROM __tmp2"
+  ],
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT *, a + 1 AS d FROM t), __tmp2 AS (SELECT *, a + 1 AS d FROM u) SELECT * FROM __tmp1 WHERE d > 2 UNION ALL SELECT * FROM __tmp2"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT *, a + 1 AS d FROM t), __tmp2 AS (SELECT *, a + 1 AS d FROM u) SELECT * FROM __tmp1 WHERE d > 2 UNION ALL SELECT * FROM __tmp2"
+  ],
+  "mysql": [
+   "WITH __tmp1 AS (SELECT *, a + 1 AS d FROM t), __tmp2 AS (SELECT *, a + 1 AS d FROM u) SELECT * FROM __tmp1 WHERE d > 2 UNION ALL SELECT * FROM __tmp2"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect *, a + 1 AS d stash as __tmp1\n\nfrom u\nselect *, a + 1 AS d stash as __tmp2 from __tmp1\nwhere d > 2 UNION ALL from __tmp2"
+  ]
+ },
+ "union_pipeline_rhs": {
+  "duckdb": [
+   "SELECT a, b FROM t UNION ALL SELECT a, SUM(b) AS b FROM u GROUP BY a"
+  ],
+  "postgres": [
+   "SELECT a, b FROM t UNION ALL SELECT a, SUM(b) AS b FROM u GROUP BY a"
+  ],
+  "snowflake": [
+   "SELECT a, b FROM t UNION ALL SELECT a, SUM(b) AS b FROM u GROUP BY a"
+  ],
+  "bigquery": [
+   "SELECT a, b FROM t UNION ALL SELECT a, SUM(b) AS b FROM u GROUP BY a"
+  ],
+  "mysql": [
+   "SELECT a, b FROM t UNION ALL SELECT a, SUM(b) AS b FROM u GROUP BY a"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect a, b UNION ALL from u\ngroup by a\nselect a, SUM(b) AS b"
+  ]
+ },
  "stash_then_join": {
   "duckdb": [
    "WITH a1 AS (SELECT * FROM a WHERE x = 1) SELECT b.*, a1.* FROM b INNER JOIN a1 ON b.id = a1.id"

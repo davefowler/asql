@@ -4,7 +4,7 @@ These operators parse into BigQuery/Snowflake-style star modifiers like:
     SELECT * EXCEPT(col), expr AS col
 
 Some dialects do not support this syntax. When a schema is provided, we can
-expand `*` into an explicit column list instead (Issue #80).
+expand `*` into an explicit column list instead.
 """
 
 from __future__ import annotations

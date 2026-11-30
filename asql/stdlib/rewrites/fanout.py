@@ -26,9 +26,6 @@ from sqlglot import exp
 if t.TYPE_CHECKING:
     from asql.config import CompileSettings
 
-# sqlglot renamed Select's FROM arg key ("from" -> "from_"); resolve once.
-FROM_KEY = "from_" if "from_" in exp.Select.arg_types else "from"
-
 
 @dataclass
 class _ManySideJoin:
@@ -44,7 +41,6 @@ class _AggregatePlan:
     aggregate: exp.AggFunc
     outer_expr: exp.Expr
     inner_selects: list[exp.Expr]
-    diagnostic: str
 
 
 def protect_fanout_aggregates(
@@ -167,7 +163,7 @@ def _mark_rewritten(query: exp.Select, alias: str) -> None:
 
 
 def _select_from(query: exp.Select) -> exp.Expr | None:
-    return query.args.get(FROM_KEY)
+    return query.args.get("from_")
 
 
 def _collect_aliases(query: exp.Select) -> dict[str, str]:
@@ -548,14 +544,13 @@ def _collect_aggregate_plans(
         )
         if decomposed is None:
             return []
-        inner_selects, outer_expr, verb = decomposed
+        inner_selects, outer_expr, _verb = decomposed
 
         plans.append(
             _AggregatePlan(
                 aggregate=aggregate,
                 outer_expr=outer_expr,
                 inner_selects=inner_selects,
-                diagnostic=f"rewrote {verb} on {right_alias}",
             )
         )
 
@@ -695,7 +690,7 @@ def _apply_reverse_stage2(
                 return None
 
     inner = exp.Select()
-    inner.set(FROM_KEY, _select_from(query))
+    inner.set("from_", _select_from(query))
     inner.set("joins", query.args.get("joins"))
     inner.set("where", query.args.get("where"))
     inner.select(exp.column(fk_col.name, table=many_alias), copy=False)
@@ -713,7 +708,7 @@ def _apply_reverse_stage2(
     query.set("joins", [])
     query.set("where", None)
     query.set(
-        FROM_KEY,
+        "from_",
         exp.From(
             this=exp.Subquery(
                 this=inner,

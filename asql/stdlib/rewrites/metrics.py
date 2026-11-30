@@ -19,7 +19,7 @@ from sqlglot import exp
 
 from asql.errors import ASQLResolutionError
 from asql.semantic import GraphRelationship, Model, SemanticGraph, metric_references
-from asql.stdlib.rewrites.fanout import FROM_KEY, adds_unmatched_rows, equi_join_columns
+from asql.stdlib.rewrites.fanout import adds_unmatched_rows, equi_join_columns
 
 if t.TYPE_CHECKING:
     from asql.config import CompileSettings
@@ -75,7 +75,7 @@ def _resolve_select(
     settings: CompileSettings,
     cte_names: set[str],
 ) -> None:
-    from_clause = select.args.get(FROM_KEY)
+    from_clause = select.args.get("from_")
     if from_clause is None or not isinstance(from_clause.this, exp.Table):
         return
     name = from_clause.this.name.lower()

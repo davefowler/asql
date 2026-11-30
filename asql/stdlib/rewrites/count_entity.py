@@ -70,7 +70,7 @@ def resolve_count_entities(stmt: exp.Expr, settings: CompileSettings) -> exp.Exp
 
 def _query_sources(select: exp.Select) -> list[tuple[str, str | None]]:
     """(alias-or-name, table name or None for non-table sources) per FROM/JOIN."""
-    from_clause = select.args.get("from_") or select.args.get("from")
+    from_clause = select.args.get("from_")
     nodes = [from_clause.this] if from_clause is not None else []
     nodes += [j.this for j in select.args.get("joins") or []]
     return [

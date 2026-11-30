@@ -158,8 +158,6 @@ def _is_duckdb_dialect(dialect: str | None) -> bool:
 
 def _generate_cte_chain_with_prefix(
     select: exp.Select,
-    dependencies: dict[str, set[str]],
-    alias_to_expr: dict[str, exp.Expr],
     cte_prefix: str,
 ) -> exp.Select:
     """Generate CTE chain for non-DuckDB dialects with unique prefix.
@@ -269,12 +267,6 @@ def _generate_cte_chain_with_prefix(
     if not grouped:
         base_select.set("having", None)
     base_select.set("qualify", None)
-
-    # Get FROM clause from original (use from_ which is the correct sqlglot key)
-    if not base_select.args.get("from_"):
-        # Need to preserve FROM from original
-        if select.args.get("from_"):
-            base_select.set("from_", select.args["from_"].copy())
 
     ctes.append(
         exp.CTE(
@@ -391,7 +383,7 @@ def _transform_select_alias_reuse(
         return select
 
     # Build dependency graph
-    dependencies, alias_to_expr = _build_alias_dependency_graph(select)
+    dependencies, _ = _build_alias_dependency_graph(select)
 
     # Detect circular dependencies
     cycle = _detect_circular_dependencies(dependencies)
@@ -406,9 +398,7 @@ def _transform_select_alias_reuse(
         return select
 
     # For other dialects: generate CTE chain with unique prefix
-    return _generate_cte_chain_with_prefix(
-        select, dependencies, alias_to_expr, cte_prefix
-    )
+    return _generate_cte_chain_with_prefix(select, cte_prefix)
 
 
 def apply_alias_reuse(

@@ -4,8 +4,9 @@ Each pass is implemented in `asql/stdlib/rewrites/` or, when it exists for
 one target dialect, `asql/stdlib/targets/`; this module is the single place that says
 which run, when, and for which targets. Within a stage, passes run in the
 order written here unless an `after=` says otherwise; the `after=` edges
-record the dependencies that are real, so a reordering that breaks one fails
-when the registry is built.
+record the dependencies that are real: the registry sorts on them, so moving
+a registration here cannot break one. An edge that names an unknown pass, or
+a cycle, fails when the registry is built.
 """
 
 from __future__ import annotations
@@ -90,8 +91,9 @@ _parse(
     lambda ast, ctx: apply_auto_aliasing(ast, ctx.compile),
     after=["week_start", "count_entities", "implicit_function_aliases"],
 )
+# Expands `on user_id` to a full condition and infers a missing ON clause.
 _parse("join_inference", lambda ast, ctx: transform_fk_shorthand(ast, ctx.compile))
-# Qualifies against the joins as resolved.
+# Expands `*` to one `table.*` per joined table, with the joins as resolved.
 _parse(
     "auto_qualify",
     lambda ast, ctx: auto_qualify_columns(ast),
@@ -140,31 +142,30 @@ _compile(
 )
 _compile(
     "day_of_year",
-    lambda ast, ctx: date_parts.transform_day_of_year(ast, ctx.target or ""),
+    lambda ast, ctx: date_parts.transform_day_of_year(ast),
     targets=["bigquery"],
 )
 _compile(
     "timezone_source",
-    lambda ast, ctx: date_parts.transform_timezone_source(ast, ctx.target or ""),
+    lambda ast, ctx: date_parts.transform_timezone_source(ast),
     targets=["mysql"],
 )
 _compile(
     "timestamp_literals",
-    lambda ast, ctx: date_parts.transform_timestamp_literals(ast, ctx.target or ""),
+    lambda ast, ctx: date_parts.transform_timestamp_literals(ast),
+    targets=["postgres", "redshift"],
 )
 # Relative dates move to CURRENT_DATE first, so their intervals type as DATE.
 _compile(
     "relative_date_comparisons",
     lambda ast, ctx: date_parts.transform_bigquery_relative_date_comparisons(
-        ast, ctx.target or "", ctx.schema
+        ast, ctx.schema
     ),
     targets=["bigquery"],
 )
 _compile(
     "calendar_intervals",
-    lambda ast, ctx: date_parts.transform_bigquery_calendar_intervals(
-        ast, ctx.target or "", ctx.schema
-    ),
+    lambda ast, ctx: date_parts.transform_bigquery_calendar_intervals(ast, ctx.schema),
     targets=["bigquery"],
     after=["relative_date_comparisons"],
 )

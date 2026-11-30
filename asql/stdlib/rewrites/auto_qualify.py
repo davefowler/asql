@@ -1,4 +1,4 @@
-"""Auto-qualify conflicting column names in joins."""
+"""Expand `SELECT *` to `table.*` per table when a query joins."""
 
 from __future__ import annotations
 
@@ -123,81 +123,18 @@ def _expand_select_star_with_qualification(select: exp.Select) -> None:
         select.set("expressions", new_expressions)
 
 
-def _qualify_unqualified_columns(select: exp.Select) -> None:
-    """
-    Qualify unqualified column references when they might be ambiguous.
-
-    This handles cases where a column name appears in multiple tables.
-    Without schema info, we can't detect actual conflicts, but we can
-    qualify columns that are referenced without table qualification.
-    """
-    if not _has_joins(select):
-        return
-
-    tables = _collect_joined_tables(select)
-    if len(tables) < 2:
-        return
-
-    # Find unqualified column references in SELECT, WHERE, GROUP BY, ORDER BY, HAVING
-    def qualify_column_if_needed(expr: exp.Expr) -> None:
-        """Recursively qualify unqualified columns."""
-        if isinstance(expr, exp.Column):
-            # If column is already qualified, skip
-            if expr.table:
-                return
-
-            # For now, we'll leave unqualified columns as-is
-            # The expansion of SELECT * to table.* handles the main case
-            # Users can still explicitly qualify columns if needed
-            pass
-        else:
-            # Recursively process children
-            for child in expr.iter_expressions():
-                qualify_column_if_needed(child)
-
-    # Process SELECT expressions
-    for expr in select.expressions:
-        qualify_column_if_needed(expr)
-
-    # Process WHERE clause
-    if select.args.get("where"):
-        qualify_column_if_needed(select.args["where"])
-
-    # Process GROUP BY
-    if select.args.get("group"):
-        for expr in select.args["group"].expressions:
-            qualify_column_if_needed(expr)
-
-    # Process ORDER BY
-    if select.args.get("order"):
-        for expr in select.args["order"].expressions:
-            qualify_column_if_needed(expr)
-
-    # Process HAVING
-    if select.args.get("having"):
-        qualify_column_if_needed(select.args["having"])
-
-
 def auto_qualify_columns(expression: exp.Expr) -> exp.Expr:
     """
-    Auto-qualify conflicting column names in queries with joins.
-
-    When SELECT * is used with joins, expands it to table.* for each table.
-    This allows columns to be referenced as table.column, avoiding conflicts.
+    Expand a bare `*` to one `table.*` per table in every SELECT that joins.
 
     Example:
         SELECT * FROM users JOIN orders
     becomes:
         SELECT users.*, orders.* FROM users JOIN orders
+
+    Column references are left as written; only the star is expanded.
     """
-    if isinstance(expression, exp.Select):
-        _expand_select_star_with_qualification(expression)
-        _qualify_unqualified_columns(expression)
-    elif isinstance(expression, exp.Union):
-        # Process each SELECT in UNION
-        for select in expression.expressions:
-            if isinstance(select, exp.Select):
-                _expand_select_star_with_qualification(select)
-                _qualify_unqualified_columns(select)
+    for select in list(expression.find_all(exp.Select)):
+        _expand_select_star_with_qualification(select)
 
     return expression

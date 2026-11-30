@@ -1,17 +1,13 @@
-"""ASQL Function Registry - Single source of truth for all ASQL functions.
+"""Builders for the ASQL functions, and the meta keys passes read from nodes.
 
-This registry is used by:
-1. Parser - for function call syntax: days_since(col)
-2. Parser - for space notation: days since col
-3. Optimizer - for underscore aliases: days_since_col (schema-aware)
+`asql/stdlib/functions.py` registers these builders under their names; one
+registration serves the call (`days_since(col)`), the spoken form
+(`days since col`) and the underscore form (`days_since_col`).
 
-Each function is defined as a lambda that takes a single column expression
-and returns an AST expression.
-
-Factory Pattern:
-- Use module-level `build_*` functions that return callables
-- Factory takes the varying part (agg class, direction, unit)
-- Returns a builder function that takes `args` list
+Factory pattern:
+- Module-level `build_*` functions take the varying part (agg class,
+  direction, unit) and return a builder
+- The builder takes the parsed `args` list and returns the node
 - Follows SQLGlot's `build_extract_json_with_path` pattern
 """
 
@@ -173,7 +169,8 @@ def build_running_agg(
         safe: If True, wrap in COALESCE(..., 0) to return 0 instead of NULL
 
     Note: this builder emits the frame with no ORDER BY. The ordering is filled in
-    later by _resolve_running_window_order in transpile.py — it inherits the query's
+    later by `resolve_running_window_order`
+    (asql/stdlib/rewrites/window_order.py): it inherits the query's
     ORDER BY (or an explicit `over (...)`), and raises if there is none.
     """
 
@@ -204,7 +201,7 @@ def build_rolling_agg(
 
     The window size is the number of rows to include (current + preceding). Like the
     running aggregates, the ORDER BY is filled in later by
-    _resolve_running_window_order in transpile.py.
+    `resolve_running_window_order` (asql/stdlib/rewrites/window_order.py).
     """
 
     def _builder(args: list[t.Any]) -> exp.Expr | None:

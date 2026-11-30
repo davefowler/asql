@@ -6,9 +6,8 @@ This module provides a unified approach to resolving join conditions:
 3. Column/PK detection (which table has the column)
 4. Convention-based guessing ({table}_id pattern)
 
-Used by:
-- join_fk_shorthand.py - Expanding `ON user_id` to full condition
-- (future) auto-join - When no ON clause is provided
+Used by join_fk_shorthand.py, both to expand `ON user_id` to a full condition
+and to infer the condition when no ON clause is written.
 """
 
 from __future__ import annotations

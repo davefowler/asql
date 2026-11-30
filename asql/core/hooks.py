@@ -1,13 +1,15 @@
 """The hook records a plugin registers.
 
-Four carry behavior:
-
 - `FunctionDef`: a name that expands to an expression (`days_since(x)`).
 - `StepDef`: a pipeline keyword (`deduplicate by ...`).
 - `OperatorDef`: expression syntax that is not a function call (`x contains y`).
 - `PassDef`: an AST pass, at parse stage or at compile stage.
+- `SpellingDef`: how one node type prints back as ASQL.
+- `SyntaxDef`: a layer around one of the parser's methods.
+- `TableDef`: one entry in one of the parser's lookup tables.
 
-`Setting` (in `asql.core.settings`) is the fifth record; it declares an option.
+`Setting` (in `asql.core.settings`) is the remaining record; it declares an
+option.
 """
 
 from __future__ import annotations
@@ -19,8 +21,6 @@ from dataclasses import dataclass
 from sqlglot import exp
 
 if t.TYPE_CHECKING:
-    from sqlglot.parser import Parser
-
     from asql.core.context import Context
 
 # A builder is build(args), or build(args, dialect) when it has a `dialect`
@@ -212,9 +212,6 @@ class TableDef:
     table: str
     key: t.Any
     value: t.Any
-
-
-ParserMethod = t.Callable[["Parser"], exp.Expr | None]
 
 
 def summary(func: t.Any, doc: str | None = None) -> str:

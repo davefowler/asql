@@ -30,14 +30,15 @@ pasted verbatim.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import typing as t
 from typing import TypeGuard
 
 from sqlglot import exp
+from sqlglot.errors import SqlglotError
 from sqlglot.generator import Generator
 from sqlglot.optimizer.annotate_types import annotate_types
-from sqlglot.optimizer.qualify_columns import qualify_columns
 from sqlglot.schema import MappingSchema
 
 from asql.core import Registry
@@ -322,17 +323,12 @@ class VisualASQLGenerator(Generator):
                 expression, pipelines, frozenset(known_ctes)
             )
         elif isinstance(expression, exp.Select):
-            # Pre-qualify columns if schema provided
             if self._schema:
-                # sqlglot qualification is best-effort: schema lookup can fail
-                # for missing tables, SELECT *, complex expressions, etc.
-                try:
-                    qualified = qualify_columns(
-                        expression, schema=self._schema, expand_stars=True
-                    )
-                    expression = annotate_types(qualified, schema=self._schema)
-                except Exception:  # noqa: BLE001, S110 - sqlglot errors non-fatal
-                    pass
+                # Types only. The tree is the user's query and is printed
+                # back as such: qualifying it (or expanding its stars) would
+                # hand them a different query than they wrote.
+                with contextlib.suppress(SqlglotError):
+                    expression = annotate_types(expression, schema=self._schema)
 
             pipeline = self._build_single_pipeline(
                 expression, None, frozenset(known_ctes)
