@@ -295,6 +295,9 @@ def _positional_builder(name: str, func: t.Callable[..., t.Any]) -> Builder:
                 f"{name}() takes {wanted} argument(s) "
                 f"({', '.join(p.name for p in named)}), got {len(args)}"
             )
+        # Each argument is one operand wherever the function places it, and so
+        # is the result: `f(a + 1)` and `2 * f(a)` cannot regroup.
+        args = [macros.as_operand(a) if isinstance(a, exp.Expr) else a for a in args]
         built = func(*args, ctx=ctx) if wants_ctx else func(*args)
         return macros.as_operand(built) if isinstance(built, exp.Expr) else built
 
@@ -424,6 +427,45 @@ class Registry:
 
     def operators_at(self, position: str) -> list[OperatorDef]:
         return [op for op in self.operators if op.position == position]
+
+    def describe(self) -> dict[str, t.Any]:
+        """What this plugin set adds, by name: for editors, completions and
+        documentation that should follow the registry and not a second list."""
+        functions = [
+            {
+                "name": function.name.lower(),
+                "aliases": sorted(alias.lower() for alias in function.aliases),
+                "natural": function.natural,
+                "spoken": function.spoken,
+            }
+            for function in {id(f): f for f in self.functions.values()}.values()
+        ]
+        return {
+            "plugins": [plugin.name for plugin in self.plugins],
+            "functions": sorted(functions, key=lambda f: f["name"]),
+            "steps": sorted(
+                step.keyword.lower()
+                for step in self.steps.values()
+                if not step.keyword.startswith("ASQL_")
+            ),
+            "operators": {
+                position: sorted(op.spelling for op in self.operators_at(position))
+                for position in ("infix", "prefix")
+            },
+            "passes": {
+                stage: [p.name for p in self.passes if p.stage == stage]
+                for stage in ("parse", "compile")
+            },
+            "settings": {
+                name: {
+                    "default": setting.default,
+                    "choices": list(setting.choices),
+                    "group": setting.group,
+                }
+                for name, setting in self.settings.items()
+                if name != "schema"
+            },
+        }
 
     def setting_defaults(self) -> dict[str, t.Any]:
         return {name: setting.default for name, setting in self.settings.items()}

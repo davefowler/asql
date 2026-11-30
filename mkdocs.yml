@@ -131,6 +131,7 @@ nav:
     - Dates & Time: syntax/dates.md
     - Window Functions: syntax/window-functions.md
     - CTEs & Variables: syntax/ctes.md
+    - Definitions (def): syntax/definitions.md
     - Cohorts: syntax/cohorts.md
     - Sampling: syntax/sampling.md
     - Pivot, Unpivot & Explode: syntax/pivot-unpivot.md
@@ -163,4 +164,5 @@ nav:
     - Design Principles: design.md
     - Syntax Decisions: learn-more/syntax-decisions.md
     - Integrating ASQL: integrating.md
+    - Extending ASQL: learn-more/plugins.md
     - Architecture: architecture.md

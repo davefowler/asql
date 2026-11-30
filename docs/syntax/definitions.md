@@ -1,0 +1,101 @@
+# Definitions (`def`)
+
+`def` gives a name to an expression you would otherwise repeat. It is ASQL's
+answer to SQL functions and dbt macros: defined in the query file, expanded
+when the query is compiled, and the same on every warehouse.
+
+```asql-play
+def safe_divide(a, b) = a / nullif(b, 0)
+
+from orders
+  group by region (
+    sum(amount) as revenue,
+    sum(discount) as discounts
+  )
+  extend safe_divide(discounts, revenue) as discount_rate
+```
+
+The definition itself produces no SQL. Each call is replaced by the body, with
+the parameters replaced by the arguments.
+
+## Why not a SQL function
+
+| | `def` | `CREATE FUNCTION` / `CREATE MACRO` |
+|---|---|---|
+| Where it runs | Expanded at compile time | Created in the warehouse |
+| Needs permission to create objects | No | Yes |
+| Works on | Every target dialect | The one it was written for |
+
+## Arguments are expressions
+
+An argument is substituted as a whole, so it stays one operand wherever the
+body uses it, and a call stays one operand wherever it is written:
+
+```asql-play
+def margin(price, cost) = (price - cost) / price
+
+from products
+  select
+    name,
+    100 * margin(sale_price + 1, cost) as margin_pct
+```
+
+Here `sale_price + 1` is divided as a unit, and `margin(...)` is multiplied as
+a unit. Text-substitution macros get both of these wrong unless every use is
+parenthesized by hand.
+
+## The body is ASQL
+
+Anything an expression can be: ASQL's date syntax, `when`, other functions,
+and definitions that came before it.
+
+```asql-play
+def is_recent(d) = d > 30 days ago
+def net(amount, discount) = amount - discount
+def net_rate(amount, discount) = net(amount, discount) / nullif(amount, 0)
+
+from orders
+  where is_recent(created_at)
+  select id, net(amount, discount) as net_amount, net_rate(amount, discount) as rate
+```
+
+## A pipeline as the body
+
+A parenthesized pipeline makes a parameterized source:
+
+```asql-play
+def big_orders(minimum) = (from orders where amount > minimum)
+
+from big_orders(500)
+  group by region ( # as orders )
+```
+
+It can be used wherever a subquery can, including `in`:
+
+```asql-play
+def big_spenders(minimum) = (from orders where amount > minimum select customer_id)
+
+from customers
+  where id in big_spenders(1000)
+  select name, tier
+```
+
+## Rules
+
+- A definition must come before its first use, and applies to every statement
+  after it in the file.
+- Each call must pass exactly the parameters the definition names.
+- A definition cannot call itself.
+- A name that ASQL already defines (`month`, `days_since`, ...) or that the
+  file already defined cannot be defined again. A plain SQL function name can:
+  the definition is used in place of the warehouse's function.
+- Parameter names are matched case-insensitively against bare column names in
+  the body. Write `t.amount` or `` `amount` `` to mean a column that shares a
+  parameter's name.
+
+## Sharing definitions across files
+
+A definition lives in the file it is written in. To give a set of functions to
+every query a program compiles, register them from Python as a plugin, where
+`plugin.macro("safe_divide(a, b)", "a / nullif(b, 0)")` is the same thing as
+the `def` above. See [Extending ASQL](../learn-more/plugins.md).

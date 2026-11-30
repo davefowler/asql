@@ -52,6 +52,12 @@ class TestFunctions:
             == "SELECT (100 * (a / NULLIF(b, 0))) AS p FROM t"
         )
 
+    def test_arguments_and_result_stay_single_operands(self):
+        # `half` builds Div(x, 2) directly; neither side may regroup.
+        assert compile_one("from t select 3 - half(a + 1) as h") == (
+            "SELECT 3 - ((a + 1) / 2) AS h FROM t"
+        )
+
     def test_macro_is_a_template_in_asql(self):
         sql = compile_one("from t select 2 * safe_divide(a + 1, b) as r")
         assert sql == "SELECT 2 * ((a + 1) / NULLIF(b, 0)) AS r FROM t"

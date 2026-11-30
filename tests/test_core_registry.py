@@ -128,3 +128,22 @@ class TestConflicts:
 
     def test_extended_is_a_noop_for_known_plugins(self):
         assert REGISTRY.extended(list(REGISTRY.plugins)) is REGISTRY
+
+
+class TestDescribe:
+    def test_lists_what_the_language_registers(self):
+        described = REGISTRY.describe()
+        names = {f["name"] for f in described["functions"]}
+        assert {"days_since", "month", "running_sum", "bucket"} <= names
+        assert {"where", "group by", "extend", "deduplicate"} <= set(described["steps"])
+        assert "contains" in described["operators"]["infix"]
+        assert "day of week" in described["operators"]["prefix"]
+        assert described["passes"]["compile"][-1] == "strip_comments"
+        assert described["settings"]["week_start"]["choices"] == ["monday", "sunday"]
+
+    def test_includes_a_plugin(self):
+        mine = Plugin("mine")
+        mine.macro("safe_divide(a, b)", "a / nullif(b, 0)")
+        described = REGISTRY.extended([mine]).describe()
+        assert "mine" in described["plugins"]
+        assert "safe_divide" in {f["name"] for f in described["functions"]}

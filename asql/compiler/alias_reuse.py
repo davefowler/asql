@@ -9,6 +9,8 @@ For other dialects: Generates CTE chain to simulate alias reuse
 
 from __future__ import annotations
 
+import itertools
+import typing as t
 from collections import defaultdict
 
 from sqlglot import exp
@@ -360,16 +362,16 @@ def _generate_cte_chain_with_prefix(
     return final_select
 
 
-# Global counter for unique CTE names across multiple transformations
-_cte_counter: int = 0
-
-
-def _get_unique_cte_prefix() -> str:
-    """Get a unique prefix for CTE names to avoid conflicts."""
-    global _cte_counter
-    prefix = f"_alias{_cte_counter}"
-    _cte_counter += 1
-    return prefix
+def _cte_prefixes(statement: exp.Expr) -> t.Iterator[str]:
+    """`_alias0`, `_alias1`, ...: prefixes for the CTE chains of one statement,
+    skipping any the statement's own CTE names already use. Numbering starts
+    over for each statement, so the same query always compiles to the same SQL.
+    """
+    taken = {cte.alias_or_name for cte in statement.find_all(exp.CTE)}
+    for number in itertools.count():
+        prefix = f"_alias{number}"
+        if not any(name.startswith(f"{prefix}_") for name in taken):
+            yield prefix
 
 
 def _transform_select_alias_reuse(
@@ -427,6 +429,7 @@ def apply_alias_reuse(
     """
     if not isinstance(statement, exp.Select):
         return statement
+    prefixes = _cte_prefixes(statement)
 
     # First, recursively process any existing CTEs in the statement
     with_clause = statement.args.get("with_")
@@ -436,7 +439,7 @@ def apply_alias_reuse(
                 cte_select = cte.this
                 # Transform the CTE's SELECT if it has alias dependencies
                 if _has_alias_dependencies(cte_select):
-                    cte_prefix = _get_unique_cte_prefix()
+                    cte_prefix = next(prefixes)
                     transformed = _transform_select_alias_reuse(
                         cte_select, dialect, cte_prefix
                     )
@@ -445,5 +448,5 @@ def apply_alias_reuse(
                     cte.set("this", transformed)
 
     # Now process the main SELECT
-    cte_prefix = _get_unique_cte_prefix()
+    cte_prefix = next(prefixes)
     return _transform_select_alias_reuse(statement, dialect, cte_prefix)
