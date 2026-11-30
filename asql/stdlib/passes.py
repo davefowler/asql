@@ -21,7 +21,7 @@ from asql.compiler.column_operators import transform_column_operators_for_dialec
 from asql.compiler.fanout import protect_fanout_aggregates
 from asql.compiler.metrics import check_metric_fanout, resolve_semantic_references
 from asql.compiler.spine import transform_spine_expressions
-from asql.core import Context, Plugin
+from asql.core import Context, Plugin, macros
 from asql.dialect.transforms.auto_alias import apply_auto_aliasing
 from asql.dialect.transforms.auto_qualify import auto_qualify_columns
 from asql.dialect.transforms.count_entity import resolve_count_entities
@@ -54,6 +54,8 @@ def _compile(name: str, fn: Pass, **order: t.Any) -> None:
 # Parse stage: no target dialect. SQL → ASQL and the visual editor see these.
 # =============================================================================
 
+# `from big_orders(100)`: a definition used as a source takes its name as alias.
+_parse("definition_sources", lambda ast, ctx: macros.name_sources(ast))
 _parse("pivot_group_by", lambda ast, ctx: apply_pivot_group_by(ast))
 _parse("over_shorthand", lambda ast, ctx: apply_over_shorthand(ast))
 _parse("reject_numeric_comparisons", lambda ast, ctx: reject_numeric_comparisons(ast))

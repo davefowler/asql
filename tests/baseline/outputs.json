@@ -6967,22 +6967,22 @@
  },
  "docs:syntax/definitions.md#4": {
   "duckdb": [
-   "SELECT region, COUNT(*) AS orders FROM (SELECT * FROM orders WHERE amount > 500) GROUP BY region"
+   "SELECT region, COUNT(*) AS orders FROM (SELECT * FROM orders WHERE amount > 500) AS big_orders GROUP BY region"
   ],
   "postgres": [
-   "SELECT region, COUNT(*) AS orders FROM (SELECT * FROM orders WHERE amount > 500) GROUP BY region"
+   "SELECT region, COUNT(*) AS orders FROM (SELECT * FROM orders WHERE amount > 500) AS big_orders GROUP BY region"
   ],
   "snowflake": [
-   "SELECT region, COUNT(*) AS orders FROM (SELECT * FROM orders WHERE amount > 500) GROUP BY region"
+   "SELECT region, COUNT(*) AS orders FROM (SELECT * FROM orders WHERE amount > 500) AS big_orders GROUP BY region"
   ],
   "bigquery": [
-   "SELECT region, COUNT(*) AS orders FROM (SELECT * FROM orders WHERE amount > 500) GROUP BY region"
+   "SELECT region, COUNT(*) AS orders FROM (SELECT * FROM orders WHERE amount > 500) AS big_orders GROUP BY region"
   ],
   "mysql": [
-   "SELECT region, COUNT(*) AS orders FROM (SELECT * FROM orders WHERE amount > 500) GROUP BY region"
+   "SELECT region, COUNT(*) AS orders FROM (SELECT * FROM orders WHERE amount > 500) AS big_orders GROUP BY region"
   ],
   "asql<-duckdb": [
-   "from (from orders\nwhere amount > 500)\ngroup by region\nselect region, # AS orders"
+   "from (from orders\nwhere amount > 500) AS big_orders\ngroup by region\nselect region, # AS orders"
   ]
  },
  "docs:syntax/definitions.md#5": {

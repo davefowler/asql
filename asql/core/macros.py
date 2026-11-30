@@ -13,6 +13,7 @@ import typing as t
 
 from sqlglot import exp
 
+from asql.core.provenance import CALL_META
 from asql.errors import ASQLCompilationError
 
 _SIGNATURE = re.compile(r"\s*([A-Za-z_]\w*)\s*\(([^()]*)\)\s*$")
@@ -99,3 +100,20 @@ def template_builder(
         return expand(name, params, parsed[key], args)
 
     return build
+
+
+def name_sources(ast: exp.Expr) -> exp.Expr:
+    """Alias a definition used as a source after its name:
+    `from big_orders(100)` → `FROM (...) AS big_orders`. Several warehouses
+    require a derived table to have an alias."""
+    for subquery in ast.find_all(exp.Subquery):
+        call = subquery.meta.get(CALL_META)
+        parent = subquery.parent
+        if (
+            call
+            and isinstance(parent, exp.Table)
+            and not parent.alias
+            and not subquery.alias
+        ):
+            subquery.set("alias", exp.TableAlias(this=exp.to_identifier(call[0])))
+    return ast

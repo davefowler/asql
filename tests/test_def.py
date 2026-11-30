@@ -115,7 +115,18 @@ class TestTableShape:
             "def big_orders(n) = (from orders where amount > n)\n"
             "from big_orders(100) select id"
         )
-        assert same(sql, "SELECT id FROM (SELECT * FROM orders WHERE amount > 100)")
+        # Named after the definition: a derived table needs an alias on most
+        # warehouses.
+        assert sql == (
+            "SELECT id FROM (SELECT * FROM orders WHERE amount > 100) AS big_orders"
+        )
+
+    def test_an_explicit_alias_is_kept(self):
+        sql = compile_one(
+            "def big_orders(n) = (from orders where amount > n)\n"
+            "from big_orders(100) as b select b.id"
+        )
+        assert sql.endswith("AS b")
 
     def test_a_subquery_body_works_in_a_condition(self):
         sql = compile_one(
