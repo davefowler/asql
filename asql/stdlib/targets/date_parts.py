@@ -68,7 +68,8 @@ def _types_on_copy(
     """BigQuery types of `nodes`, read from a column-qualified copy of `stmt`.
 
     Qualifying the copy lets sqlglot type bare columns while the emitted SQL
-    keeps them as written.
+    keeps them as written; expanding its stars carries a table's types
+    through `SELECT *` CTEs and subqueries, which every `where` stage makes.
     """
     for i, node in enumerate(nodes):
         node.meta[_TYPED_ID] = i
@@ -78,7 +79,7 @@ def _types_on_copy(
     sg_schema = to_sqlglot_schema(schema, dialect="bigquery")
     # Unresolvable columns stay UNKNOWN.
     with contextlib.suppress(OptimizeError):
-        qualify_columns(typed, schema=sg_schema or {}, expand_stars=False)
+        qualify_columns(typed, schema=sg_schema or {}, expand_stars=True)
     annotate_types(typed, schema=sg_schema, dialect="bigquery")
     found = {
         node.meta[_TYPED_ID]: _operand_type(node)
