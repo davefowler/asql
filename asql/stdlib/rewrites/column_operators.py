@@ -12,10 +12,10 @@ from __future__ import annotations
 from sqlglot import exp
 from sqlglot.optimizer.qualify_columns import qualify_columns
 
-from asql.compiler.sqlglot_schema_adapter import to_sqlglot_schema
 from asql.config import CompileSettings
 from asql.dialect_features import supports_column_exclude
 from asql.errors import ASQLDialectError
+from asql.stdlib.targets.sqlglot_schema_adapter import to_sqlglot_schema
 
 
 def transform_column_operators_for_dialect(

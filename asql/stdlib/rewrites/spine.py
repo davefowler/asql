@@ -19,10 +19,13 @@ import logging
 import sqlglot
 from sqlglot import exp
 
-from asql.compiler.date_parts import retarget_spine_weeks, week_start_of
+from asql.config import CompileSettings
+from asql.errors import ASQLCompilationError
+from asql.expressions import Spine
+from asql.functions import week_trunc
 
 # Import helpers from spine_helpers
-from asql.compiler.spine_helpers import (
+from asql.stdlib.rewrites.spine_helpers import (
     DATE_TRUNC_FUNCTIONS,
     TRUNC_TO_INTERVAL,
     _get_source_column_from_trunc,
@@ -33,10 +36,7 @@ from asql.compiler.spine_helpers import (
     detect_rollup_cube,
     generate_spine_comment,
 )
-from asql.config import CompileSettings
-from asql.errors import ASQLCompilationError
-from asql.expressions import Spine
-from asql.functions import week_trunc
+from asql.stdlib.targets.date_parts import retarget_spine_weeks, week_start_of
 
 logger = logging.getLogger(__name__)
 

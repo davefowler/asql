@@ -11,11 +11,11 @@ from typing import TYPE_CHECKING
 
 from sqlglot import exp
 
-from asql.dialect.transforms.join_inference import (
+from asql.errors import ASQLResolutionError
+from asql.stdlib.rewrites.join_inference import (
     JoinCondition,
     resolve_join_condition,
 )
-from asql.errors import ASQLResolutionError
 
 if TYPE_CHECKING:
     from asql.config import CompileSettings

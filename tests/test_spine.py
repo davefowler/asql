@@ -11,7 +11,7 @@ Usage:
 import pytest
 import sqlglot
 
-from asql.compiler.spine_helpers import (
+from asql.stdlib.rewrites.spine_helpers import (
     find_non_date_group_by_columns,
 )
 
@@ -471,8 +471,8 @@ class TestSpineExecution:
         assert got == [("2024-01-01", 7), ("2024-02-01", 3)]
 
     def test_unaliased_expression_key_projection_uses_spine(self, conn):
-        from asql.compiler.spine import transform_spine_expressions
         from asql.config import CompileSettings
+        from asql.stdlib.rewrites.spine import transform_spine_expressions
 
         stmt = sqlglot.parse_one(
             "SELECT created_at + INTERVAL 1 DAY, SUM(amount) AS s FROM orders "

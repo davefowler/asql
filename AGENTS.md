@@ -43,21 +43,26 @@ recipes pin the locked environment (`uv run --all-extras --locked`).
 - `asql/stdlib/` is the language, registered through those hooks:
   `settings.py`, `functions.py`, `pipeline.py` (the clauses SQL has),
   `steps.py` (sugar steps), `operators.py` (word operators) and `passes.py`
-  (which AST passes run, in what order). A new function, step, operator, pass
+  (which AST passes run, in what order, for which targets). A new function, step, operator, pass
   or setting is a registration here, not a new parser table.
+- `asql/stdlib/rewrites/` holds the AST pass implementations, one module per
+  feature (auto aliases, join inference, spine, alias reuse, fanout, ...);
+  `asql/stdlib/targets/` holds the ones that exist for a single target
+  dialect. `asql/stdlib/syntax.py` holds token-shaped expression syntax
+  (`a ? b : c`, `7 days ago`, `when`, slices) as layers on parser methods,
+  and `asql/stdlib/spellings.py` how nodes print back as ASQL.
 - `asql/dialect/` is the sqlglot dialect: `tokenizer.py`, `parser.py` (the
-  FROM-first pipeline skeleton and token-shaped expression syntax),
-  `generator.py` (SQL → ASQL), `transforms/` (parse-stage pass
-  implementations such as auto aliases, week start).
-- `asql/compiler/` holds the compile-stage pass implementations (spine, alias
-  reuse, fanout, ...), which know the target dialect.
+  FROM-first pipeline skeleton and the dispatchers that consult the
+  registry), `staging.py` (what the parser and the steps share),
+  `generator.py` (SQL → ASQL).
 - `asql/visual_dialect/generator.py` turns the AST into the Visual ASQL JSON;
   `asql/json_schema.py` turns that JSON back into ASQL text. The pair must be
   lossless: `tests/test_visual_roundtrip.py` is the contract.
-- `asql/functions.py` holds the function builders and the `meta` keys the
-  parser leaves on nodes so later stages can spell them back
-  (`ALIAS_FUNC_META`, `STRING_OP_META`, `SAMPLE_META`); `CALL_META` is in
-  `asql/core/provenance.py`.
+- `asql/functions.py` holds the function builders. What the user wrote is
+  recorded on the node it expanded to as an `Origin`
+  (`asql/core/provenance.py`) for every function call and word operator;
+  `ALIAS_FUNC_META`, `SAMPLE_META` and the other keys in `asql/functions.py`
+  carry feature-specific details for particular passes.
 - `asql/playground/` is the FastAPI playground; its examples
   (`examples/asql/*.json`) double as test corpora.
 - `docs/` is the mkdocs site; `docs/spec.md` is the language reference and

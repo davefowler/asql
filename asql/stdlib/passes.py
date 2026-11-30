@@ -1,7 +1,7 @@
 """The AST passes ASQL ships with, and the order they run in.
 
-Each pass is implemented in `asql/dialect/transforms/` (parse stage) or
-`asql/compiler/` (compile stage); this module is the single place that says
+Each pass is implemented in `asql/stdlib/rewrites/` or, when it exists for
+one target dialect, `asql/stdlib/targets/`; this module is the single place that says
 which run, when, and for which targets. Within a stage, passes run in the
 order written here unless an `after=` says otherwise; the `after=` edges
 record the dependencies that are real, so a reordering that breaks one fails
@@ -14,28 +14,32 @@ import typing as t
 
 from sqlglot import exp
 
-from asql.compiler import comprehension, date_parts, group_aliases, window_order
-from asql.compiler.alias_reuse import apply_alias_reuse
-from asql.compiler.arg_max import transform_arg_max_min
-from asql.compiler.column_operators import transform_column_operators_for_dialect
-from asql.compiler.fanout import protect_fanout_aggregates
-from asql.compiler.metrics import check_metric_fanout, resolve_semantic_references
-from asql.compiler.spine import transform_spine_expressions
 from asql.core import Context, Plugin, macros
-from asql.dialect.transforms.auto_alias import apply_auto_aliasing
-from asql.dialect.transforms.auto_qualify import auto_qualify_columns
-from asql.dialect.transforms.count_entity import resolve_count_entities
-from asql.dialect.transforms.date_units import (
+from asql.stdlib.rewrites import comprehension, group_aliases, window_order
+from asql.stdlib.rewrites.alias_reuse import apply_alias_reuse
+from asql.stdlib.rewrites.auto_alias import apply_auto_aliasing
+from asql.stdlib.rewrites.auto_qualify import auto_qualify_columns
+from asql.stdlib.rewrites.column_operators import transform_column_operators_for_dialect
+from asql.stdlib.rewrites.count_entity import resolve_count_entities
+from asql.stdlib.rewrites.date_units import (
     fill_default_week_start,
     reject_numeric_comparisons,
 )
-from asql.dialect.transforms.join_fk_shorthand import transform_fk_shorthand
-from asql.dialect.transforms.over_shorthand import apply_over_shorthand
-from asql.dialect.transforms.pivot_group_by import apply_pivot_group_by
-from asql.dialect.transforms.underscore_shorthands import (
+from asql.stdlib.rewrites.fanout import protect_fanout_aggregates
+from asql.stdlib.rewrites.join_fk_shorthand import transform_fk_shorthand
+from asql.stdlib.rewrites.metrics import (
+    check_metric_fanout,
+    resolve_semantic_references,
+)
+from asql.stdlib.rewrites.over_shorthand import apply_over_shorthand
+from asql.stdlib.rewrites.pivot_group_by import apply_pivot_group_by
+from asql.stdlib.rewrites.spine import transform_spine_expressions
+from asql.stdlib.rewrites.underscore_shorthands import (
     apply_implicit_function_aliases,
     apply_since_until_underscore_shorthands,
 )
+from asql.stdlib.targets import date_parts
+from asql.stdlib.targets.arg_max import transform_arg_max_min
 
 plugin = Plugin("asql.passes")
 

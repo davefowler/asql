@@ -129,7 +129,7 @@ def _build_week(start: str | None) -> t.Callable[..., t.Any]:
 
     A bare `week` stays a placeholder with an empty start day; the parser
     resolves it from the `week_start` setting (see
-    asql.dialect.transforms.date_units).
+    asql.stdlib.rewrites.date_units).
     """
 
     def builder(args: list[t.Any]) -> exp.Expr:

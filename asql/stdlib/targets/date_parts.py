@@ -10,9 +10,9 @@ from sqlglot.errors import OptimizeError
 from sqlglot.optimizer.annotate_types import annotate_types
 from sqlglot.optimizer.qualify_columns import qualify_columns
 
-from asql.compiler.sqlglot_schema_adapter import to_sqlglot_schema
 from asql.errors import ASQLDialectError
 from asql.functions import ALIAS_FUNC_META, week_trunc
+from asql.stdlib.targets.sqlglot_schema_adapter import to_sqlglot_schema
 
 _CALENDAR_UNITS = frozenset({"MONTH", "QUARTER", "YEAR"})
 # sqlglot's BigQuery types: TIMESTAMP is TIMESTAMPTZ, DATETIME is the naive TIMESTAMP.

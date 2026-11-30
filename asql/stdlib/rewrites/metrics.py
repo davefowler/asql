@@ -17,9 +17,9 @@ from dataclasses import dataclass
 
 from sqlglot import exp
 
-from asql.compiler.fanout import FROM_KEY, adds_unmatched_rows, equi_join_columns
 from asql.errors import ASQLResolutionError
 from asql.semantic import GraphRelationship, Model, SemanticGraph, metric_references
+from asql.stdlib.rewrites.fanout import FROM_KEY, adds_unmatched_rows, equi_join_columns
 
 if t.TYPE_CHECKING:
     from asql.config import CompileSettings
@@ -34,6 +34,9 @@ class _AttributeTarget:
 
 
 def resolve_semantic_references(ast: exp.Expr, settings: CompileSettings) -> exp.Expr:
+    """Expand metric names and `relationship.attribute` references in every
+    SELECT over a model of the schema's semantic graph (see the module docstring).
+    """
     graph = settings.schema.graph if settings.schema else None
     if graph is None:
         return ast

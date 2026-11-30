@@ -37,6 +37,9 @@ def _merge_into(target: exp.Window, outer: exp.Window, written: str) -> None:
 
 
 def apply_over_shorthand(stmt: exp.Expr) -> exp.Expr:
+    """Read `<window> over <col>` as a partition on that column, wherever no
+    WINDOW clause defines a window of that name (see the module docstring).
+    """
     for window in list(stmt.find_all(exp.Window)):
         if window.parent is None:
             continue  # already replaced while handling an enclosing window

@@ -22,7 +22,7 @@ from sqlglot.tokens import TokenType
 
 from asql.core import REMOVE, Plugin
 from asql.dialect.staging import time_interval
-from asql.dialect.transforms.count_entity import ENTITY_CANDIDATE
+from asql.stdlib.rewrites.count_entity import ENTITY_CANDIDATE
 
 if t.TYPE_CHECKING:
     from asql.dialect.parser import ASQLParser

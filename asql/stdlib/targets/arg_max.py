@@ -24,6 +24,9 @@ _ARRAY_AGG = frozenset({"postgres", "postgresql", "redshift"})
 
 
 def transform_arg_max_min(stmt: exp.Expr, dialect: str) -> exp.Expr:
+    """Spell ARG_MAX / ARG_MIN for targets without a native form: an ordered
+    ARRAY_AGG where there is one, an error naming the alternative where not.
+    """
     name = dialect.lower()
     nodes = list(stmt.find_all(exp.ArgMax, exp.ArgMin))
     if not nodes or name in _NATIVE:
