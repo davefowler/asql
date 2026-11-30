@@ -36,7 +36,12 @@ from sqlglot.tokens import Token, TokenType
 from asql.core import REMOVE, Context, Registry, macros
 from asql.core.hooks import OperatorDef, StepDef, takes_dialect
 from asql.core.passes import run_passes
-from asql.core.provenance import DEFINITIONS_META, remember, remember_call
+from asql.core.provenance import (
+    DEFINITIONS_META,
+    SETTINGS_META,
+    remember,
+    remember_call,
+)
 from asql.dialect import staging
 from asql.dialect.staging import (
     GROUP_STAGE,
@@ -532,15 +537,21 @@ class ASQLParser(Parser):
             self._chunk_has_definition = True
         if self._chunk_has_definition and not self._curr:
             return Definition()  # nothing but `def` lines up to the `;`
+        start = self._curr
         statement = self._parse_statement_unvalidated()
         if isinstance(statement, exp.Set):
             # Applied as soon as it is read, so it governs the parsing of the
             # statements after it and not only the passes run on them.
             self._apply_set_to_dialect(statement)
+            if self._prev is not None:
+                written = self.sql[start.start : self._prev.end + 1]
+                self._settings_written.append((len(self._definitions), written))
         elif statement is not None:
             self._reject_aggregates_in_group_by(statement)
             if self._definitions:
                 statement.meta[DEFINITIONS_META] = list(self._definitions)
+            if self._settings_written:
+                statement.meta[SETTINGS_META] = list(self._settings_written)
         return statement
 
     # ------------------------------------------------------------------
@@ -556,6 +567,8 @@ class ASQLParser(Parser):
         # What the plugins' own `def` blocks define is there from the start.
         self.__dict__.update(type(self)._shared_definitions or {})
         self._definitions: list[str] = []
+        # The SET statements read so far: (definitions before it, its text).
+        self._settings_written: list[tuple[int, str]] = []
         self._chunk_has_definition = False
 
     # Tables as left by the plugins' `def` blocks (Plugin.define), parsed once

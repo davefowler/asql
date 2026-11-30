@@ -20,6 +20,12 @@ ORIGIN_META = "asql_origin"
 # that spells calls back can emit the definitions they need.
 DEFINITIONS_META = "asql_definitions"
 
+# On a statement: the `SET` statements in effect for it, in order, each as
+# (number of `def`s read before it, its source text). They are not SQL and
+# leave no node, yet a printer has to give them back for the statement to
+# mean the same.
+SETTINGS_META = "asql_settings"
+
 Kind = t.Literal["call", "infix", "prefix"]
 
 
