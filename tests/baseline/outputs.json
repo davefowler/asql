@@ -535,18 +535,14 @@
   "duckdb": [
    "SELECT LAST_VALUE(x IGNORE NULLS) OVER (ORDER BY d NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS fx FROM t ORDER BY d NULLS FIRST"
   ],
-  "postgres": [
-   "SELECT LAST_VALUE(x) OVER (ORDER BY d NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS fx FROM t ORDER BY d NULLS FIRST"
-  ],
+  "postgres": "ERROR ASQLDialectError",
   "snowflake": [
    "SELECT LAST_VALUE(x) IGNORE NULLS OVER (ORDER BY d NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS fx FROM t ORDER BY d NULLS FIRST"
   ],
   "bigquery": [
    "SELECT LAST_VALUE(x IGNORE NULLS) OVER (ORDER BY d ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS fx FROM t ORDER BY d"
   ],
-  "mysql": [
-   "SELECT LAST_VALUE(x) OVER (ORDER BY d ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS fx FROM t ORDER BY d"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from t\nselect LAST_VALUE(x) IGNORE NULLS OVER (ORDER BY d ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS fx\norder by d"
   ]
@@ -2216,9 +2212,7 @@
   "bigquery": [
    "SELECT * FROM orders TABLESAMPLE BERNOULLI (10 PERCENT)"
   ],
-  "mysql": [
-   "SELECT * FROM orders"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from orders TABLESAMPLE BERNOULLI (10 PERCENT)"
   ]
@@ -2429,18 +2423,14 @@
   "duckdb": [
    "SELECT * FROM (SELECT customer_id, amount, status FROM orders) PIVOT(SUM(amount) AS sum_amount FOR status IN ('pending', 'shipped'))"
   ],
-  "postgres": [
-   "SELECT * FROM (SELECT customer_id, amount, status FROM orders)"
-  ],
+  "postgres": "ERROR ASQLDialectError",
   "snowflake": [
    "SELECT * FROM (SELECT customer_id, amount, status FROM orders) PIVOT(SUM(amount) AS sum_amount FOR status IN ('pending', 'shipped'))"
   ],
   "bigquery": [
    "SELECT * FROM (SELECT customer_id, amount, status FROM orders) PIVOT(SUM(amount) AS sum_amount FOR status IN ('pending', 'shipped'))"
   ],
-  "mysql": [
-   "SELECT * FROM (SELECT customer_id, amount, status FROM orders)"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from (from orders\nselect customer_id, amount, status) PIVOT(SUM(amount) AS sum_amount FOR status IN ('pending', 'shipped'))"
   ]
@@ -2449,18 +2439,14 @@
   "duckdb": [
    "SELECT * FROM quarterly_metrics UNPIVOT(value FOR quarter IN (q1, q2, q3, q4))"
   ],
-  "postgres": [
-   "SELECT * FROM quarterly_metrics"
-  ],
+  "postgres": "ERROR ASQLDialectError",
   "snowflake": [
    "SELECT * FROM quarterly_metrics UNPIVOT(value FOR quarter IN (q1, q2, q3, q4))"
   ],
   "bigquery": [
    "SELECT * FROM quarterly_metrics UNPIVOT(value FOR quarter IN (q1, q2, q3, q4))"
   ],
-  "mysql": [
-   "SELECT * FROM quarterly_metrics"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from quarterly_metrics UNPIVOT(value FOR quarter IN (q1, q2, q3, q4))"
   ]
@@ -2850,9 +2836,7 @@
   "bigquery": [
    "/* sample N% returns roughly N percent of rows */ /* The exact count varies (it's probabilistic) */ SELECT * FROM orders TABLESAMPLE BERNOULLI (10 PERCENT)"
   ],
-  "mysql": [
-   "/* sample N% returns roughly N percent of rows */ /* The exact count varies (it's probabilistic) */ SELECT * FROM orders"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "/* sample N% returns roughly N percent of rows */ /* The exact count varies (it's probabilistic) */\nfrom orders TABLESAMPLE BERNOULLI (10 PERCENT)"
   ]
@@ -2901,18 +2885,14 @@
   "duckdb": [
    "/* pivot transforms row values into columns */ /* Syntax: pivot aggregate by column values (list of values) */ SELECT * FROM (SELECT customer_id, amount, status FROM orders) PIVOT(SUM(amount) AS sum_amount FOR status IN ('pending', 'shipped', 'delivered'))"
   ],
-  "postgres": [
-   "/* pivot transforms row values into columns */ /* Syntax: pivot aggregate by column values (list of values) */ SELECT * FROM (SELECT customer_id, amount, status FROM orders)"
-  ],
+  "postgres": "ERROR ASQLDialectError",
   "snowflake": [
    "/* pivot transforms row values into columns */ /* Syntax: pivot aggregate by column values (list of values) */ SELECT * FROM (SELECT customer_id, amount, status FROM orders) PIVOT(SUM(amount) AS sum_amount FOR status IN ('pending', 'shipped', 'delivered'))"
   ],
   "bigquery": [
    "/* pivot transforms row values into columns */ /* Syntax: pivot aggregate by column values (list of values) */ SELECT * FROM (SELECT customer_id, amount, status FROM orders) PIVOT(SUM(amount) AS sum_amount FOR status IN ('pending', 'shipped', 'delivered'))"
   ],
-  "mysql": [
-   "/* pivot transforms row values into columns */ /* Syntax: pivot aggregate by column values (list of values) */ SELECT * FROM (SELECT customer_id, amount, status FROM orders)"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "/* pivot transforms row values into columns */ /* Syntax: pivot aggregate by column values (list of values) */\nfrom (from orders\nselect customer_id, amount, status) PIVOT(SUM(amount) AS sum_amount FOR status IN ('pending', 'shipped', 'delivered'))"
   ]
@@ -2921,18 +2901,14 @@
   "duckdb": [
    "/* unpivot turns columns into rows */ /* Useful for normalizing wide tables */ SELECT * FROM quarterly_metrics UNPIVOT(value FOR quarter IN (q1, q2, q3, q4))"
   ],
-  "postgres": [
-   "/* unpivot turns columns into rows */ /* Useful for normalizing wide tables */ SELECT * FROM quarterly_metrics"
-  ],
+  "postgres": "ERROR ASQLDialectError",
   "snowflake": [
    "/* unpivot turns columns into rows */ /* Useful for normalizing wide tables */ SELECT * FROM quarterly_metrics UNPIVOT(value FOR quarter IN (q1, q2, q3, q4))"
   ],
   "bigquery": [
    "/* unpivot turns columns into rows */ /* Useful for normalizing wide tables */ SELECT * FROM quarterly_metrics UNPIVOT(value FOR quarter IN (q1, q2, q3, q4))"
   ],
-  "mysql": [
-   "/* unpivot turns columns into rows */ /* Useful for normalizing wide tables */ SELECT * FROM quarterly_metrics"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "/* unpivot turns columns into rows */ /* Useful for normalizing wide tables */\nfrom quarterly_metrics UNPIVOT(value FOR quarter IN (q1, q2, q3, q4))"
   ]
@@ -3595,18 +3571,14 @@
   "duckdb": [
    "SELECT * FROM issue_custom_fields PIVOT(MAX(field_value) AS max_field_value FOR field_name IN ('priority', 'status', 'assignee'))"
   ],
-  "postgres": [
-   "SELECT * FROM issue_custom_fields"
-  ],
+  "postgres": "ERROR ASQLDialectError",
   "snowflake": [
    "SELECT * FROM issue_custom_fields PIVOT(MAX(field_value) AS max_field_value FOR field_name IN ('priority', 'status', 'assignee'))"
   ],
   "bigquery": [
    "SELECT * FROM issue_custom_fields PIVOT(MAX(field_value) AS max_field_value FOR field_name IN ('priority', 'status', 'assignee'))"
   ],
-  "mysql": [
-   "SELECT * FROM issue_custom_fields"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from issue_custom_fields PIVOT(MAX(field_value) AS max_field_value FOR field_name IN ('priority', 'status', 'assignee'))"
   ]
@@ -3615,18 +3587,14 @@
   "duckdb": [
    "SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar))"
   ],
-  "postgres": [
-   "SELECT * FROM monthly_metrics"
-  ],
+  "postgres": "ERROR ASQLDialectError",
   "snowflake": [
    "SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar))"
   ],
   "bigquery": [
    "SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar))"
   ],
-  "mysql": [
-   "SELECT * FROM monthly_metrics"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar))"
   ]
@@ -3711,18 +3679,14 @@
   "duckdb": [
    "/* Denormalize Jira/Salesforce custom fields */ SELECT * FROM issue_custom_fields PIVOT(MAX(field_value) AS max_field_value FOR field_name IN ('priority', 'status', 'assignee'))"
   ],
-  "postgres": [
-   "/* Denormalize Jira/Salesforce custom fields */ SELECT * FROM issue_custom_fields"
-  ],
+  "postgres": "ERROR ASQLDialectError",
   "snowflake": [
    "/* Denormalize Jira/Salesforce custom fields */ SELECT * FROM issue_custom_fields PIVOT(MAX(field_value) AS max_field_value FOR field_name IN ('priority', 'status', 'assignee'))"
   ],
   "bigquery": [
    "/* Denormalize Jira/Salesforce custom fields */ SELECT * FROM issue_custom_fields PIVOT(MAX(field_value) AS max_field_value FOR field_name IN ('priority', 'status', 'assignee'))"
   ],
-  "mysql": [
-   "/* Denormalize Jira/Salesforce custom fields */ SELECT * FROM issue_custom_fields"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "/* Denormalize Jira/Salesforce custom fields */\nfrom issue_custom_fields PIVOT(MAX(field_value) AS max_field_value FOR field_name IN ('priority', 'status', 'assignee'))"
   ]
@@ -3811,18 +3775,14 @@
   "duckdb": [
    "SELECT * FROM sales PIVOT(SUM(amount) AS sum_amount FOR category IN ('Electronics', 'Clothing', 'Home'))"
   ],
-  "postgres": [
-   "SELECT * FROM sales"
-  ],
+  "postgres": "ERROR ASQLDialectError",
   "snowflake": [
    "SELECT * FROM sales PIVOT(SUM(amount) AS sum_amount FOR category IN ('Electronics', 'Clothing', 'Home'))"
   ],
   "bigquery": [
    "SELECT * FROM sales PIVOT(SUM(amount) AS sum_amount FOR category IN ('Electronics', 'Clothing', 'Home'))"
   ],
-  "mysql": [
-   "SELECT * FROM sales"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from sales PIVOT(SUM(amount) AS sum_amount FOR category IN ('Electronics', 'Clothing', 'Home'))"
   ]
@@ -3831,18 +3791,14 @@
   "duckdb": [
    "SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar))"
   ],
-  "postgres": [
-   "SELECT * FROM monthly_metrics"
-  ],
+  "postgres": "ERROR ASQLDialectError",
   "snowflake": [
    "SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar))"
   ],
   "bigquery": [
    "SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar))"
   ],
-  "mysql": [
-   "SELECT * FROM monthly_metrics"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar))"
   ]
@@ -6249,18 +6205,14 @@
   "duckdb": [
    "SELECT * FROM sales PIVOT(SUM(amount) AS sum_amount FOR category IN ('Electronics', 'Clothing'))"
   ],
-  "postgres": [
-   "SELECT * FROM sales"
-  ],
+  "postgres": "ERROR ASQLDialectError",
   "snowflake": [
    "SELECT * FROM sales PIVOT(SUM(amount) AS sum_amount FOR category IN ('Electronics', 'Clothing'))"
   ],
   "bigquery": [
    "SELECT * FROM sales PIVOT(SUM(amount) AS sum_amount FOR category IN ('Electronics', 'Clothing'))"
   ],
-  "mysql": [
-   "SELECT * FROM sales"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from sales PIVOT(SUM(amount) AS sum_amount FOR category IN ('Electronics', 'Clothing'))"
   ]
@@ -6269,18 +6221,14 @@
   "duckdb": [
    "SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar))"
   ],
-  "postgres": [
-   "SELECT * FROM monthly_metrics"
-  ],
+  "postgres": "ERROR ASQLDialectError",
   "snowflake": [
    "SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar))"
   ],
   "bigquery": [
    "SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar))"
   ],
-  "mysql": [
-   "SELECT * FROM monthly_metrics"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar))"
   ]
@@ -7409,18 +7357,14 @@
   "duckdb": [
    "SELECT * FROM sales PIVOT(SUM(amount) AS sum_amount FOR category IN ('Electronics', 'Clothing', 'Food'))"
   ],
-  "postgres": [
-   "SELECT * FROM sales"
-  ],
+  "postgres": "ERROR ASQLDialectError",
   "snowflake": [
    "SELECT * FROM sales PIVOT(SUM(amount) AS sum_amount FOR category IN ('Electronics', 'Clothing', 'Food'))"
   ],
   "bigquery": [
    "SELECT * FROM sales PIVOT(SUM(amount) AS sum_amount FOR category IN ('Electronics', 'Clothing', 'Food'))"
   ],
-  "mysql": [
-   "SELECT * FROM sales"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from sales PIVOT(SUM(amount) AS sum_amount FOR category IN ('Electronics', 'Clothing', 'Food'))"
   ]
@@ -7429,18 +7373,14 @@
   "duckdb": [
    "SELECT * FROM (SELECT customer_id, amount, status FROM orders) PIVOT(SUM(amount) AS sum_amount FOR status IN ('pending', 'shipped', 'delivered'))"
   ],
-  "postgres": [
-   "SELECT * FROM (SELECT customer_id, amount, status FROM orders)"
-  ],
+  "postgres": "ERROR ASQLDialectError",
   "snowflake": [
    "SELECT * FROM (SELECT customer_id, amount, status FROM orders) PIVOT(SUM(amount) AS sum_amount FOR status IN ('pending', 'shipped', 'delivered'))"
   ],
   "bigquery": [
    "SELECT * FROM (SELECT customer_id, amount, status FROM orders) PIVOT(SUM(amount) AS sum_amount FOR status IN ('pending', 'shipped', 'delivered'))"
   ],
-  "mysql": [
-   "SELECT * FROM (SELECT customer_id, amount, status FROM orders)"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from (from orders\nselect customer_id, amount, status) PIVOT(SUM(amount) AS sum_amount FOR status IN ('pending', 'shipped', 'delivered'))"
   ]
@@ -7449,18 +7389,14 @@
   "duckdb": [
    "SELECT * FROM (SELECT user_id, value, setting_name FROM user_settings) PIVOT(MAX(value) AS max_value FOR setting_name IN ('theme', 'language', 'timezone'))"
   ],
-  "postgres": [
-   "SELECT * FROM (SELECT user_id, value, setting_name FROM user_settings)"
-  ],
+  "postgres": "ERROR ASQLDialectError",
   "snowflake": [
    "SELECT * FROM (SELECT user_id, value, setting_name FROM user_settings) PIVOT(MAX(value) AS max_value FOR setting_name IN ('theme', 'language', 'timezone'))"
   ],
   "bigquery": [
    "SELECT * FROM (SELECT user_id, value, setting_name FROM user_settings) PIVOT(MAX(value) AS max_value FOR setting_name IN ('theme', 'language', 'timezone'))"
   ],
-  "mysql": [
-   "SELECT * FROM (SELECT user_id, value, setting_name FROM user_settings)"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from (from user_settings\nselect user_id, value, setting_name) PIVOT(MAX(value) AS max_value FOR setting_name IN ('theme', 'language', 'timezone'))"
   ]
@@ -7469,18 +7405,14 @@
   "duckdb": [
    "SELECT * FROM (SELECT issue_id, field_value, field_name FROM issue_custom_fields) PIVOT(MAX(field_value) AS max_field_value FOR field_name IN ('priority', 'sprint'))"
   ],
-  "postgres": [
-   "SELECT * FROM (SELECT issue_id, field_value, field_name FROM issue_custom_fields)"
-  ],
+  "postgres": "ERROR ASQLDialectError",
   "snowflake": [
    "SELECT * FROM (SELECT issue_id, field_value, field_name FROM issue_custom_fields) PIVOT(MAX(field_value) AS max_field_value FOR field_name IN ('priority', 'sprint'))"
   ],
   "bigquery": [
    "SELECT * FROM (SELECT issue_id, field_value, field_name FROM issue_custom_fields) PIVOT(MAX(field_value) AS max_field_value FOR field_name IN ('priority', 'sprint'))"
   ],
-  "mysql": [
-   "SELECT * FROM (SELECT issue_id, field_value, field_name FROM issue_custom_fields)"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from (from issue_custom_fields\nselect issue_id, field_value, field_name) PIVOT(MAX(field_value) AS max_field_value FOR field_name IN ('priority', 'sprint'))"
   ]
@@ -7489,18 +7421,14 @@
   "duckdb": [
    "SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar, apr))"
   ],
-  "postgres": [
-   "SELECT * FROM monthly_metrics"
-  ],
+  "postgres": "ERROR ASQLDialectError",
   "snowflake": [
    "SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar, apr))"
   ],
   "bigquery": [
    "SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar, apr))"
   ],
-  "mysql": [
-   "SELECT * FROM monthly_metrics"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar, apr))"
   ]
@@ -7509,18 +7437,14 @@
   "duckdb": [
    "SELECT * FROM quarterly_metrics UNPIVOT(value FOR quarter IN (q1, q2, q3, q4))"
   ],
-  "postgres": [
-   "SELECT * FROM quarterly_metrics"
-  ],
+  "postgres": "ERROR ASQLDialectError",
   "snowflake": [
    "SELECT * FROM quarterly_metrics UNPIVOT(value FOR quarter IN (q1, q2, q3, q4))"
   ],
   "bigquery": [
    "SELECT * FROM quarterly_metrics UNPIVOT(value FOR quarter IN (q1, q2, q3, q4))"
   ],
-  "mysql": [
-   "SELECT * FROM quarterly_metrics"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from quarterly_metrics UNPIVOT(value FOR quarter IN (q1, q2, q3, q4))"
   ]

@@ -66,6 +66,16 @@ _COLUMN_OP_EXAMPLES = [
 DIALECT_LIMITATIONS = {
     # "per...first by" uses QUALIFY which Trino doesn't support
     ("trino", "First Event per User"): "QUALIFY not supported in Trino",
+    # The target has no PIVOT / TABLESAMPLE; the query is refused
+    **{
+        (dialect, example): f"{dialect} has no PIVOT"
+        for dialect in ("mysql", "postgres", "sqlite", "trino")
+        for example in ("Pivot Rows to Columns", "Unpivot Columns to Rows")
+    },
+    **{
+        (dialect, "Percentage Sample"): f"{dialect} has no TABLESAMPLE"
+        for dialect in ("mysql", "redshift", "sqlite")
+    },
     # A date spine needs a series generator
     **{
         (dialect, example): f"{dialect} has no date series generator"

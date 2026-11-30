@@ -16,9 +16,11 @@ import typing as t
 
 import sqlglot
 from sqlglot.dialects.dialect import Dialect
+from sqlglot.errors import ErrorLevel, UnsupportedError
 
 from asql.core import Context, Plugin, Registry
 from asql.core.passes import run_passes
+from asql.errors import ASQLDialectError
 
 if t.TYPE_CHECKING:
     from asql.schema import Schema
@@ -128,7 +130,18 @@ def transpile(
         # SET, the target dialect, and scratch state for the passes.
         ctx = Context.from_dialect(asql_dialect, target=ctx_target)
         ast = run_passes(ast, registry.passes, "compile", ctx)
-        results.append(ast.sql(dialect=write, pretty=pretty))
+        try:
+            results.append(
+                ast.sql(
+                    dialect=write, pretty=pretty, unsupported_level=ErrorLevel.RAISE
+                )
+            )
+        except UnsupportedError as error:
+            # sqlglot would log this and print the query without the part the
+            # target cannot express.
+            raise ASQLDialectError(
+                f"{ctx_target} cannot express part of this query: {error}"
+            ) from error
 
     return results
 
