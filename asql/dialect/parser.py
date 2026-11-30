@@ -1615,24 +1615,33 @@ def _bind(
 
     Name-keyed tables (functions, steps, operators) are rebuilt whole. Syntax
     layers and raw table entries are applied on top of what `cls` inherits,
-    so for a subclass only those of the plugins `beyond` lacks are added.
+    so for a subclass only those of the plugins `beyond` lacks are added;
+    a raw entry on a table rebuilt here is applied whoever registered it,
+    since the rebuilding dropped it.
     """
     cls.REGISTRY = registry
     cls._shared_definitions = None  # parsed on first use, per class
-    cls.FUNCTIONS = {**Parser.FUNCTIONS, **registry.function_builders()}
-    cls.FUNCTION_PARSERS = {**Parser.FUNCTION_PARSERS, **registry.function_parsers()}
-    cls.NATURAL_FUNCTIONS = registry.natural_functions()
-    cls.SPOKEN_FUNCTIONS = registry.spoken_functions()
-    cls.STEPS = registry.steps
-    cls.TOKEN_STEPS = registry.token_steps()
-    cls.WORD_STEPS = registry.word_steps()
-    cls.RESERVED_STEP_WORDS = registry.reserved_step_words()
-    cls.TRAILING_STEPS = registry.trailing_steps()
-    cls.INFIX_OPERATORS = registry.operators_at("infix")
-    cls.PREFIX_OPERATORS = registry.operators_at("prefix")
+    rebuilt: dict[str, t.Any] = {
+        "FUNCTIONS": {**Parser.FUNCTIONS, **registry.function_builders()},
+        "FUNCTION_PARSERS": {**Parser.FUNCTION_PARSERS, **registry.function_parsers()},
+        "NATURAL_FUNCTIONS": registry.natural_functions(),
+        "SPOKEN_FUNCTIONS": registry.spoken_functions(),
+        "STEPS": registry.steps,
+        "TOKEN_STEPS": registry.token_steps(),
+        "WORD_STEPS": registry.word_steps(),
+        "RESERVED_STEP_WORDS": registry.reserved_step_words(),
+        "TRAILING_STEPS": registry.trailing_steps(),
+        "INFIX_OPERATORS": registry.operators_at("infix"),
+        "PREFIX_OPERATORS": registry.operators_at("prefix"),
+    }
+    for name, value in rebuilt.items():
+        setattr(cls, name, value)
 
+    added = {id(entry) for entry in registry.table_entries(beyond)}
     tables: dict[str, dict[t.Any, t.Any]] = {}
-    for entry in registry.table_entries(beyond):
+    for entry in registry.table_entries():
+        if id(entry) not in added and entry.table not in rebuilt:
+            continue  # inherited with the table
         if not isinstance(getattr(cls, entry.table, None), dict):
             raise ValueError(f"the parser has no table {entry.table!r}")
         table = tables.setdefault(entry.table, dict(getattr(cls, entry.table)))

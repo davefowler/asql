@@ -5,13 +5,11 @@ F6)."""
 from __future__ import annotations
 
 import duckdb
-import pytest
 import sqlglot
 
 import asql
 from asql.core import Plugin
 from asql.dialect import ASQL
-from asql.errors import ASQLCompilationError
 
 
 def compile_(query: str, write: str = "duckdb", **settings: object) -> str:
@@ -58,8 +56,7 @@ class TestSourceDefinitionAsJoinTarget:
 
     def test_as_the_from_source_of_a_join(self):
         result = rows(
-            self.BIG
-            + "from big(10) & users on users.id = big.user_id order by big.id",
+            self.BIG + "from big(10) & users on users.id = big.user_id order by big.id",
             ORDERS,
         )
         assert result == [(11, 1, 50, 1, "ann"), (12, 2, 70, 2, "bo")]
@@ -67,3 +64,51 @@ class TestSourceDefinitionAsJoinTarget:
     def test_an_explicit_alias_wins(self):
         sql = compile_(self.BIG + "from users & big(10) as b on users.id = b.user_id")
         assert "b.*" in sql and "AS b" in sql and "big" not in sql
+
+
+class TestTableEntriesThroughChainedPlugins:
+    """F6: `with_plugins` on an extended dialect rebuilds the function and
+    step tables from the registry; an earlier plugin's `plugin.table` entry
+    on one of them is applied again, not lost."""
+
+    @staticmethod
+    def _plugins() -> tuple[Plugin, Plugin]:
+        first = Plugin("f6_first")
+        first.table(
+            "FUNCTIONS", "FORTY_TWO", lambda args: sqlglot.exp.Literal.number(42)
+        )
+        second = Plugin("f6_second")
+        second.table("FUNCTIONS", "SEVEN", lambda args: sqlglot.exp.Literal.number(7))
+        return first, second
+
+    def test_chained(self):
+        first, second = self._plugins()
+        chained = ASQL.with_plugins([first]).with_plugins([second])
+        assert asql.transpile(
+            "from t select forty_two() as a, seven() as b", read=chained()
+        ) == ["SELECT 42 AS a, 7 AS b FROM t"]
+
+    def test_chained_is_the_same_as_together(self):
+        first, second = self._plugins()
+        query = "from t select forty_two() as a, seven() as b"
+        together = ASQL.with_plugins([first, second])
+        chained = ASQL.with_plugins([first]).with_plugins([second])
+        assert asql.transpile(query, read=chained()) == asql.transpile(
+            query, read=together()
+        )
+
+    def test_an_inherited_table_keeps_the_earlier_entry_once(self):
+        from sqlglot.tokens import TokenType
+
+        first = Plugin("f6_primary")
+        first.table(
+            "PRIMARY_PARSERS",
+            TokenType.HASH,
+            lambda p, token: sqlglot.exp.Literal.number(42),
+        )
+        second = Plugin("f6_other")
+        second.macro("twice(a)", "a * 2")
+        chained = ASQL.with_plugins([first]).with_plugins([second])
+        assert asql.transpile("from t select twice(#) as n", read=chained()) == [
+            "SELECT (42 * 2) AS n FROM t"
+        ]
