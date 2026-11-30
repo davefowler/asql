@@ -40,7 +40,7 @@ from asql.stdlib.rewrites.underscore_shorthands import (
     apply_implicit_function_aliases,
     apply_since_until_underscore_shorthands,
 )
-from asql.stdlib.targets import date_parts
+from asql.stdlib.targets import date_parts, unnest
 from asql.stdlib.targets.arg_max import transform_arg_max_min
 
 plugin = Plugin("asql.passes")
@@ -145,6 +145,22 @@ _compile(
 _compile(
     "day_of_year",
     lambda ast, ctx: date_parts.transform_day_of_year(ast),
+    targets=["bigquery"],
+)
+# sqlglot has no DayOfWeek spelling for these and prints DAY_OF_WEEK(d).
+_compile(
+    "day_of_week",
+    lambda ast, ctx: date_parts.transform_day_of_week(ast, "DOW"),
+    targets=["postgres", "redshift"],
+)
+_compile(
+    "day_of_week_bigquery",
+    lambda ast, ctx: date_parts.transform_day_of_week(ast, "DAYOFWEEK"),
+    targets=["bigquery"],
+)
+_compile(
+    "unnest_column_alias",
+    lambda ast, ctx: unnest.transform_unnest_column_alias(ast),
     targets=["bigquery"],
 )
 _compile(

@@ -453,3 +453,50 @@ class TestNothingElseIsDropped:
             "from t\nwhere c = 'x'\ngroup by a\nhaving SUM(b) > 1\n"
             "select a, SUM(b) AS total\norder by -a\nlimit 5\noffset 1"
         )
+
+
+# =============================================================================
+# L10: target spellings
+# =============================================================================
+
+
+class TestDayOfWeek:
+    def test_postgres(self) -> None:
+        sql = asql.transpile("from t select day of week d as dow", write="postgres")[0]
+        assert sql == "SELECT EXTRACT(DOW FROM d) AS dow FROM t"
+
+    def test_redshift(self) -> None:
+        sql = asql.transpile("from t select day of week d as dow", write="redshift")[0]
+        assert "DAY_OF_WEEK" not in sql
+        assert "DOW" in sql
+
+    def test_bigquery(self) -> None:
+        sql = asql.transpile("from t select day of week d as dow", write="bigquery")[0]
+        assert sql == "SELECT EXTRACT(DAYOFWEEK FROM d) AS dow FROM t"
+
+    def test_function_form(self) -> None:
+        sql = asql.transpile("from t select day_of_week(d) as dow", write="postgres")[0]
+        assert "DAY_OF_WEEK" not in sql
+
+    def test_duckdb_is_unchanged(self) -> None:
+        sql = asql.transpile("from t select day of week d as dow", write="duckdb")[0]
+        assert sql == "SELECT DAYOFWEEK(d) AS dow FROM t"
+
+
+class TestBigQueryExplode:
+    def test_alias_is_kept(self) -> None:
+        sql = asql.transpile(
+            "from posts\nexplode tags as tag\nselect id, tag", write="bigquery"
+        )[0]
+        assert sql == "SELECT id, tag FROM posts CROSS JOIN UNNEST(tags) AS tag"
+
+    def test_written_unnest_alias_is_kept(self) -> None:
+        sql = asql.transpile(
+            "from posts\ncross join unnest(tags) as tag\nselect id, tag",
+            write="bigquery",
+        )[0]
+        assert sql == "SELECT id, tag FROM posts CROSS JOIN UNNEST(tags) AS tag"
+
+    def test_other_targets_are_unchanged(self) -> None:
+        sql = asql.transpile("from posts\nexplode tags as tag", write="postgres")[0]
+        assert sql == "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag"
