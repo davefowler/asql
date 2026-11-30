@@ -32,12 +32,13 @@ from sqlglot.helper import seq_get
 from sqlglot.parser import Parser
 from sqlglot.tokens import Token, TokenType
 
+from asql.core import Context, Registry
+from asql.core.passes import run_passes
 from asql.dialect.transforms.count_entity import ENTITY_CANDIDATE
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 from asql.functions import (
     ASQL_FUNCTION_REGISTRY,
-    COMPREHENSION_META,
     NATURAL_DATE_DIRECTIONS,
     NATURAL_DATE_UNITS,
     SAMPLE_META,
@@ -47,6 +48,7 @@ from asql.functions import (
     get_natural_date_function,
     remember_call,
 )
+from asql.stdlib import REGISTRY
 
 if t.TYPE_CHECKING:
     pass
@@ -161,6 +163,10 @@ class ASQLParser(Parser):
         from orders group by month(date)
     """
 
+    # The plugin set this parser reads its tables from. A parser built for a
+    # user's plugins is a subclass with another registry.
+    REGISTRY: t.ClassVar[Registry] = REGISTRY
+
     # Transform keywords that should not be treated as table aliases
     _TRANSFORM_KEYWORDS = frozenset(
         {
@@ -226,17 +232,6 @@ class ASQLParser(Parser):
                 result.append(transformed)
 
         return result
-
-    # Valid values for settings that have constrained options
-    _VALID_WEEK_START = frozenset({"monday", "sunday"})
-    _VALID_RELATIVE_DATE_TYPE = frozenset({"timestamp", "date"})
-    _VALID_EQUALITY = frozenset({"single", "double"})
-    _VALID_COUNT = frozenset({"hash", "function"})
-    _VALID_COALESCE = frozenset({"operator", "function"})
-    _VALID_DESCENDING = frozenset({"prefix", "suffix"})
-    _VALID_CAST = frozenset({"double_colon", "function"})
-    _VALID_QUOTES = frozenset({"double", "single"})
-    _VALID_FUNCTION_SHORTHAND = frozenset({"underscore", "space", "parens"})
 
     # PER clause: qualify operations (FIRST/LAST) - maps to (reverse_order,)
     # FIRST: keep order as-is, LAST: reverse the order
@@ -314,157 +309,18 @@ class ASQLParser(Parser):
 
     @classmethod
     def normalize_setting(cls, key: str, value: t.Any) -> t.Any:
-        """Validate a setting value and lowercase constrained choices.
-
-        Raises ValueError for invalid values.
-        """
-        validators = {
-            "week_start": (cls._VALID_WEEK_START, "must be 'monday' or 'sunday'"),
-            "relative_date_type": (
-                cls._VALID_RELATIVE_DATE_TYPE,
-                "must be 'timestamp' or 'date'",
-            ),
-            "equality": (cls._VALID_EQUALITY, "must be 'single' or 'double'"),
-            "count": (cls._VALID_COUNT, "must be 'hash' or 'function'"),
-            "coalesce": (cls._VALID_COALESCE, "must be 'operator' or 'function'"),
-            "descending": (cls._VALID_DESCENDING, "must be 'prefix' or 'suffix'"),
-            "cast": (cls._VALID_CAST, "must be 'double_colon' or 'function'"),
-            "quotes": (cls._VALID_QUOTES, "must be 'double' or 'single'"),
-            "function_shorthand": (
-                cls._VALID_FUNCTION_SHORTHAND,
-                "must be 'underscore', 'space', or 'parens'",
-            ),
-        }
-
-        if key in validators:
-            valid_values, error_msg = validators[key]
-            str_value = str(value).lower() if value is not None else ""
-            if str_value not in valid_values:
-                raise ValueError(f"Invalid value for {key}: '{value}' - {error_msg}")
-            return str_value
-
-        # Validate boolean settings
-        boolean_settings = {
-            "auto_spine",
-            "infer_join_keys",
-            "fanout_protection",
-            "include_transpilation_comments",
-            "passthrough_comments",
-            "squash_empty_ctes",
-            "keep_final_empty_cte",
-            "ignore_aliases",
-        }
-        if key in boolean_settings and not isinstance(value, bool):
-            raise ValueError(
-                f"Invalid value for {key}: '{value}' - must be true or false"
-            )
-        return value
+        """Validate a setting value against its declaration (see
+        `asql.core.settings.Setting`). Raises ValueError for invalid values."""
+        return cls.REGISTRY.normalize_setting(key, value)
 
     def _apply_asql_transforms(self, stmt: exp.Expr) -> exp.Expr:
-        """Apply ASQL-specific AST transforms after parsing.
+        """Run the parse-stage passes (declared in asql/stdlib/passes.py).
 
-        Reads all settings from self.dialect.settings.
-
-        Transform order (Phase 1 - no output dialect needed):
-        1. Underscore shorthands (days_since_created_at → DATEDIFF)
-        2. Implicit function aliases (SUM(amount) → SUM(amount) AS sum_amount)
-        3. Auto-aliasing (function calls without explicit aliases)
-        4. FK shorthand (ON user_id → ON orders.user_id = users.id) - needs schema
-        5. Auto-qualify columns (resolve ambiguous columns in JOINs)
-
-        Transform order (Phase 2 - generate universal SQL):
-        7. Alias reuse → CTE chains (works on all dialects including DuckDB)
-        8. List comprehension → ARRAY(SELECT...) (works on all dialects)
-        9. Auto-spine → gap-filling CTEs (SQLGlot converts generate_series)
-        10. Remove guarantee wrappers (cleanup)
+        They need no target dialect, so SQL → ASQL and the visual editor see
+        their effect as well as `asql.transpile()`.
         """
-        # Read settings from dialect
-        schema = self._get_setting("schema")
-        week_start = self._get_setting("week_start", "monday")
-        relative_date_type = self._get_setting("relative_date_type", "timestamp")
-        alias_template = self._get_setting("alias_template")
-        alias_prefixes = self._get_setting("alias_prefixes", {})
-        alias_templates = self._get_setting("alias_templates", {})
-        infer_join_keys = self._get_setting("infer_join_keys", False)
-        fanout_protection = self._get_setting("fanout_protection", True)
-
-        # Build CompileSettings object for transform functions
-        from asql.config import CompileSettings
-
-        settings = CompileSettings(
-            week_start=week_start,
-            schema=schema,
-            alias_template=alias_template,
-            alias_prefixes=alias_prefixes,
-            alias_templates=alias_templates,
-            relative_date_type=relative_date_type,
-            infer_join_keys=infer_join_keys,
-            fanout_protection=fanout_protection,
-            include_transpilation_comments=self._get_setting(
-                "include_transpilation_comments", True
-            ),
-        )
-
-        # Import parser-stage transforms (from asql/dialect/transforms/)
-        from asql.dialect.transforms.auto_alias import apply_auto_aliasing
-        from asql.dialect.transforms.auto_qualify import auto_qualify_columns
-        from asql.dialect.transforms.count_entity import resolve_count_entities
-        from asql.dialect.transforms.date_units import (
-            fill_default_week_start,
-            reject_numeric_comparisons,
-        )
-        from asql.dialect.transforms.join_fk_shorthand import transform_fk_shorthand
-        from asql.dialect.transforms.over_shorthand import apply_over_shorthand
-        from asql.dialect.transforms.pivot_group_by import apply_pivot_group_by
-        from asql.dialect.transforms.underscore_shorthands import (
-            apply_implicit_function_aliases,
-            apply_since_until_underscore_shorthands,
-        )
-
-        # === Phase 1: Basic transforms (no dialect/schema required) ===
-        stmt = apply_pivot_group_by(stmt)
-        stmt = apply_over_shorthand(stmt)
-        stmt = reject_numeric_comparisons(stmt)
-        stmt = fill_default_week_start(stmt, week_start)
-        stmt = apply_since_until_underscore_shorthands(stmt, settings)
-        stmt = resolve_count_entities(stmt, settings)
-        stmt = apply_implicit_function_aliases(stmt, settings)
-        stmt = apply_auto_aliasing(stmt, settings)
-
-        # === Phase 2: Join inference (uses the schema when there is one) ===
-        stmt = transform_fk_shorthand(stmt, settings)
-
-        # Auto-qualify columns in joins (expands SELECT * to table.* for each table)
-        stmt = auto_qualify_columns(stmt)
-
-        # List comprehension: Convert to ARRAY(SELECT...) which works everywhere
-        # This is done in parser because it doesn't need output dialect knowledge -
-        # the ARRAY(SELECT...) form works on all dialects. DuckDB post-processing
-        # in list_comprehension.py converts it back to native syntax.
-        stmt = self._transform_list_comprehensions_universal(stmt)
-
-        # === Dialect-aware transforms moved to asql.transpile() ===
-        # The following transforms need the OUTPUT dialect and run in asql.transpile():
-        # - spine_transform (exp.Spine → gap-filling CTEs)
-        # - alias_reuse (same-row refs → CTEs for non-DuckDB)
-        # - column_operators (* EXCEPT → explicit columns)
-
-        return stmt
-
-    def _transform_list_comprehensions_universal(self, stmt: exp.Expr) -> exp.Expr:
-        """Convert list comprehensions to ARRAY(SELECT...) which works on all dialects.
-
-        Transforms: [x * 2 FOR x IN arr] → ARRAY(SELECT x * 2 FROM UNNEST(arr) AS x)
-        """
-        for node in stmt.walk():
-            if isinstance(node, exp.Array):
-                exprs = node.expressions
-                if exprs and isinstance(exprs[0], exp.Comprehension):
-                    comp = exprs[0]
-                    node.meta[COMPREHENSION_META] = comp.copy()
-                    converted = self._comprehension_to_array_select(comp)
-                    node.set("expressions", converted.expressions)
-        return stmt
+        ctx = Context.from_dialect(self.dialect)
+        return run_passes(stmt, self.REGISTRY.passes, "parse", ctx)
 
     # Token types that are join operators (should not be parsed as table aliases)
     _JOIN_OPERATOR_TOKENS = frozenset(
@@ -1753,38 +1609,6 @@ class ASQLParser(Parser):
 
         # Not a comprehension - return as array literal
         return exp.Array(expressions=[parsed] if parsed else [])
-
-    def _comprehension_to_array_select(self, comp: exp.Comprehension) -> exp.Expr:
-        """Convert exp.Comprehension to ARRAY(SELECT expr FROM UNNEST(arr) AS var [WHERE cond]).
-
-        This generates portable SQL that works on Postgres, BigQuery, etc.
-        (DuckDB native syntax is handled by post-processing in list_comprehension.py)
-        """
-        # Extract parts from Comprehension
-        select_expr = comp.this  # The expression to evaluate
-        var_expr = comp.expression  # The loop variable
-        iterator = comp.args.get("iterator")  # The array to iterate
-        condition = comp.args.get("condition")  # Optional IF condition
-
-        # Get variable name
-        var_name = var_expr.name if hasattr(var_expr, "name") else str(var_expr)
-
-        # Build UNNEST with alias
-        unnest = exp.Unnest(
-            expressions=[iterator],
-            alias=exp.TableAlias(this=exp.to_identifier(var_name)),
-        )
-
-        # Build SELECT
-        select = exp.Select(
-            expressions=[select_expr],
-            from_=exp.From(this=unnest),
-        )
-
-        if condition:
-            select.set("where", exp.Where(this=condition))
-
-        return exp.Array(expressions=[select])
 
     def _match_transform(self) -> str | None:
         """Match a transform keyword and return its name.

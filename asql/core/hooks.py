@@ -1,0 +1,129 @@
+"""The hook records a plugin registers.
+
+Four carry behavior:
+
+- `FunctionDef`: a name that expands to an expression (`days_since(x)`).
+- `StepDef`: a pipeline keyword (`deduplicate by ...`).
+- `OperatorDef`: expression syntax that is not a function call (`x contains y`).
+- `PassDef`: an AST pass, at parse stage or at compile stage.
+
+`Setting` (in `asql.core.settings`) is the fifth record; it declares an option.
+"""
+
+from __future__ import annotations
+
+import typing as t
+from dataclasses import dataclass
+
+from sqlglot import exp
+
+if t.TYPE_CHECKING:
+    from sqlglot.parser import Parser
+
+    from asql.core.context import Context
+
+# sqlglot's protocol: build(args), or build(args, dialect) when the builder
+# names a `dialect` parameter.
+Builder = t.Callable[..., t.Any]
+Stage = t.Literal["parse", "compile"]
+
+
+@dataclass(frozen=True)
+class FunctionDef:
+    """`name(args)` → expression.
+
+    `build` receives the parsed argument list and returns the node. `parse`
+    replaces argument parsing altogether, for functions with their own
+    argument grammar (`bucket(x, start=0, end=100, width=10)`); it is called
+    after the opening parenthesis has been consumed.
+
+    `natural` also accepts the paren-free prefix form (`sum amount`,
+    `sum of amount`) and the underscore form (`sum_amount`).
+    """
+
+    name: str
+    build: Builder | None = None
+    parse: t.Callable[[t.Any], exp.Expr | None] | None = None
+    aliases: tuple[str, ...] = ()
+    natural: bool = False
+    # Tag the built node with the written call so SQL → ASQL and the visual
+    # editor print `name(args)` and not its expansion.
+    remember: bool = False
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return (self.name, *self.aliases)
+
+
+@dataclass(frozen=True)
+class StepDef:
+    """A pipeline step: `keyword ...` after a source.
+
+    `parse(parser, query)` consumes the step's tokens (the keyword itself is
+    already consumed) and returns the transformed query, or None to decline.
+
+    `reads_output`: the step reads the rows of the query before it. After an
+    aggregate block that query is closed into a CTE first, so the step sees
+    the grouped output and not the pre-aggregation rows.
+
+    `token`: the keyword is a SQL keyword token (WHERE, LIMIT, `&`), not a
+    plain word, and is recognized by token type.
+    """
+
+    keyword: str
+    parse: t.Callable[[t.Any, t.Any], t.Any]
+    reads_output: bool = False
+    token: t.Any = None
+    # Reserved: never read as a table alias (`from orders sample 10`).
+    reserved: bool = True
+
+
+@dataclass(frozen=True)
+class OperatorDef:
+    """Expression syntax keyed by words, at one precedence level.
+
+    position="infix":  `left WORDS right`, build(left, right)
+    position="prefix": `WORDS operand`,    build(operand)
+
+    `level` is the sqlglot precedence level the operator binds at:
+    "comparison" for infix, "unary" for prefix.
+    """
+
+    words: tuple[str, ...]
+    build: t.Callable[..., exp.Expr]
+    position: t.Literal["infix", "prefix"] = "infix"
+    level: t.Literal["comparison", "unary"] = "comparison"
+
+    @property
+    def spelling(self) -> str:
+        return " ".join(self.words).lower()
+
+
+@dataclass(frozen=True)
+class PassDef:
+    """An AST pass: `fn(ast, ctx) -> ast` (returning None keeps `ast`).
+
+    stage="parse" passes run inside the ASQL parser, with no target dialect,
+    so SQL → ASQL and the visual editor see their effect too. stage="compile"
+    passes run in `asql.transpile()` once the target is known.
+
+    `after` / `before` name passes this one must follow / precede; the runner
+    sorts on them and refuses a cycle. `targets` limits a compile pass to
+    those target dialects; `skip_targets` excludes some.
+    """
+
+    name: str
+    fn: t.Callable[[exp.Expr, Context], exp.Expr | None]
+    stage: Stage = "compile"
+    after: tuple[str, ...] = ()
+    before: tuple[str, ...] = ()
+    targets: tuple[str, ...] = ()
+    skip_targets: tuple[str, ...] = ()
+
+    def applies_to(self, target: str | None) -> bool:
+        if self.targets and target not in self.targets:
+            return False
+        return target not in self.skip_targets
+
+
+ParserMethod = t.Callable[["Parser"], exp.Expr | None]

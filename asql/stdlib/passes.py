@@ -1,0 +1,189 @@
+"""The AST passes ASQL ships with, and the order they run in.
+
+Each pass is implemented in `asql/dialect/transforms/` (parse stage) or
+`asql/compiler/` (compile stage); this module is the single place that says
+which run, when, and for which targets. Within a stage, passes run in the
+order written here unless an `after=` says otherwise; the `after=` edges
+record the dependencies that are real, so a reordering that breaks one fails
+when the registry is built.
+"""
+
+from __future__ import annotations
+
+import typing as t
+
+from sqlglot import exp
+
+from asql.compiler import comprehension, date_parts, group_aliases, window_order
+from asql.compiler.alias_reuse import apply_alias_reuse
+from asql.compiler.arg_max import transform_arg_max_min
+from asql.compiler.column_operators import transform_column_operators_for_dialect
+from asql.compiler.fanout import protect_fanout_aggregates
+from asql.compiler.metrics import check_metric_fanout, resolve_semantic_references
+from asql.compiler.spine import transform_spine_expressions
+from asql.core import Context, Plugin
+from asql.dialect.transforms.auto_alias import apply_auto_aliasing
+from asql.dialect.transforms.auto_qualify import auto_qualify_columns
+from asql.dialect.transforms.count_entity import resolve_count_entities
+from asql.dialect.transforms.date_units import (
+    fill_default_week_start,
+    reject_numeric_comparisons,
+)
+from asql.dialect.transforms.join_fk_shorthand import transform_fk_shorthand
+from asql.dialect.transforms.over_shorthand import apply_over_shorthand
+from asql.dialect.transforms.pivot_group_by import apply_pivot_group_by
+from asql.dialect.transforms.underscore_shorthands import (
+    apply_implicit_function_aliases,
+    apply_since_until_underscore_shorthands,
+)
+
+plugin = Plugin("asql.passes")
+
+Pass = t.Callable[[exp.Expr, Context], exp.Expr | None]
+
+
+def _parse(name: str, fn: Pass, **order: t.Any) -> None:
+    plugin.rewrite(name, stage="parse", **order)(fn)
+
+
+def _compile(name: str, fn: Pass, **order: t.Any) -> None:
+    plugin.rewrite(name, stage="compile", **order)(fn)
+
+
+# =============================================================================
+# Parse stage: no target dialect. SQL → ASQL and the visual editor see these.
+# =============================================================================
+
+_parse("pivot_group_by", lambda ast, ctx: apply_pivot_group_by(ast))
+_parse("over_shorthand", lambda ast, ctx: apply_over_shorthand(ast))
+_parse("reject_numeric_comparisons", lambda ast, ctx: reject_numeric_comparisons(ast))
+_parse(
+    "week_start",
+    lambda ast, ctx: fill_default_week_start(ast, ctx.get("week_start", "monday")),
+)
+# `days_since_created_at` → the function call, before anything names columns.
+_parse(
+    "underscore_shorthands",
+    lambda ast, ctx: apply_since_until_underscore_shorthands(ast, ctx.compile),
+)
+_parse("count_entities", lambda ast, ctx: resolve_count_entities(ast, ctx.compile))
+_parse(
+    "implicit_function_aliases",
+    lambda ast, ctx: apply_implicit_function_aliases(ast, ctx.compile),
+    after=["underscore_shorthands"],
+)
+# Names every unaliased call, so it follows the passes that create calls.
+_parse(
+    "auto_alias",
+    lambda ast, ctx: apply_auto_aliasing(ast, ctx.compile),
+    after=["week_start", "count_entities", "implicit_function_aliases"],
+)
+_parse("join_inference", lambda ast, ctx: transform_fk_shorthand(ast, ctx.compile))
+# Qualifies against the joins as resolved.
+_parse(
+    "auto_qualify",
+    lambda ast, ctx: auto_qualify_columns(ast),
+    after=["join_inference"],
+)
+_parse("comprehensions", lambda ast, ctx: comprehension.expand_comprehensions(ast))
+
+
+# =============================================================================
+# Compile stage: the target dialect is known (`ctx.target`).
+# =============================================================================
+
+# Reads the query's own ORDER BY and projection aliases, so it runs before
+# any pass that wraps the query in CTEs.
+_compile(
+    "window_order",
+    lambda ast, ctx: window_order.resolve_running_window_order(ast),
+    before=["spine", "alias_reuse"],
+)
+# Metric names and `relationship.attribute`; the joins it adds must be
+# visible to fanout protection.
+_compile(
+    "semantic_references",
+    lambda ast, ctx: resolve_semantic_references(ast, ctx.compile),
+)
+_compile(
+    "fanout",
+    lambda ast, ctx: protect_fanout_aggregates(ast, ctx.compile),
+    after=["semantic_references"],
+)
+_compile(
+    "metric_fanout_check",
+    lambda ast, ctx: check_metric_fanout(ast),
+    after=["fanout"],
+)
+# Needs the GROUP BY keys as written, aliases included.
+_compile(
+    "spine",
+    lambda ast, ctx: transform_spine_expressions(ast, ctx.target or "", ctx.compile),
+    after=["fanout"],
+    before=["group_by_aliases"],
+)
+_compile(
+    "group_by_aliases",
+    lambda ast, ctx: group_aliases.strip_group_by_aliases(ast),
+)
+_compile(
+    "day_of_year",
+    lambda ast, ctx: date_parts.transform_day_of_year(ast, ctx.target or ""),
+    targets=["bigquery"],
+)
+_compile(
+    "timezone_source",
+    lambda ast, ctx: date_parts.transform_timezone_source(ast, ctx.target or ""),
+    targets=["mysql"],
+)
+_compile(
+    "timestamp_literals",
+    lambda ast, ctx: date_parts.transform_timestamp_literals(ast, ctx.target or ""),
+)
+# Relative dates move to CURRENT_DATE first, so their intervals type as DATE.
+_compile(
+    "relative_date_comparisons",
+    lambda ast, ctx: date_parts.transform_bigquery_relative_date_comparisons(
+        ast, ctx.target or "", ctx.schema
+    ),
+    targets=["bigquery"],
+)
+_compile(
+    "calendar_intervals",
+    lambda ast, ctx: date_parts.transform_bigquery_calendar_intervals(
+        ast, ctx.target or "", ctx.schema
+    ),
+    targets=["bigquery"],
+    after=["relative_date_comparisons"],
+)
+_compile("arg_max", lambda ast, ctx: transform_arg_max_min(ast, ctx.target or ""))
+# After spine, whose COUNT rewrite must not look like an alias reference.
+_compile(
+    "alias_reuse",
+    lambda ast, ctx: apply_alias_reuse(ast, dialect=ctx.target),
+    after=["spine", "group_by_aliases"],
+)
+_compile(
+    "column_operators",
+    lambda ast, ctx: transform_column_operators_for_dialect(
+        ast, ctx.target, ctx.compile
+    ),
+)
+_compile(
+    "native_comprehensions",
+    lambda ast, ctx: comprehension.restore_comprehensions(ast),
+    targets=["duckdb"],
+)
+
+
+def _strip_comments(ast: exp.Expr, ctx: Context) -> exp.Expr | None:
+    if ctx.get("passthrough_comments", True):
+        return None
+    for node in ast.walk():
+        if node.comments:
+            node.comments = []
+    return ast
+
+
+# Last: earlier passes add comments of their own (transpilation notes).
+_compile("strip_comments", _strip_comments)

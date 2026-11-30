@@ -17,22 +17,20 @@ if TYPE_CHECKING:
     from asql.schema import Schema
 
 
-# Registry of known compile settings for SET statement parsing
-KNOWN_COMPILE_SETTINGS = {
-    "week_start",
-    "relative_date_type",
-    "dialect",
-    # Auto-alias settings
-    "alias_template",
-    "alias_prefixes",
-    "alias_templates",
-    # Join key inference - used for docs/playground examples that don't have real schemas
-    "infer_join_keys",
-    "fanout_protection",
-    # Comment settings
-    "include_transpilation_comments",
-    "passthrough_comments",
-}
+def __getattr__(name: str) -> Any:
+    # KNOWN_COMPILE_SETTINGS: the compile settings a query can change with
+    # `SET` (plus `dialect`, the inline spelling of `extend_dialect`). Derived
+    # from the declarations, and resolved on first use because the modules
+    # that declare settings import this one.
+    if name == "KNOWN_COMPILE_SETTINGS":
+        from asql.stdlib import REGISTRY
+
+        return {
+            setting.name
+            for setting in REGISTRY.settings.values()
+            if setting.group == "compile" and setting.inline
+        } | {"dialect"}
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 @dataclass

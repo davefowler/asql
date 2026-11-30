@@ -3,11 +3,15 @@
 This is the main dialect class that connects the tokenizer, parser, and generator.
 """
 
+import typing as t
+
 from sqlglot.dialects.dialect import Dialect
 
+from asql.core import Registry
 from asql.dialect.generator import ASQLGenerator
 from asql.dialect.parser import ASQLParser
 from asql.dialect.tokenizer import ASQLTokenizer
+from asql.stdlib import REGISTRY
 
 
 class ASQL(Dialect):
@@ -52,68 +56,12 @@ class ASQL(Dialect):
     - Date arithmetic: `col + 7 days` → `col + INTERVAL '7' DAY`
     """
 
-    # All supported ASQL settings - can be passed to constructor or set via SET statements
-    SUPPORTED_SETTINGS = {
-        # Inherited from Dialect
-        "version",
-        "normalization_strategy",
-        # === Compile Settings (ASQL → SQL) ===
-        # IMPORTANT: extend_dialect is the INPUT/PARSING dialect, NOT the output dialect!
-        # It determines what SQL syntax is allowed INSIDE ASQL queries.
-        # Example: extend_dialect="duckdb" allows DuckDB-specific syntax in ASQL.
-        # The OUTPUT dialect is separate (passed to transpile(write=...) or compile(dialect=...))
-        "extend_dialect",  # SQL dialect that ASQL extends for parsing (e.g., "duckdb")
-        "schema",  # Schema object for FK inference, column operators
-        "auto_spine",  # Gap-filling for date GROUP BY (default: True)
-        "week_start",  # "monday" or "sunday" (default: "monday")
-        "relative_date_type",  # "timestamp" or "date" (default: "timestamp")
-        "alias_template",  # Default auto-alias template
-        "alias_prefixes",  # {"count": "num", "sum": "total"}
-        "alias_templates",  # Per-function alias templates
-        "infer_join_keys",  # Use {table}_id convention (default: False)
-        "fanout_protection",  # Pre-aggregate many-side tables to avoid additive fanout
-        "include_transpilation_comments",  # Add /* ASQL: ... */ comments (default: True)
-        "passthrough_comments",  # Preserve source comments (default: True)
-        # === Style Settings (SQL → ASQL) ===
-        "equality",  # "single" or "double" (default: "single")
-        "count",  # "hash" or "function" (default: "hash")
-        "coalesce",  # "operator" or "function" (default: "operator")
-        "descending",  # "prefix" or "suffix" (default: "prefix")
-        "cast",  # "double_colon" or "function" (default: "double_colon")
-        "quotes",  # "double" or "single" (default: "double")
-        "function_shorthand",  # "underscore", "space", "parens" (default: "underscore")
-        "squash_empty_ctes",  # Remove pass-through CTEs (default: True)
-        "keep_final_empty_cte",  # Keep final empty CTE (default: False)
-        "ignore_aliases",  # Strip explicit aliases (default: False)
-    }
-
-    # Default values for all settings
-    SETTING_DEFAULTS: dict[str, object] = {
-        # Compile settings
-        "extend_dialect": None,
-        "schema": None,
-        "auto_spine": True,
-        "week_start": "monday",
-        "relative_date_type": "timestamp",
-        "alias_template": None,
-        "alias_prefixes": {},
-        "alias_templates": {},
-        "infer_join_keys": False,
-        "fanout_protection": True,
-        "include_transpilation_comments": True,
-        "passthrough_comments": True,
-        # Style settings
-        "equality": "single",
-        "count": "hash",
-        "coalesce": "operator",
-        "descending": "prefix",
-        "cast": "double_colon",
-        "quotes": "double",
-        "function_shorthand": "underscore",
-        "squash_empty_ctes": True,
-        "keep_final_empty_cte": False,
-        "ignore_aliases": False,
-    }
+    # Every setting is declared once, in a plugin (`asql/stdlib/settings.py`
+    # for the built-in ones). These two views are what sqlglot's Dialect and
+    # the constructor read.
+    REGISTRY: t.ClassVar[Registry] = REGISTRY
+    SUPPORTED_SETTINGS = {"version", "normalization_strategy", *REGISTRY.settings}
+    SETTING_DEFAULTS: dict[str, object] = REGISTRY.setting_defaults()
 
     # Dialect configuration constants (following ClickHouse pattern)
     DPIPE_IS_STRING_CONCAT = True  # || is string concatenation, not OR
@@ -144,7 +92,7 @@ class ASQL(Dialect):
                     kwargs[key] = default
 
         for key, value in kwargs.items():
-            kwargs[key] = ASQLParser.normalize_setting(key, value)
+            kwargs[key] = self.REGISTRY.normalize_setting(key, value)
 
         # The parser's transforms call Schema methods, so a dict is converted once here.
         schema = kwargs.get("schema")

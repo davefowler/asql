@@ -1,0 +1,65 @@
+"""Ordering and running AST passes."""
+
+from __future__ import annotations
+
+import typing as t
+
+from sqlglot import exp
+
+from asql.core.hooks import PassDef, Stage
+
+if t.TYPE_CHECKING:
+    from asql.core.context import Context
+
+
+def order_passes(passes: t.Sequence[PassDef]) -> list[PassDef]:
+    """Sort passes so every `after` / `before` constraint holds.
+
+    Registration order breaks ties, so a set of passes with no constraints
+    runs exactly as registered. Raises ValueError for an unknown name or a
+    cycle: both are mistakes in a plugin, found when the registry is built.
+    """
+    by_name = {p.name: p for p in passes}
+    index = {p.name: i for i, p in enumerate(passes)}
+    must_follow: dict[str, set[str]] = {p.name: set() for p in passes}
+
+    def edge(first: str, then: str, declared_by: str) -> None:
+        for name in (first, then):
+            if name not in by_name:
+                raise ValueError(
+                    f"pass {declared_by!r} is ordered against unknown pass {name!r}"
+                )
+        must_follow[then].add(first)
+
+    for p in passes:
+        for name in p.after:
+            edge(name, p.name, p.name)
+        for name in p.before:
+            edge(p.name, name, p.name)
+
+    ordered: list[PassDef] = []
+    placed: set[str] = set()
+    remaining = list(passes)
+    while remaining:
+        ready = [p for p in remaining if must_follow[p.name] <= placed]
+        if not ready:
+            names = ", ".join(sorted(p.name for p in remaining))
+            raise ValueError(f"passes are ordered in a cycle: {names}")
+        chosen = min(ready, key=lambda p: index[p.name])
+        ordered.append(chosen)
+        placed.add(chosen.name)
+        remaining.remove(chosen)
+    return ordered
+
+
+def run_passes(
+    ast: exp.Expr, passes: t.Iterable[PassDef], stage: Stage, ctx: Context
+) -> exp.Expr:
+    """Run the passes of `stage` that apply to `ctx.target`, in order."""
+    for p in passes:
+        if p.stage != stage or not p.applies_to(ctx.target):
+            continue
+        result = p.fn(ast, ctx)
+        if result is not None:
+            ast = result
+    return ast
