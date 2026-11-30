@@ -1,6 +1,15 @@
 # ASQL as a plugin framework: audit and plan
 
-2026-11-29. Status: proposal, nothing implemented.
+2026-11-29. Status: implemented on the local branch `plugin-core` (9 commits
+on top of `origin/main`, nothing pushed). Sections 1 to 9 are the plan as
+written before the work; **section 10 is what was built and how it turned
+out**, and is the part to read first.
+
+Correction to the audit below: it was run on `railway-iac`, which was 13
+commits behind `origin/main`. On current main the two `SET` bugs in section 4
+and the regex post-pass (mechanism 9) were already fixed, and there were two
+more passes (`over_shorthand`, `arg_max`). The work was done from current
+main.
 
 **Question.** If every addition ASQL makes on top of sqlglot were re-implemented
 as a plugin, what hooks would the plugin system need, and is that even possible?
@@ -536,3 +545,109 @@ Things the audit found that the rewrite removes, as opposed to preserves:
 4. **New language changes.** Fixing broken behavior found during the port is
    in scope (section 8). Still open is whether to also make design changes
    that are not bug fixes, such as the items in `docs/spec_future.md`.
+
+---
+
+## 10. What was built, and whether it is better
+
+### What exists now
+
+| Hook | State | Where |
+|---|---|---|
+| `setting` | Done. 22 settings declared once | `asql/stdlib/settings.py` |
+| `function`, `macro`, in-file `def` | Done. ~80 names registered; `def` in expression and table shapes | `asql/stdlib/functions.py`, `asql/core/macros.py` |
+| `rewrite` / `check` | Done. 12 parse-stage and 16 compile-stage passes, ordered by `after=` / `before=` | `asql/stdlib/passes.py` |
+| `step` | Done. 20 SQL clauses and 13 sugar steps registered; sugar implementations moved out of the parser | `asql/stdlib/pipeline.py`, `asql/stdlib/steps.py` |
+| `operator` | Partly. Word operators only: 7 infix, 6 prefix | `asql/stdlib/operators.py` |
+| `spelling` | Not built | |
+| `syntax` escape hatch | Not built | |
+
+User-facing: `def name(params) = body` in a query file, `asql.Plugin`,
+`asql.transpile(..., plugins=[...])`, `ASQL.with_plugins([...])`. Documented in
+`docs/syntax/definitions.md` and `docs/learn-more/plugins.md`.
+
+### Measured
+
+| | Before (`origin/main`) | After |
+|---|---|---|
+| Tests passing | 5,256 | 5,788 |
+| `asql/dialect/parser.py` | 4,231 lines | 3,056 |
+| `asql/transpile.py` | 504 lines | 164 |
+| `asql/functions.py` | 706 lines | 478 |
+| `asql/core/` (framework) | none | 1,006 lines |
+| `asql/stdlib/` (registrations and moved steps) | none | 1,384 lines |
+| Net change in `asql/` | | +3,144 / −2,174 |
+
+The package is about 970 lines larger. Nearly all of that is the framework;
+the language's own code is roughly the same size, in different places.
+
+### Places to edit to add one thing
+
+| To add | Before | After |
+|---|---|---|
+| A setting | 5 (`SUPPORTED_SETTINGS`, `SETTING_DEFAULTS`, validator table, `CompileSettings`, `KNOWN_COMPILE_SETTINGS`) | 1 declaration (plus a `CompileSettings` field if a pass takes it that way) |
+| A function | A builder, a registry dict entry, sometimes a second dict for the paren-free form, sometimes a parser method | 1 registration |
+| A pipeline step | A parser method and up to 5 tables (`TRANSFORM_PARSERS`, grouped-output set, limited-stage set, alias-reserved set, trailing set) | 1 function and 1 registration carrying its staging flags |
+| A pass | An import and a line in one of two hand-ordered functions, position chosen by reading comments | 1 registration with `after=` / `before=` |
+| A word operator | A branch inside `_parse_comparison` or `_parse_unary` | 1 registration |
+
+### Behavior that changed
+
+Every difference from the recorded baseline was looked at. None was a
+regression. These are the intended changes:
+
+| Change | Kind |
+|---|---|
+| A subclass of `ASQL` gets the compile-stage passes | Bug fix |
+| An inline `SET` governs how later statements are parsed (`SET relative_date_type = 'date'; ... 7 days ago` used to give `CURRENT_TIMESTAMP`) | Bug fix, found during the work |
+| Alias-reuse CTE names are numbered per statement; the same query used to compile to different SQL on each call | Fix |
+| `now` and `spine` added to `ui-metadata.json`; the sync test only checked one of two places functions were registered | Gap found by the port |
+| `matches` with no pattern reports "Expected an expression after `matches`" | Message only |
+
+### Is it cleaner and more extensible?
+
+**More extensible: yes, clearly.** Before, nothing could be added without
+editing the package. Now a function, step, word operator, pass or setting can
+be added from outside, conflicts are caught when plugins load, and the
+language's own features use the same door. `def` gives query authors
+dbt-style macros with no Python and no warehouse objects.
+
+**Cleaner: yes in the places the hooks reached, unchanged elsewhere.**
+
+- Better: settings have one source of truth; the compile pipeline is a
+  declared, checked order and not two functions ordered by numbered comments;
+  the parser lost 1,175 lines and five parallel tables; `transpile.py` is the
+  entry point and nothing else.
+- Unchanged: the remaining 3,056 lines of `parser.py`. The pipeline skeleton
+  and the token-shaped expression syntax (`a ? b : c`, `== null`,
+  `7 days ago`, `x + 7 days`, `#`, `@date`, slices, `when`, pivot) are the
+  same code as before. That is the hardest code in the package and this work
+  did not make it easier to read.
+- A cost: there is one more layer. Finding where `deduplicate` is implemented
+  now means knowing to look in `asql/stdlib/steps.py`.
+
+### Where this differs from the plan in section 8
+
+| Planned | Done instead | Why |
+|---|---|---|
+| Write `core/parser.py` fresh as a pipeline skeleton | Extracted from the existing parser; no rewrite of the core | The suite pins hundreds of edge cases in that code. Extraction kept it green at every commit; a rewrite of it is its own project and still open |
+| Move pass implementations into `stdlib/rewrites/` and `stdlib/targets/` | Left in `asql/compiler/` and `asql/dialect/transforms/`, registered from `stdlib/passes.py` | Tests import them by path, and they were already modular. Moving them is churn with no gain in what can be extended |
+| One `asql_origin` provenance record | The four keys remain; `CALL_META` moved to core | Both generators read each key in a different way. Unifying them belongs with the `spelling` hook |
+| `operator` for all ~12 expression forms | Word operators only | Token-shaped forms need lookahead that does not fit a table |
+| Editor metadata generated from the registry | `Registry.describe()` exists; `ui-metadata.json` and `asql-mode.js` are still by hand | The metadata carries labels and descriptions the registry does not have |
+| Entry-point discovery, plugins in `asql.config.yaml`, shared `macros.asql` | Not built | Plugins are passed in Python only |
+| Step-shaped `def` | Not built | Needs argument kinds (a column list versus one expression) |
+| A long-lived branch with one PR per step | One local branch, one commit per step | Nothing was pushed, so there were no PRs to open |
+
+### Known limits
+
+- A plugin step or function parser calls sqlglot's private parser methods
+  (`p._parse_column()`). That API can change between sqlglot releases.
+- A word operator cannot start with a SQL keyword (`is`, `in`); the registry
+  refuses it.
+- A plugin step or operator round-trips through the visual JSON by meaning,
+  not by spelling: the JSON shows the expansion.
+- `def` has no default parameters, no overloading and no recursion.
+- `just lint` fails on this machine because ESLint walks a stray, gitignored
+  `venv/` directory. The same is true on `main`; ruff, mypy and the tests were
+  run separately and pass.
