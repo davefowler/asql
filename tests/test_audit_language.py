@@ -170,3 +170,65 @@ class TestCountShorthand:
     def test_qualified_column(self):
         assert "COUNT(t.id)" in compile_("from t select #t.id as n")
         assert "COUNT(DISTINCT t.id)" in compile_("from t select ##t.id as n")
+
+
+U = (
+    T
+    + "create table u (a int, b int, c int); insert into u values (10, 1, 0), (20, 2, 1);"
+)
+
+
+class TestSetOperationsBetweenPipelines:
+    """L8: the right side was read by sqlglot's SELECT parser, which stops at
+    the first ASQL step."""
+
+    def test_steps_on_the_right_side(self):
+        assert sorted(
+            rows("from t select a, b union all from u group by a (sum(b) as b)", U),
+            key=repr,
+        )[-2:] == [(3, 1), (None, 5)]
+
+    def test_filter_after_a_projection_on_the_right_reads_the_projection(self):
+        result = rows("from t select a union all from t select b as a where a > 4", U)
+        assert sorted(result, key=repr)[-1] == (None,) and (5,) in result
+        assert len(result) == 7
+
+    def test_staged_ctes_join_the_head_of_the_query(self):
+        sql = compile_(
+            "from t extend a + 1 as d where d > 2 union all from u extend a + 1 as d"
+        )
+        assert sql.startswith("WITH __tmp1 AS") and "UNION ALL WITH" not in sql
+        assert (
+            len(
+                rows(
+                    "from t extend a + 1 as d where d > 2 union all from u extend a + 1 as d",
+                    U,
+                )
+            )
+            == 5
+        )
+
+    def test_three_branches(self):
+        assert compile_("from a union from b union all from c") == (
+            "SELECT * FROM a UNION SELECT * FROM b UNION ALL SELECT * FROM c"
+        )
+
+
+class TestPipeAfterSelectFirst:
+    """L5: `select ... | step` went through sqlglot's BigQuery pipe engine."""
+
+    def test_projection_is_kept(self):
+        sql = compile_("select a, b from t | extend a + 1 as d | where d > 1")
+        assert "SELECT a, b FROM t" in sql and sql.endswith("WHERE d > 1")
+
+    def test_filter_after_limit_reads_the_limited_rows(self):
+        sql = compile_("select * from t | limit 5 | where a = 1")
+        assert sql == (
+            "WITH __tmp1 AS (SELECT * FROM t LIMIT 5) SELECT * FROM __tmp1 WHERE a = 1"
+        )
+
+    @pytest.mark.parametrize(
+        "step", ["rename a as x", "per a first by b", "stash as s"]
+    )
+    def test_any_step_may_follow(self, step):
+        compile_(f"select a, b from t | {step}")

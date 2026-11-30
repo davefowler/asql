@@ -411,16 +411,37 @@ class ASQLParser(Parser):
             on_column_list = self._parse_wrapped_csv(self._parse_column)
 
         rhs_index = self._index
-        expression = self._try_parse(
-            lambda: Parser._parse_select(
-                self, nested=True, parse_set_operation=False, consume_pipe=consume_pipe
+        expression: exp.Expr | None = None
+        if not (self._curr and self._curr.token_type == TokenType.FROM):
+            expression = self._try_parse(
+                lambda: Parser._parse_select(
+                    self,
+                    nested=True,
+                    parse_set_operation=False,
+                    consume_pipe=consume_pipe,
+                )
             )
-        )
         if not expression:
+            # A pipeline: sqlglot's own reader would accept the bare `FROM u`
+            # and stop at the first ASQL step.
             self._retreat(rhs_index)
             expression = self._parse_query(nested=True, parse_set_operation=False)
         if not expression:
             self.raise_error(f"Expected a query after {operation.__name__.upper()}")
+
+        # A pipeline on the right may have staged CTEs. `UNION ALL WITH ...`
+        # is not SQL, so they join the WITH at the head of the whole query.
+        staged = expression.args.get("with_") if expression else None
+        if staged is not None and this is not None:
+            expression.set("with_", None)
+            head = this
+            while isinstance(head, exp.SetOperation) and not head.args.get("with_"):
+                head = head.this
+            if head.args.get("with_"):
+                for cte in staged.expressions:
+                    head.args["with_"].append("expressions", cte)
+            else:
+                head.set("with_", staged)
 
         return self.expression(
             operation(
@@ -871,6 +892,10 @@ class ASQLParser(Parser):
                 depth = max(depth - 1, 0)
 
             if depth == 0:
+                if tok.token_type == TokenType.PIPE_GT:
+                    # `select ... from t | extend ...`: the steps after the
+                    # pipe continue this query as an ASQL pipeline.
+                    return i
                 if tok.token_type == TokenType.GROUP_BY:
                     seen_group_by = True
                 elif tok.token_type in (

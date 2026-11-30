@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/architecture.md` is rewritten to describe the code as it is (core, standard library, pipeline parser, passes)
 
 ### Fixed
+- The right side of a set operation is a full pipeline: `from t union all from u group by a (...)`, or with `extend`, `per`, a join, or a `where` after its `select`, used to fail or filter the wrong column. CTEs it stages join the `WITH` at the head of the query
+- A SELECT-first query continued with `|` (`select a, b from t | extend ... | where ...`) is an ASQL pipeline. It used to go through sqlglot's BigQuery pipe reader, which lost the projection or failed on ASQL steps
 - A construct the target cannot express raises `ASQLDialectError` instead of being dropped with a logged warning: `pivot` / `unpivot` on PostgreSQL, MySQL, SQLite and Trino and `sample N%` on MySQL, Redshift and SQLite used to compile to the query without them
 - `asql.transpile(write=...)` gives the passes the dialect's name however the target is written: a settings string (`"bigquery, normalization_strategy=..."`), an instance, or a subclass used to skip or misroute the target-specific passes. `write="postgresql"` is PostgreSQL
 - `asql.transpile(json, read="visual_asql")` reads Visual ASQL JSON (it was parsed as ASQL text); settings passed with a dialect instance as `read` apply; `plugins` or `schema` with a non-ASQL `read` raise instead of being ignored
