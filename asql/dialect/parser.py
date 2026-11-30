@@ -1321,6 +1321,16 @@ class ASQLParser(Parser):
 
             if not self._match(TokenType.COMMA):
                 break
+            if (
+                self._index == end_index
+                and self._curr
+                and self._curr.token_type in self.FUNC_TOKENS
+                and self._next
+                and self._next.token_type == TokenType.L_PAREN
+            ):
+                # `select a, left(name, 2)`: after a comma, a step word
+                # followed by `(` is a function call, not the next step.
+                end_index = self._find_transform_boundary_index()
             if not self._curr or self._index >= end_index:
                 self.raise_error("Trailing comma: expected another expression")
 
