@@ -17,7 +17,7 @@ import typing as t
 import sqlglot
 from sqlglot.dialects.dialect import Dialect
 
-from asql.core import Context, Registry
+from asql.core import Context, Plugin, Registry
 from asql.core.passes import run_passes
 
 if t.TYPE_CHECKING:
@@ -30,6 +30,7 @@ def transpile(
     write: str | Dialect | None = "duckdb",
     pretty: bool = False,
     schema: dict[str, t.Any] | Schema | None = None,
+    plugins: t.Sequence[Plugin] = (),
     **kwargs: t.Any,
 ) -> list[str]:
     """Transpile SQL with full ASQL transform support.
@@ -43,6 +44,7 @@ def transpile(
         write: Target dialect (default: "duckdb")
         pretty: Format output with indentation
         schema: Schema dict or Schema object for column operators, joins, etc.
+        plugins: asql.Plugin objects adding functions, steps, passes or settings
         **kwargs: Passed to ASQL dialect constructor (e.g., week_start, infer_join_keys)
 
     Returns:
@@ -82,12 +84,12 @@ def transpile(
         settings = dict(read.settings)
         if schema:
             settings["schema"] = schema
-        asql_dialect = type(read)(**settings)
+        asql_dialect = _with_plugins(type(read), plugins)(**settings)
     else:
         if schema:
             kwargs["schema"] = schema
         dialect_class = read if isinstance(read, type) else ASQL
-        asql_dialect = dialect_class(**kwargs)
+        asql_dialect = _with_plugins(dialect_class, plugins)(**kwargs)
 
     # Parse with ASQL (runs parser-stage transforms)
     asts = sqlglot.parse(sql, dialect=asql_dialect)
@@ -127,6 +129,14 @@ def transpile_one(
     if len(results) != 1:
         raise ValueError(f"Expected 1 statement, got {len(results)}")
     return results[0]
+
+
+def _with_plugins(dialect_class: t.Any, plugins: t.Sequence[Plugin]) -> t.Any:
+    if not plugins:
+        return dialect_class
+    if not hasattr(dialect_class, "with_plugins"):
+        raise ValueError(f"{dialect_class.__name__} does not take plugins")
+    return dialect_class.with_plugins(plugins)
 
 
 _ASQL_NAMES = frozenset({"asql", "visual_asql", "visualasql"})

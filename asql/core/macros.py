@@ -73,7 +73,13 @@ def expand(
                 return copy if isinstance(copy, _ATOMS) else exp.Paren(this=copy)
         return node
 
-    return body.copy().transform(substitute)
+    return as_operand(body.copy().transform(substitute))
+
+
+def as_operand(node: exp.Expr) -> exp.Expr:
+    """`node` as one operand to whatever surrounds the call that built it:
+    `2 * ratio(a, b)` must not regroup into `(2 * a) / b`."""
+    return node if isinstance(node, _ATOMS) else exp.Paren(this=node)
 
 
 def template_builder(
@@ -86,7 +92,7 @@ def template_builder(
     def build(args: list[t.Any], dialect: t.Any) -> exp.Expr:
         key = type(dialect)
         if key not in parsed:
-            tree = dialect.parse_into(exp.Expression, body)[0]
+            tree = dialect.parse_into(exp.Expr, body)[0]
             if tree is None:
                 raise ASQLCompilationError(f"{name}: empty macro body")
             parsed[key] = tree

@@ -38,7 +38,7 @@ from sqlglot.optimizer.annotate_types import annotate_types
 from sqlglot.optimizer.qualify_columns import qualify_columns
 from sqlglot.schema import MappingSchema
 
-from asql.core.provenance import CALL_META
+from asql.core.provenance import CALL_META, DEFINITIONS_META
 from asql.dialect import ASQL
 from asql.dialect.generator import ASQLGenerator, _trunc_sql
 from asql.dialect.parser import AUTO_CTE_RE
@@ -210,11 +210,16 @@ class VisualASQLGenerator(Generator):
 
     def generate(self, expression: exp.Expr, copy: bool = True) -> str:
         """Generate JSON string from AST - always outputs array format."""
+        definitions = expression.meta.get(DEFINITIONS_META)
         if copy:
             expression = expression.copy()
 
         # Build JSON structure (always an array)
         result = self._build_pipelines(expression)
+        if definitions and result:
+            # `def` lines in scope, as ASQL text: the pipelines spell calls to
+            # them (`safe_divide(a, b)`), so the text has to travel along.
+            result[0]["definitions"] = list(definitions)
 
         return json.dumps(result, indent=2)
 

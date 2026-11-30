@@ -15,6 +15,10 @@ from sqlglot import exp
 # (name, [argument nodes]) of the function call a node was built from.
 CALL_META = "asql_call"
 
+# On a statement: the source text of every `def` in scope for it, so a printer
+# that spells calls back can emit the definitions they need.
+DEFINITIONS_META = "asql_definitions"
+
 
 def remember_call(name: str, args: list[t.Any], node: exp.Expr) -> exp.Expr:
     """Tag `node` as the expansion of `name(*args)` (plain-expression args only)."""

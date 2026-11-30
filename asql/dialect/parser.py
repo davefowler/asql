@@ -31,11 +31,13 @@ from sqlglot import exp
 from sqlglot.parser import Parser
 from sqlglot.tokens import Token, TokenType
 
-from asql.core import Context, Registry
+from asql.core import Context, Registry, macros
+from asql.core.hooks import takes_dialect
 from asql.core.passes import run_passes
+from asql.core.provenance import DEFINITIONS_META, remember_call
 from asql.dialect.transforms.count_entity import ENTITY_CANDIDATE
 from asql.errors import ASQLCompilationError
-from asql.expressions import Spine
+from asql.expressions import Definition, Spine
 from asql.functions import SAMPLE_META, STRING_OP_META
 from asql.stdlib import REGISTRY
 
@@ -181,9 +183,8 @@ class ASQLParser(Parser):
         """Parse tokens and apply ASQL transforms.
 
         This overrides the base parse() to:
-        1. Process SET statements → mutate dialect.settings
-        2. Apply ASQL-specific transforms
-        3. Remove SET statements from output (they're ASQL config, not SQL)
+        1. Run the parse-stage passes on each statement
+        2. Drop SET and `def` statements from the result (ASQL config, not SQL)
         """
         # Call parent parse
         statements = super().parse(raw_tokens, sql)
@@ -193,10 +194,10 @@ class ASQLParser(Parser):
         for stmt in statements:
             if stmt is None:
                 result.append(stmt)
-            elif isinstance(stmt, exp.Set):
-                # Process SET statement - mutate dialect settings
-                self._apply_set_to_dialect(stmt)
-                # Don't include SET in output (it's ASQL config, not real SQL)
+            elif isinstance(stmt, (exp.Set, Definition)):
+                # ASQL configuration, already applied while parsing
+                # (_parse_statement); neither is SQL to emit.
+                pass
             else:
                 # Apply ASQL transforms
                 transformed = self._apply_asql_transforms(stmt)
@@ -808,6 +809,23 @@ class ASQLParser(Parser):
     SPOKEN_FUNCTIONS: t.ClassVar[dict[tuple[str, ...], t.Callable[..., exp.Expr]]] = (
         REGISTRY.spoken_functions()
     )
+
+    @classmethod
+    def for_registry(cls, registry: Registry) -> type[ASQLParser]:
+        """A parser class whose tables are read from `registry`."""
+        if registry is cls.REGISTRY:
+            return cls
+        tables: dict[str, t.Any] = {
+            "REGISTRY": registry,
+            "FUNCTIONS": {**Parser.FUNCTIONS, **registry.function_builders()},
+            "FUNCTION_PARSERS": {
+                **Parser.FUNCTION_PARSERS,
+                **registry.function_parsers(),
+            },
+            "NATURAL_FUNCTIONS": registry.natural_functions(),
+            "SPOKEN_FUNCTIONS": registry.spoken_functions(),
+        }
+        return type(cls.__name__, (cls,), tables)
 
     def _parse_pivot(self) -> exp.Pivot | None:
         """Parse PIVOT/UNPIVOT expressions.
@@ -1509,10 +1527,104 @@ class ASQLParser(Parser):
         return None
 
     def _parse_statement(self) -> exp.Expr | None:
+        while self._at_definition():
+            self._parse_definition()
+        if self._definitions and not self._curr:
+            return Definition()  # nothing but `def` lines up to the `;`
         statement = self._parse_statement_unvalidated()
-        if statement is not None:
+        if isinstance(statement, exp.Set):
+            # Applied as soon as it is read, so it governs the parsing of the
+            # statements after it and not only the passes run on them.
+            self._apply_set_to_dialect(statement)
+        elif statement is not None:
             self._reject_aggregates_in_group_by(statement)
+            if self._definitions:
+                statement.meta[DEFINITIONS_META] = list(self._definitions)
         return statement
+
+    # ------------------------------------------------------------------
+    # def name(a, b) = expression
+    # ------------------------------------------------------------------
+
+    def reset(self) -> None:
+        super().reset()
+        # Functions defined by `def` live for one parse() call, as an instance
+        # table shadowing the class's.
+        self.__dict__.pop("FUNCTIONS", None)
+        self._definitions: list[str] = []
+
+    def _at_definition(self) -> bool:
+        """At `def name(`: a function definition, not a column called `def`."""
+        after_name = self._index + 2
+        return bool(
+            self._curr
+            and self._curr.token_type == TokenType.VAR
+            and self._curr.text.upper() == "DEF"
+            and self._next
+            and self._next.token_type != TokenType.STRING
+            and self._next.text.isidentifier()
+            and after_name < len(self._tokens)
+            and self._tokens[after_name].token_type == TokenType.L_PAREN
+        )
+
+    def _parse_definition(self) -> None:
+        """Register `def name(params) = body` as a function for this parse.
+
+        The body is an ASQL expression over the parameters. A call expands to
+        the body with each parameter replaced by its argument, on the AST, so
+        an argument stays one operand whatever it is written next to.
+        """
+        start = self._curr
+        name = self._next.text
+        self._advance(3)  # def, the name, the opening parenthesis
+
+        params: list[str] = []
+        while not self._match(TokenType.R_PAREN):
+            if not self._curr or not self._curr.text.isidentifier():
+                self.raise_error(f"def {name}: expected a parameter name")
+            assert self._curr is not None
+            params.append(self._curr.text)
+            self._advance()
+            if not self._match(TokenType.COMMA) and not (
+                self._curr and self._curr.token_type == TokenType.R_PAREN
+            ):
+                self.raise_error(f"def {name}: expected , or ) in the parameter list")
+        if not self._match(TokenType.EQ):
+            self.raise_error(f"def {name}: expected = after the parameter list")
+
+        upper = name.upper()
+        # A def may stand in for a plain SQL function (`safe_divide` exists on
+        # BigQuery only), but not for one of ASQL's own or an earlier def.
+        if (
+            upper in self.REGISTRY.functions
+            or "FUNCTIONS" in self.__dict__
+            and (self.FUNCTIONS.get(upper) is not type(self).FUNCTIONS.get(upper))
+        ):
+            raise ASQLCompilationError(
+                f"def {name}: `{name}` is already defined; choose another name"
+            )
+        try:
+            macros.check_params(name, params)
+        except ValueError as error:
+            raise ASQLCompilationError(f"def {error}") from error
+
+        body = self._parse_assignment()
+        if body is None:
+            self.raise_error(f"def {name}: expected an expression after =")
+        assert body is not None
+        for node in body.walk():
+            # The name is not defined yet, so a self-call parsed as unknown.
+            if isinstance(node, exp.Anonymous) and node.name.upper() == upper:
+                raise ASQLCompilationError(
+                    f"def {name}: a definition cannot call itself"
+                )
+
+        def build(args: list[t.Any]) -> exp.Expr:
+            return remember_call(name, args, macros.expand(name, params, body, args))
+
+        self.FUNCTIONS = {**self.FUNCTIONS, upper: build}  # type: ignore[misc]
+        assert self._prev is not None
+        self._definitions.append(self.sql[start.start : self._prev.end + 1])
 
     def _reject_aggregates_in_group_by(self, statement: exp.Expr) -> None:
         """Reject aggregate functions inside GROUP BY expressions.
@@ -3615,22 +3727,24 @@ class ASQLParser(Parser):
         if self._curr and self._curr.text.lower() == "of":
             self._advance()
 
-        if (
-            self._curr
-            and self._curr.token_type == TokenType.VAR
-            and self._curr.text.lower() not in self._NOT_AN_ARGUMENT
-        ):
+        if self._is_natural_argument():
             column_expr = self._parse_column()
             if column_expr:
                 return self._call_builder(build, [column_expr])
         self._retreat(start_index)
         return None
 
+    def _is_natural_argument(self) -> bool:
+        token = self._curr
+        if not token or token.token_type != TokenType.VAR:
+            return False
+        return token.text.lower() not in self._NOT_AN_ARGUMENT
+
     def _call_builder(
         self, build: t.Callable[..., exp.Expr], args: list[exp.Expr]
     ) -> exp.Expr:
         """Call a function builder the way sqlglot does for `name(args)`."""
-        if "dialect" in build.__code__.co_varnames:
+        if takes_dialect(build):
             return build(args, dialect=self.dialect)
         return build(args)
 

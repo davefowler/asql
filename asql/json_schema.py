@@ -142,6 +142,15 @@ def json_to_asql(query_json: dict[str, Any] | list[dict[str, Any]]) -> str:
 
     result_lines: list[str] = []
 
+    # `def` lines the pipelines' function calls rely on, verbatim.
+    definitions = [
+        definition
+        for pipeline in pipelines
+        for definition in pipeline.get("definitions", [])
+    ]
+    if definitions:
+        result_lines.extend([*definitions, ""])
+
     for i, pipeline in enumerate(pipelines):
         from_clause = pipeline.get("from", {})
         from_table = (

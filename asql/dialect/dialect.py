@@ -3,11 +3,13 @@
 This is the main dialect class that connects the tokenizer, parser, and generator.
 """
 
+from __future__ import annotations
+
 import typing as t
 
 from sqlglot.dialects.dialect import Dialect
 
-from asql.core import Registry
+from asql.core import Plugin, Registry
 from asql.dialect.generator import ASQLGenerator
 from asql.dialect.parser import ASQLParser
 from asql.dialect.tokenizer import ASQLTokenizer
@@ -75,6 +77,45 @@ class ASQL(Dialect):
 
     class Generator(ASQLGenerator):
         pass
+
+    _extended: t.ClassVar[dict[tuple[int, ...], type[ASQL]]] = {}
+
+    @classmethod
+    def with_plugins(cls, plugins: t.Sequence[Plugin]) -> type[ASQL]:
+        """The ASQL dialect with `plugins` added to the standard library.
+
+            dialect = ASQL.with_plugins([my_plugin])
+            asql.transpile(query, read=dialect(week_start="sunday"))
+
+        `asql.transpile(query, plugins=[my_plugin])` is the short form. The
+        class is built once per plugin set.
+        """
+        registry = cls.REGISTRY.extended(plugins)
+        if registry is cls.REGISTRY:
+            return cls
+        key = (id(cls), *map(id, registry.plugins))
+        if key not in cls._extended:
+            name = f"{cls.__name__}Extended"
+            extended = type(
+                name,
+                (cls,),
+                {
+                    "REGISTRY": registry,
+                    "SUPPORTED_SETTINGS": {
+                        "version",
+                        "normalization_strategy",
+                        *registry.settings,
+                    },
+                    "SETTING_DEFAULTS": registry.setting_defaults(),
+                    "Parser": cls.parser_class.for_registry(registry),  # type: ignore[attr-defined]
+                    "__module__": cls.__module__,
+                },
+            )
+            # sqlglot files every Dialect subclass under its lower-cased name;
+            # a generated class is reached through this method, not by name.
+            Dialect.classes.pop(name.lower(), None)
+            cls._extended[key] = extended
+        return cls._extended[key]
 
     def __init__(self, **kwargs: object) -> None:
         """Initialize ASQL dialect with settings.

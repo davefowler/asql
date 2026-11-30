@@ -217,6 +217,21 @@ CASES: list[tuple[str, str]] = [
     ),
     ("unpivot", "from quarterly_metrics unpivot q1, q2, q3, q4 into quarter, value"),
     ("multi_statement", "from a where x = 1;\nfrom b where y = 2"),
+    (
+        "def_expression",
+        "def safe_divide(a, b) = a / nullif(b, 0)\n"
+        "from orders group by region ( sum(amount) as revenue, sum(refunds) as refunds )\n"
+        "extend safe_divide(refunds, revenue) as refund_rate",
+    ),
+    (
+        "def_nested_in_where",
+        "def net(a, b) = a - b\ndef margin(a, b) = net(a, b) / nullif(a, 0)\n"
+        "from orders where margin(amount, cost) > 0.2 select id, net(amount, cost) as n",
+    ),
+    (
+        "def_shared_by_statements",
+        "def double(x) = x * 2;\nfrom a select double(x) as y;\nfrom b select double(z) as w",
+    ),
 ]
 
 # The 42 playground examples (the audit found 19 changed meaning and 5 failed).

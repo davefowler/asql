@@ -1,0 +1,185 @@
+"""Extending ASQL from Python: `asql.Plugin` and `transpile(plugins=...)`."""
+
+from __future__ import annotations
+
+import pytest
+from sqlglot import exp
+from sqlglot.dialects.dialect import Dialect
+
+import asql
+from asql.errors import ASQLCompilationError
+
+
+def _plugin() -> asql.Plugin:
+    plugin = asql.Plugin("test")
+    plugin.setting("pct_scale", 100)
+    plugin.macro("safe_divide(a, b)", "a / nullif(b, 0)")
+
+    @plugin.function
+    def pct(num, den, ctx):
+        ratio = exp.Div(
+            this=num, expression=exp.Nullif(this=den, expression=exp.Literal.number(0))
+        )
+        return exp.Mul(
+            this=exp.Literal.number(ctx.get("pct_scale")),
+            expression=exp.Paren(this=ratio),
+        )
+
+    @plugin.function(natural=True)
+    def half(x):
+        return exp.Div(this=x, expression=exp.Literal.number(2))
+
+    @plugin.function(name="clamp")
+    def _clamp(x, low, high=None):
+        bounded = exp.func("GREATEST", x, low)
+        return exp.func("LEAST", bounded, high) if high else bounded
+
+    return plugin
+
+
+PLUGIN = _plugin()
+
+
+def compile_one(query: str, **kwargs) -> str:
+    (sql,) = asql.transpile(query, plugins=[PLUGIN], **kwargs)
+    return sql
+
+
+class TestFunctions:
+    def test_python_function(self):
+        assert (
+            compile_one("from t select pct(a, b) as p")
+            == "SELECT (100 * (a / NULLIF(b, 0))) AS p FROM t"
+        )
+
+    def test_macro_is_a_template_in_asql(self):
+        sql = compile_one("from t select 2 * safe_divide(a + 1, b) as r")
+        assert sql == "SELECT 2 * ((a + 1) / NULLIF(b, 0)) AS r FROM t"
+
+    def test_every_form_in_one_query(self):
+        sql = compile_one(
+            "from t select pct(a, b) as p, 2 * safe_divide(a + 1, b) as r, "
+            "half amount as h, half_cost"
+        )
+        assert sql == (
+            "SELECT (100 * (a / NULLIF(b, 0))) AS p, 2 * ((a + 1) / NULLIF(b, 0)) AS r, "
+            "(amount / 2) AS h, (cost / 2) AS half_cost FROM t"
+        )
+
+    def test_natural_function_takes_the_prefix_and_underscore_forms(self):
+        assert compile_one("from t select half amount as h") == (
+            "SELECT (amount / 2) AS h FROM t"
+        )
+        assert compile_one("from t select half_amount") == (
+            "SELECT (amount / 2) AS half_amount FROM t"
+        )
+
+    def test_optional_parameter(self):
+        assert "GREATEST(x, 0)" in compile_one("from t select clamp(x, 0) as c")
+        assert "LEAST(GREATEST(x, 0), 9)" in compile_one(
+            "from t select clamp(x, 0, 9) as c"
+        )
+
+    def test_wrong_argument_count_names_the_parameters(self):
+        with pytest.raises(ASQLCompilationError, match=r"pct\(\) takes 2 argument"):
+            compile_one("from t select pct(a) as p")
+        with pytest.raises(ASQLCompilationError, match=r"clamp\(\) takes 2 to 3"):
+            compile_one("from t select clamp(a) as p")
+
+    def test_stdlib_functions_still_work_alongside(self):
+        sql = compile_one("from t select month(d) as m, days since d as n")
+        assert "DATE_TRUNC('MONTH', d)" in sql and "DATE_DIFF('DAY', d" in sql
+
+    def test_a_def_can_call_a_plugin_function(self):
+        sql = compile_one("def twice(x) = 2 * half(x)\nfrom t select twice(a) as b")
+        assert "2 * (a / 2)" in sql
+
+
+class TestSettings:
+    def test_function_reads_its_setting(self):
+        assert "1 * (a / NULLIF(b, 0))" in compile_one(
+            "from t select pct(a, b) as p", pct_scale=1
+        )
+
+    def test_inline_set_reaches_a_plugin_function(self):
+        assert "1 * (a / NULLIF(b, 0))" in compile_one(
+            "SET pct_scale = 1; from t select pct(a, b) as p"
+        )
+
+    def test_unknown_setting_without_the_plugin(self):
+        with pytest.raises(ValueError, match="pct_scale"):
+            asql.transpile("from t", pct_scale=1)
+
+
+class TestPasses:
+    def test_compile_pass_sees_the_target_and_can_be_ordered(self):
+        plugin = asql.Plugin("limit")
+        seen: list[str | None] = []
+
+        @plugin.rewrite(after=["alias_reuse"])
+        def default_limit(ast, ctx):
+            seen.append(ctx.target)
+            if isinstance(ast, exp.Select) and not ast.args.get("limit"):
+                return ast.limit(1000)
+            return None
+
+        assert asql.transpile("from t", plugins=[plugin], write="postgres") == [
+            "SELECT * FROM t LIMIT 1000"
+        ]
+        assert seen == ["postgres"]
+        assert asql.transpile("from t limit 5", plugins=[plugin]) == [
+            "SELECT * FROM t LIMIT 5"
+        ]
+
+    def test_check_can_reject_a_query(self):
+        plugin = asql.Plugin("policy")
+
+        @plugin.check(stage="parse")
+        def no_select_star(ast, ctx):
+            if any(
+                isinstance(e, exp.Star)
+                for s in ast.find_all(exp.Select)
+                for e in s.expressions
+            ):
+                raise ASQLCompilationError("select the columns you need, not *")
+
+        with pytest.raises(ASQLCompilationError, match="not \\*"):
+            asql.transpile("from t", plugins=[plugin])
+        assert asql.transpile("from t select a", plugins=[plugin]) == [
+            "SELECT a FROM t"
+        ]
+
+
+class TestDialect:
+    def test_without_the_plugin_the_function_is_unknown(self):
+        assert asql.transpile("from t select pct(a, b) as p") == [
+            "SELECT PCT(a, b) AS p FROM t"
+        ]
+
+    def test_dialect_class_is_built_once_and_not_registered_by_name(self):
+        extended = asql.ASQL.with_plugins([PLUGIN])
+        assert extended is asql.ASQL.with_plugins([PLUGIN])
+        assert issubclass(extended, asql.ASQL)
+        assert sorted(k for k in Dialect.classes if "asql" in k.lower()) == [
+            "asql",
+            "visual_asql",
+            "visualasql",
+        ]
+
+    def test_instance_can_be_passed_as_read(self):
+        dialect = asql.ASQL.with_plugins([PLUGIN])(pct_scale=10)
+        assert asql.transpile("from t select pct(a, b) as p", read=dialect) == [
+            "SELECT (10 * (a / NULLIF(b, 0))) AS p FROM t"
+        ]
+
+    def test_two_plugins_cannot_define_one_function(self):
+        other = asql.Plugin("other")
+        other.macro("pct(a, b)", "a / b")
+        with pytest.raises(ValueError, match="function 'pct' is registered by both"):
+            asql.transpile("from t", plugins=[PLUGIN, other])
+
+    def test_a_plugin_cannot_redefine_a_stdlib_function(self):
+        mine = asql.Plugin("mine")
+        mine.macro("days_since(a)", "a")
+        with pytest.raises(ValueError, match="function 'days_since'"):
+            asql.transpile("from t", plugins=[mine])

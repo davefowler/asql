@@ -342,3 +342,21 @@ class TestDialectSubclass:
         dialect = Extended()
         asql.transpile("SET week_start = 'sunday'; from orders", read=dialect)
         assert dialect.settings.get("week_start") == "monday"
+
+
+class TestInlineSetAffectsParsing:
+    """A SET governs the parsing of later statements, not only their passes."""
+
+    def test_relative_date_type_set_inline(self):
+        (sql,) = asql.transpile(
+            "SET relative_date_type = 'date'; from t where d > 7 days ago"
+        )
+        assert "CURRENT_DATE" in sql
+
+    def test_set_applies_from_that_point_on(self):
+        before, after = asql.transpile(
+            "from t where d > 7 days ago; "
+            "SET relative_date_type = 'date'; from t where d > 7 days ago"
+        )
+        assert "CURRENT_TIMESTAMP" in before
+        assert "CURRENT_DATE" in after

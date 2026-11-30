@@ -15,7 +15,15 @@ from sqlglot import exp
 
 from asql.core import macros
 from asql.core.context import Context
-from asql.core.hooks import Builder, FunctionDef, OperatorDef, PassDef, Stage, StepDef
+from asql.core.hooks import (
+    Builder,
+    FunctionDef,
+    OperatorDef,
+    PassDef,
+    Stage,
+    StepDef,
+    takes_dialect,
+)
 from asql.core.passes import order_passes
 from asql.core.provenance import remember_call
 from asql.core.settings import Group, Setting
@@ -281,7 +289,8 @@ def _positional_builder(name: str, func: t.Callable[..., t.Any]) -> Builder:
                 f"{name}() takes {wanted} argument(s) "
                 f"({', '.join(p.name for p in named)}), got {len(args)}"
             )
-        return func(*args, ctx=ctx) if wants_ctx else func(*args)
+        built = func(*args, ctx=ctx) if wants_ctx else func(*args)
+        return macros.as_operand(built) if isinstance(built, exp.Expr) else built
 
     if wants_ctx:
         # sqlglot passes the dialect to builders that name a `dialect` parameter.
@@ -399,7 +408,7 @@ def _remembering(written: str, function: FunctionDef) -> Builder:
     assert build is not None
     if not function.remember:
         return build
-    if "dialect" in build.__code__.co_varnames:
+    if takes_dialect(build):
 
         def with_dialect(args: list[t.Any], dialect: t.Any) -> t.Any:
             return remember_call(written, args, build(args, dialect))

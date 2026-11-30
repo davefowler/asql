@@ -28,6 +28,12 @@ Builder = t.Callable[..., t.Any]
 Stage = t.Literal["parse", "compile"]
 
 
+def takes_dialect(build: Builder) -> bool:
+    """Whether a builder wants the dialect as a second argument."""
+    code = getattr(build, "__code__", None)
+    return code is not None and "dialect" in code.co_varnames
+
+
 @dataclass(frozen=True)
 class FunctionDef:
     """`name(args)` → expression.
