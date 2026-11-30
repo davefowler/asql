@@ -28,7 +28,6 @@ import typing as t
 
 import sqlglot
 from sqlglot import exp
-from sqlglot.helper import seq_get
 from sqlglot.parser import Parser
 from sqlglot.tokens import Token, TokenType
 
@@ -37,17 +36,7 @@ from asql.core.passes import run_passes
 from asql.dialect.transforms.count_entity import ENTITY_CANDIDATE
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
-from asql.functions import (
-    ASQL_FUNCTION_REGISTRY,
-    NATURAL_DATE_DIRECTIONS,
-    NATURAL_DATE_UNITS,
-    SAMPLE_META,
-    STRING_OP_META,
-    build_bucket,
-    get_natural_agg,
-    get_natural_date_function,
-    remember_call,
-)
+from asql.functions import SAMPLE_META, STRING_OP_META
 from asql.stdlib import REGISTRY
 
 if t.TYPE_CHECKING:
@@ -62,18 +51,6 @@ def _unwrap_spine(key: exp.Expr) -> exp.Expr:
     if isinstance(key, exp.Alias) and isinstance(key.this, Spine):
         return exp.Alias(this=key.this.this, alias=key.args["alias"])
     return key
-
-
-def _build_spine_expression(args: list[t.Any]) -> Spine:
-    """Build a Spine expression from function arguments.
-
-    spine(month(date)) → Spine(this=month(date))
-    """
-    col = seq_get(args, 0)
-    if col is None:
-        # Return empty Spine - will be caught as invalid
-        return Spine(this=exp.Null())
-    return Spine(this=col)
 
 
 # =============================================================================
@@ -136,12 +113,6 @@ TIMEZONE_ABBREVIATIONS: dict[str, str] = {
     **dict.fromkeys(("CT", "CST", "CDT"), "America/Chicago"),
     **dict.fromkeys(("ET", "EST", "EDT"), "America/New_York"),
 }
-
-
-def _build_now(args: list[exp.Expr]) -> exp.Expr:
-    if args:
-        raise ValueError("now() takes no arguments")
-    return exp.CurrentTimestamp()
 
 
 def _dcolon(parser: Parser, this: exp.Expr, to: exp.Expr) -> exp.Expr:
@@ -660,16 +631,7 @@ class ASQLParser(Parser):
     # Needed for BUCKET(..., start=..., end=..., width=...) which has 4 args but returns a CASE.
     FUNCTION_PARSERS: t.ClassVar[
         dict[str, t.Callable[[ASQLParser], exp.Expr | None]]
-    ] = {
-        **Parser.FUNCTION_PARSERS,
-        "BUCKET": lambda self: self._parse_bucket(),
-        "KEY": lambda self: self._parse_key(),
-        "SLUGIFY": lambda self: self._parse_slugify(),
-        # Window-ish helpers (ported out of preparser window transforms)
-        "LAST": lambda self: self._parse_last_ordered(),
-        "ARG_MAX": lambda self: self._parse_arg_max_min(is_max=True),
-        "ARG_MIN": lambda self: self._parse_arg_max_min(is_max=False),
-    }
+    ] = {**Parser.FUNCTION_PARSERS, **REGISTRY.function_parsers()}
 
     # NO_PAREN_FUNCTION_PARSERS: Keywords that start expressions without parentheses
     # Note: WHEN handling is done in _parse_field override to avoid conflicts
@@ -834,25 +796,18 @@ class ASQLParser(Parser):
     }
 
     # Function aliases for natural language
-    FUNCTIONS: t.ClassVar[dict[str, t.Callable[[list[exp.Expr]], exp.Expr]]] = {
+    # Functions come from the registry (asql/stdlib/functions.py for the
+    # built-in ones): the call form, and the two paren-free spellings.
+    FUNCTIONS: t.ClassVar[dict[str, t.Callable[..., exp.Expr]]] = {
         **Parser.FUNCTIONS,
-        # Include all functions from the shared registry
-        **ASQL_FUNCTION_REGISTRY,
-        # Additional aliases
-        "TOTAL": exp.Sum.from_arg_list,
-        "NOW": _build_now,
-        "AVERAGE": exp.Avg.from_arg_list,
-        "PRIOR": lambda args: exp.Lag(
-            this=seq_get(args, 0), offset=seq_get(args, 1) or exp.Literal.number(1)
-        ),
-        "NEXT": lambda args: exp.Lead(
-            this=seq_get(args, 0), offset=seq_get(args, 1) or exp.Literal.number(1)
-        ),
-        # Spine function for explicit gap-filling: group by spine(month(date)), region
-        "SPINE": lambda args: _build_spine_expression(args),
-        # uniq(col) → COUNT(DISTINCT col)
-        "UNIQ": lambda args: exp.Count(this=exp.Distinct(expressions=args)),
+        **REGISTRY.function_builders(),
     }
+    NATURAL_FUNCTIONS: t.ClassVar[dict[str, t.Callable[..., exp.Expr]]] = (
+        REGISTRY.natural_functions()
+    )
+    SPOKEN_FUNCTIONS: t.ClassVar[dict[tuple[str, ...], t.Callable[..., exp.Expr]]] = (
+        REGISTRY.spoken_functions()
+    )
 
     def _parse_pivot(self) -> exp.Pivot | None:
         """Parse PIVOT/UNPIVOT expressions.
@@ -964,63 +919,6 @@ class ASQLParser(Parser):
                 ],  # FOR name IN (columns)
                 unpivot=True,
             )
-        )
-
-    def _parse_bucket(self) -> exp.Expr:
-        """Parse bucket(...) and return a CASE expression.
-
-        Implemented via FUNCTION_PARSERS to avoid sqlglot validate_expression() arg-count checks,
-        since BUCKET can accept keyword args (start/end/width) and returns an exp.Case.
-        """
-        args = self._parse_function_args(alias=True)
-        return build_bucket(args)
-
-    def _parse_key(self) -> exp.Expr:
-        """Parse key(col1, col2, ...) into a stable surrogate key hash.
-
-        Implemented via FUNCTION_PARSERS because key() is variadic but compiles to MD5(CONCAT(...)),
-        which would otherwise fail sqlglot's validate_expression() (arg count mismatch).
-        """
-        args = self._parse_function_args(alias=True)
-        if not args:
-            return exp.Anonymous(this="key", expressions=args)
-
-        coalesced: list[exp.Expr] = []
-        for arg in args:
-            cast = exp.Cast(
-                this=arg, to=exp.DataType.build("VARCHAR", dialect=self.dialect)
-            )
-            coalesced.append(
-                exp.Coalesce(this=cast, expressions=[exp.Literal.string("")])
-            )
-
-        concat_parts: list[exp.Expr] = []
-        for i, arg in enumerate(coalesced):
-            if i:
-                concat_parts.append(exp.Literal.string("||"))
-            concat_parts.append(arg)
-
-        concat = exp.Concat(expressions=concat_parts)
-        return exp.MD5(this=concat)
-
-    def _parse_slugify(self) -> exp.Expr:
-        """Parse slugify(expr) into TRIM(REGEXP_REPLACE(LOWER(expr), ...))."""
-        args = self._parse_function_args(alias=True)
-        if len(args) != 1:
-            return exp.Anonymous(this="slugify", expressions=args)
-
-        lowered = exp.Lower(this=args[0])
-        replaced = exp.RegexpReplace(
-            this=lowered,
-            expression=exp.Literal.string("[^a-z0-9]+"),
-            replacement=exp.Literal.string("-"),
-        )
-        return remember_call(
-            "slugify",
-            args,
-            exp.Trim(
-                this=replaced, expression=exp.Literal.string("-"), position="BOTH"
-            ),
         )
 
     def _parse_field(
@@ -1189,52 +1087,6 @@ class ASQLParser(Parser):
 
         # Standalone # → COUNT(*)
         return exp.Count(this=exp.Star())
-
-    def _parse_last_ordered(self) -> exp.Expr:
-        """Parse last(value ORDER BY x) into FIRST_VALUE(value) OVER (ORDER BY x DESC/ASC flipped)."""
-        value = self._parse_expression()
-        if not value:
-            self.raise_error("Expected expression after last(")
-
-        if not self._match(TokenType.ORDER_BY):
-            # Fallback to a normal function call if no ORDER BY form is used
-            args = self._parse_csv(self._parse_expression)
-            return exp.Anonymous(this="last", expressions=[value, *args])
-
-        order_expressions = self._parse_csv(self._parse_ordered)
-        if not self._curr or self._curr.token_type != TokenType.R_PAREN:
-            self.raise_error("Expected ) to close last(...)")
-
-        picked = self._ordered_pick(value, order_expressions, last=True)
-        if picked is not None:
-            self._match(TokenType.R_PAREN)
-            return picked
-
-        flipped: list[exp.Expr] = []
-        for ordered in order_expressions:
-            # Flip the sort direction: ASC <-> DESC
-            ordered.set("desc", not bool(ordered.args.get("desc")))
-            flipped.append(ordered)
-
-        order = exp.Order(expressions=flipped)
-        return exp.Window(this=exp.FirstValue(this=value), order=order)
-
-    def _parse_arg_max_min(self, is_max: bool) -> exp.Expr:
-        """Parse arg_max(value, key) / arg_min(value, key) into FIRST_VALUE(value) OVER (ORDER BY key ...)."""
-        args = self._parse_function_args(alias=True)
-        value = seq_get(args, 0)
-        key = seq_get(args, 1)
-        if not value or not key:
-            return exp.Anonymous(
-                this="arg_max" if is_max else "arg_min", expressions=args
-            )
-
-        if self._in_aggregate_block:
-            picker = exp.ArgMax if is_max else exp.ArgMin
-            return picker(this=value, expression=key)
-        ordered = exp.Ordered(this=key, desc=is_max)
-        order = exp.Order(expressions=[ordered])
-        return exp.Window(this=exp.FirstValue(this=value), order=order)
 
     def _parse_when(self) -> exp.Expr:
         """Parse ASQL `when` conditional expression into SQL CASE.
@@ -3718,69 +3570,19 @@ class ASQLParser(Parser):
         self,
         start_index: int,
     ) -> exp.Expr | None:
-        """Parse `days since col` / `months until col` → date-diff functions."""
-        if not (self._curr and self._curr.token_type == TokenType.VAR):
+        """A spoken function: `days since col` for `days_since(col)`."""
+        for words, build in self.SPOKEN_FUNCTIONS.items():
+            if not self._match_text_seq(*words):
+                continue
+            column_expr = self._parse_column()
+            if column_expr:
+                return self._call_builder(build, [column_expr])
             self._retreat(start_index)
-            return None
+        return None
 
-        unit_text = self._curr.text.lower()
-        if unit_text not in NATURAL_DATE_UNITS:
-            self._retreat(start_index)
-            return None
-
-        self._advance()
-
-        if not (self._curr and self._curr.token_type == TokenType.VAR):
-            self._retreat(start_index)
-            return None
-
-        direction_text = self._curr.text.lower()
-        if direction_text not in NATURAL_DATE_DIRECTIONS:
-            self._retreat(start_index)
-            return None
-
-        self._advance()
-
-        column_expr = self._parse_column()
-        if not column_expr:
-            self._retreat(start_index)
-            return None
-
-        func_name = get_natural_date_function(unit_text, direction_text)
-        if not func_name:
-            self._retreat(start_index)
-            return None
-
-        func_builder = ASQL_FUNCTION_REGISTRY.get(func_name)
-        if not func_builder:
-            self._retreat(start_index)
-            return None
-
-        return func_builder([column_expr])
-
-    def _parse_asql_natural_agg_unary(self, start_index: int) -> exp.Expr | None:
-        """Parse natural aggregates like `sum amount` / `sum of amount`."""
-        if not (self._curr and self._curr.token_type == TokenType.VAR):
-            self._retreat(start_index)
-            return None
-
-        func_text = self._curr.text.upper()
-        func_builder = get_natural_agg(func_text)
-        if not func_builder:
-            self._retreat(start_index)
-            return None
-
-        self._advance()
-
-        if self._curr and self._curr.text.lower() == "of":
-            self._advance()
-
-        if not (self._curr and self._curr.token_type == TokenType.VAR):
-            self._retreat(start_index)
-            return None
-
-        next_text = self._curr.text.lower()
-        sql_keywords = {
+    # Words that may follow a natural function's name without being its argument.
+    _NOT_AN_ARGUMENT = frozenset(
+        {
             "and",
             "as",
             "by",
@@ -3799,16 +3601,38 @@ class ASQLParser(Parser):
             "true",
             "where",
         }
-        if next_text in sql_keywords:
-            self._retreat(start_index)
-            return None
+    )
 
-        column_expr = self._parse_column()
-        if not column_expr:
-            self._retreat(start_index)
+    def _parse_asql_natural_agg_unary(self, start_index: int) -> exp.Expr | None:
+        """A natural function: `sum amount` / `sum of amount` for `sum(amount)`."""
+        if not (self._curr and self._curr.token_type == TokenType.VAR):
             return None
+        build = self.NATURAL_FUNCTIONS.get(self._curr.text.upper())
+        if not build:
+            return None
+        self._advance()
 
-        return func_builder([column_expr])
+        if self._curr and self._curr.text.lower() == "of":
+            self._advance()
+
+        if (
+            self._curr
+            and self._curr.token_type == TokenType.VAR
+            and self._curr.text.lower() not in self._NOT_AN_ARGUMENT
+        ):
+            column_expr = self._parse_column()
+            if column_expr:
+                return self._call_builder(build, [column_expr])
+        self._retreat(start_index)
+        return None
+
+    def _call_builder(
+        self, build: t.Callable[..., exp.Expr], args: list[exp.Expr]
+    ) -> exp.Expr:
+        """Call a function builder the way sqlglot does for `name(args)`."""
+        if "dialect" in build.__code__.co_varnames:
+            return build(args, dialect=self.dialect)
+        return build(args)
 
     def _parse_factor(self, parse_mod: bool = True) -> exp.Expr | None:
         """Parse factor expressions with ASQL date arithmetic.

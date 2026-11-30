@@ -1,6 +1,8 @@
-"""ASQL AST rewrites for underscore-based shorthand identifiers.
+"""Identifiers that spell a function call: `days_since_created_at`, `sum_amount`.
 
-This is the first step toward moving schema-aware shorthand expansion out of the regex preparser.
+Which functions have such a spelling comes from the registry: `spoken`
+functions (`days_since`) expand anywhere a column may appear; `natural`
+functions (`sum`) expand in projections and keep the identifier as the alias.
 """
 
 from __future__ import annotations
@@ -11,14 +13,19 @@ import typing as t
 from sqlglot import exp
 
 from asql.config import CompileSettings
-from asql.functions import ASQL_FUNCTION_REGISTRY, NATURAL_AGG_FUNCS
 
-_SINCE_UNTIL_PATTERN = re.compile(
-    r"^(?P<unit>day|days|week|weeks|month|months|year|years|hour|hours|minute|minutes|second|seconds)_(?P<dir>since|until)_(?P<col>[a-zA-Z_][a-zA-Z0-9_]*)$",
-    re.IGNORECASE,
-)
+if t.TYPE_CHECKING:
+    from asql.core import Registry
 
 _IDENTIFIER_PATTERN = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+
+
+def _registry(registry: Registry | None) -> Registry:
+    if registry is None:
+        from asql.stdlib import REGISTRY
+
+        return REGISTRY
+    return registry
 
 
 def _single_from_table_name(stmt: exp.Expr) -> str | None:
@@ -41,6 +48,7 @@ def _single_from_table_name(stmt: exp.Expr) -> str | None:
 def apply_since_until_underscore_shorthands(
     stmt: exp.Expr,
     settings: CompileSettings,
+    registry: Registry | None = None,
 ) -> exp.Expr:
     """Expand unit_since_col / unit_until_col shorthands into DateDiff expressions.
 
@@ -54,6 +62,14 @@ def apply_since_until_underscore_shorthands(
     """
     schema = settings.schema
     from_table = _single_from_table_name(stmt) if schema else None
+    # `days_since` → its builder; longest name first so `x_y_z` wins over `x_y`.
+    spoken = sorted(
+        (
+            ("_".join(words).lower(), build)
+            for words, build in _registry(registry).spoken_functions().items()
+        ),
+        key=lambda item: -len(item[0]),
+    )
 
     def _rewrite(node: exp.Expr) -> exp.Expr:
         if not isinstance(node, exp.Column):
@@ -67,17 +83,15 @@ def apply_since_until_underscore_shorthands(
         if not name:
             return node
 
-        match = _SINCE_UNTIL_PATTERN.match(name)
-        if not match:
+        lowered = name.lower()
+        found = next(
+            (item for item in spoken if lowered.startswith(f"{item[0]}_")), None
+        )
+        if found is None:
             return node
-
-        unit = match.group("unit").upper()
-        direction = match.group("dir").upper()
-        col_name = match.group("col")
-
-        func_name = f"{unit}_{direction}"
-        builder = ASQL_FUNCTION_REGISTRY.get(func_name)
-        if not builder:
+        function_name, builder = found
+        col_name = name[len(function_name) + 1 :]
+        if not _IDENTIFIER_PATTERN.match(col_name):
             return node
 
         if schema:
@@ -106,6 +120,7 @@ def apply_since_until_underscore_shorthands(
 def apply_implicit_function_aliases(
     stmt: exp.Expr,
     settings: CompileSettings,
+    registry: Registry | None = None,
 ) -> exp.Expr:
     """Expand `func_col` shorthand projections into `FUNC(col) AS func_col`.
 
@@ -124,7 +139,8 @@ def apply_implicit_function_aliases(
     schema = settings.schema
     from_table = _single_from_table_name(stmt) if schema else None
 
-    prefixes: list[str] = sorted(NATURAL_AGG_FUNCS.keys(), key=len, reverse=True)
+    natural = _registry(registry).natural_functions()
+    prefixes: list[str] = sorted(natural, key=len, reverse=True)
 
     def _expand_column(expr: exp.Expr) -> exp.Expr:
         if not isinstance(expr, exp.Column):
@@ -169,7 +185,7 @@ def apply_implicit_function_aliases(
                 if not table or not table.has_column(col_name):
                     continue
 
-            builder = NATURAL_AGG_FUNCS.get(prefix)
+            builder = natural.get(prefix)
             if not builder:
                 continue
 

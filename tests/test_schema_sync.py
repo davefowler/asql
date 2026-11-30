@@ -331,31 +331,30 @@ class TestFunctionsSync:
                 assert "args" in func, f"Function '{category}.{name}' missing args"
 
     def test_asql_function_registry_in_schema(self):
-        """All ASQL_FUNCTION_REGISTRY entries should have ui-metadata.json entries.
+        """Every registered function should have a ui-metadata.json entry.
 
         This ensures the central function registry is completely documented.
         Aliases are allowed to map to a primary function entry.
         """
-        from asql.functions import ASQL_FUNCTION_REGISTRY
+        from asql.stdlib import REGISTRY
 
-        _, all_with_aliases = get_all_schema_functions()
+        _, functions = get_all_schema_functions()
+        _, aggregates = get_all_schema_aggregates()
 
-        # Get all ASQL function names from the registry
-        registry_funcs = set(ASQL_FUNCTION_REGISTRY.keys())
-
-        # Each registry function should be in schema (as primary or alias)
-        missing = registry_funcs - all_with_aliases
+        # Every registered name: a function, an aggregate, or an alias of one
+        registry_funcs = set(REGISTRY.function_builders())
+        missing = registry_funcs - functions - aggregates
         assert not missing, (
-            f"ASQL_FUNCTION_REGISTRY functions missing from ui-metadata.json: {missing}\n"
+            f"Registered functions missing from ui-metadata.json: {missing}\n"
             "Add these functions to the appropriate category in asql/ui-metadata.json"
         )
 
     def test_natural_agg_funcs_in_schema(self):
-        """All NATURAL_AGG_FUNCS should be in ui-metadata.json.
+        """Every natural function should be in ui-metadata.json.
 
         These functions support natural syntax like 'sum amount'.
         """
-        from asql.functions import NATURAL_AGG_FUNCS
+        from asql.stdlib import REGISTRY
 
         _, all_with_aliases = get_all_schema_functions()
         _primary_aggs, agg_with_aliases = get_all_schema_aggregates()
@@ -364,12 +363,12 @@ class TestFunctionsSync:
         all_schema = all_with_aliases | agg_with_aliases
 
         # Get all natural agg function names
-        natural_funcs = set(NATURAL_AGG_FUNCS.keys())
+        natural_funcs = set(REGISTRY.natural_functions())
 
         # Each natural function should be in schema (as primary or alias)
         missing = natural_funcs - all_schema
         assert not missing, (
-            f"NATURAL_AGG_FUNCS missing from ui-metadata.json: {missing}\n"
+            f"Natural functions missing from ui-metadata.json: {missing}\n"
             "Add these functions to the appropriate category in asql/ui-metadata.json"
         )
 
@@ -379,10 +378,10 @@ class TestFunctionsSync:
         Ensures no orphaned entries in the metadata that don't actually work.
         """
         from asql.dialect import ASQLParser
-        from asql.functions import ASQL_FUNCTION_REGISTRY
+        from asql.stdlib import REGISTRY
 
         # Get ASQL-specific function names
-        asql_funcs = set(ASQL_FUNCTION_REGISTRY.keys())
+        asql_funcs = set(REGISTRY.function_builders())
         # FUNCTION_PARSERS contains functions with custom parsing (like BUCKET)
         function_parsers = set(ASQLParser.FUNCTION_PARSERS.keys())
 
@@ -399,13 +398,13 @@ class TestFunctionsSync:
                     for alias in func_data.get("aliases", []):
                         asql_only_funcs.add(alias.upper())
 
-        # All ASQL-only functions should exist in ASQL_FUNCTION_REGISTRY or FUNCTION_PARSERS
+        # All ASQL-only functions should be registered, as a builder or a parser
         # (parser base functions like UPPER, LOWER don't need to be in registry)
         asql_supported = asql_funcs | function_parsers
         missing = asql_only_funcs - asql_supported
         assert not missing, (
             f"ui-metadata.json ASQL-only functions missing from parser: {missing}\n"
-            "Either add these to asql/functions.py or parser FUNCTION_PARSERS, "
+            "Either register these in asql/stdlib/functions.py, "
             "or remove asql_only flag"
         )
 

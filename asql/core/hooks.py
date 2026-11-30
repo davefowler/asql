@@ -37,8 +37,16 @@ class FunctionDef:
     argument grammar (`bucket(x, start=0, end=100, width=10)`); it is called
     after the opening parenthesis has been consumed.
 
-    `natural` also accepts the paren-free prefix form (`sum amount`,
-    `sum of amount`) and the underscore form (`sum_amount`).
+    Besides `name(args)`, a one-argument function can be given two paren-free
+    spellings:
+
+    - `natural`: the name as a prefix word, `sum amount` / `sum of amount`,
+      and as an identifier prefix, `sum_amount`.
+    - `spoken`: the underscores of the name written as spaces,
+      `days since created_at` for `days_since`, and `days_since_created_at`.
+
+    `call=False` registers only those spellings, for a name whose call form
+    sqlglot already parses (`sum`, `count`).
     """
 
     name: str
@@ -46,6 +54,8 @@ class FunctionDef:
     parse: t.Callable[[t.Any], exp.Expr | None] | None = None
     aliases: tuple[str, ...] = ()
     natural: bool = False
+    spoken: bool = False
+    call: bool = True
     # Tag the built node with the written call so SQL → ASQL and the visual
     # editor print `name(args)` and not its expansion.
     remember: bool = False

@@ -64,12 +64,14 @@ _parse(
 # `days_since_created_at` → the function call, before anything names columns.
 _parse(
     "underscore_shorthands",
-    lambda ast, ctx: apply_since_until_underscore_shorthands(ast, ctx.compile),
+    lambda ast, ctx: apply_since_until_underscore_shorthands(
+        ast, ctx.compile, ctx.registry
+    ),
 )
 _parse("count_entities", lambda ast, ctx: resolve_count_entities(ast, ctx.compile))
 _parse(
     "implicit_function_aliases",
-    lambda ast, ctx: apply_implicit_function_aliases(ast, ctx.compile),
+    lambda ast, ctx: apply_implicit_function_aliases(ast, ctx.compile, ctx.registry),
     after=["underscore_shorthands"],
 )
 # Names every unaliased call, so it follows the passes that create calls.

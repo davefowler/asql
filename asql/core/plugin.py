@@ -17,6 +17,7 @@ from asql.core import macros
 from asql.core.context import Context
 from asql.core.hooks import Builder, FunctionDef, OperatorDef, PassDef, Stage, StepDef
 from asql.core.passes import order_passes
+from asql.core.provenance import remember_call
 from asql.core.settings import Group, Setting
 from asql.errors import ASQLCompilationError
 
@@ -120,6 +121,8 @@ class Plugin:
         *,
         aliases: t.Sequence[str] = (),
         natural: bool = False,
+        spoken: bool = False,
+        call: bool = True,
         remember: bool = False,
     ) -> None:
         """Register a builder that takes the raw argument list (sqlglot's
@@ -130,6 +133,8 @@ class Plugin:
                 build=build,
                 aliases=tuple(aliases),
                 natural=natural,
+                spoken=spoken,
+                call=call,
                 remember=remember,
             )
         )
@@ -350,7 +355,7 @@ class Registry:
         return {
             written: _remembering(written, function)
             for written, function in self.functions.items()
-            if function.build is not None
+            if function.build is not None and function.call
         }
 
     def function_parsers(self) -> dict[str, t.Callable[[t.Any], exp.Expr | None]]:
@@ -362,12 +367,19 @@ class Registry:
         }
 
     def natural_functions(self) -> dict[str, Builder]:
-        """Functions that also take the paren-free form (`sum amount`)."""
-        builders = self.function_builders()
+        """NAME → builder for the prefix-word form (`sum amount`)."""
         return {
-            written: builders[written]
+            written: function.build
             for written, function in self.functions.items()
             if function.natural and function.build is not None
+        }
+
+    def spoken_functions(self) -> dict[tuple[str, ...], Builder]:
+        """(WORD, ...) → builder for the spaced form (`days since x`)."""
+        return {
+            tuple(written.split("_")): _remembering(written, function)
+            for written, function in self.functions.items()
+            if function.spoken and function.build is not None
         }
 
     def operators_at(self, position: str) -> list[OperatorDef]:
@@ -387,8 +399,6 @@ def _remembering(written: str, function: FunctionDef) -> Builder:
     assert build is not None
     if not function.remember:
         return build
-    from asql.functions import remember_call
-
     if "dialect" in build.__code__.co_varnames:
 
         def with_dialect(args: list[t.Any], dialect: t.Any) -> t.Any:

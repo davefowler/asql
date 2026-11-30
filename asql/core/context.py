@@ -10,6 +10,7 @@ from sqlglot import exp
 
 if t.TYPE_CHECKING:
     from asql.config import CompileSettings
+    from asql.core.plugin import Registry
     from asql.schema import Schema
 
 
@@ -19,17 +20,23 @@ class Context:
 
     `settings` is the dialect's settings mapping (constructor arguments plus
     any inline `SET`). `target` is the output dialect name, or None at parse
-    stage, where it is not known. `state` is scratch space shared by the
+    stage, where it is not known. `registry` is the plugin set in force.
+    `state` is scratch space shared by the
     passes of one statement.
     """
 
     settings: t.Mapping[str, t.Any] = field(default_factory=dict)
     target: str | None = None
+    registry: Registry | None = None
     state: dict[str, t.Any] = field(default_factory=dict)
 
     @classmethod
     def from_dialect(cls, dialect: t.Any, target: str | None = None) -> Context:
-        return cls(settings=getattr(dialect, "settings", None) or {}, target=target)
+        return cls(
+            settings=getattr(dialect, "settings", None) or {},
+            target=target,
+            registry=getattr(dialect, "REGISTRY", None),
+        )
 
     def get(self, name: str, default: t.Any = None) -> t.Any:
         return self.settings.get(name, default)

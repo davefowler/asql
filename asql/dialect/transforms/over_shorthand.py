@@ -15,8 +15,9 @@ from __future__ import annotations
 
 from sqlglot import exp
 
+from asql.core.provenance import CALL_META
 from asql.errors import ASQLCompilationError
-from asql.functions import CALL_META, OVER_META
+from asql.functions import OVER_META
 
 _SPEC_KEYS = ("partition_by", "order", "spec", "first")
 

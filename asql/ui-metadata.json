@@ -91,6 +91,7 @@
 
   "functions": {
     "date": {
+      "now": { "label": "now", "description": "Current timestamp", "args": [], "returns": "timestamp", "asql_only": true },
       "year": { "label": "year", "description": "Truncate to start of year", "args": ["date"], "returns": "date", "natural_syntax": true },
       "month": { "label": "month", "description": "Truncate to start of month", "args": ["date"], "returns": "date", "natural_syntax": true },
       "day": { "label": "day", "description": "Truncate to start of day", "args": ["date"], "returns": "date", "natural_syntax": true },
@@ -185,7 +186,8 @@
     "special": {
       "arg_max": { "label": "arg max", "description": "Value at row with maximum of another column", "args": ["value_column", "max_column"], "returns": "any", "asql_only": true, "aliases": ["argmax"] },
       "arg_min": { "label": "arg min", "description": "Value at row with minimum of another column", "args": ["value_column", "min_column"], "returns": "any", "asql_only": true, "aliases": ["argmin"] },
-      "bucket": { "label": "bucket", "description": "Bin values into labeled ranges", "args": ["value", "boundaries", "labels?"], "returns": "string", "asql_only": true }
+      "bucket": { "label": "bucket", "description": "Bin values into labeled ranges", "args": ["value", "boundaries", "labels?"], "returns": "string", "asql_only": true },
+      "spine": { "label": "spine", "description": "Mark a group-by key for gap filling, so every value in its range appears", "args": ["group_key"], "returns": "any", "asql_only": true }
     }
   },
 
