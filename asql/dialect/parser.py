@@ -27,7 +27,6 @@ from __future__ import annotations
 import functools
 import typing as t
 
-import sqlglot
 from sqlglot import exp
 from sqlglot.parser import Parser
 from sqlglot.tokens import Token, TokenType
@@ -587,7 +586,7 @@ class ASQLParser(Parser):
             and self._next
             and self._next.token_type != TokenType.STRING
             and self._next.text.isidentifier()
-            and after_name < len(self._tokens)
+            and after_name < self._tokens_size
             and self._tokens[after_name].token_type == TokenType.L_PAREN
         )
 
@@ -674,7 +673,7 @@ class ASQLParser(Parser):
         """Index just past a step-shaped definition's body: it runs to the next
         top-level `from` or `with` (the query), or the next `def`."""
         depth = 0
-        for index in range(self._index, len(self._tokens)):
+        for index in range(self._index, self._tokens_size):
             token = self._tokens[index]
             if token.token_type in macros._OPEN:
                 depth += 1
@@ -685,12 +684,12 @@ class ASQLParser(Parser):
                 or (
                     token.token_type == TokenType.VAR
                     and token.text.upper() == "DEF"
-                    and index + 2 < len(self._tokens)
+                    and index + 2 < self._tokens_size
                     and self._tokens[index + 2].token_type == TokenType.L_PAREN
                 )
             ):
                 return index
-        return len(self._tokens)
+        return self._tokens_size
 
     def _define_step(self, name: str, params: list[str]) -> None:
         """Register `def name(params) = <steps>` as a pipeline step for this
@@ -716,7 +715,7 @@ class ASQLParser(Parser):
                 parser.raise_error(f"Expected ( after the step `{name}`")
             first = parser._index
             depth, last = 1, first
-            while last < len(parser._tokens) and depth:
+            while last < parser._tokens_size and depth:
                 kind = parser._tokens[last].token_type
                 depth += (kind in macros._OPEN) - (kind in macros._CLOSE)
                 last += 1
@@ -781,17 +780,9 @@ class ASQLParser(Parser):
         # stash as x`) is not valid SQL, so the SQL part is parsed on its own
         # and the steps applied to it.
         if self._curr and self._curr.token_type == TokenType.SELECT:
-            stash_index = self._find_trailing_stash_index()
-            if stash_index is not None:
-                stash_token = self._tokens[stash_index]
-                start = self._curr.start
-                end = stash_token.start
-                fragment = self.sql[start:end].strip().rstrip(",")
-                if fragment:
-                    parsed = sqlglot.parse_one(fragment, dialect="asql")
-                    if isinstance(parsed, exp.Query):
-                        self._consume_tokens_until_index(stash_index)
-                        return self._parse_asql_trailing_transforms(parsed)
+            step_index = self._find_trailing_stash_index()
+            if step_index is not None:
+                return self._parse_sql_then_steps(step_index)
 
         # FROM-first ASQL pipelines should be parsed by our pipeline parser first.
         # If we let the base parser handle `FROM ... ORDER BY ...` it can "successfully" parse a
@@ -821,6 +812,33 @@ class ASQLParser(Parser):
         self._retreat(index)
         return super()._parse_statement()
 
+    def _parse_sql_then_steps(self, step_index: int) -> exp.Expr | None:
+        """Parse the SQL query ending before `step_index`, then the steps after it.
+
+        The SQL part is parsed by this parser with the token list cut short at
+        the first step, so definitions, settings and plugins apply to it as
+        they do to the rest of the statement.
+        """
+        size = self._tokens_size
+        end = step_index
+        if end > self._index and self._tokens[end - 1].token_type == TokenType.COMMA:
+            end -= 1  # a trailing comma before the step
+        self._tokens_size = end
+        self._advance(0)
+        try:
+            parsed = self._parse_statement_unvalidated()
+            if self._curr:
+                self.raise_error("Invalid expression / Unexpected token")
+        finally:
+            self._tokens_size = size
+            self._advance(0)
+        if not isinstance(parsed, exp.Query):
+            self.raise_error("Pipeline steps can only follow a query")
+            return parsed
+        self._consume_tokens_until_index(step_index)
+        query = self._parse_asql_trailing_transforms(parsed)
+        return self._parse_pipeline_after_stash(query) or query
+
     def _find_trailing_stash_index(self) -> int | None:
         """Find a top-level trailing-transform token index for SELECT-first queries.
 
@@ -833,7 +851,7 @@ class ASQLParser(Parser):
         seen_group_by = False
         seen_set_op = False
 
-        while i < len(self._tokens):
+        while i < self._tokens_size:
             tok = self._tokens[i]
 
             if tok.token_type in (
@@ -884,7 +902,7 @@ class ASQLParser(Parser):
                 #   SELECT ... EXCEPT SELECT ...
                 if tok.token_type == TokenType.EXCEPT:
                     next_tok = (
-                        self._tokens[i + 1] if i + 1 < len(self._tokens) else None
+                        self._tokens[i + 1] if i + 1 < self._tokens_size else None
                     )
                     if next_tok and next_tok.token_type == TokenType.SELECT:
                         i += 1
@@ -1024,26 +1042,11 @@ class ASQLParser(Parser):
                 return None
             query = result
 
-        # `stash as x` followed by a fresh `from` (spec §11.2) starts a new
-        # pipeline that can read x: carry the CTEs over to that pipeline.
-        if (
-            query.meta.get(STASHED)
-            and self._curr
-            and self._curr.token_type == TokenType.FROM
-            and self._passthrough_cte_name(query) is not None
-        ):
-            ctes = list(query.args["with_"].expressions)
-            next_query = self._parse_query(
-                nested=nested, parse_set_operation=parse_set_operation
-            )
-            if next_query is None:
-                self.raise_error("Expected a pipeline after `stash as`")
-                return None
-            next_with = next_query.args.get("with_")
-            if next_with:
-                ctes.extend(next_with.expressions)
-            next_query.set("with_", exp.With(expressions=ctes))
-            return next_query
+        following = self._parse_pipeline_after_stash(
+            query, nested=nested, parse_set_operation=parse_set_operation
+        )
+        if following is not None:
+            return following
 
         # Handle set operations (UNION, INTERSECT, EXCEPT)
         if parse_set_operation:
@@ -1197,7 +1200,7 @@ class ASQLParser(Parser):
         """
         depth = 0
         i = self._index
-        while i < len(self._tokens):
+        while i < self._tokens_size:
             tok = self._tokens[i]
 
             if tok.token_type in (
@@ -1231,7 +1234,7 @@ class ASQLParser(Parser):
 
             i += 1
 
-        return len(self._tokens)
+        return self._tokens_size
 
     def _ranking_keyword_starts_step(self, i: int) -> bool:
         """`rank by x` / `number by x` / `dense rank by x` start a step; `rank()`
@@ -1266,7 +1269,7 @@ class ASQLParser(Parser):
 
         # `&`/`*` would be swallowed as binary operators, so hide the join
         # operator behind a statement terminator while the condition is parsed.
-        join_token = self._tokens[end_index] if end_index < len(self._tokens) else None
+        join_token = self._tokens[end_index] if end_index < self._tokens_size else None
         if join_token is not None and not self._is_transform_boundary_token(
             join_token.token_type, join_token.text
         ):
@@ -1553,14 +1556,14 @@ class ASQLParser(Parser):
         """
         peek_idx = paren_idx + 1  # Start after the (
 
-        if peek_idx >= len(self._tokens):
+        if peek_idx >= self._tokens_size:
             return False
 
         # Look for pattern: func(...) VAR  or  func(...) AS VAR
         depth = 1
         found_inner_func = False
 
-        while peek_idx < len(self._tokens) and depth > 0:
+        while peek_idx < self._tokens_size and depth > 0:
             tok = self._tokens[peek_idx]
 
             if tok.token_type == TokenType.L_PAREN:
@@ -1570,7 +1573,7 @@ class ASQLParser(Parser):
                 if depth == 1 and found_inner_func:
                     # Just closed an inner function, check what follows
                     next_idx = peek_idx + 1
-                    if next_idx < len(self._tokens):
+                    if next_idx < self._tokens_size:
                         next_tok = self._tokens[next_idx]
                         # Check for explicit alias: ) AS
                         if next_tok.token_type == TokenType.ALIAS:
@@ -1579,7 +1582,7 @@ class ASQLParser(Parser):
                         if next_tok.token_type == TokenType.VAR:
                             # Make sure it's not another function call
                             after_var_idx = next_idx + 1
-                            if after_var_idx >= len(self._tokens):
+                            if after_var_idx >= self._tokens_size:
                                 return True  # VAR at end
                             after_var = self._tokens[after_var_idx]
                             if after_var.token_type != TokenType.L_PAREN:
@@ -1595,7 +1598,7 @@ class ASQLParser(Parser):
                     # Check if this is a function call
                     next_idx = peek_idx + 1
                     following = (
-                        self._tokens[next_idx] if next_idx < len(self._tokens) else None
+                        self._tokens[next_idx] if next_idx < self._tokens_size else None
                     )
                     if following and following.token_type == TokenType.L_PAREN:
                         found_inner_func = True
@@ -1685,6 +1688,37 @@ class ASQLParser(Parser):
             table_expr.append("joins", join)
 
         return table_expr
+
+    def _parse_pipeline_after_stash(
+        self,
+        query: exp.Query,
+        nested: bool = False,
+        parse_set_operation: bool = True,
+    ) -> exp.Query | None:
+        """The pipeline a fresh `from` starts after `stash as x` (spec §11.2).
+
+        It can read x: the stashed CTEs are carried over to it. None when the
+        query does not end in a stash followed by `from`.
+        """
+        if not (
+            query.meta.get(STASHED)
+            and self._curr
+            and self._curr.token_type == TokenType.FROM
+            and self._passthrough_cte_name(query) is not None
+        ):
+            return None
+        ctes = list(query.args["with_"].expressions)
+        next_query = self._parse_query(
+            nested=nested, parse_set_operation=parse_set_operation
+        )
+        if next_query is None:
+            self.raise_error("Expected a pipeline after `stash as`")
+            return None
+        next_with = next_query.args.get("with_")
+        if next_with:
+            ctes.extend(next_with.expressions)
+        next_query.set("with_", exp.With(expressions=ctes))
+        return next_query
 
     def _parse_asql_stash(self, query: exp.Query) -> exp.Query:
         """Parse STASH AS clause for CTEs."""
@@ -1858,7 +1892,7 @@ class ASQLParser(Parser):
         idx = self._index
         paren_depth = 0
 
-        while idx < len(self._tokens):
+        while idx < self._tokens_size:
             tok = self._tokens[idx]
 
             # Track parentheses
@@ -1887,7 +1921,7 @@ class ASQLParser(Parser):
                     return True
                 if tok.token_type == TokenType.STAR:
                     if (
-                        idx + 1 < len(self._tokens)
+                        idx + 1 < self._tokens_size
                         and self._tokens[idx + 1].token_type == TokenType.VAR
                     ):
                         return True
@@ -1899,7 +1933,7 @@ class ASQLParser(Parser):
     def _is_at_join_op_or_end(self, offset: int = 0) -> bool:
         """Check if token at current + offset is a join operator or end."""
         idx = self._index + offset
-        if idx >= len(self._tokens):
+        if idx >= self._tokens_size:
             return True
 
         tok = self._tokens[idx]
@@ -1910,7 +1944,7 @@ class ASQLParser(Parser):
         if tok.token_type == TokenType.STAR:
             # Check if followed by table name
             if (
-                idx + 1 < len(self._tokens)
+                idx + 1 < self._tokens_size
                 and self._tokens[idx + 1].token_type == TokenType.VAR
             ):
                 return True

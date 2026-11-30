@@ -35,6 +35,22 @@ class TestSugarInSelectFirst:
         assert "WITH counts AS" in sql
         assert "SELECT * FROM counts" in sql
 
+    def test_trailing_stash_keeps_definitions(self) -> None:
+        """The SQL part is parsed by this parser, so a `def` applies to it."""
+        sql = transpile(
+            "def double(x) = x * 2\nselect double(a) as b from t stash as s"
+        )
+        assert "a * 2" in sql
+        assert "DOUBLE" not in sql
+
+    def test_trailing_stash_then_fresh_from(self) -> None:
+        sql = transpile("select a from t stash as s\n\nfrom s select a")
+        assert sql == "WITH s AS (SELECT a FROM t) SELECT a FROM s"
+
+    def test_unfinished_sql_before_trailing_step_raises(self) -> None:
+        with pytest.raises(ASQLSyntaxError):
+            transpile("select a from t where stash as s")
+
 
 class TestAggregateBlockRejected:
     """An ASQL aggregate block after a SELECT-first GROUP BY is ambiguous:

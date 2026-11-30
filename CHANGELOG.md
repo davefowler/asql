@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/architecture.md` is rewritten to describe the code as it is (core, standard library, pipeline parser, passes)
 
 ### Fixed
+- A SELECT-first query followed by a step (`select ... stash as x`) is parsed in place instead of from a re-read slice of the text, so a `def`, an inline `SET` and plugins apply to it, and a fresh `from` may follow the `stash as`.
 - An inline `SET` now governs how the statements after it are parsed, not only the passes run on them: `SET relative_date_type = 'date'; from t where d > 7 days ago` used to compile to `CURRENT_TIMESTAMP`
 - `asql.transpile()` recognizes any `ASQL` subclass (instance or class) as ASQL; it used to compare the class name to `"asql"`, so a subclass was parsed as ASQL but skipped every compile-stage pass (alias reuse, spine, fanout, ...)
 
