@@ -179,6 +179,30 @@ A declared setting is accepted as a keyword argument
 | `ctx.now()` | The current moment, typed per `relative_date_type` |
 | `ctx.state` | A dict shared by the passes of one statement |
 
+## Testing a plugin
+
+`asql.testing.check_plugin` runs example queries through the contracts ASQL
+holds itself to:
+
+```python
+from asql.testing import check_plugin
+
+def test_my_plugin():
+    check_plugin(
+        mine,
+        [
+            "from orders top 5 by amount",
+            "from orders where amount within range [1, 9]",
+        ],
+    )
+```
+
+For each example it checks that the query compiles for every target (DuckDB,
+PostgreSQL, Snowflake and BigQuery unless `targets=` says otherwise), that the
+SQL parses as that target's SQL, that compiling twice gives the same SQL, and
+that the query keeps its meaning through the visual editor's JSON and back. A
+failure raises `PluginCheckError` naming each example and what went wrong.
+
 ## Conflicts
 
 Two plugins, or a plugin and the standard library, cannot register the same
