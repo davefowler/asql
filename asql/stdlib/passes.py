@@ -184,10 +184,11 @@ _compile(
         ast, ctx.target, ctx.compile
     ),
 )
+# Each target's own spelling of a list comprehension, or an error; after
+# the passes that rewrite expressions, which also apply inside one.
 _compile(
     "native_comprehensions",
-    lambda ast, ctx: comprehension.restore_comprehensions(ast),
-    targets=["duckdb"],
+    lambda ast, ctx: comprehension.compile_comprehensions(ast, ctx.target or ""),
 )
 
 

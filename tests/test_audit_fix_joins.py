@@ -10,7 +10,7 @@ import sqlglot
 from sqlglot import exp
 
 import asql
-from asql.errors import ASQLResolutionError
+from asql.errors import ASQLDialectError, ASQLResolutionError
 
 SCHEMA: dict[str, t.Any] = {
     "tables": {
@@ -378,3 +378,81 @@ class TestUnderscoreShorthandScope:
         tree = sqlglot.parse_one(self.shorthand(query), dialect="duckdb")
         assert isinstance(tree, exp.Select)
         assert all(isinstance(e, exp.Column) for e in tree.expressions), tree.sql()
+
+
+COMPREHENSION = "from data select [x * 2 for x in numbers if x > 0] as doubled"
+
+
+class TestComprehensionTargets:
+    """P19: `ARRAY(SELECT ... FROM UNNEST(arr) AS x)` is not portable. Each
+    target gets a spelling it runs, or an error."""
+
+    def test_bigquery_keeps_the_element_name_and_the_order(self) -> None:
+        sql = compile_one(COMPREHENSION, write="bigquery")
+        assert same_sql(
+            sql,
+            "SELECT ARRAY(SELECT x * 2 FROM UNNEST(numbers) AS x "
+            "WITH OFFSET AS __asql_offset WHERE x > 0 ORDER BY __asql_offset) "
+            "AS doubled FROM data",
+            dialect="bigquery",
+        )
+        unnest = sqlglot.parse_one(sql, dialect="bigquery").find(exp.Unnest)
+        assert unnest is not None
+        assert [column.name for column in unnest.args["alias"].columns] == ["x"]
+
+    def test_postgres_takes_the_array_subquery(self) -> None:
+        assert same_sql(
+            compile_one(COMPREHENSION, write="postgres"),
+            "SELECT ARRAY(SELECT x * 2 FROM UNNEST(numbers) AS x WHERE x > 0) "
+            "AS doubled FROM data",
+            dialect="postgres",
+        )
+
+    @pytest.mark.parametrize(
+        "target", ["snowflake", "spark", "databricks", "trino", "presto", "athena"]
+    )
+    def test_lambda_targets(self, target: str) -> None:
+        assert compile_one(COMPREHENSION, write=target) == (
+            "SELECT TRANSFORM(FILTER(numbers, x -> x > 0), x -> x * 2) "
+            "AS doubled FROM data"
+        )
+
+    def test_clickhouse(self) -> None:
+        assert compile_one(COMPREHENSION, write="clickhouse") == (
+            "SELECT arrayMap(x -> x * 2, arrayFilter(x -> x > 0, numbers)) "
+            "AS doubled FROM data"
+        )
+
+    def test_lambda_without_filter_or_without_mapping(self) -> None:
+        assert compile_one(
+            "from data select [lower(x) for x in tags] as a", write="snowflake"
+        ) == ("SELECT TRANSFORM(tags, x -> LOWER(x)) AS a FROM data")
+        assert compile_one(
+            "from data select [x for x in tags if x != 'a'] as a", write="snowflake"
+        ) == ("SELECT FILTER(tags, x -> x <> 'a') AS a FROM data")
+
+    def test_nested(self) -> None:
+        assert compile_one(
+            "from data select [[y + 1 for y in x] for x in grid] as a", write="trino"
+        ) == ("SELECT TRANSFORM(grid, x -> TRANSFORM(x, y -> y + 1)) AS a FROM data")
+
+    @pytest.mark.parametrize("target", ["mysql", "sqlite", "redshift", "tsql"])
+    def test_targets_without_a_spelling_raise(self, target: str) -> None:
+        with pytest.raises(ASQLDialectError, match="list comprehension"):
+            compile_one(COMPREHENSION, write=target)
+
+    def test_duckdb_native_form_executes(self, db: t.Any) -> None:
+        sql = compile_one(
+            "from orders where id = 1 select [x * 2 for x in [1, -2, 3] if x > 0] as d"
+        )
+        assert db.execute(sql).fetchall() == [([2, 6],)]
+
+    def test_duckdb_lambda_reading_matches_the_native_one(self, db: t.Any) -> None:
+        """The lambda spelling, read back by sqlglot and run on DuckDB, gives
+        what the native comprehension gives."""
+        spark = compile_one(
+            "from orders where id = 1 select [x * 2 for x in [1, -2, 3] if x > 0] as d",
+            write="spark",
+        )
+        (as_duckdb,) = sqlglot.transpile(spark, read="spark", write="duckdb")
+        assert db.execute(as_duckdb).fetchall() == [([2, 6],)]

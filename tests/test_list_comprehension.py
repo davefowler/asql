@@ -132,18 +132,17 @@ class TestListComprehensionDialects:
         assert_valid_sql(sql)
 
     def test_snowflake_dialect(self) -> None:
-        """Test list comprehensions for Snowflake.
+        """Snowflake has no array subquery; it takes TRANSFORM with a lambda.
 
-        Snowflake doesn't support Python-style list comprehensions or
-        ARRAY(SELECT ... FROM UNNEST(...)). The generated SQL will compile
-        but may fail at execution time. This is a known limitation.
+        This used to accept whatever compiled (`[SELECT ... FROM TABLE(FLATTEN
+        (...))]`, which Snowflake rejects) as a known limitation.
         """
         asql = "from events select [lower(tag) for tag in tags] as normalized"
         sql = transpile(asql, dialect="snowflake")
 
-        # Just verify it compiles and contains expected elements
-        assert "LOWER" in sql.upper()
-        assert "tag" in sql.lower()
+        assert sql == (
+            "SELECT TRANSFORM(tags, tag -> LOWER(tag)) AS normalized FROM events"
+        )
 
     def test_mysql_dialect_error(self) -> None:
         """Test that MySQL raises error (no array support)."""
