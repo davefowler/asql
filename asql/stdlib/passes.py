@@ -23,6 +23,7 @@ from asql.stdlib.rewrites.column_operators import transform_column_operators_for
 from asql.stdlib.rewrites.count_entity import resolve_count_entities
 from asql.stdlib.rewrites.date_units import (
     fill_default_week_start,
+    parenthesize_relative_dates,
     reject_numeric_comparisons,
 )
 from asql.stdlib.rewrites.fanout import protect_fanout_aggregates
@@ -62,6 +63,7 @@ def _compile(name: str, fn: Pass, **order: t.Any) -> None:
 _parse("definition_sources", lambda ast, ctx: macros.name_sources(ast))
 _parse("pivot_group_by", lambda ast, ctx: apply_pivot_group_by(ast))
 _parse("over_shorthand", lambda ast, ctx: apply_over_shorthand(ast))
+_parse("relative_date_operands", lambda ast, ctx: parenthesize_relative_dates(ast))
 _parse("reject_numeric_comparisons", lambda ast, ctx: reject_numeric_comparisons(ast))
 # `days_since_created_at` → the function call, before anything names columns.
 _parse(

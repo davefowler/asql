@@ -948,6 +948,10 @@ class ASQLParser(Parser):
             # An earlier select (or except/rename/replace) fixed the
             # projection; this step reads it.
             query = self._build_pipe_cte(query, [exp.Star()])
+        elif query.args.get("qualify") and step.reads_output:
+            # `per user first by -ts where ...` filters the rows the dedupe
+            # kept; on the same SELECT the WHERE would run before QUALIFY.
+            query = self._build_pipe_cte(query, [exp.Star()])
         return t.cast("exp.Query | None", step.parse(self, query))
 
     def _parse_wrapped_select(self, table: bool = False) -> exp.Expr | None:
@@ -1056,7 +1060,13 @@ class ASQLParser(Parser):
 
         if ordered and desc:
             ordered.set("desc", True)
-            ordered.set("nulls_first", False)
+            explicit = (
+                self._index >= 2
+                and self._tokens[self._index - 2].text.upper() == "NULLS"
+                and self._tokens[self._index - 1].text.upper() in ("FIRST", "LAST")
+            )
+            if not explicit:
+                ordered.set("nulls_first", False)
 
         return ordered
 

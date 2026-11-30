@@ -62,3 +62,25 @@ def reject_numeric_comparisons(stmt: exp.Expr) -> exp.Expr:
                     f"compare {col} against a date range."
                 )
     return stmt
+
+
+def parenthesize_relative_dates(stmt: exp.Expr) -> exp.Expr:
+    """`d - 7 days ago` is `d - (now - 7 days)`.
+
+    A relative date parses to `now - interval`, one operand as written. The
+    SQL printer adds no parentheses of its own, so as the right side of a
+    subtraction (or under `*`, `/`, unary minus) it would regroup.
+    """
+    for node in list(stmt.find_all(exp.Sub, exp.Add)):
+        if not (
+            isinstance(node.this, (exp.CurrentTimestamp, exp.CurrentDate))
+            and isinstance(node.expression, exp.Interval)
+        ):
+            continue
+        parent = node.parent
+        regroups = isinstance(parent, (exp.Mul, exp.Div, exp.Mod, exp.Neg)) or (
+            isinstance(parent, exp.Sub) and node.arg_key == "expression"
+        )
+        if regroups:
+            node.replace(exp.Paren(this=node.copy()))
+    return stmt

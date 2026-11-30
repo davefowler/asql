@@ -15,7 +15,12 @@ from sqlglot import exp
 from sqlglot.tokens import TokenType
 
 from asql.core import Plugin
-from asql.dialect.staging import GROUP_STAGE, except_columns, unwrap_spine
+from asql.dialect.staging import (
+    GROUP_STAGE,
+    except_columns,
+    is_plain_star_projection,
+    unwrap_spine,
+)
 from asql.expressions import Spine
 from asql.functions import SAMPLE_META
 from asql.stdlib import grouping
@@ -503,29 +508,40 @@ def replace(p: ASQLParser, query: exp.Query) -> exp.Query:
     return query
 
 
+# What a sample must not be merged into: it samples the rows these produce.
+_SAMPLE_READS = ("group", "order", "qualify", "distinct", "limit", "offset")
+
+
 def sample(p: ASQLParser, query: exp.Select) -> exp.Query:
-    """Parse SAMPLE clause."""
-    # Supported:
-    # - sample N         -> ORDER BY RANDOM() LIMIT N
-    # - sample N%        -> TABLESAMPLE BERNOULLI(N)
-    # - sample N per col -> QUALIFY ROW_NUMBER() OVER (PARTITION BY col ORDER BY RANDOM()) <= N
+    """Sample the rows of the query so far.
+
+    - `sample N`: N random rows (ORDER BY RANDOM() LIMIT N)
+    - `sample N%`: each row with that probability (TABLESAMPLE BERNOULLI)
+    - `sample N per col`: N random rows of each `col`
+    """
     if not p._match(TokenType.NUMBER):
         p.raise_error("Expected number after SAMPLE")
 
     assert p._prev is not None  # _match(NUMBER) returned True: token consumed
     n = exp.Literal.number(p._prev.text)
+    percent = p._match(TokenType.MOD)
 
-    # sample N%
-    if p._match(TokenType.MOD):  # %
-        from_ = query.args.get("from_") or query.args.get("from")
-        if not from_:
-            return query
+    # `order by a sample 2` samples the ordered rows: on the same SELECT the
+    # random order would be appended to the ORDER BY, and a percentage would
+    # sample the table before the grouping or the join.
+    if (
+        any(query.args.get(clause) for clause in _SAMPLE_READS)
+        or not is_plain_star_projection(query)
+        or (percent and query.args.get("joins"))
+    ):
+        query = t.cast(exp.Select, p._build_pipe_cte(query, [exp.Star()]))
 
-        # Attach TABLESAMPLE to the FROM target
-        sampled = exp.TableSample(method="BERNOULLI", percent=n)
-        table = from_.this
-        if table:
-            table.set("sample", sampled)
+    if percent:
+        # A filter and a per-row sample commute, so the table is sampled in
+        # place when the query is only `from t [where ...]`.
+        query.args["from_"].this.set(
+            "sample", exp.TableSample(method="BERNOULLI", percent=n)
+        )
         return query
 
     # sample N per col (stratified)

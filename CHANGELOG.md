@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/architecture.md` is rewritten to describe the code as it is (core, standard library, pipeline parser, passes)
 
 ### Fixed
+- A step after `per ... first by` / `deduplicate` / `qualify` reads the rows the dedupe kept. `from t per a first by b where c = 1` used to filter first and dedupe second, because both landed on one SELECT; the deduped rows are now their own stage
+- `sample` reads the rows of the query so far: `order by a sample 2` was the two smallest `a`, and `group by ... sample 10%` or a join followed by `sample 10%` sampled the base table
+- `d - 7 days ago` compiles to `d - (now - 7 days)`, not `d - now - 7 days`
+- `order by -a nulls first` keeps the explicit null ordering
 - A grouped stage followed by another stage judged its `group by x as name` keys against the outer query, so `group by coalesce(status, 'x') as status (...) where ...` grouped by the input column and returned wrong counts
 - Alias reuse on a target without lateral aliases applied `offset` before the `order by` and `distinct` before the computed columns
 - Spine: a filter on another table's column of the same name no longer sets the spine's date range; `order by`, `having` and `qualify` that name a spined key read the spine; a date spine on MySQL, SQLite or SQL Server raises instead of emitting PostgreSQL's `generate_series`
