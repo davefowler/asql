@@ -19,6 +19,7 @@ from typing import Any
 import sqlglot
 from sqlglot import exp
 
+from asql.errors import ASQLDialectError
 from asql.functions import ALIAS_FUNC_META, unit_function_arg
 from asql.stdlib.targets.date_parts import retarget_spine_weeks
 
@@ -119,6 +120,8 @@ def _get_source_column_from_trunc(trunc_expr: exp.Expr) -> exp.Expr | None:
 def _columns_match(expr1: exp.Expr, expr2: exp.Expr) -> bool:
     """Check if two expressions refer to the same column."""
     if isinstance(expr1, exp.Column) and isinstance(expr2, exp.Column):
+        if expr1.table and expr2.table and expr1.table != expr2.table:
+            return False
         return expr1.name == expr2.name
     return expr1.sql() == expr2.sql()
 
@@ -220,6 +223,8 @@ def _is_date_literal(node: exp.Expr) -> bool:
 # the user wrote is ever printed into SQL text and read back.
 _LO, _HI, _ALIAS = "__asql_lo__", "__asql_hi__", "__asql_alias__"
 _MIN_D, _MAX_D = "min_d", "max_d"
+# Targets with no table function that generates a series of dates.
+_NO_SERIES = frozenset({"mysql", "sqlite", "tsql"})
 
 
 def _series_end(trunc_unit: str, dialect: str, exclusive: bool) -> str:
@@ -265,6 +270,12 @@ def _series_template(trunc_unit: str, dialect: str, end: str, source: str = "") 
         return (
             f"SELECT DISTINCT {step} AS {_ALIAS} "
             f"FROM TABLE(GENERATOR(ROWCOUNT => 10000)) WHERE {step} <= {end}"
+        )
+    if dialect in _NO_SERIES:
+        raise ASQLDialectError(
+            f"A date spine needs a series generator, which {dialect} does not "
+            "have: join a calendar table instead, or spine a column whose "
+            "values exist in the data (`spine by region`)."
         )
     series = (
         f"generate_series(DATE_TRUNC('{trunc_unit}', {_LO}::{t})::{t}, "
@@ -351,7 +362,7 @@ def build_date_spine_from_data(
     lowest = exp.Min(this=column.copy())
     highest = exp.Max(this=column.copy())
 
-    if name in ("postgres", "postgresql", "redshift", "duckdb"):
+    if name in ("postgres", "redshift", "duckdb"):
         # These can read the series bounds from a relation.
         spine = _build(
             _series_template(trunc_unit, name, _HI, source="bounds, "),

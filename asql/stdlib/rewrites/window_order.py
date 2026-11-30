@@ -109,6 +109,23 @@ def _order_without_aliases(
     own = window.find_ancestor(exp.Alias)
     own_name = own.alias if own is not None and own.parent is select else None
     copied = order.copy()
+    for ordered in copied.expressions:
+        position = ordered.this
+        if isinstance(position, exp.Literal) and position.is_int:
+            index = int(position.name) - 1
+            if not 0 <= index < len(select.expressions):
+                raise ASQLCompilationError(
+                    f"`order by {position.name}`: the query has no column "
+                    f"{position.name}"
+                )
+            target = select.expressions[index]
+            if target is own:
+                raise ASQLCompilationError(
+                    f"`order by {position.name}` orders the query by the running "
+                    "window itself; order by the column it accumulates over, or "
+                    "write an explicit `over (order by ...)`"
+                )
+            position.replace(target.unalias().copy())
     for column in list(copied.find_all(exp.Column)):
         if column.table or column.name not in aliases:
             continue

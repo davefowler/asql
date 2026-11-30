@@ -30,18 +30,21 @@ def transform_column_operators_for_dialect(
     """
     if not dialect or supports_column_exclude(dialect):
         return stmt
+    modified = any(
+        star.args.get(modifier)
+        for star in stmt.find_all(exp.Star)
+        for modifier in ("except_", "rename", "replace")
+    )
+    if not modified:
+        return stmt
 
     schema = settings.schema
     if not schema:
-        # Dialect doesn't support column exclude and no schema: parser/validator should have raised,
-        # but be defensive if we encounter star-exclude in the AST anyway.
-        for node in stmt.walk():
-            if isinstance(node, exp.Star):
-                if node.args.get("except_") or node.args.get("except"):
-                    raise ASQLDialectError(
-                        f"Column operators ('except', 'rename', 'replace') require a schema for {dialect}."
-                    )
-        return stmt
+        raise ASQLDialectError(
+            f"Column operators ('except', 'rename', 'replace') require a schema "
+            f"on {dialect}, which cannot exclude columns from `*`: pass "
+            "`schema=`, or list the columns in `select`."
+        )
 
     sqlglot_schema = to_sqlglot_schema(schema, dialect=dialect)
     if not sqlglot_schema:

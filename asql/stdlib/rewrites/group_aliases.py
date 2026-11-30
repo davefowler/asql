@@ -15,7 +15,7 @@ def strip_group_by_aliases(ast: exp.Expr) -> exp.Expr:
     which is supported by all major SQL dialects.
     """
     for select in ast.find_all(exp.Select):
-        group = select.find(exp.Group)
+        group = select.args.get("group")
         if not group:
             continue
 

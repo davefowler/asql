@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plugins: `asql.Plugin` bundles functions (`@plugin.function`, `plugin.macro`), pipeline steps (`@plugin.step`), word operators (`@plugin.operator`), per-node ASQL spellings (`@plugin.spelling`), parser escape hatches (`@plugin.syntax`, `plugin.table`), AST passes (`@plugin.rewrite`, `@plugin.check`, ordered with `after=` / `before=`) and settings (`plugin.setting`); `asql.transpile(query, plugins=[...])`, `ASQL.with_plugins([...])` or `VisualASQL.with_plugins([...])` applies them. What a plugin's functions and operators expand to remembers how it was written, so the visual JSON spells it back. The language's own settings, functions, pipeline steps, operators, token-shaped syntax, spellings and passes are registered the same way (`asql/stdlib/`)
 
 ### Changed
+- With a schema, a query that has no `* except/rename/replace` is no longer rewritten on targets that cannot exclude columns (PostgreSQL, MySQL, ...): it used to come back with every column qualified and every `*` expanded, while DuckDB and BigQuery left it as written
 - The pipeline clauses (`where`, `select`, `order by`, `distinct`, `stash`, `group by`, the joins) are implemented in `asql/stdlib/pipeline.py`, `grouping.py` and `joins.py` as step functions, like the sugar steps and a plugin's; `asql/dialect/parser.py` keeps the statement and pipeline skeleton, the payload readers and the dispatchers
 - The playground highlighter's step, operator and function words are generated from the registry (`asql/playground/static/asql-vocabulary.js`, `just vocabulary`); `asql-mode.js` lists only grammar words and SQL built-ins. `asql.editor.vocabulary(registry)` gives the same lists for any plugin set, and `Registry.describe()` the full inventory
 - `ui-metadata.json` marks the date-difference functions (`days_since`, ...) as having a paren-free form, which they always had; a test now holds its aliases and `natural_syntax` flags to the registry
@@ -25,6 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/architecture.md` is rewritten to describe the code as it is (core, standard library, pipeline parser, passes)
 
 ### Fixed
+- A grouped stage followed by another stage judged its `group by x as name` keys against the outer query, so `group by coalesce(status, 'x') as status (...) where ...` grouped by the input column and returned wrong counts
+- Alias reuse on a target without lateral aliases applied `offset` before the `order by` and `distinct` before the computed columns
+- Spine: a filter on another table's column of the same name no longer sets the spine's date range; `order by`, `having` and `qualify` that name a spined key read the spine; a date spine on MySQL, SQLite or SQL Server raises instead of emitting PostgreSQL's `generate_series`
+- `week_created_at` and the other week shorthands follow `week_start`
+- A symbolic join to a subquery with no `on` raises instead of compiling to a cartesian product
+- `running_sum(x) ... order by 1` orders the window by the column the ordinal names, not by the constant 1
+- `rename` and `replace` on a target that cannot exclude columns raise without a schema, as `except` did; they used to reach the database as written
 - An `on` condition followed by another symbolic join is a full expression. It used to be read by a small parser of its own that knew only `=`, `and` and `or`, so `& b on a.id = b.id and b.amount > 5 & c on ...` (or `in (...)`, a function call, `not`) failed to parse. `a.flags & 1` in a condition is a bitwise AND, and a `*` on the same line multiplies, as in `where`
 - A join after `where` accepts a backticked table name (`where ... & `my table` on ...`)
 - The VS Code extension treated `#` as a comment (it is the count shorthand) and highlighted a short, outdated list of words; its grammar is now generated from the registry, and comments are `--` and `/* */`

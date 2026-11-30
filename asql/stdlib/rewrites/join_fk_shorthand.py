@@ -76,6 +76,11 @@ def _resolve_select_joins(
             else None
         )
         if not right_table:
+            if join.kind and on_cond is None and not join.args.get("using"):
+                raise ASQLResolutionError(
+                    "Cannot infer the join condition for a subquery: write it, "
+                    "e.g. `& (from users ...) as u on u.id = orders.user_id`."
+                )
             continue
 
         if not left_table and (on_cond is None or isinstance(on_cond, exp.Column)):

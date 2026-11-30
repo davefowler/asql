@@ -264,6 +264,8 @@ def _generate_cte_chain_with_prefix(
         base_select.set("where", None)
     base_select.set("order", None)
     base_select.set("limit", None)
+    base_select.set("offset", None)
+    base_select.set("distinct", None)
     if not grouped:
         base_select.set("having", None)
     base_select.set("qualify", None)
@@ -348,8 +350,9 @@ def _generate_cte_chain_with_prefix(
         final_select.set("where", select.args["where"].copy())
     if select.args.get("order"):
         final_select.set("order", select.args["order"].copy())
-    if select.args.get("limit"):
-        final_select.set("limit", select.args["limit"].copy())
+    for clause in ("limit", "offset", "distinct"):
+        if select.args.get(clause):
+            final_select.set(clause, select.args[clause].copy())
     if select.args.get("having") and not grouped:
         final_select.set("having", select.args["having"].copy())
     if select.args.get("qualify"):

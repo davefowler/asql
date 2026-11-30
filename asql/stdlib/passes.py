@@ -63,10 +63,6 @@ _parse("definition_sources", lambda ast, ctx: macros.name_sources(ast))
 _parse("pivot_group_by", lambda ast, ctx: apply_pivot_group_by(ast))
 _parse("over_shorthand", lambda ast, ctx: apply_over_shorthand(ast))
 _parse("reject_numeric_comparisons", lambda ast, ctx: reject_numeric_comparisons(ast))
-_parse(
-    "week_start",
-    lambda ast, ctx: fill_default_week_start(ast, ctx.get("week_start", "monday")),
-)
 # `days_since_created_at` → the function call, before anything names columns.
 _parse(
     "underscore_shorthands",
@@ -79,6 +75,12 @@ _parse(
     "implicit_function_aliases",
     lambda ast, ctx: apply_implicit_function_aliases(ast, ctx.compile, ctx.registry),
     after=["underscore_shorthands"],
+)
+# After the shorthands, which also write `week(...)` calls.
+_parse(
+    "week_start",
+    lambda ast, ctx: fill_default_week_start(ast, ctx.get("week_start", "monday")),
+    after=["underscore_shorthands", "implicit_function_aliases"],
 )
 # Names every unaliased call, so it follows the passes that create calls.
 _parse(

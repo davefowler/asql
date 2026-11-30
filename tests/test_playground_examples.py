@@ -66,6 +66,17 @@ _COLUMN_OP_EXAMPLES = [
 DIALECT_LIMITATIONS = {
     # "per...first by" uses QUALIFY which Trino doesn't support
     ("trino", "First Event per User"): "QUALIFY not supported in Trino",
+    # A date spine needs a series generator
+    **{
+        (dialect, example): f"{dialect} has no date series generator"
+        for dialect in ("mysql", "sqlite")
+        for example in (
+            "Date Spine",
+            "Spine with Multiple Dimensions",
+            "Weekly Spine",
+            "Spine with Filters",
+        )
+    },
     # Column operators limitations (generated) - see TODO above for Issue #80
     **{
         (dialect, example): f"Column operators not supported in {dialect}"

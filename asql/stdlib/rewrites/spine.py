@@ -282,6 +282,7 @@ def _apply_spine_transform(
     source_table = ""
     if from_clause and isinstance(from_clause.this, exp.Table):
         source_table = from_clause.this.name
+    joined = bool(stmt.args.get("joins"))
     scope = spine_scope(stmt)
     if scope is None:
         raise ASQLCompilationError(
@@ -333,7 +334,11 @@ def _apply_spine_transform(
             if source_col_name:
                 min_date, max_date, max_exclusive = date_bounds_from_where(
                     stmt,
-                    exp.column(source_col_name),
+                    exp.column(
+                        source_col_name,
+                        table=(isinstance(source_col, exp.Column) and source_col.table)
+                        or (source_table if joined else None),
+                    ),
                     column_is_date=_column_is_date(
                         settings, source_table, source_col_name
                     ),
@@ -454,6 +459,12 @@ def _rewire_to_spines(stmt: exp.Select, spine_keys: list[_SpineKey]) -> None:
             if ref is not None and node.find_ancestor(exp.AggFunc) is None:
                 node.replace(ref.copy())
     stmt.set("expressions", projections)
+    for clause in ("order", "having", "qualify"):
+        modifier = stmt.args.get(clause)
+        for node in list(modifier.find_all(exp.Expr)) if modifier else []:
+            ref = ref_by_sql.get(node.sql())
+            if ref is not None and node.find_ancestor(exp.AggFunc) is None:
+                node.replace(ref.copy())
     source = stmt.args["from_"].this
     joins = stmt.args.get("joins") or []
     counts = [
