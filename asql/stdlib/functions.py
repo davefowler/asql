@@ -18,6 +18,7 @@ from asql import functions as f
 from asql.core import Plugin
 from asql.core.provenance import remember_call
 from asql.expressions import Spine
+from asql.stdlib import grouping
 
 plugin = Plugin("asql.functions")
 
@@ -181,7 +182,7 @@ def _last(p: t.Any) -> exp.Expr:
     if not p._curr or p._curr.token_type != TokenType.R_PAREN:
         p.raise_error("Expected ) to close last(...)")
 
-    picked = p._ordered_pick(value, order_expressions, last=True)
+    picked = grouping.ordered_pick(p, value, order_expressions, last=True)
     if picked is not None:
         p._match(TokenType.R_PAREN)
         return t.cast(exp.Expr, picked)

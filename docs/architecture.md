@@ -42,7 +42,8 @@ The code is in two layers.
 |---|---|
 | `settings.py` | Every setting, once |
 | `functions.py` | The functions ASQL adds (`days_since`, `running_sum`, `bucket`, ...) |
-| `pipeline.py` | The clauses SQL has, in FROM-first order (`where`, `group by`, joins, ...) |
+| `pipeline.py` | The clauses SQL has, in FROM-first order (`where`, `select`, `order by`, `stash`, ...) |
+| `grouping.py`, `joins.py` | The two larger clauses `pipeline.py` registers: `group by` with its aggregate block, and the joins with their symbols |
 | `steps.py` | The sugar steps (`extend`, `per`, `sample`, `deduplicate`, ...) |
 | `operators.py` | Word operators (`contains`, `starts with`, `day of week`) |
 | `syntax.py` | Token-shaped expression syntax (`a ? b : c`, `7 days ago`, `when`, slices), as layers on parser methods |

@@ -18,6 +18,7 @@ from asql.core import Plugin
 from asql.dialect.staging import GROUP_STAGE, except_columns, unwrap_spine
 from asql.expressions import Spine
 from asql.functions import SAMPLE_META
+from asql.stdlib import grouping
 
 if t.TYPE_CHECKING:
     from asql.dialect.parser import ASQLParser
@@ -330,7 +331,7 @@ def spine_by(p: ASQLParser, query: exp.Query) -> exp.Query:
             break
 
         # Parse spine term (like group-by term)
-        expr = p._parse_group_by_term()
+        expr = grouping.group_by_term(p)
         if not expr:
             break
 
@@ -363,7 +364,7 @@ def spine_by(p: ASQLParser, query: exp.Query) -> exp.Query:
     # Parse optional aggregations in parens: (sum(amount), count(*))
     if p._match(TokenType.L_PAREN):
         query.meta[GROUP_STAGE] = "block"
-        aggs = p._parse_aggregate_block_items()
+        aggs = grouping.aggregate_block_items(p)
         if not p._match(TokenType.R_PAREN):
             p.raise_error("Expected ) to close aggregate block")
 

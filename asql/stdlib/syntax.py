@@ -22,6 +22,7 @@ from sqlglot.tokens import TokenType
 
 from asql.core import REMOVE, Plugin
 from asql.dialect.staging import time_interval
+from asql.stdlib import grouping
 from asql.stdlib.rewrites.count_entity import ENTITY_CANDIDATE
 
 if t.TYPE_CHECKING:
@@ -266,7 +267,7 @@ def _first_ordered(p: ASQLParser) -> exp.Expr:
     if not p._match(TokenType.R_PAREN):
         p.raise_error("Expected ) to close FIRST(...)")
 
-    picked = p._ordered_pick(value, order_expressions, last=False)
+    picked = grouping.ordered_pick(p, value, order_expressions, last=False)
     if picked is not None:
         return picked
     order = exp.Order(expressions=order_expressions)

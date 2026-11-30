@@ -64,3 +64,69 @@ def time_interval(number: str, unit: str) -> exp.Interval:
     return exp.Interval(
         this=exp.Literal.string(number), unit=exp.var(unit.upper().removesuffix("S"))
     )
+
+
+def passthrough_cte_name(query: exp.Query) -> str | None:
+    """Name of the CTE that `query` merely re-selects (`SELECT * FROM cte`), else None."""
+    if not isinstance(query, exp.Select):
+        return None
+    if [type(e) for e in query.expressions] != [exp.Star]:
+        return None
+    clause_keys = (
+        "joins",
+        "where",
+        "group",
+        "having",
+        "qualify",
+        "order",
+        "limit",
+        "offset",
+        "distinct",
+        "laterals",
+        "windows",
+        "sample",
+    )
+    if any(query.args.get(key) for key in clause_keys):
+        return None
+    from_ = query.args.get("from_")
+    with_ = query.args.get("with_")
+    table = from_.this if from_ else None
+    if (
+        not isinstance(table, exp.Table)
+        or table.alias
+        or table.db
+        or table.args.get("pivots")
+        or table.args.get("sample")
+        or not with_
+        or not with_.expressions
+    ):
+        return None
+    last_cte = with_.expressions[-1]
+    if not isinstance(last_cte, exp.CTE) or last_cte.alias != table.name:
+        return None
+    return table.name
+
+
+def pipe_cte_output_columns(query: exp.Query) -> set[str] | None:
+    """Output column names when ``query`` selects from a pipeline CTE whose
+    every projection is an alias or plain column; None when any is unknown
+    (unaliased aggregates are named later, ``tbl.*``, set-operation bodies)."""
+    from_ = query.args.get("from_")
+    with_ = query.args.get("with_")
+    if from_ is None or with_ is None or not isinstance(from_.this, exp.Table):
+        return None
+    for cte in with_.expressions:
+        if cte.alias != from_.this.name:
+            continue
+        if not isinstance(cte.this, exp.Select):
+            return None
+        names: set[str] = set()
+        for projection in cte.this.expressions:
+            named_column = isinstance(projection, exp.Column) and not isinstance(
+                projection.this, exp.Star
+            )
+            if not (isinstance(projection, exp.Alias) or named_column):
+                return None
+            names.add(projection.alias_or_name)
+        return names
+    return None

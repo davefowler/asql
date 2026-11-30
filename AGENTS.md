@@ -41,7 +41,8 @@ recipes pin the locked environment (`uv run --all-extras --locked`).
   (`FunctionDef`, `StepDef`, `OperatorDef`, `PassDef`, `Setting`), `Context`
   and the pass runner. It knows no ASQL syntax.
 - `asql/stdlib/` is the language, registered through those hooks:
-  `settings.py`, `functions.py`, `pipeline.py` (the clauses SQL has),
+  `settings.py`, `functions.py`, `pipeline.py` (the clauses SQL has, with
+  `grouping.py` and `joins.py` for the two larger ones),
   `steps.py` (sugar steps), `operators.py` (word operators) and `passes.py`
   (which AST passes run, in what order, for which targets). A new function, step, operator, pass
   or setting is a registration here, not a new parser table.
