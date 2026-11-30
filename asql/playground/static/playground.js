@@ -1027,7 +1027,7 @@ async function transpileInputToNewDialect(currentInput, newDialect) {
         const response = await fetch('/api/visual/parse', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ asql: asqlText })
+            body: JSON.stringify({ asql: asqlText, settings: getCompileSettings() })
         });
         const data = await response.json();
         if (data.success) {
@@ -1147,13 +1147,11 @@ function updateURL() {
 async function translateQuery() {
     const input = inputEditor.getValue();
     const errorDiv = document.getElementById('error');
-    const detectedDialectSpan = document.getElementById('detected-dialect');
 
     outputEditor.setValue('');
     errorDiv.style.display = 'none';
     errorDiv.className = '';
     errorDiv.textContent = '';
-    detectedDialectSpan.style.display = 'none';
 
     if (!input.trim()) return;
 
@@ -1219,7 +1217,7 @@ async function translateQuery() {
                 const response = await fetch('/api/visual/parse', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ asql: input })
+                    body: JSON.stringify({ asql: input, settings: getCompileSettings() })
                 });
 
                 if (!response.ok) {
@@ -1290,21 +1288,7 @@ async function translateQuery() {
                 }
             }
         } else if (currentMode === 'sql-to-asql') {
-            let sourceDialect = fromDialect;
-
-            if (!sourceDialect) {
-                const detectResponse = await fetch('/api/detect-dialect', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ sql: input })
-                });
-                const detectData = await detectResponse.json();
-                if (detectData.dialect) {
-                    sourceDialect = detectData.dialect;
-                    detectedDialectSpan.textContent = `Detected: ${sourceDialect}`;
-                    detectedDialectSpan.style.display = 'inline';
-                }
-            }
+            const sourceDialect = fromDialect;
 
             // If output is visual-asql, use direct SQL -> Visual JSON conversion
             // This bypasses ASQL text intermediate and handles CTEs better
@@ -1344,21 +1328,7 @@ async function translateQuery() {
                 }
             }
         } else if (currentMode === 'sql-to-sql') {
-            let sourceDialect = fromDialect;
-
-            if (!sourceDialect) {
-                const detectResponse = await fetch('/api/detect-dialect', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ sql: input })
-                });
-                const detectData = await detectResponse.json();
-                if (detectData.dialect) {
-                    sourceDialect = detectData.dialect;
-                    detectedDialectSpan.textContent = `Detected: ${sourceDialect}`;
-                    detectedDialectSpan.style.display = 'inline';
-                }
-            }
+            const sourceDialect = fromDialect;
 
             const styleSettings = getStyleSettings();
             const reverseResponse = await fetch('/api/reverse-compile', {
@@ -1432,7 +1402,7 @@ async function translateQuery() {
                     const response = await fetch('/api/visual/parse', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ asql: input })
+                        body: JSON.stringify({ asql: input, settings: getCompileSettings() })
                     });
 
                     const data = await response.json();
@@ -2859,7 +2829,8 @@ const onVisualEditorChange = debounce(async () => {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     query,
-                    target_dialect: toDialect
+                    target_dialect: toDialect,
+                    settings: getCompileSettings()
                 })
             });
 

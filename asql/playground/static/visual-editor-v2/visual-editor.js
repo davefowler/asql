@@ -2124,7 +2124,11 @@ class VisualEditorV2 {
       const response = await fetch('/api/visual/parse', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ asql })
+        // The page's compile settings, when the page provides them.
+        body: JSON.stringify({
+          asql,
+          settings: typeof window.getCompileSettings === 'function' ? window.getCompileSettings() : {}
+        })
       });
 
       if (!response.ok) {

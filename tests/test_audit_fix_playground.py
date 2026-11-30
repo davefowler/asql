@@ -17,11 +17,15 @@ import json
 import typing as t
 from pathlib import Path
 
+import pytest
+import sqlglot
 from starlette.routing import Route
 
 import asql
 from asql.dialect import ASQL
+from asql.errors import ASQLCompilationError
 from asql.playground import app as _app_object
+from asql.playground.schema import playground_schema
 
 app = _app_object
 STATIC = Path(asql.__file__).parent / "playground" / "static"
@@ -83,6 +87,93 @@ def get(path: str) -> t.Any:
 
 def paths() -> set[str]:
     return {route.path for route in app.routes if isinstance(route, Route)}
+
+
+# =============================================================================
+# V17: every statement, or a clear error
+# =============================================================================
+
+
+class TestEveryStatement:
+    def test_compile_returns_every_statement(self) -> None:
+        data = post("/api/compile", {"asql": TWO, "dialect": "duckdb"})
+        expected = asql.transpile(
+            TWO, write="duckdb", pretty=True, schema=playground_schema()
+        )
+        assert len(expected) == 2
+        assert data["sql"] == ";\n\n".join(expected)
+        assert "FROM users" in data["sql"]
+        assert "FROM orders" in data["sql"]
+
+    def test_compile_of_one_statement_is_unchanged(self) -> None:
+        data = post(
+            "/api/compile", {"asql": "from users select id", "dialect": "duckdb"}
+        )
+        assert data == {"sql": "SELECT\n  id\nFROM users"}
+
+    def test_compile_with_inline_set_is_one_statement(self) -> None:
+        data = post(
+            "/api/compile",
+            {
+                "asql": "SET week_start = 'sunday';\nfrom users select id",
+                "dialect": "duckdb",
+            },
+        )
+        assert data == {"sql": "SELECT\n  id\nFROM users"}
+
+    def test_reverse_compile_returns_every_statement(self) -> None:
+        data = post(
+            "/api/reverse-compile",
+            {"sql": "SELECT a FROM t; SELECT b FROM u", "source_dialect": "duckdb"},
+        )
+        assert asql.transpile(data["asql"], write="duckdb") == [
+            "SELECT a FROM t",
+            "SELECT b FROM u",
+        ]
+
+    def test_reverse_compile_ignores_empty_statements(self) -> None:
+        data = post(
+            "/api/reverse-compile", {"sql": "SELECT a FROM t;;", "source_dialect": ""}
+        )
+        assert data == {"asql": "from t\nselect a"}
+
+    def test_normalize_returns_every_statement(self) -> None:
+        data = post("/api/normalize", {"asql": TWO})
+        assert asql.transpile(data["normalized"], write="duckdb") == [
+            "SELECT id FROM users",
+            "SELECT id FROM orders",
+        ]
+
+    def test_normalize_keeps_an_inline_set(self) -> None:
+        query = "SET week_start = 'sunday';\nfrom orders\ngroup by week(created_at) (# as n)"
+        data = post("/api/normalize", {"asql": query})
+        assert asql.transpile(data["normalized"], write="duckdb") == asql.transpile(
+            query, write="duckdb"
+        )
+
+    def test_normalize_refuses_set_among_several_queries(self) -> None:
+        data = post("/api/normalize", {"asql": "SET week_start = 'sunday';\n" + TWO})
+        assert "SET" in data["error"]
+
+    def test_visual_parse_refuses_several_statements(self) -> None:
+        data = post("/api/visual/parse", {"asql": TWO})
+        assert data["success"] is False
+        assert "2 statements" in data["error"]
+
+    def test_visual_parse_takes_set_and_a_query(self) -> None:
+        data = post(
+            "/api/visual/parse", {"asql": "SET week_start = 'sunday';\nfrom users"}
+        )
+        assert data["success"] is True, data
+        assert data["query"][0]["from"]["table"] == "users"
+
+    def test_visual_parse_sql_refuses_several_statements(self) -> None:
+        data = post(
+            "/api/visual/parse-sql",
+            {"sql": "SELECT a FROM t; SELECT b FROM u", "dialect": "duckdb"},
+        )
+        assert data["success"] is False
+        assert "2 statements" in data["error"]
 
 
 # =============================================================================
@@ -153,3 +244,186 @@ class TestSettingsSchema:
             {"asql": "from users select id", "dialect": "duckdb", "settings": defaults},
         )
         assert "error" not in data, data
+
+
+# =============================================================================
+# V19: visual endpoints, errors, dead endpoints
+# =============================================================================
+
+EXCEPT_QUERY = {
+    "from": {"table": "users"},
+    "transforms": [{"type": "except", "columns": ["email"]}],
+}
+WEEK_QUERY = {
+    "from": {"table": "orders"},
+    "transforms": [{"type": "raw", "asql": "select week(created_at) as w"}],
+}
+
+
+class TestVisualEndpointsUseSchemaAndSettings:
+    def test_transpile_compiles_against_the_playground_schema(self) -> None:
+        # PostgreSQL has no `* EXCLUDE`: the columns come from the schema.
+        data = post(
+            "/api/visual/transpile",
+            {"query": EXCEPT_QUERY, "target_dialect": "postgres"},
+        )
+        assert data["success"] is True, data
+        assert "email" not in data["sql"]
+        assert (
+            data["sql"]
+            == asql.transpile(
+                data["asql"], write="postgres", schema=playground_schema()
+            )[0]
+        )
+
+    def test_transpile_applies_settings(self) -> None:
+        body = {"query": WEEK_QUERY, "target_dialect": "duckdb"}
+        monday = post("/api/visual/transpile", body)
+        sunday = post(
+            "/api/visual/transpile", {**body, "settings": {"week_start": "sunday"}}
+        )
+        assert monday["success"] and sunday["success"], (monday, sunday)
+        assert monday["sql"] != sunday["sql"]
+        assert (
+            sunday["sql"]
+            == asql.transpile(sunday["asql"], write="duckdb", week_start="sunday")[0]
+        )
+
+    def test_transpile_reports_an_invalid_setting(self) -> None:
+        data = post(
+            "/api/visual/transpile",
+            {"query": WEEK_QUERY, "settings": {"week_start": "friday"}},
+        )
+        assert data["success"] is False
+        assert "week_start" in data["error"]
+
+    def test_parse_applies_settings(self) -> None:
+        body = {"asql": "from orders\n& users"}
+        assert post("/api/visual/parse", body)["success"] is False
+        data = post(
+            "/api/visual/parse", {**body, "settings": {"infer_join_keys": True}}
+        )
+        assert data["success"] is True, data
+
+    def test_parse_uses_a_given_schema(self) -> None:
+        data = post(
+            "/api/visual/parse",
+            {"asql": "from things", "schema": {"things": {"x": "INT"}}},
+        )
+        assert data["success"] is True, data
+        assert data["query"][0]["from"]["output_columns"] == [
+            {"name": "x", "type": "INT", "source": "things"}
+        ]
+
+    def test_parse_sql_types_columns_from_the_playground_schema(self) -> None:
+        data = post(
+            "/api/visual/parse-sql",
+            {"sql": "SELECT id FROM users", "dialect": "duckdb"},
+        )
+        assert data["success"] is True, data
+        columns = data["query"][0]["from"]["output_columns"]
+        assert {"name": "email", "type": "VARCHAR", "source": "users"} in columns
+
+
+class TestErrors:
+    @pytest.mark.parametrize(
+        ("path", "body"),
+        [
+            ("/api/compile", {"asql": BROKEN, "dialect": "duckdb"}),
+            ("/api/normalize", {"asql": BROKEN}),
+            ("/api/reverse-compile", {"sql": "SELECT (((", "source_dialect": "duckdb"}),
+            ("/api/visual/parse", {"asql": BROKEN}),
+            ("/api/visual/parse-sql", {"sql": "SELECT (((", "dialect": "duckdb"}),
+            (
+                "/api/visual/transpile",
+                {
+                    "query": {
+                        "from": {"table": "users"},
+                        "transforms": [{"type": "where", "condition": "((("}],
+                    }
+                },
+            ),
+        ],
+    )
+    def test_user_errors_carry_no_ansi_codes(self, path: str, body: t.Any) -> None:
+        data = post(path, body)
+        assert data.get("success") is not True
+        assert data["error"]
+        assert "\x1b" not in data["error"]
+        assert "Line" in data["error"]  # the position survives
+
+    def test_asql_errors_are_user_errors(self) -> None:
+        data = post(
+            "/api/visual/transpile",
+            {"query": {"from": {"table": "users"}, "transforms": [{"type": "nope"}]}},
+        )
+        assert data["success"] is False
+        assert "nope" in data["error"]
+
+    def test_unknown_dialect_is_a_user_error(self) -> None:
+        data = post("/api/compile", {"asql": "from users", "dialect": "nosuchdb"})
+        assert "nosuchdb" in data["error"]
+
+    @pytest.mark.parametrize(
+        ("path", "body", "patched"),
+        [
+            ("/api/compile", {"asql": "from users", "dialect": "duckdb"}, "asql"),
+            (
+                "/api/visual/transpile",
+                {"query": {"from": {"table": "users"}, "transforms": []}},
+                "json_to_asql",
+            ),
+            (
+                "/api/visual/compile",
+                {"query": {"from": {"table": "users"}, "transforms": []}},
+                "json_to_asql",
+            ),
+        ],
+    )
+    def test_a_bug_is_a_500_not_a_query_error(
+        self, monkeypatch: pytest.MonkeyPatch, path: str, body: t.Any, patched: str
+    ) -> None:
+        import importlib
+
+        module = importlib.import_module("asql.playground.app")
+
+        def bug(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+            raise KeyError("a bug in asql")
+
+        if patched == "asql":
+            monkeypatch.setattr(module.asql, "transpile", bug)
+        else:
+            monkeypatch.setattr(module, patched, bug)
+        status, data = call("POST", path, body)
+        assert status == 500
+        assert data["success"] is False
+        assert "KeyError" in data["error"]
+        assert "bug" in data["error"].lower()
+
+    def test_a_refused_clause_is_reported_as_such(self) -> None:
+        sql = "SELECT * FROM t NATURAL JOIN u"
+        data = post("/api/reverse-compile", {"sql": sql, "source_dialect": "duckdb"})
+        with pytest.raises(ASQLCompilationError) as error:
+            sqlglot.transpile(sql, read="duckdb", write="asql")
+        assert str(error.value) in data["error"]
+
+
+class TestRemovedEndpoints:
+    def test_debug_endpoint_is_gone(self) -> None:
+        assert "/api/debug/examples-path" not in paths()
+        assert not any("debug" in path for path in paths())
+
+    def test_dialect_detection_stub_is_gone(self) -> None:
+        assert "/api/detect-dialect" not in paths()
+        for name in ("playground.js", "visual-editor-v2/visual-editor.js"):
+            assert "detect-dialect" not in (STATIC / name).read_text()
+
+    def test_page_does_not_promise_detection(self) -> None:
+        status, _ = call("GET", "/api/schema/tables")
+        assert status == 200
+        html = (TEMPLATES / "index.html").read_text()
+        assert "detected-dialect" not in html
+        from asql.playground.app import get_dialect_options
+
+        labels = [option["label"] for option in get_dialect_options("from")]
+        assert not any("detect" in label.lower() for label in labels)
