@@ -41,7 +41,7 @@ def is_plain_star_projection(query: exp.Query) -> bool:
 def select_all(table: exp.Expr) -> exp.Select:
     """Create SELECT * FROM table expression.
 
-    PRQL pattern for cleanly building initial queries from FROM clauses.
+    Every pipeline starts as this.
     """
     return exp.select("*").from_(table, copy=False)
 

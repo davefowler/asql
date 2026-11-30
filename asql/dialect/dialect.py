@@ -20,8 +20,8 @@ class ASQL(Dialect):
     """ASQL (Analytic SQL) dialect for SQLGlot.
 
     ASQL is a human-readable, pipeline-based query language that transpiles to SQL.
-    This dialect uses SQLGlot's TRANSFORM_PARSERS pattern (like PRQL) for proper
-    pipeline semantics.
+    Its parser, generator and settings are assembled from a plugin registry
+    (`asql.stdlib` by default; `ASQL.with_plugins` adds to it).
 
     IMPORTANT: Two different dialect concepts:
 

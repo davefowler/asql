@@ -1,19 +1,20 @@
-"""ASQL dialect implementation using SQLGlot's TRANSFORM_PARSERS pattern.
+"""The ASQL parser: the FROM-first pipeline, on top of sqlglot's SQL parser.
 
-ASQL (Analytic SQL) is a human-readable, pipeline-based query language that
-transpiles to SQL. This dialect implements the core ASQL parsing using SQLGlot's
-built-in infrastructure.
+What this class keeps for itself is the pipeline skeleton:
 
-Key features:
-- FROM-first syntax: `from users where status = 'active'`
-- Pipeline operators: `from users | where x | group by y`
-- Descending order shorthand: `-column` → `column DESC`
-- Proper pipeline semantics: `group by X | where Y` → CTE + WHERE
+- starting a query at `from` and telling where one step ends and the next
+  begins;
+- staging: closing the query so far into a CTE when the next step has to
+  read its output (`_apply_pipeline_transform`, `_build_pipe_cte`);
+- the clauses whose parsing depends on that lookahead: `group by` with its
+  aggregate block, joins and their operators, `stash`, set operations;
+- `def` and `SET` statements;
+- the dispatchers that consult the registry at each precedence level.
 
-Settings are passed via the ASQL dialect constructor:
-    from asql.dialect import ASQL
-    asql = ASQL(extend_dialect="postgres", auto_spine=False)
-    sqlglot.transpile(query, read=asql, write="postgres")
+Everything with a name comes from the registry (`asql/stdlib/`): functions,
+steps, word operators. Token-shaped expression syntax is layered onto this
+class from `asql/stdlib/syntax.py`. `_bind`, at the bottom, is where the
+registry is read.
 """
 
 # mypy: disable-error-code="no-untyped-call"
@@ -46,9 +47,6 @@ from asql.dialect.staging import (
 from asql.errors import ASQLCompilationError
 from asql.expressions import Definition
 from asql.stdlib import REGISTRY
-
-if t.TYPE_CHECKING:
-    pass
 
 
 class ASQLParser(Parser):
@@ -417,15 +415,6 @@ class ASQLParser(Parser):
             comments=comments,
         )
 
-    """Parser for ASQL pipe syntax using TRANSFORM_PARSERS pattern.
-
-    This follows PRQL's pattern:
-    1. Start with FROM clause
-    2. Build initial SELECT * FROM table
-    3. Apply transforms (WHERE, GROUP BY, etc.) in sequence
-    4. Use _build_pipe_cte() when transforms require CTE wrapping
-    """
-
     # Override PIPE_SYNTAX_TRANSFORM_PARSERS to add GROUP BY support
     # This extends SQLGlot's BigQuery-style pipe syntax
     # Handler signature: (parser, pipeline query) -> transformed query, or None to
@@ -650,15 +639,16 @@ class ASQLParser(Parser):
     def _parse_statement_unvalidated(self) -> exp.Expr | None:
         """Parse a single statement.
 
-        PRQL-style: try parsing an expression first, otherwise parse ASQL FROM-first pipelines.
-        This is required because SQLGlot's base statement parser starts from SELECT, and its
-        FROM-first fallback doesn't understand ASQL's transform chaining order.
+        A statement starting with `from` is an ASQL pipeline. Anything else is
+        tried as SQL first, then as a pipeline: sqlglot's statement parser
+        starts from SELECT, and its own FROM-first fallback does not know
+        ASQL's step chaining.
         """
         index = self._index
 
-        # SELECT-first queries with trailing ASQL transforms (e.g. "... GROUP BY ... stash as x")
-        # aren't valid SQL, so parsing as a normal SQL expression will fail. This can occur today
-        # because the preparser may reorder FROM-first pipelines into SELECT-first queries.
+        # A SELECT-first query followed by ASQL steps (`select ... group by ...
+        # stash as x`) is not valid SQL, so the SQL part is parsed on its own
+        # and the steps applied to it.
         if self._curr and self._curr.token_type == TokenType.SELECT:
             stash_index = self._find_trailing_stash_index()
             if stash_index is not None:
@@ -703,8 +693,7 @@ class ASQLParser(Parser):
     def _find_trailing_stash_index(self) -> int | None:
         """Find a top-level trailing-transform token index for SELECT-first queries.
 
-        These keywords can appear after SELECT-first queries (converted from FROM-first
-        by the preparser) and need special handling.
+        The steps registered as `trailing` may follow a SELECT-first query.
         """
         depth = 0
         i = self._index
@@ -863,7 +852,6 @@ class ASQLParser(Parser):
     ) -> exp.Query | None:
         """Parse ASQL query starting with FROM.
 
-        Pattern from PRQL:
         1. Parse FROM clause
         2. Build SELECT * FROM table
         3. Apply transforms in sequence
@@ -951,7 +939,7 @@ class ASQLParser(Parser):
     def _parse_ordered(
         self, parse_method: t.Callable[..., t.Any] | None = None
     ) -> exp.Ordered | None:
-        """Override to handle -column for DESC (like PRQL).
+        """Override to handle -column for DESC.
 
         Examples:
             order by -created_at  → ORDER BY created_at DESC
@@ -1134,7 +1122,7 @@ class ASQLParser(Parser):
             self._advance()
 
     def _parse_asql_expression_until_transform_boundary(self) -> exp.Expr | None:
-        """Parse an expression until the next transform keyword (PRQL-style chaining).
+        """Parse an expression until the next step keyword.
 
         This enables indentation/newline pipelines without requiring explicit `|`.
         """
@@ -1527,10 +1515,9 @@ class ASQLParser(Parser):
         parse_partition: bool = False,
         consume_pipe: bool = False,
     ) -> exp.Expr | None:
-        """Override to support `FROM <table> explode <expr> as <alias>` in SELECT-first queries.
-
-        The preparser can reorder FROM-first pipelines into SELECT-first queries, so `explode`
-        must be understood at the table-expression level (like PIVOT/UNPIVOT).
+        """Override to support `FROM <table> explode <expr> as <alias>` in
+        SELECT-first queries, where `explode` has to be understood at the
+        table-expression level (like PIVOT/UNPIVOT).
         """
         table_expr = super()._parse_table(
             schema=schema,
@@ -1921,9 +1908,6 @@ class ASQLParser(Parser):
         query.set("distinct", exp.Distinct())
         return query
 
-    # Note: PIVOT/UNPIVOT parsing is handled by _parse_pivot() (table expression level)
-    # Note: EXPLODE is still handled by preparser markers (complex dialect-specific output)
-
     def _build_pipe_cte(
         self,
         query: exp.Query,
@@ -1963,24 +1947,17 @@ class ASQLParser(Parser):
         operators (`day of week col`), spoken functions (`days since col`)
         and natural functions (`sum amount`)."""
         start_index = self._index
-
-        parsed_multiword = self._parse_asql_multiword_unary(start_index)
-        if parsed_multiword is not None:
-            return parsed_multiword
-
-        parsed_space_date = self._parse_asql_space_notation_date_function_unary(
-            start_index
-        )
-        if parsed_space_date is not None:
-            return parsed_space_date
-
-        parsed_natural_agg = self._parse_asql_natural_agg_unary(start_index)
-        if parsed_natural_agg is not None:
-            return parsed_natural_agg
-
+        for attempt in (
+            self._parse_prefix_operator,
+            self._parse_spoken_function,
+            self._parse_natural_function,
+        ):
+            parsed = attempt(start_index)
+            if parsed is not None:
+                return parsed
         return super()._parse_unary()
 
-    def _parse_asql_multiword_unary(self, start_index: int) -> exp.Expr | None:
+    def _parse_prefix_operator(self, start_index: int) -> exp.Expr | None:
         """The registered prefix word operators (`day of week col`)."""
         for operator in self.PREFIX_OPERATORS:
             if self._match_text_seq(*operator.words):
@@ -1992,7 +1969,7 @@ class ASQLParser(Parser):
         self._retreat(start_index)
         return None
 
-    def _parse_asql_space_notation_date_function_unary(
+    def _parse_spoken_function(
         self,
         start_index: int,
     ) -> exp.Expr | None:
@@ -2029,7 +2006,7 @@ class ASQLParser(Parser):
         }
     )
 
-    def _parse_asql_natural_agg_unary(self, start_index: int) -> exp.Expr | None:
+    def _parse_natural_function(self, start_index: int) -> exp.Expr | None:
         """A natural function: `sum amount` / `sum of amount` for `sum(amount)`."""
         if not (self._curr and self._curr.token_type == TokenType.VAR):
             return None

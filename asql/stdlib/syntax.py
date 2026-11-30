@@ -737,7 +737,7 @@ def null_equality(
 ) -> exp.Expr | None:
     """Parse equality with NULL handling.
 
-    Like PRQL: `== null` becomes `IS NULL`
+    `== null` becomes `IS NULL`
     """
     eq = parse_next(parse_is=parse_is)
     if not isinstance(eq, (exp.EQ, exp.NEQ)):

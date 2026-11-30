@@ -25,14 +25,14 @@ DIALECT_SUPPORT: dict[str, set[Feature]] = {
         Feature.AUTO_SPINE,
         Feature.AUTO_SPINE_ROLLUP,  # ⚠️ Partial support
         Feature.GENERATE_SERIES,
-        Feature.SLICE_SYNTAX,  # ✅ Converted to SUBSTRING by preparser
+        Feature.SLICE_SYNTAX,  # ✅ Converted to SUBSTRING by the parser
     },
     "snowflake": {
         Feature.COLUMN_EXCLUDE,
         Feature.AUTO_SPINE,
         Feature.AUTO_SPINE_ROLLUP,  # ⚠️ Partial support
         Feature.GENERATE_SERIES,
-        Feature.SLICE_SYNTAX,  # ✅ Converted to SUBSTRING by preparser
+        Feature.SLICE_SYNTAX,  # ✅ Converted to SUBSTRING by the parser
     },
     "duckdb": {
         Feature.COLUMN_EXCLUDE,
@@ -45,24 +45,24 @@ DIALECT_SUPPORT: dict[str, set[Feature]] = {
         Feature.AUTO_SPINE,
         Feature.AUTO_SPINE_ROLLUP,  # ⚠️ Partial support
         Feature.GENERATE_SERIES,
-        Feature.SLICE_SYNTAX,  # ✅ Converted to SUBSTRING by preparser
+        Feature.SLICE_SYNTAX,  # ✅ Converted to SUBSTRING by the parser
         # Feature.COLUMN_EXCLUDE - ❌ Not supported
     },
     "postgresql": {  # Alias for postgres
         Feature.AUTO_SPINE,
         Feature.AUTO_SPINE_ROLLUP,  # ⚠️ Partial support
         Feature.GENERATE_SERIES,
-        Feature.SLICE_SYNTAX,  # ✅ Converted to SUBSTRING by preparser
+        Feature.SLICE_SYNTAX,  # ✅ Converted to SUBSTRING by the parser
     },
     "mysql": {
         Feature.AUTO_SPINE,
         Feature.AUTO_SPINE_ROLLUP,  # ⚠️ Partial support
-        Feature.SLICE_SYNTAX,  # ✅ Converted to SUBSTRING by preparser
+        Feature.SLICE_SYNTAX,  # ✅ Converted to SUBSTRING by the parser
         # Feature.COLUMN_EXCLUDE - ❌ Not supported
         # Feature.GENERATE_SERIES - ❌ Not supported
     },
     "sqlite": {
-        Feature.SLICE_SYNTAX,  # ✅ Converted to SUBSTRING by preparser
+        Feature.SLICE_SYNTAX,  # ✅ Converted to SUBSTRING by the parser
         # Feature.AUTO_SPINE - ❌ Not supported
         # Feature.COLUMN_EXCLUDE - ❌ Not supported
         # Feature.GENERATE_SERIES - ❌ Not supported
@@ -71,7 +71,7 @@ DIALECT_SUPPORT: dict[str, set[Feature]] = {
         Feature.AUTO_SPINE,
         Feature.AUTO_SPINE_ROLLUP,  # ⚠️ Partial support
         Feature.GENERATE_SERIES,
-        Feature.SLICE_SYNTAX,  # ✅ Converted to SUBSTRING by preparser
+        Feature.SLICE_SYNTAX,  # ✅ Converted to SUBSTRING by the parser
         # Feature.COLUMN_EXCLUDE - ❌ Not supported
     },
 }
