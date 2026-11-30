@@ -13,6 +13,7 @@ below, ending at sqlglot's own method.
 
 from __future__ import annotations
 
+import datetime
 import functools
 import typing as t
 
@@ -291,16 +292,9 @@ def count_shorthand(p: ASQLParser) -> exp.Expr:
         # We now have ## - parse the column for distinct count
         if p._advance_past_count_star():
             return exp.Count(this=exp.Distinct(expressions=[exp.Star()]))
-        if p._curr and p._curr.token_type == TokenType.VAR:
-            col_name = p._curr.text
-            p._advance()
-            return exp.Count(
-                this=exp.Distinct(
-                    expressions=[exp.Column(this=exp.to_identifier(col_name))]
-                )
-            )
-        # ## with nothing after → COUNT(DISTINCT *)
-        return exp.Count(this=exp.Distinct(expressions=[exp.Star()]))
+        if p._curr and p._curr.token_type in (TokenType.VAR, TokenType.IDENTIFIER):
+            return exp.Count(this=exp.Distinct(expressions=[p._parse_column()]))
+        p.raise_error("Expected a column after `##` (count distinct)")
 
     # #* → COUNT(*)
     if p._advance_past_count_star():
@@ -317,6 +311,17 @@ def count_shorthand(p: ASQLParser) -> exp.Expr:
             col = p._parse_expression()
             p._match(TokenType.R_PAREN)
             return exp.Count(this=col)
+
+    # #`quoted name` and #table.column are column counts, never an entity
+    if p._curr and (
+        p._curr.token_type == TokenType.IDENTIFIER
+        or (
+            p._curr.token_type == TokenType.VAR
+            and p._next
+            and p._next.token_type == TokenType.DOT
+        )
+    ):
+        return exp.Count(this=p._parse_column())
 
     # #col or # col → COUNT(col) - single hash followed by identifier
     if p._curr and p._curr.token_type == TokenType.VAR:
@@ -466,7 +471,7 @@ def _when(p: ASQLParser) -> exp.Expr:
     while p._match(TokenType.COMMA):
         # Check for otherwise/else (ELSE token - tokenizer maps otherwise→ELSE)
         if p._match(TokenType.ELSE):
-            default = _when_result(p)
+            default = _otherwise(p)
             break
 
         # Parse next branch
@@ -476,12 +481,19 @@ def _when(p: ASQLParser) -> exp.Expr:
 
     # Check for otherwise/else without preceding comma (optional trailing comma)
     if default is None and p._match(TokenType.ELSE):
-        default = _when_result(p)
+        default = _otherwise(p)
 
     for branch in ifs:
         if branch.args.get("true") is None:
             p.raise_error("Expected a result after `then`")
     return exp.Case(ifs=ifs, default=default)
+
+
+def _otherwise(p: ASQLParser) -> exp.Expr:
+    default = _when_result(p)
+    if default is None:
+        p.raise_error("Expected a result after `otherwise`")
+    return t.cast(exp.Expr, default)
 
 
 def _when_is_condition(p: ASQLParser, base_expr: exp.Expr, negate: bool) -> exp.Expr:
@@ -765,13 +777,15 @@ def ternary(p: ASQLParser, parse_next: Next) -> exp.Expr | None:
     this = parse_next()
 
     if p._match(TokenType.PLACEHOLDER):  # Found ?
-        return p.expression(
-            exp.If(
-                this=this,
-                true=p._parse_assignment(),
-                false=p._match(TokenType.COLON) and p._parse_assignment(),
-            )
-        )
+        true = p._parse_assignment()
+        if true is None:
+            p.raise_error("Expected a value after `?`")
+        false = None
+        if p._match(TokenType.COLON):
+            false = p._parse_assignment()
+            if false is None:
+                p.raise_error("Expected a value after `:`")
+        return p.expression(exp.If(this=this, true=true, false=false))
 
     return this
 
@@ -909,35 +923,33 @@ def date_literal(p: ASQLParser) -> exp.Expr | None:
     p._advance()
 
     date_str = f"{year}-{month.zfill(2)}-{day.zfill(2)}"
+    try:
+        datetime.date.fromisoformat(date_str)
+    except ValueError:
+        p.raise_error(f"@{date_str} is not a date")
 
-    # Check for timestamp: T followed by time
-    # Tokenizer combines T with the hour: "T10" becomes VAR 'T10'
-    if p._curr and p._curr.token_type == TokenType.VAR:
-        var_text = p._curr.text.upper()
-        if var_text.startswith("T") and var_text[1:].isdigit():
-            hour = var_text[1:]  # Extract hour from T10 → 10
-            p._advance()  # Consume T10
-
-            # Parse :MM:SS
-            if p._match(TokenType.COLON):
-                if p._match(TokenType.NUMBER, advance=False):
-                    minute = p._curr.text
-                    p._advance()
-
-                    if p._match(TokenType.COLON):
-                        if p._match(TokenType.NUMBER, advance=False):
-                            second = p._curr.text
-                            p._advance()
-
-                            time_str = (
-                                f"{hour.zfill(2)}:{minute.zfill(2)}:{second.zfill(2)}"
-                            )
-                            return exp.Timestamp(
-                                this=exp.Literal.string(f"{date_str} {time_str}")
-                            )
-
-    # Just a date
-    return exp.Date(this=exp.Literal.string(date_str))
+    # A time follows as `T10`, `T10:30` or `T10:30:15`; the tokenizer joins
+    # the T with the hour.
+    if not (
+        p._curr
+        and p._curr.token_type == TokenType.VAR
+        and p._curr.text[:1].upper() == "T"
+        and p._curr.text[1:].isdigit()
+    ):
+        return exp.Date(this=exp.Literal.string(date_str))
+    parts = [p._curr.text[1:]]
+    p._advance()
+    while len(parts) < 3 and p._match(TokenType.COLON):
+        if not p._match(TokenType.NUMBER):
+            p.raise_error("Expected minutes or seconds after `:` in a date literal")
+        parts.append(p._prev.text)
+    parts += ["00"] * (3 - len(parts))
+    time_str = ":".join(part.zfill(2) for part in parts)
+    try:
+        datetime.time.fromisoformat(time_str)
+    except ValueError:
+        p.raise_error(f"@{date_str}T{time_str} is not a time of day")
+    return exp.Timestamp(this=exp.Literal.string(f"{date_str} {time_str}"))
 
 
 def relative_date(p: ASQLParser, parse_next: Next) -> exp.Expr | None:

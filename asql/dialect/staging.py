@@ -7,8 +7,10 @@ pieces of state and construction every step agrees on.
 from __future__ import annotations
 
 import re
+import typing as t
 
 from sqlglot import exp
+from sqlglot.tokens import TokenType
 
 from asql.expressions import Spine
 
@@ -130,3 +132,22 @@ def pipe_cte_output_columns(query: exp.Query) -> set[str] | None:
             names.add(projection.alias_or_name)
         return names
     return None
+
+
+def expression_list(p: t.Any, after: str) -> list[exp.Expr]:
+    """One or more comma-separated expressions; `after` names the step for
+    the error. A trailing comma or an empty list is an error, not fewer items."""
+    items = [item for item in p._parse_csv(p._parse_expression) if item is not None]
+    if p._prev and p._prev.token_type == TokenType.COMMA:
+        p.raise_error("Trailing comma: expected another expression")
+    if not items:
+        p.raise_error(f"Expected an expression after `{after}`")
+    return items
+
+
+def condition(p: t.Any, after: str) -> exp.Expr:
+    """The condition of `having` / `qualify`; missing is an error."""
+    parsed = p._parse_assignment()
+    if parsed is None:
+        p.raise_error(f"Expected a condition after `{after}`")
+    return t.cast(exp.Expr, parsed)

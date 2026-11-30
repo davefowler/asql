@@ -35,11 +35,26 @@ def where(p: ASQLParser, query: exp.Query) -> exp.Query:
     return query.where(condition, copy=False)
 
 
+def _number(p: ASQLParser, after: str) -> exp.Expr:
+    number = p._parse_number()
+    if number is None:
+        p.raise_error(f"Expected a number after `{after}`")
+    return t.cast(exp.Expr, number)
+
+
+def _limit(p: ASQLParser) -> exp.Expr:
+    if not p._curr:
+        p.raise_error("Expected a number after `limit`")
+    return t.cast(exp.Expr, p._parse_limit(skip_limit_token=True))
+
+
 def order_by(p: ASQLParser, query: exp.Query) -> exp.Query:
     """Parse ORDER BY with ASQL's -column DESC shorthand.
 
     Note: ORDER BY is tokenized as a single token, so BY is already consumed.
     """
+    if not p._curr:
+        p.raise_error("Expected a column or expression after `order by`")
     expressions = p._parse_csv(p._parse_ordered)
     order = p.expression(exp.Order(expressions=expressions))
     return query.order_by(order, copy=False)
@@ -130,13 +145,13 @@ _clause("GROUP BY", TokenType.GROUP_BY, grouping.group_by)
 _clause(
     "HAVING",
     TokenType.HAVING,
-    lambda p, q: q.having(p._parse_assignment(), copy=False),
+    lambda p, q: q.having(staging.condition(p, "having"), copy=False),
     reads_output=False,
 )
 _clause(
     "QUALIFY",
     TokenType.QUALIFY,
-    lambda p, q: q.qualify(p._parse_assignment(), copy=False),
+    lambda p, q: q.qualify(staging.condition(p, "qualify"), copy=False),
     reads_output=False,
 )
 
@@ -151,14 +166,14 @@ _clause(
 _clause(
     "LIMIT",
     TokenType.LIMIT,
-    lambda p, q: q.limit(p._parse_limit(skip_limit_token=True), copy=False),
+    lambda p, q: q.limit(_limit(p), copy=False),
     reads_output=False,
     after_limit=True,
 )
 _clause(
     "OFFSET",
     TokenType.OFFSET,
-    lambda p, q: q.offset(p._parse_number(), copy=False),
+    lambda p, q: q.offset(_number(p, "offset"), copy=False),
     reads_output=False,
     after_limit=True,
 )

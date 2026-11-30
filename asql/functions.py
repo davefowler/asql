@@ -24,6 +24,8 @@ import typing as t
 from sqlglot import exp
 from sqlglot.helper import seq_get
 
+from asql.errors import ASQLCompilationError
+
 # =============================================================================
 # FACTORY FUNCTIONS
 # =============================================================================
@@ -78,6 +80,12 @@ OVER_META = "asql_over"
 # exp.Comprehension here, so DuckDB gets its native `[x FOR x IN arr]` back.
 COMPREHENSION_META = "asql_comprehension"
 
+
+_BUCKET_USAGE = (
+    "bucket takes a value and its boundaries: bucket(amount, [0, 100, 1000]), "
+    "optionally with one label per range, or bucket(amount, start=0, end=100, "
+    "width=10)"
+)
 
 _TRUNC_UNITS = ("year", "quarter", "month", "day", "hour", "minute", "second")
 _TIMESTAMP_ONLY_UNITS = frozenset({"hour", "minute", "second"})
@@ -205,14 +213,18 @@ def build_rolling_agg(
         if col is None:
             return None
 
-        # Calculate preceding rows: window_size - 1 (since current row is included)
-        if window_size and isinstance(window_size, exp.Literal):
-            try:
-                start = str(int(window_size.this) - 1)
-            except (ValueError, TypeError):
-                start = "UNBOUNDED"
-        else:
-            start = "UNBOUNDED"
+        # The window is the current row and the size - 1 rows before it.
+        if not (
+            isinstance(window_size, exp.Literal)
+            and window_size.is_int
+            and int(window_size.this) > 0
+        ):
+            raise ASQLCompilationError(
+                "a rolling function takes the window size as a whole number, "
+                "e.g. rolling_sum(amount, 7); for a total over all earlier rows "
+                "use the running_ form"
+            )
+        start = str(int(window_size.this) - 1)
 
         spec = exp.WindowSpec(
             kind="ROWS",
@@ -348,13 +360,16 @@ def _build_bucket_case(
     Last bucket includes upper bound: [lower, upper]
     """
     if len(boundaries) < 2:
-        # Return NULL for invalid boundaries
-        return exp.Null()
+        raise ASQLCompilationError(_BUCKET_USAGE)
 
     num_bins = len(boundaries) - 1
 
-    # Generate labels if not provided
-    if not labels or len(labels) != num_bins:
+    if labels and len(labels) != num_bins:
+        raise ASQLCompilationError(
+            f"bucket: {len(boundaries)} boundaries make {num_bins} ranges, but "
+            f"{len(labels)} labels were given"
+        )
+    if not labels:
         labels = []
         for i in range(num_bins):
             lower = boundaries[i]
@@ -406,7 +421,7 @@ def build_bucket(args: list[exp.Expr]) -> exp.Expr:
     """
     if len(args) < 2:
         # Invalid: need at least expr and boundaries/kwargs
-        return exp.Anonymous(this="bucket", expressions=args)
+        raise ASQLCompilationError(_BUCKET_USAGE)
 
     input_expr = args[0]
 
@@ -431,7 +446,7 @@ def build_bucket(args: list[exp.Expr]) -> exp.Expr:
         width_val = kwargs["width"]
 
         if width_val <= 0:
-            return exp.Anonymous(this="bucket", expressions=args)
+            raise ASQLCompilationError(_BUCKET_USAGE)
 
         # Generate boundaries from start, end, width
         boundaries: list[float | int | str] = []
@@ -453,16 +468,16 @@ def build_bucket(args: list[exp.Expr]) -> exp.Expr:
 
     # Handle boundary-based forms
     if not positional_args:
-        return exp.Anonymous(this="bucket", expressions=args)
+        raise ASQLCompilationError(_BUCKET_USAGE)
 
     # First positional should be boundaries array
     boundaries_arg = positional_args[0]
     if not isinstance(boundaries_arg, exp.Array):
-        return exp.Anonymous(this="bucket", expressions=args)
+        raise ASQLCompilationError(_BUCKET_USAGE)
 
     boundaries = _extract_array_values(boundaries_arg)
     if len(boundaries) < 2:
-        return exp.Anonymous(this="bucket", expressions=args)
+        raise ASQLCompilationError(_BUCKET_USAGE)
 
     # Check for labels array (second positional)
     labels: list[str] | None = None

@@ -16,10 +16,9 @@ from sqlglot.tokens import TokenType
 
 from asql.core import Plugin
 from asql.dialect.staging import (
-    GROUP_STAGE,
     except_columns,
+    expression_list,
     is_plain_star_projection,
-    unwrap_spine,
 )
 from asql.expressions import Spine
 from asql.functions import SAMPLE_META
@@ -49,10 +48,8 @@ _PER_WINDOW_OPS: dict[tuple[str, ...], tuple[type[exp.Func], str]] = {
 
 
 def extend(p: ASQLParser, query: exp.Query) -> exp.Query:
-    """Parse EXTEND clause: extend expr as alias."""
-    expressions = p._parse_csv(p._parse_expression)
-    if not expressions:
-        return query
+    """`extend expr as name, ...`: add columns to the rows so far."""
+    expressions = expression_list(p, "extend")
 
     # EXTEND adds columns: SELECT *, new_col
     all_exprs = [exp.Star()] + list(expressions)
@@ -184,8 +181,10 @@ def _order_column(p: ASQLParser) -> tuple[exp.Expr, bool]:
     order_desc = False
     if p._match(TokenType.DASH):
         order_desc = True
-    order_expr = p._parse_column() or exp.Null()
-    return order_expr, order_desc
+    order_expr = p._parse_column()
+    if order_expr is None:
+        p.raise_error("Expected a column to order by after `by`")
+    return t.cast(exp.Expr, order_expr), order_desc
 
 
 def _alias_after_as(p: ASQLParser) -> str | None:
@@ -273,7 +272,10 @@ def dense_rank(p: ASQLParser, query: exp.Query) -> exp.Query:
         p.raise_error("Expected RANK after DENSE")
         return query
     result = _rank_step(p, query, exp.DenseRank, "dense_rank")
-    return result if result is not None else query
+    if result is None:
+        p.raise_error("Expected `by` after `dense rank`")
+        return query
+    return result
 
 
 def deduplicate(p: ASQLParser, query: exp.Query) -> exp.Query:
@@ -310,76 +312,27 @@ def deduplicate(p: ASQLParser, query: exp.Query) -> exp.Query:
     return _keep_first_row(p, query, partition_cols, order_expr, order_desc)
 
 
-def spine_by(p: ASQLParser, query: exp.Query) -> exp.Query:
-    """Parse spine by <columns> (aggregations).
+def spine_by(p: ASQLParser, query: exp.Select) -> exp.Select:
+    """`spine by key, ... [( aggregate, ... )]`: a `group by` whose keys are
+    marked for gap filling.
 
-    Syntax:
         spine by month(created_at) (sum(amount))
-        spine by month(date), year(date) (sum(amount), count(*))
-
-    This is like GROUP BY but wraps each column in Spine() to mark it
-    for gap-filling transformation.
-
-    Returns a query with GROUP BY containing Spine-wrapped columns.
     """
     if not p._match_text_seq("BY"):
         p.raise_error("Expected BY after SPINE")
         return query
 
-    # Parse comma-separated columns (each will be wrapped in Spine)
-    # Use same logic as _parse_asql_group_by but wrap in Spine
-    columns: list[exp.Expr] = []
-
-    while True:
-        # Check if this is start of aggregate block
-        if p._curr and p._curr.token_type == TokenType.L_PAREN:
-            break
-
-        # Parse spine term (like group-by term)
-        expr = grouping.group_by_term(p)
-        if not expr:
-            break
-
-        # Wrap in Spine; `quarter(d) as quarter` keeps the alias outside the
-        # Spine so every later stage (and the visual form) sees a normal
-        # aliased key.
-        if isinstance(expr, exp.Alias):
-            columns.append(
-                exp.Alias(this=Spine(this=expr.this), alias=expr.args["alias"])
-            )
-        else:
-            columns.append(Spine(this=expr))
-
-        # After parsing expression, check for aggregate block
-        if p._curr and p._curr.token_type == TokenType.L_PAREN:
-            break
-
-        # Check for comma vs end
-        if not p._match(TokenType.COMMA):
-            break
-
-    if not columns:
-        p.raise_error("Expected column expression after SPINE BY")
-        return query
-
-    # Set GROUP BY with Spine-wrapped columns
-    query.set("group", exp.Group(expressions=columns))
-    query.meta[GROUP_STAGE] = "bare"
-
-    # Parse optional aggregations in parens: (sum(amount), count(*))
-    if p._match(TokenType.L_PAREN):
-        query.meta[GROUP_STAGE] = "block"
-        aggs = grouping.aggregate_block_items(p)
-        if not p._match(TokenType.R_PAREN):
-            p.raise_error("Expected ) to close aggregate block")
-
-        # Replace SELECT * with spine columns + aggs; the projection selects
-        # the key itself (aliased as written), spine() only marks GROUP BY.
-        new_select = [unwrap_spine(spine_col).copy() for spine_col in columns]
-        new_select.extend(aggs)
-        query.select(*new_select, append=False, copy=False)
-
-    return query
+    keys, aggregates = grouping.keys_and_block(p, "spine by")
+    # `quarter(d) as quarter` keeps the alias outside the Spine, so every
+    # later stage (and the visual form) sees a normal aliased key.
+    marked: list[exp.Expr] = [
+        exp.Alias(this=Spine(this=key.this), alias=key.args["alias"])
+        if isinstance(key, exp.Alias)
+        else Spine(this=key)
+        for key in keys
+    ]
+    query.set("group", exp.Group(expressions=marked))
+    return grouping._project(query, marked, aggregates)
 
 
 def except_(p: ASQLParser, query: exp.Query) -> exp.Query:

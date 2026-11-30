@@ -78,7 +78,7 @@ CASES: list[tuple[str, str]] = [
     ("rolling_avg", "from t select a, rolling_avg(b, 7) as r7 order by a"),
     (
         "bucket",
-        "from t select bucket(amount, [10, 100], ['low', 'mid', 'high']) as tier",
+        "from t select bucket(amount, [0, 10, 100, 1000], ['low', 'mid', 'high']) as tier",
     ),
     ("fill_forward", "from t select fill_forward(x) as fx order by d"),
     (

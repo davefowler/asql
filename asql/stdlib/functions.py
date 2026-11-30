@@ -17,6 +17,7 @@ from sqlglot.tokens import TokenType
 from asql import functions as f
 from asql.core import Plugin
 from asql.core.provenance import remember_call
+from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 from asql.stdlib import grouping
 
@@ -109,7 +110,7 @@ plugin.builder("ARGMIN", exp.ArgMin.from_arg_list, remember=True, alias_of="ARG_
 
 def _now(args: list[exp.Expr]) -> exp.Expr:
     if args:
-        raise ValueError("now() takes no arguments")
+        raise ASQLCompilationError("now() takes no arguments")
     return exp.CurrentTimestamp()
 
 

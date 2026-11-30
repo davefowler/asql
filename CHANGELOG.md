@@ -26,6 +26,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/architecture.md` is rewritten to describe the code as it is (core, standard library, pipeline parser, passes)
 
 ### Fixed
+- `group by` and `spine by` keys are read by the ordinary expression parser: `group by left(name, 2)`, `created_at::date`, `a + 1`, `bucket(total, [0, 50, 100]) as tier` are keys (a hand-written key parser used to reject or mangle them)
+- A bare `group by a, b` with nothing after it selects the keys instead of emitting `SELECT * ... GROUP BY a, b`
+- A date literal with a partial time (`@2024-01-15T10:30`) is that timestamp, not the date alone; an impossible date (`@2024-13-45`) is an error
+- `` #`quoted name` `` and `#table.column` count that column (the first counted rows and took the name as an alias; the second failed); a bare `##` is an error
+- An empty or partial payload is an error instead of a query without it: `having`, `qualify`, `extend`, `dense rank`, `per a first by`, `otherwise` or `:` with nothing after, `group by a ()`, a trailing comma in `extend` or an aggregate block, `offset` / `limit` / `order by` alone
+- Builders raise instead of substituting: `rolling_sum(x)` without a whole-number window size was a running total; `bucket` with the wrong number of labels discarded them; `bucket(a)` reached the database as a `BUCKET` call; `first(x order by a, b)` in an aggregate block became a window function
 - A step after `per ... first by` / `deduplicate` / `qualify` reads the rows the dedupe kept. `from t per a first by b where c = 1` used to filter first and dedupe second, because both landed on one SELECT; the deduped rows are now their own stage
 - `sample` reads the rows of the query so far: `order by a sample 2` was the two smallest `a`, and `group by ... sample 10%` or a join followed by `sample 10%` sampled the base table
 - `d - 7 days ago` compiles to `d - (now - 7 days)`, not `d - now - 7 days`

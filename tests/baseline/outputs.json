@@ -513,22 +513,22 @@
  },
  "bucket": {
   "duckdb": [
-   "SELECT CASE WHEN amount >= 10 AND amount <= 100 THEN '10-100' ELSE NULL END AS tier FROM t"
+   "SELECT CASE WHEN amount >= 0 AND amount < 10 THEN 'low' WHEN amount >= 10 AND amount < 100 THEN 'mid' WHEN amount >= 100 AND amount <= 1000 THEN 'high' ELSE NULL END AS tier FROM t"
   ],
   "postgres": [
-   "SELECT CASE WHEN amount >= 10 AND amount <= 100 THEN '10-100' ELSE NULL END AS tier FROM t"
+   "SELECT CASE WHEN amount >= 0 AND amount < 10 THEN 'low' WHEN amount >= 10 AND amount < 100 THEN 'mid' WHEN amount >= 100 AND amount <= 1000 THEN 'high' ELSE NULL END AS tier FROM t"
   ],
   "snowflake": [
-   "SELECT CASE WHEN amount >= 10 AND amount <= 100 THEN '10-100' ELSE NULL END AS tier FROM t"
+   "SELECT CASE WHEN amount >= 0 AND amount < 10 THEN 'low' WHEN amount >= 10 AND amount < 100 THEN 'mid' WHEN amount >= 100 AND amount <= 1000 THEN 'high' ELSE NULL END AS tier FROM t"
   ],
   "bigquery": [
-   "SELECT CASE WHEN amount >= 10 AND amount <= 100 THEN '10-100' ELSE NULL END AS tier FROM t"
+   "SELECT CASE WHEN amount >= 0 AND amount < 10 THEN 'low' WHEN amount >= 10 AND amount < 100 THEN 'mid' WHEN amount >= 100 AND amount <= 1000 THEN 'high' ELSE NULL END AS tier FROM t"
   ],
   "mysql": [
-   "SELECT CASE WHEN amount >= 10 AND amount <= 100 THEN '10-100' ELSE NULL END AS tier FROM t"
+   "SELECT CASE WHEN amount >= 0 AND amount < 10 THEN 'low' WHEN amount >= 10 AND amount < 100 THEN 'mid' WHEN amount >= 100 AND amount <= 1000 THEN 'high' ELSE NULL END AS tier FROM t"
   ],
   "asql<-duckdb": [
-   "from t\nselect CASE WHEN amount >= 10 AND amount <= 100 THEN '10-100' ELSE NULL END AS tier"
+   "from t\nselect CASE WHEN amount >= 0 AND amount < 10 THEN 'low' WHEN amount >= 10 AND amount < 100 THEN 'mid' WHEN amount >= 100 AND amount <= 1000 THEN 'high' ELSE NULL END AS tier"
   ]
  },
  "fill_forward": {
@@ -1705,22 +1705,22 @@
  },
  "group_bare": {
   "duckdb": [
-   "SELECT * FROM t GROUP BY a, b"
+   "SELECT a, b FROM t GROUP BY a, b"
   ],
   "postgres": [
-   "SELECT * FROM t GROUP BY a, b"
+   "SELECT a, b FROM t GROUP BY a, b"
   ],
   "snowflake": [
-   "SELECT * FROM t GROUP BY a, b"
+   "SELECT a, b FROM t GROUP BY a, b"
   ],
   "bigquery": [
-   "SELECT * FROM t GROUP BY a, b"
+   "SELECT a, b FROM t GROUP BY a, b"
   ],
   "mysql": [
-   "SELECT * FROM t GROUP BY a, b"
+   "SELECT a, b FROM t GROUP BY a, b"
   ],
   "asql<-duckdb": [
-   "from t\ngroup by a, b"
+   "from t\ngroup by a, b\nselect a, b"
   ]
  },
  "having": {
@@ -2799,22 +2799,22 @@
  },
  "playground:cohort:Segmented Cohorts": {
   "duckdb": [
-   "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */ SELECT users.channel, DATE_TRUNC('MONTH', users.signup_date) AS cohort, DATE_DIFF('MONTH', CAST(users.signup_date AS DATE), CAST(events.event_date AS DATE)) + CASE WHEN DAY(CAST(events.event_date AS DATE)) = DAY(LAST_DAY(CAST(events.event_date AS DATE))) AND DAY(CAST(users.signup_date AS DATE)) = DAY(LAST_DAY(CAST(users.signup_date AS DATE))) THEN 0 ELSE (DAY(CAST(events.event_date AS DATE)) - DAY(CAST(users.signup_date AS DATE))) / 31.0 END AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel, cohort, period ORDER BY channel NULLS FIRST, cohort NULLS FIRST, period NULLS FIRST"
+   "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */ SELECT users.channel /* Segment dimension */, DATE_TRUNC('MONTH', users.signup_date) AS cohort, DATE_DIFF('MONTH', CAST(users.signup_date AS DATE), CAST(events.event_date AS DATE)) + CASE WHEN DAY(CAST(events.event_date AS DATE)) = DAY(LAST_DAY(CAST(events.event_date AS DATE))) AND DAY(CAST(users.signup_date AS DATE)) = DAY(LAST_DAY(CAST(users.signup_date AS DATE))) THEN 0 ELSE (DAY(CAST(events.event_date AS DATE)) - DAY(CAST(users.signup_date AS DATE))) / 31.0 END AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel /* Segment dimension */, cohort, period ORDER BY channel NULLS FIRST, cohort NULLS FIRST, period NULLS FIRST"
   ],
   "postgres": [
-   "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */ SELECT users.channel, DATE_TRUNC('MONTH', users.signup_date) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel, cohort, period ORDER BY channel NULLS FIRST, cohort NULLS FIRST, period NULLS FIRST"
+   "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */ SELECT users.channel /* Segment dimension */, DATE_TRUNC('MONTH', users.signup_date) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel /* Segment dimension */, cohort, period ORDER BY channel NULLS FIRST, cohort NULLS FIRST, period NULLS FIRST"
   ],
   "snowflake": [
-   "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */ SELECT users.channel, DATE_TRUNC('MONTH', users.signup_date) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel, cohort, period ORDER BY channel NULLS FIRST, cohort NULLS FIRST, period NULLS FIRST"
+   "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */ SELECT users.channel /* Segment dimension */, DATE_TRUNC('MONTH', users.signup_date) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel /* Segment dimension */, cohort, period ORDER BY channel NULLS FIRST, cohort NULLS FIRST, period NULLS FIRST"
   ],
   "bigquery": [
-   "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */ SELECT users.channel, DATE_TRUNC(users.signup_date, MONTH) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel, cohort, period ORDER BY channel, cohort, period"
+   "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */ SELECT users.channel /* Segment dimension */, DATE_TRUNC(users.signup_date, MONTH) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel /* Segment dimension */, cohort, period ORDER BY channel, cohort, period"
   ],
   "mysql": [
-   "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */ SELECT users.channel, STR_TO_DATE(CONCAT(YEAR(users.signup_date), ' ', MONTH(users.signup_date), ' 1'), '%Y %c %e') AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel, cohort, period ORDER BY channel, cohort, period"
+   "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */ SELECT users.channel /* Segment dimension */, STR_TO_DATE(CONCAT(YEAR(users.signup_date), ' ', MONTH(users.signup_date), ' 1'), '%Y %c %e') AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel /* Segment dimension */, cohort, period ORDER BY channel, cohort, period"
   ],
   "asql<-duckdb": [
-   "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */\nfrom events\n& users on events.user_id = users.id\ngroup by users.channel, cohort, period\nselect users.channel,\n    month(users.signup_date) AS cohort,\n    DATEDIFF(events.event_date::DATE, users.signup_date::DATE, MONTH) + CASE WHEN EXTRACT(DAY FROM events.event_date::DATE) = EXTRACT(DAY FROM LAST_DAY(events.event_date::DATE)) AND EXTRACT(DAY FROM users.signup_date::DATE) = EXTRACT(DAY FROM LAST_DAY(users.signup_date::DATE)) THEN 0 ELSE (EXTRACT(DAY FROM events.event_date::DATE) - EXTRACT(DAY FROM users.signup_date::DATE)) / 31.0 END AS period,\n    COUNT(DISTINCT user_id) AS active\norder by channel, cohort, period"
+   "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */\nfrom events\n& users on events.user_id = users.id\ngroup by /* Segment dimension */\nusers.channel, cohort, period\nselect /* Segment dimension */\nusers.channel,\n    month(users.signup_date) AS cohort,\n    DATEDIFF(events.event_date::DATE, users.signup_date::DATE, MONTH) + CASE WHEN EXTRACT(DAY FROM events.event_date::DATE) = EXTRACT(DAY FROM LAST_DAY(events.event_date::DATE)) AND EXTRACT(DAY FROM users.signup_date::DATE) = EXTRACT(DAY FROM LAST_DAY(users.signup_date::DATE)) THEN 0 ELSE (EXTRACT(DAY FROM events.event_date::DATE) - EXTRACT(DAY FROM users.signup_date::DATE)) / 31.0 END AS period,\n    COUNT(DISTINCT user_id) AS active\norder by channel, cohort, period"
   ]
  },
  "playground:sampling:Random Sample": {

@@ -41,6 +41,7 @@ from asql.dialect.staging import (
     STASHED,
     is_plain_star_projection,
     select_all,
+    unwrap_spine,
 )
 from asql.errors import ASQLCompilationError
 from asql.expressions import Definition
@@ -1032,6 +1033,17 @@ class ASQLParser(Parser):
                 return None
             query = result
 
+        if query.meta.get(GROUP_STAGE) == "bare" and not query.find(exp.Pivot):
+            # `group by a` with nothing reading it: the distinct keys. (After
+            # a pivot the keys are the pivot's own, set by its pass.)
+            group = query.args["group"]
+            query.select(
+                *(unwrap_spine(key).copy() for key in group.expressions),
+                append=False,
+                copy=False,
+            )
+            query.meta[GROUP_STAGE] = "selected"
+
         following = self._parse_pipeline_after_stash(
             query, nested=nested, parse_set_operation=parse_set_operation
         )
@@ -1191,11 +1203,11 @@ class ASQLParser(Parser):
         return self._tokens_size
 
     def _ranking_keyword_starts_step(self, i: int) -> bool:
-        """`rank by x` / `number by x` / `dense rank by x` start a step; `rank()`
-        or `number` as a column inside a projection do not."""
+        """`rank by x` / `number by x` / `dense rank by x` / `spine by x` start
+        a step; `rank()`, `spine(x)` or `number` as a column do not."""
         tokens = self._tokens
         word = tokens[i].text.upper()
-        if word not in ("RANK", "NUMBER", "DENSE"):
+        if word not in ("RANK", "NUMBER", "DENSE", "SPINE"):
             return True
         after = i + 2 if word == "DENSE" else i + 1
         if word == "DENSE" and not (
