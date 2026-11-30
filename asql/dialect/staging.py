@@ -68,6 +68,15 @@ def time_interval(number: str, unit: str) -> exp.Interval:
     )
 
 
+def merged_with(*withs: exp.With) -> exp.With:
+    """One WITH holding the CTEs of each, in order. It is RECURSIVE when one
+    of them was: the keyword covers the whole list."""
+    return exp.With(
+        expressions=[cte for with_ in withs for cte in with_.expressions],
+        recursive=any(with_.args.get("recursive") for with_ in withs) or None,
+    )
+
+
 def passthrough_cte_name(query: exp.Query) -> str | None:
     """Name of the CTE that `query` merely re-selects (`SELECT * FROM cte`), else None."""
     if not isinstance(query, exp.Select):

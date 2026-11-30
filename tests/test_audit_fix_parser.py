@@ -354,3 +354,128 @@ class TestSelectFirstClauseAfterLimit:
     def test_a_step_after_a_cte_body_is_not_a_step_of_the_body(self):
         result = rows("with c as (select a from t) from c rename a as z limit 1", T)
         assert result == [(1,)]
+
+
+EMPLOYEES = """
+create schema hr;
+create table employees (id int, manager_id int, name text, dept_id int);
+insert into employees values
+  (1, null, 'ann', 1), (2, 1, 'bo', 1), (3, 2, 'cy', 2), (4, 1, 'di', 2),
+  (5, null, 'ed', 2);
+create table hr.employees as select * from employees;
+create table depts (dept_id int, dept text);
+insert into depts values (1, 'eng'), (2, 'ops');
+"""
+
+
+class TestRecurseKeepsTheQuerySoFar:
+    """L6: `recurse` walks the table the pipeline reads, starting from the
+    rows its `where` keeps. It was rebuilt from the bare table name and the
+    first WHERE found, which lost the schema, the alias and earlier stages."""
+
+    def test_schema_and_alias(self):
+        query = "from hr.employees as e where e.id = 1 recurse(manager_id) select id, _level order by id"
+        assert "hr.employees" in compile_(query)
+        assert rows(query, EMPLOYEES) == [(1, 1), (2, 2), (3, 3), (4, 2)]
+
+    def test_table_qualified_filter_without_an_alias(self):
+        query = "from employees where employees.id = 2 recurse(manager_id) select id order by id"
+        assert rows(query, EMPLOYEES) == [(2,), (3,)]
+
+    def test_an_earlier_stage_is_kept(self):
+        query = (
+            "from employees extend upper(name) as shout where id = 2 "
+            "recurse(manager_id) select id, shout order by id"
+        )
+        assert rows(query, EMPLOYEES) == [(2, "BO"), (3, "CY")]
+
+    def test_a_stashed_stage_is_kept(self):
+        query = (
+            "from employees where dept_id = 1 or id = 3 stash as some\n"
+            "from some where id = 1 recurse(manager_id) select id order by id"
+        )
+        assert rows(query, EMPLOYEES) == [(1,), (2,), (3,)]
+
+    def test_the_whole_table_without_a_where(self):
+        query = "from employees recurse(manager_id, 1) select id order by id"
+        assert rows(query, EMPLOYEES) == [(1,), (2,), (3,), (4,), (5,)]
+
+    def test_max_depth(self):
+        query = (
+            "from employees where id = 1 recurse(manager_id, 2) select id order by id"
+        )
+        assert rows(query, EMPLOYEES) == [(1,), (2,), (4,)]
+
+    def test_the_filter_of_a_subquery_is_not_the_starting_point(self):
+        query = (
+            "from employees where id in (from depts where dept = 'eng' select dept_id) "
+            "recurse(manager_id) select id order by id"
+        )
+        assert rows(query, EMPLOYEES) == [(1,), (2,), (3,), (4,)]
+
+    def test_steps_after_it_read_its_rows(self):
+        query = (
+            "from employees where id = 1 recurse(manager_id)\n"
+            "& depts on _recurse_employees.dept_id = depts.dept_id\n"
+            "where dept = 'ops' select id order by id"
+        )
+        assert rows(query, EMPLOYEES) == [(3,), (4,)]
+
+    def test_two_recursions_get_two_names(self):
+        query = (
+            "from employees where id = 2 recurse(manager_id) select id stash as below\n"
+            "from employees where id = 1 recurse(manager_id, 2)\n"
+            "where id not in (from below select id) select id order by id"
+        )
+        assert rows(query, EMPLOYEES) == [(1,), (4,)]
+
+    def test_in_a_set_operation(self):
+        query = (
+            "from employees where id = 2 recurse(manager_id) select id\n"
+            "union all\n"
+            "from employees where id = 5 select id"
+        )
+        assert sorted(rows(query, EMPLOYEES)) == [(2,), (3,), (5,)]
+
+    @pytest.mark.parametrize(
+        ("query", "says"),
+        [
+            (
+                "from employees & depts on employees.dept_id = depts.dept_id "
+                "where dept = 'eng' recurse(manager_id)",
+                "join after",
+            ),
+            (
+                "from employees where id = 1 select id, manager_id recurse(manager_id)",
+                "select",
+            ),
+            ("from employees where id = 1 order by id recurse(manager_id)", "order by"),
+            ("from employees where id = 1 distinct recurse(manager_id)", "distinct"),
+            (
+                "from employees per dept_id first by id recurse(manager_id)",
+                "per",
+            ),
+            (
+                "from (from employees where dept_id = 1) as e where id = 1 recurse(manager_id)",
+                "stash as",
+            ),
+        ],
+    )
+    def test_a_shape_it_cannot_keep_raises(self, query, says):
+        with pytest.raises(ASQLCompilationError, match=says):
+            compile_(query)
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "from employees where id = 1 recurse(manager_id) where _level > 1 select id where id > 3",
+            "from employees where id = 1 recurse(manager_id) extend _level * 2 as twice",
+            "from employees where dept_id = 1 stash as some\nfrom some where id = 1 recurse(manager_id)",
+            "from employees where id = 1 recurse(manager_id) stash as tree\nfrom tree where id > 1",
+            "from employees where id = 2 recurse(manager_id) select id\nunion all\nfrom employees select id",
+        ],
+    )
+    def test_the_with_stays_recursive(self, query):
+        # Postgres and MySQL reject a self-referencing CTE without the keyword.
+        assert compile_(query, write="postgres").startswith("WITH RECURSIVE ")
+        rows(query, EMPLOYEES)

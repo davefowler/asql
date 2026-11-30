@@ -20,6 +20,7 @@ from asql.dialect.staging import (
     expression_list,
     is_plain_star_projection,
 )
+from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 from asql.functions import SAMPLE_META
 from asql.stdlib import grouping
@@ -527,6 +528,58 @@ def sample(p: ASQLParser, query: exp.Select) -> exp.Query:
     return p._build_pipe_cte(query=sampled_query, expressions=[exp.Star()])
 
 
+# What `recurse` cannot carry into the recursion, and how the user wrote it.
+_NOT_RECURSED = {
+    "joins": "a join",
+    "group": "`group by`",
+    "having": "`having`",
+    "qualify": "`per ... first by`, `deduplicate` or `qualify`",
+    "order": "`order by`",
+    "limit": "`limit`",
+    "offset": "`offset`",
+    "distinct": "`distinct`",
+    "laterals": "a lateral join",
+    "windows": "a `window` clause",
+}
+
+
+def _recursion_source(query: exp.Query) -> exp.Table:
+    """The table `recurse` walks: the query so far has to be that table and,
+    at most, the `where` that picks the starting rows.
+
+    The recursive half of the CTE reads the table again for every level, so
+    anything else in the query so far cannot be kept in it; it is refused
+    here, not dropped.
+    """
+    problem = next(
+        (name for key, name in _NOT_RECURSED.items() if query.args.get(key)),
+        None
+        if is_plain_star_projection(query)
+        else "`select`, `except`, `rename` or `replace`",
+    )
+    if problem or not isinstance(query, exp.Select):
+        move = "join after recurse" if problem == "a join" else "put it after recurse"
+        raise ASQLCompilationError(
+            "recurse walks one table from the rows a `where` picks; "
+            f"{problem or 'a set operation'} before it would be lost. Either "
+            f"{move} (`from employees where id = 1 recurse(manager_id) ...`), "
+            "or name the rows so far with `stash as` and recurse over that name"
+        )
+    from_ = query.args.get("from_")
+    source = from_.this if from_ else None
+    if (
+        not isinstance(source, exp.Table)
+        or not isinstance(source.this, exp.Identifier)
+        or any(source.args.get(key) for key in ("joins", "pivots", "sample"))
+    ):
+        raise ASQLCompilationError(
+            "recurse needs a table to walk, not a subquery, a sampled or a "
+            "pivoted table: name it first with `stash as` "
+            "(`from (...) stash as nodes from nodes where id = 1 recurse(parent_id)`)"
+        )
+    return source
+
+
 def recurse(p: ASQLParser, query: exp.Query) -> exp.Query:
     """Parse recurse(fk_column [, max_depth]) for recursive CTEs.
 
@@ -534,7 +587,10 @@ def recurse(p: ASQLParser, query: exp.Query) -> exp.Query:
         from employees where id = 1 recurse(manager_id)
         from employees where id = 1 recurse(manager_id, 5)
 
-    Generates a WITH RECURSIVE CTE for hierarchical traversal.
+    Generates a WITH RECURSIVE CTE for hierarchical traversal: the rows the
+    `where` keeps, then level by level the rows of the same table whose
+    `fk_column` is the `id` of a row already found. The table is taken as
+    written (schema, alias), and the stages before it stay in the WITH.
     """
     # Expect ( after RECURSE
     if not p._match(TokenType.L_PAREN):
@@ -563,57 +619,40 @@ def recurse(p: ASQLParser, query: exp.Query) -> exp.Query:
         p.raise_error("Expected ) after RECURSE arguments")
         return query
 
-    # Extract table name and WHERE condition from the query
-    from_clause = query.find(exp.From)
-    if not from_clause:
-        p.raise_error("RECURSE requires a FROM clause")
-        return query
+    source = _recursion_source(query)
+    where = query.args.get("where")
+    earlier = query.args.get("with_")
 
-    table_expr = from_clause.this
-    if isinstance(table_expr, exp.Table):
-        table_name = table_expr.name
-    else:
-        p.raise_error("RECURSE requires a simple table name")
-        return query
+    taken = {cte.alias for cte in earlier.expressions} if earlier else set()
+    cte_name = f"_recurse_{source.name}"
+    while cte_name in taken:
+        cte_name += "_"
+    # The recursive half names the table's rows by the user's alias, else by
+    # the table's initial.
+    row = source.alias or source.name[0].lower()
+    walked = source.copy()
+    walked.set("alias", exp.TableAlias(this=exp.to_identifier(row)))
 
-    # Get the WHERE condition (anchor) - use AST directly
-    where_clause = query.find(exp.Where)
-    anchor_condition = (
-        where_clause.this.copy()
-        if where_clause
-        else exp.EQ(this=exp.Literal.number(1), expression=exp.Literal.number(1))
-    )
+    # Anchor: SELECT *, 1 AS _level FROM table WHERE ...
+    anchor_query = exp.select(
+        exp.Star(), exp.Alias(this=exp.Literal.number(1), alias="_level")
+    ).from_(source.copy(), copy=False)
+    if where is not None:
+        anchor_query.where(where.this.copy(), copy=False)
 
-    cte_name = f"_recurse_{table_name}"
-    table_alias = table_name[0].lower()
-
-    # Build anchor query using AST: SELECT *, 1 AS _level FROM table WHERE ...
-    anchor_query = (
-        exp.select(exp.Star(), exp.Alias(this=exp.Literal.number(1), alias="_level"))
-        .from_(table_name, copy=False)
-        .where(anchor_condition, copy=False)
-    )
-
-    # Build recursive query using AST
     recursive_query = (
         exp.select(
-            exp.Column(this=exp.Star(), table=table_alias),
+            exp.Column(this=exp.Star(), table=exp.to_identifier(row)),
             exp.Add(
                 this=exp.Column(this=exp.to_identifier("_level"), table=cte_name),
                 expression=exp.Literal.number(1),
             ),
         )
-        .from_(
-            exp.Table(
-                this=exp.to_identifier(table_name),
-                alias=exp.TableAlias(this=exp.to_identifier(table_alias)),
-            ),
-            copy=False,
-        )
+        .from_(walked, copy=False)
         .join(
             cte_name,
             on=exp.EQ(
-                this=exp.Column(this=exp.to_identifier(fk_col_name), table=table_alias),
+                this=exp.Column(this=exp.to_identifier(fk_col_name), table=row),
                 expression=exp.Column(this=exp.to_identifier("id"), table=cte_name),
             ),
             copy=False,
@@ -633,9 +672,10 @@ def recurse(p: ASQLParser, query: exp.Query) -> exp.Query:
         this=cte_body, alias=exp.TableAlias(this=exp.to_identifier(cte_name))
     )
 
-    # Final query: SELECT * FROM cte_name
+    # Final query: SELECT * FROM cte_name, after the stages already there
     new_query = exp.select("*").from_(cte_name, copy=False)
-    new_query.set("with_", exp.With(expressions=[cte_expr], recursive=True))
+    ctes = [*(earlier.expressions if earlier else []), cte_expr]
+    new_query.set("with_", exp.With(expressions=ctes, recursive=True))
 
     return new_query
 

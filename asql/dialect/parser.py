@@ -462,14 +462,13 @@ class ASQLParser(Parser):
         )
         # Either side may be a pipeline that staged CTEs. `UNION ALL WITH ...`
         # is not SQL, so they all go to one WITH at the head of the operation.
-        ctes: list[exp.Expr] = []
-        for side_query in (this, expression):
-            if side_query is None or side_query.args.get("with_") is None:
-                continue
-            ctes.extend(side_query.args["with_"].expressions)
-            side_query.set("with_", None)
-        if ctes:
-            combined.set("with_", exp.With(expressions=ctes))
+        withs = [
+            side_query.args["with_"].pop()
+            for side_query in (this, expression)
+            if side_query is not None and side_query.args.get("with_") is not None
+        ]
+        if withs:
+            combined.set("with_", staging.merged_with(*withs))
         return combined
 
     # Override PIPE_SYNTAX_TRANSFORM_PARSERS to add GROUP BY support
@@ -1241,12 +1240,17 @@ class ASQLParser(Parser):
         self,
         nested: bool = False,
         parse_set_operation: bool = True,
+        stashed: exp.With | None = None,
     ) -> exp.Query | None:
         """Parse ASQL query starting with FROM.
 
         1. Parse FROM clause
         2. Build SELECT * FROM table
         3. Apply transforms in sequence
+
+        `stashed` holds the CTEs of the pipeline before this one (`... stash
+        as x from x ...`): this one starts with them, so its steps can read
+        them and name their own stages apart from them.
         """
         start_index = self._index
 
@@ -1267,6 +1271,8 @@ class ASQLParser(Parser):
         if from_.comments:
             query.comments = from_.comments
 
+        if stashed is not None:
+            with_ = staging.merged_with(stashed, with_) if with_ else stashed
         if with_:
             query.set("with_", with_)
 
@@ -1634,17 +1640,13 @@ class ASQLParser(Parser):
             and staging.passthrough_cte_name(query) is not None
         ):
             return None
-        ctes = list(query.args["with_"].expressions)
         next_query = self._parse_query(
-            nested=nested, parse_set_operation=parse_set_operation
+            nested=nested,
+            parse_set_operation=parse_set_operation,
+            stashed=query.args["with_"],
         )
         if next_query is None:
             self.raise_error("Expected a pipeline after `stash as`")
-            return None
-        next_with = next_query.args.get("with_")
-        if next_with:
-            ctes.extend(next_with.expressions)
-        next_query.set("with_", exp.With(expressions=ctes))
         return next_query
 
     def _build_pipe_cte(
@@ -1653,13 +1655,18 @@ class ASQLParser(Parser):
         expressions: list[exp.Expr],
         alias_cte: exp.TableAlias | None = None,
     ) -> exp.Select:
-        """Never reuse an auto CTE name a `stash as __tmpN` already took."""
+        """Never reuse an auto CTE name a `stash as __tmpN` already took, and
+        keep the WITH recursive when it was (sqlglot builds a new one)."""
+        with_ = query.args.get("with_")
+        recursive = bool(with_ and with_.args.get("recursive"))
         if alias_cte is None:
-            with_ = query.args.get("with_")
             taken = {cte.alias for cte in with_.expressions} if with_ else set()
             while f"__tmp{self._pipe_cte_counter + 1}" in taken:
                 self._pipe_cte_counter += 1
-        return super()._build_pipe_cte(query, expressions, alias_cte)
+        staged = super()._build_pipe_cte(query, expressions, alias_cte)
+        if recursive:
+            staged.args["with_"].set("recursive", True)
+        return staged
 
     def _parse_comparison(self, this: exp.Expr | None = None) -> exp.Expr | None:
         """Comparison level, with the registered infix word operators
