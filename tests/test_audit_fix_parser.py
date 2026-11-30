@@ -11,6 +11,7 @@ import sqlglot
 import asql
 from asql.core import Plugin
 from asql.dialect import ASQL
+from asql.errors import ASQLCompilationError
 
 
 def compile_(query: str, write: str = "duckdb", **settings: object) -> str:
@@ -188,3 +189,82 @@ class TestDefinitionBodiesFollowSettings:
         assert "CURRENT_TIMESTAMP" in first
         other = ASQL.with_plugins([plugin])(relative_date_type="date")
         assert "CURRENT_DATE" in asql.transpile(self.QUERY, read=other)[0]
+
+
+class TestStepDefinitionBodies:
+    """L17: a step-shaped `def` may start with any step: one whose word is a
+    SQL keyword token (`rename`, `replace`, `number`), or another step def."""
+
+    @pytest.mark.parametrize(
+        ("defined", "written"),
+        [
+            ("def r(x) = rename x as y\nfrom t r(a)", "from t rename a as y"),
+            (
+                "def bump(x) = replace x with x + 1\nfrom t bump(a)",
+                "from t replace a with a + 1",
+            ),
+            (
+                "def bump(x, y) = replace x with x + 1, y with 0\nlimit 3\nfrom t bump(a, b)",
+                "from t replace a with a + 1, b with 0 limit 3",
+            ),
+            ("def numbered(x) = number by x\nfrom t numbered(a)", "from t number by a"),
+            (
+                "def numbered(x) = number by -x as n\nwhere n = 1\nfrom t numbered(a)",
+                "from t number by -a as n where n = 1",
+            ),
+            (
+                "def big(x) = where x > 1\ndef top(x) = big(x) limit 3\nfrom t top(a)",
+                "from t where a > 1 limit 3",
+            ),
+            (
+                "def big(x) = where x > 1\n"
+                "def top(x) = big(x) order by -x\n"
+                "def top3(x) = top(x) limit 3\n"
+                "from t top3(a)",
+                "from t where a > 1 order by -a limit 3",
+            ),
+            (
+                "def bump(x) = replace x with x + 1\nwith c as (from t) from c bump(a)",
+                "with c as (from t) from c replace a with a + 1",
+            ),
+        ],
+    )
+    def test_expands_to_the_steps_written_out(self, defined, written):
+        assert compile_(defined) == compile_(written)
+
+    def test_a_plugin_step_definition_can_start_another(self):
+        plugin = Plugin("l17")
+        plugin.define("def big(x) = where x > 1\ndef top(x) = big(x) limit 3")
+        assert compile_("from t top(a)", plugins=[plugin]) == compile_(
+            "from t where a > 1 limit 3"
+        )
+
+    @pytest.mark.parametrize(
+        ("defined", "written"),
+        [
+            # A keyword that is called, or that is a column, is an expression.
+            (
+                "def f(x) = replace(x, 'a', 'b')\nfrom t select f(a) as r",
+                "from t select replace(a, 'a', 'b') as r",
+            ),
+            (
+                "def f(x) = number + x\nfrom t select f(a) as r",
+                "from t select (number + a) as r",
+            ),
+            (
+                "def f(x) = rank() over (order by x)\nfrom t select f(a) as r",
+                "from t select rank() over (order by a) as r",
+            ),
+        ],
+    )
+    def test_expression_definitions_are_still_expressions(self, defined, written):
+        assert same_sql(compile_(defined), compile_(written))
+
+    def test_step_definitions_cannot_call_each_other_in_a_circle(self):
+        query = (
+            "def first_one() = limit 1 second_one()\n"
+            "def second_one() = limit 1 first_one()\n"
+            "from t first_one()"
+        )
+        with pytest.raises(ASQLCompilationError, match="call"):
+            compile_(query)

@@ -571,6 +571,7 @@ class ASQLParser(Parser):
         # The SET statements read so far: (definitions before it, its text).
         self._settings_written: list[tuple[int, str]] = []
         self._chunk_has_definition = False
+        self._expansions: list[list[t.Any]] = []
 
     # The function and step tables as the plugins' `def` blocks (Plugin.define)
     # leave them under this parser's dialect; set before each parse.
@@ -741,20 +742,51 @@ class ASQLParser(Parser):
         assert self._prev is not None
         self._definitions.append(self.sql[start.start : self._prev.end + 1])
 
+    def _is_step_definition(self, word: str) -> bool:
+        """`word` names a step a `def` made (in the query or in a plugin)."""
+        return word in self.STEPS and word not in self.REGISTRY.steps
+
     def _starts_step_body(self) -> bool:
         """After `def name(...) =`: the body is pipeline steps, not an
-        expression. A step keyword followed by `(` is a function call
-        (`left(s, 2)`, `rank()`)."""
+        expression.
+
+        A step is known by its word, whatever token the tokenizer makes of it
+        (`rename`, `replace` and `number` are SQL keywords). A step keyword
+        followed by `(` is a function call (`left(s, 2)`, `rank()`), unless
+        the step is itself a definition, which is always called that way.
+        """
         current, following = self._curr, self._next
-        if not current or (following and following.token_type == TokenType.L_PAREN):
+        if not current or current.token_type in (
+            TokenType.IDENTIFIER,
+            TokenType.STRING,
+        ):
+            return False
+        word = current.text.upper()
+        if self._is_step_definition(word):
+            return True
+        if following and following.token_type == TokenType.L_PAREN:
             return False
         step = self.TOKEN_STEPS.get(current.token_type)
         if step is not None:
             return step.guard is None
-        return (
-            current.token_type == TokenType.VAR
-            and current.text.upper() in self.WORD_STEPS
+        return word in self.WORD_STEPS and self._ranking_keyword_starts_step(
+            self._index
         )
+
+    def _with_starts_query(self, index: int) -> bool:
+        """The `with` at `index` opens a query's CTEs (`with name as (`); the
+        other `with` is the one in `replace col with expr`."""
+        tokens, size = self._tokens, self._tokens_size
+        after = index + 1
+        if after < size and tokens[after].token_type == TokenType.RECURSIVE:
+            return True
+        after += 1  # the CTE's name
+        if after < size and tokens[after].token_type == TokenType.L_PAREN:
+            # its column list: `with totals (region, total) as (`
+            while after < size and tokens[after].token_type != TokenType.R_PAREN:
+                after += 1
+            after += 1
+        return after < size and tokens[after].token_type == TokenType.ALIAS
 
     def _step_body_end(self) -> int:
         """Index just past a step-shaped definition's body: it runs to the next
@@ -767,7 +799,11 @@ class ASQLParser(Parser):
             elif token.token_type in macros._CLOSE:
                 depth -= 1
             elif depth == 0 and (
-                token.token_type in (TokenType.FROM, TokenType.WITH)
+                token.token_type == TokenType.FROM
+                or (
+                    token.token_type == TokenType.WITH
+                    and self._with_starts_query(index)
+                )
                 or (
                     token.token_type == TokenType.VAR
                     and token.text.upper() == "DEF"
@@ -812,6 +848,7 @@ class ASQLParser(Parser):
             expanded = macros.substitute_tokens(name, params, body, args)
             # Replace `name ( args )` with the body and resume at its start.
             call = first - 2
+            parser._enter_expansion(name, call, last, len(expanded))
             parser._tokens[call:last] = expanded
             parser._tokens_size = len(parser._tokens)
             parser._index = call - 1
@@ -826,6 +863,25 @@ class ASQLParser(Parser):
         self.STEPS = {**self.STEPS, upper: step}  # type: ignore[misc]
         self.WORD_STEPS = self.WORD_STEPS | {upper}  # type: ignore[misc]
         self.RESERVED_STEP_WORDS = self.RESERVED_STEP_WORDS | {upper}  # type: ignore[misc]
+
+    def _enter_expansion(self, name: str, call: int, last: int, size: int) -> None:
+        """Note that tokens `call:last` are about to become the `size` tokens
+        of step definition `name`'s body.
+
+        A body may use another step definition anywhere, also one defined
+        after it, so two can use each other; that would be spliced in
+        forever. `_expansions` holds the spliced bodies so far, as
+        [name, start index, end index].
+        """
+        inside = [e for e in self._expansions if e[1] <= call < e[2]]
+        if any(entry[0] == name for entry in inside):
+            chain = " -> ".join([*(entry[0] for entry in inside), name])
+            raise ASQLCompilationError(
+                f"step definitions call each other in a circle: {chain}"
+            )
+        for entry in inside:
+            entry[2] += size - (last - call)
+        self._expansions = [*inside, [name, call, call + size]]
 
     def _reject_aggregates_in_group_by(self, statement: exp.Expr) -> None:
         """Reject aggregate functions inside GROUP BY expressions.
