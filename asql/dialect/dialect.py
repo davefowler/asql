@@ -119,7 +119,7 @@ class ASQL(Dialect):
             Dialect.classes.pop(name.lower(), None)
             # Parse the plugins' `def` blocks now, so a mistake in one is
             # reported when the plugins are loaded and not at the first query.
-            extended().parser()._ensure_shared_definitions()
+            extended().parser()._load_shared_definitions()
             cls._extended[key] = extended
         return cls._extended[key]
 

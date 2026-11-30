@@ -101,25 +101,26 @@ def as_operand(node: exp.Expr) -> exp.Expr:
 def template_builder(
     name: str, params: t.Sequence[str], body: str
 ) -> t.Callable[..., exp.Expr]:
-    """A function builder that parses `body` with the calling dialect on first
-    use (so the body may use any function that dialect knows) and expands it."""
-    parsed: dict[type, exp.Expr] = {}
-    parsing: set[type] = set()
+    """A function builder that parses `body` with the calling dialect (so the
+    body may use any function that dialect knows) and expands it.
+
+    The body is parsed at every call: what it parses to depends on the
+    dialect's settings (`7 days ago` on `relative_date_type`), and those
+    differ between queries and change with an inline `SET`."""
+    parsing: set[int] = set()
 
     def build(args: list[t.Any], dialect: t.Any) -> exp.Expr:
-        key = type(dialect)
+        key = id(dialect)
         if key in parsing:
             raise ASQLCompilationError(f"{name}: a definition cannot call itself")
-        if key not in parsed:
-            parsing.add(key)
-            try:
-                tree = dialect.parse_into(exp.Expr, body)[0]
-            finally:
-                parsing.discard(key)
-            if tree is None:
-                raise ASQLCompilationError(f"{name}: empty macro body")
-            parsed[key] = tree
-        return expand(name, params, parsed[key], args)
+        parsing.add(key)
+        try:
+            tree = dialect.parse_into(exp.Expr, body)[0]
+        finally:
+            parsing.discard(key)
+        if tree is None:
+            raise ASQLCompilationError(f"{name}: empty macro body")
+        return expand(name, params, tree, args)
 
     return build
 

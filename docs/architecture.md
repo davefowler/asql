@@ -88,8 +88,10 @@ read. Neither produces SQL. An expression- or source-shaped `def` is parsed
 once and expanded on the AST at each call; a step-shaped `def` is kept as
 tokens and spliced into the pipeline where it is used
 (`asql/core/macros.py`). Definitions a plugin carries (`plugin.define`, a
-`.asql` file) are parsed once per parser class and are in force at the start
-of every parse.
+`.asql` file) are in force at the start of every parse. A body can read
+differently under different settings (`7 days ago`), so they are parsed for
+the dialect instance that runs the query and again after a `SET`; a
+`plugin.macro` body is parsed at each call.
 
 ## Plugins and editors
 

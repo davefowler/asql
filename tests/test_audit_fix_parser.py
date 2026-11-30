@@ -5,6 +5,7 @@ F6)."""
 from __future__ import annotations
 
 import duckdb
+import pytest
 import sqlglot
 
 import asql
@@ -112,3 +113,78 @@ class TestTableEntriesThroughChainedPlugins:
         assert asql.transpile("from t select twice(#) as n", read=chained()) == [
             "SELECT (42 * 2) AS n FROM t"
         ]
+
+
+class TestDefinitionBodiesFollowSettings:
+    """F3: the body of a `plugin.macro` or `plugin.define` definition is
+    parsed with the settings of the query that calls it, not with those of
+    whichever query used the plugin first."""
+
+    QUERY = "from t where recent(d)"
+
+    @staticmethod
+    def _plugin(kind: str) -> Plugin:
+        plugin = Plugin(f"f3_{kind}")
+        if kind == "macro":
+            plugin.macro("recent(d)", "d > 7 days ago")
+        elif kind == "define":
+            plugin.define("def recent(d) = d > 7 days ago")
+        else:
+            plugin.define("def late(d) = d > 7 days ago\ndef recent(d) = late(d)")
+        return plugin
+
+    @pytest.mark.parametrize("kind", ["macro", "define", "nested"])
+    def test_a_setting_passed_after_the_first_use(self, kind):
+        plugin = self._plugin(kind)
+        first = compile_(self.QUERY, plugins=[plugin])
+        assert "CURRENT_TIMESTAMP" in first
+        as_date = compile_(self.QUERY, plugins=[plugin], relative_date_type="date")
+        assert "CURRENT_DATE" in as_date and "CURRENT_TIMESTAMP" not in as_date
+        again = compile_(self.QUERY, plugins=[plugin])
+        assert again == first
+
+    @pytest.mark.parametrize("kind", ["macro", "define", "nested"])
+    def test_an_inline_set(self, kind):
+        plugin = self._plugin(kind)
+        compile_(self.QUERY, plugins=[plugin])
+        as_date = compile_(
+            "SET relative_date_type = 'date';\n" + self.QUERY, plugins=[plugin]
+        )
+        assert "CURRENT_DATE" in as_date and "CURRENT_TIMESTAMP" not in as_date
+
+    def test_a_set_keeps_the_definitions_of_the_query(self):
+        plugin = self._plugin("define")
+        sql = compile_(
+            "def old(d) = not recent(d)\n"
+            "SET relative_date_type = 'date';\n"
+            "from t where old(d) or recent(d)",
+            plugins=[plugin],
+        )
+        # `old` was written before the SET and keeps what it meant there.
+        assert sql.count("CURRENT_TIMESTAMP") == 1
+        assert sql.count("CURRENT_DATE") == 1
+
+    def test_a_mistake_in_a_definition_is_still_reported_on_loading(self):
+        plugin = Plugin("f3_bad")
+        plugin.define("def broken(a) = a +")
+        with pytest.raises(Exception, match="broken|expression|Unexpected"):
+            ASQL.with_plugins([plugin])
+
+    def test_a_macro_and_a_definition_can_call_each_other(self):
+        plugin = Plugin("f3_mixed")
+        plugin.define("def late(d) = d > 7 days ago")
+        plugin.macro("recent(d)", "late(d)")
+        plugin.define("def very_recent(d) = recent(d) and d > 1 days ago")
+        query = "from t where very_recent(d)"
+        assert compile_(query, plugins=[plugin]).count("CURRENT_TIMESTAMP") == 2
+        as_date = compile_(query, plugins=[plugin], relative_date_type="date")
+        assert as_date.count("CURRENT_DATE") == 2 and "late" not in as_date.lower()
+
+    def test_a_dialect_instance_follows_its_settings(self):
+        plugin = self._plugin("define")
+        dialect = ASQL.with_plugins([plugin])()
+        first = asql.transpile(self.QUERY, read=dialect)[0]
+        assert asql.transpile(self.QUERY, read=dialect)[0] == first
+        assert "CURRENT_TIMESTAMP" in first
+        other = ASQL.with_plugins([plugin])(relative_date_type="date")
+        assert "CURRENT_DATE" in asql.transpile(self.QUERY, read=other)[0]

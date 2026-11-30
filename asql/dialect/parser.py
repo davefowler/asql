@@ -103,7 +103,7 @@ class ASQLParser(Parser):
         1. Run the parse-stage passes on each statement
         2. Drop SET and `def` statements from the result (ASQL config, not SQL)
         """
-        self._ensure_shared_definitions()
+        self._shared_definitions = self._load_shared_definitions()
         statements = super().parse(raw_tokens, sql)
 
         # Process statements: extract SETs, apply transforms
@@ -546,6 +546,7 @@ class ASQLParser(Parser):
             if self._prev is not None:
                 written = self.sql[start.start : self._prev.end + 1]
                 self._settings_written.append((len(self._definitions), written))
+            self._reload_shared_definitions()
         elif statement is not None:
             self._reject_aggregates_in_group_by(statement)
             if self._definitions:
@@ -565,42 +566,85 @@ class ASQLParser(Parser):
         for table in _DEFINITION_TABLES:
             self.__dict__.pop(table, None)
         # What the plugins' own `def` blocks define is there from the start.
-        self.__dict__.update(type(self)._shared_definitions or {})
+        self.__dict__.update(self._shared_definitions)
         self._definitions: list[str] = []
         # The SET statements read so far: (definitions before it, its text).
         self._settings_written: list[tuple[int, str]] = []
         self._chunk_has_definition = False
 
-    # Tables as left by the plugins' `def` blocks (Plugin.define), parsed once
-    # per parser class; None until then.
-    _shared_definitions: t.ClassVar[dict[str, t.Any] | None] = None
+    # The function and step tables as the plugins' `def` blocks (Plugin.define)
+    # leave them under this parser's dialect; set before each parse.
+    _shared_definitions: dict[str, t.Any] = {}  # noqa: RUF012 (replaced, never mutated)
 
-    def _ensure_shared_definitions(self) -> None:
-        """Parse the registry's `def` blocks, once, and keep the function and
-        step tables they produce for every later parse."""
-        cls = type(self)
-        if cls._shared_definitions is not None:
+    def _load_shared_definitions(self) -> dict[str, t.Any]:
+        """The function and step tables the registry's `def` blocks produce.
+
+        A body is parsed when its `def` is read, and what it parses to
+        depends on the dialect's settings (`7 days ago` on
+        `relative_date_type`). So the tables are kept on the dialect
+        instance, with the settings they were read under, and read again
+        when those differ: for another dialect, or after a `SET`.
+        """
+        definitions = self.REGISTRY.definitions()
+        if not definitions:
+            return {}
+        dialect = t.cast(t.Any, self.dialect)
+        settings = dict(dialect.settings)
+        kept = getattr(dialect, "_definition_tables", None)
+        if kept is not None and kept[0] == settings:
+            return t.cast("dict[str, t.Any]", kept[1])
+        tables: dict[str, t.Any] = {}
+        loader = type(self)(dialect=dialect)
+        try:
+            for plugin_name, source in definitions:
+                # What the blocks so far defined is there for the next one,
+                # and for a `plugin.macro` body parsed while reading it.
+                dialect._definition_tables = (settings, tables)
+                loader._shared_definitions = tables
+                statements = Parser.parse(loader, dialect.tokenize(source), source)
+                if not all(isinstance(s, Definition) for s in statements):
+                    raise ValueError(
+                        f"plugin {plugin_name!r}: a definitions block may hold "
+                        "only `def` statements"
+                    )
+                tables = {
+                    table: loader.__dict__[table]
+                    for table in _DEFINITION_TABLES
+                    if table in loader.__dict__
+                }
+        except Exception:
+            dialect._definition_tables = None
+            raise
+        dialect._definition_tables = (settings, tables)
+        return tables
+
+    def parse_into(
+        self,
+        expression_types: exp.IntoType,
+        raw_tokens: list[Token],
+        sql: str | None = None,
+    ) -> list[exp.Expr | None]:
+        """A `plugin.macro` body is parsed through here; it may call what
+        the plugins' `def` blocks define."""
+        self._shared_definitions = self._load_shared_definitions()
+        return super().parse_into(expression_types, raw_tokens, sql)
+
+    def _reload_shared_definitions(self) -> None:
+        """After a `SET`: the plugins' definitions as the new settings parse
+        them. What the query itself defined so far stays as it was read."""
+        before = self._shared_definitions
+        if not before:
             return
-        cls._shared_definitions = {}
-        loader = cls(dialect=self.dialect)
-        for plugin_name, source in self.REGISTRY.definitions():
-            try:
-                statements = Parser.parse(loader, self.dialect.tokenize(source), source)
-            except Exception:
-                cls._shared_definitions = None
-                raise
-            if not all(isinstance(s, Definition) for s in statements):
-                cls._shared_definitions = None
-                raise ValueError(
-                    f"plugin {plugin_name!r}: a definitions block may hold only "
-                    "`def` statements"
-                )
-            # Carry what was defined into the next block.
-            cls._shared_definitions = {
-                table: loader.__dict__[table]
-                for table in _DEFINITION_TABLES
-                if table in loader.__dict__
+        self._shared_definitions = self._load_shared_definitions()
+        for table, shared in self._shared_definitions.items():
+            if not isinstance(shared, dict):
+                continue  # the step words: names, the same under any setting
+            own = {
+                name: value
+                for name, value in getattr(self, table).items()
+                if before[table].get(name) is not value
             }
+            setattr(self, table, {**shared, **own})
 
     def _at_definition(self) -> bool:
         """At `def name(`: a function definition, not a column called `def`."""
@@ -1620,7 +1664,6 @@ def _bind(
     since the rebuilding dropped it.
     """
     cls.REGISTRY = registry
-    cls._shared_definitions = None  # parsed on first use, per class
     rebuilt: dict[str, t.Any] = {
         "FUNCTIONS": {**Parser.FUNCTIONS, **registry.function_builders()},
         "FUNCTION_PARSERS": {**Parser.FUNCTION_PARSERS, **registry.function_parsers()},
