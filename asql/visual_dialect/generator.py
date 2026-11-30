@@ -41,7 +41,7 @@ from sqlglot.schema import MappingSchema
 from asql.core.provenance import CALL_META, DEFINITIONS_META
 from asql.dialect import ASQL
 from asql.dialect.generator import ASQLGenerator, _trunc_sql
-from asql.dialect.parser import AUTO_CTE_RE
+from asql.dialect.staging import AUTO_CTE_RE
 from asql.expressions import Spine
 from asql.functions import (
     ALIAS_FUNC_META,

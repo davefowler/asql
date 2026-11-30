@@ -5,9 +5,15 @@ it: `REGISTRY.extended([my_plugin])`.
 """
 
 from asql.core import Registry
-from asql.stdlib import functions, passes, settings
+from asql.stdlib import functions, passes, pipeline, settings, steps
 
-PLUGINS = (settings.plugin, functions.plugin, passes.plugin)
+PLUGINS = (
+    settings.plugin,
+    functions.plugin,
+    pipeline.plugin,
+    steps.plugin,
+    passes.plugin,
+)
 
 REGISTRY = Registry(PLUGINS)
 

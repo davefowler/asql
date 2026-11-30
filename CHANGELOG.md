@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `def name(params) = expression` defines a function in the query file: `def safe_divide(a, b) = a / nullif(b, 0)`. A call expands at compile time on every target dialect, with arguments substituted on the AST (so `safe_divide(x + 1, y)` keeps `x + 1` as one operand). The body is ASQL and may use earlier definitions; a parenthesized pipeline as the body gives a parameterized source (`from big_orders(100)`). Visual ASQL JSON carries the definitions (`"definitions"`) and spells the calls
-- Plugins: `asql.Plugin` bundles functions (`@plugin.function`, `plugin.macro`), AST passes (`@plugin.rewrite`, `@plugin.check`, ordered with `after=` / `before=`) and settings (`plugin.setting`); `asql.transpile(query, plugins=[...])` or `ASQL.with_plugins([...])` applies them. The language's own settings, functions and passes are registered the same way (`asql/stdlib/`)
+- Plugins: `asql.Plugin` bundles functions (`@plugin.function`, `plugin.macro`), pipeline steps (`@plugin.step`), AST passes (`@plugin.rewrite`, `@plugin.check`, ordered with `after=` / `before=`) and settings (`plugin.setting`); `asql.transpile(query, plugins=[...])` or `ASQL.with_plugins([...])` applies them. The language's own settings, functions, pipeline steps and passes are registered the same way (`asql/stdlib/`)
 
 ### Fixed
 - An inline `SET` now governs how the statements after it are parsed, not only the passes run on them: `SET relative_date_type = 'date'; from t where d > 7 days ago` used to compile to `CURRENT_TIMESTAMP`

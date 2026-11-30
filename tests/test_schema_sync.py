@@ -70,7 +70,7 @@ def get_all_schema_aggregates():
 
 
 class TestTransformsSync:
-    """Test that schema transforms match parser TRANSFORM_PARSERS."""
+    """Test that schema transforms match the registered pipeline steps."""
 
     def test_all_parser_transforms_in_schema(self):
         """Every parser transform should have a schema entry."""
@@ -81,7 +81,7 @@ class TestTransformsSync:
 
         # Get parser transforms, normalize to lowercase with underscores
         parser_transforms = set()
-        for key in ASQLParser.TRANSFORM_PARSERS:
+        for key in ASQLParser.STEPS:
             # Skip internal ASQL_ prefixed keys (these are implementation details)
             if key.startswith("ASQL_"):
                 continue
@@ -102,12 +102,12 @@ class TestTransformsSync:
         schema_transforms = set(schema["transforms"].keys())
 
         # 'from' is a special case - it's the starting point of a query, not a transform
-        # in the pipeline sense. It's handled by the base parser, not TRANSFORM_PARSERS.
+        # in the pipeline sense. It's handled by the base parser, not a registered step.
         schema_transforms.discard("from")
 
         # Build set of normalized parser transforms
         parser_transforms = set()
-        for key in ASQLParser.TRANSFORM_PARSERS:
+        for key in ASQLParser.STEPS:
             if key.startswith("ASQL_"):
                 continue
             normalized = key.lower().replace(" ", "_")
@@ -125,7 +125,7 @@ class TestTransformsSync:
         schema = get_schema()
 
         for transform_name, transform_data in schema["transforms"].items():
-            # Skip 'from' - it's handled by base parser, not TRANSFORM_PARSERS
+            # Skip 'from' - it's handled by base parser, not a registered step
             if transform_name == "from":
                 continue
 
@@ -134,7 +134,7 @@ class TestTransformsSync:
                 continue
 
             # Check that at least one keyword is recognized by parser
-            parser_keys = {k.upper() for k in ASQLParser.TRANSFORM_PARSERS}
+            parser_keys = {k.upper() for k in ASQLParser.STEPS}
             found = any(
                 kw.upper() in parser_keys or kw.upper().replace(" ", "_") in parser_keys
                 for kw in keywords

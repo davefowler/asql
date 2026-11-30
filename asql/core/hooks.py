@@ -78,20 +78,30 @@ class StepDef:
     `parse(parser, query)` consumes the step's tokens (the keyword itself is
     already consumed) and returns the transformed query, or None to decline.
 
-    `reads_output`: the step reads the rows of the query before it. After an
-    aggregate block that query is closed into a CTE first, so the step sees
-    the grouped output and not the pre-aggregation rows.
+    How the step is staged against the query built so far:
 
-    `token`: the keyword is a SQL keyword token (WHERE, LIMIT, `&`), not a
-    plain word, and is recognized by token type.
+    - `reads_output` (default): the step reads the previous step's rows as a
+      table. After an aggregate block or a projection, that query is closed
+      into a CTE first, so `where` filters the grouped rows and not the input.
+      False for steps that complete the current SELECT (`order by`, `limit`).
+    - `after_limit`: the step may attach to a SELECT that already has
+      `limit`/`offset` (a projection, or more paging). Any other step after a
+      `limit` reads the limited rows from a CTE.
+    - `trailing`: the step may also follow a SELECT-first SQL query.
+
+    `token`: the keyword is a SQL keyword token (WHERE, `&`), recognized by
+    token type; without it the keyword is matched as a word. `guard(parser)`
+    decides whether such a token really starts the step here, for tokens with
+    another meaning (`*` is also multiplication).
     """
 
     keyword: str
     parse: t.Callable[[t.Any, t.Any], t.Any]
-    reads_output: bool = False
+    reads_output: bool = True
+    after_limit: bool = False
+    trailing: bool = False
     token: t.Any = None
-    # Reserved: never read as a table alias (`from orders sample 10`).
-    reserved: bool = True
+    guard: t.Callable[[t.Any], bool] | None = None
 
 
 @dataclass(frozen=True)

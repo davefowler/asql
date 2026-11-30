@@ -177,17 +177,20 @@ class Plugin:
         self,
         keyword: str,
         *,
-        reads_output: bool = False,
+        reads_output: bool = True,
+        after_limit: bool = False,
+        trailing: bool = False,
         token: t.Any = None,
-        reserved: bool = True,
+        guard: t.Callable[[t.Any], bool] | None = None,
     ) -> t.Callable[[F], F]:
-        """Register a pipeline step.
+        """Register a pipeline step (see `StepDef` for the staging flags).
 
-        @plugin.step("top", reads_output=True)
-        def top(p, query):
+        @plugin.step("top", reads_output=False)
+        def top(p, query):          # top 5 by revenue
             n = p._parse_number()
             p._match_text_seq("BY")
-            return query.order_by(exp.Ordered(this=p._parse_column(), desc=True)).limit(n)
+            key = exp.Ordered(this=p._parse_column(), desc=True)
+            return query.order_by(key, copy=False).limit(n, copy=False)
         """
 
         def register(func: F) -> F:
@@ -196,8 +199,10 @@ class Plugin:
                     keyword=keyword.upper(),
                     parse=func,
                     reads_output=reads_output,
+                    after_limit=after_limit,
+                    trailing=trailing,
                     token=token,
-                    reserved=reserved,
+                    guard=guard,
                 )
             )
             return func
@@ -390,6 +395,30 @@ class Registry:
             for written, function in self.functions.items()
             if function.spoken and function.build is not None
         }
+
+    def token_steps(self) -> dict[t.Any, StepDef]:
+        """Token type → the step that token starts."""
+        table: dict[t.Any, StepDef] = {}
+        for step in self.steps.values():
+            if step.token is None:
+                continue
+            if step.token in table:
+                raise ValueError(
+                    f"steps {table[step.token].keyword!r} and {step.keyword!r} "
+                    "start with the same token"
+                )
+            table[step.token] = step
+        return table
+
+    def word_steps(self) -> frozenset[str]:
+        """Keywords of the steps matched as words."""
+        return frozenset(s.keyword for s in self.steps.values() if s.token is None)
+
+    def reserved_step_words(self) -> frozenset[str]:
+        return self.word_steps()
+
+    def trailing_steps(self) -> frozenset[str]:
+        return frozenset(s.keyword for s in self.steps.values() if s.trailing)
 
     def operators_at(self, position: str) -> list[OperatorDef]:
         return [op for op in self.operators if op.position == position]

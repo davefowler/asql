@@ -23,7 +23,6 @@ Settings are passed via the ASQL dialect constructor:
 
 from __future__ import annotations
 
-import re
 import typing as t
 
 import sqlglot
@@ -32,77 +31,26 @@ from sqlglot.parser import Parser
 from sqlglot.tokens import Token, TokenType
 
 from asql.core import Context, Registry, macros
-from asql.core.hooks import takes_dialect
+from asql.core.hooks import StepDef, takes_dialect
 from asql.core.passes import run_passes
 from asql.core.provenance import DEFINITIONS_META, remember_call
+from asql.dialect.staging import (
+    AUTO_CTE_RE,
+    GROUP_STAGE,
+    STASHED,
+    is_plain_star_projection,
+    select_all,
+    time_interval,
+    unwrap_spine,
+)
 from asql.dialect.transforms.count_entity import ENTITY_CANDIDATE
 from asql.errors import ASQLCompilationError
-from asql.expressions import Definition, Spine
-from asql.functions import SAMPLE_META, STRING_OP_META
+from asql.expressions import Definition
+from asql.functions import STRING_OP_META
 from asql.stdlib import REGISTRY
 
 if t.TYPE_CHECKING:
     pass
-
-
-def _unwrap_spine(key: exp.Expr) -> exp.Expr:
-    """The GROUP BY key without its spine() marker: `spine(x)` → x,
-    `spine(x) as m` → `x as m`."""
-    if isinstance(key, Spine):
-        return key.this
-    if isinstance(key, exp.Alias) and isinstance(key.this, Spine):
-        return exp.Alias(this=key.this.this, alias=key.args["alias"])
-    return key
-
-
-# =============================================================================
-# HELPER FUNCTIONS
-# =============================================================================
-# Module-level helpers following SQLGlot/PRQL patterns.
-# =============================================================================
-
-
-def _except_columns(names: set[tuple[str, str]]) -> list[exp.Column]:
-    """EXCEPT list entries, qualified as written and in a stable order."""
-    return [exp.column(name, table=table or None) for table, name in sorted(names)]
-
-
-def _is_plain_star_projection(query: exp.Query) -> bool:
-    """True when the query still projects a bare `*`: no columns chosen and no
-    column operator (`except`, `rename`, `replace`) applied to the star."""
-    expressions = query.expressions
-    if len(expressions) != 1 or not isinstance(expressions[0], exp.Star):
-        return False
-    star = expressions[0]
-    return not any(star.args.get(k) for k in ("except_", "except", "replace", "rename"))
-
-
-def _select_all(table: exp.Expr) -> exp.Select:
-    """Create SELECT * FROM table expression.
-
-    PRQL pattern for cleanly building initial queries from FROM clauses.
-    """
-    return exp.select("*").from_(table, copy=False)
-
-
-# query.meta key: "block" once an aggregate block fixed the grouped projection, "bare"
-# for a `group by k` still awaiting its select, "selected" after that select.
-_GROUP_STAGE = "asql_group_stage"
-
-# query.meta key set on the pass-through `SELECT * FROM name` that `stash as name`
-# leaves behind, so a following top-level `from` can start a new pipeline over it.
-_STASHED = "asql_stashed"
-
-# Names the pipe parser gives the stages it closes itself.
-AUTO_CTE_RE = re.compile(r"__tmp\d+")
-
-
-# Each dialect spells intervals differently; a structured unit lets sqlglot
-# emit INTERVAL '7' DAY (BigQuery, MySQL, Trino) or INTERVAL '7 DAY' (Postgres).
-def _interval(number: str, unit: str) -> exp.Interval:
-    return exp.Interval(
-        this=exp.Literal.string(number), unit=exp.var(unit.upper().removesuffix("S"))
-    )
 
 
 # `col::PST` names a region, not a fixed offset: warehouses other than Postgres
@@ -139,26 +87,6 @@ class ASQLParser(Parser):
     # The plugin set this parser reads its tables from. A parser built for a
     # user's plugins is a subclass with another registry.
     REGISTRY: t.ClassVar[Registry] = REGISTRY
-
-    # Transform keywords that should not be treated as table aliases
-    _TRANSFORM_KEYWORDS = frozenset(
-        {
-            "PER",
-            "STASH",
-            "EXTEND",
-            "EXPLODE",
-            "SAMPLE",
-            "RENAME",
-            "REPLACE",
-            "DEDUPLICATE",
-            "NUMBER",
-            "RANK",
-            "DENSE",
-            "COHORT",
-            "RECURSE",
-            "SPINE",
-        }
-    )
 
     def _get_setting(self, name: str, default: t.Any = None) -> t.Any:
         """Get a setting from dialect.settings with fallback to default."""
@@ -204,21 +132,6 @@ class ASQLParser(Parser):
                 result.append(transformed)
 
         return result
-
-    # PER clause: qualify operations (FIRST/LAST) - maps to (reverse_order,)
-    # FIRST: keep order as-is, LAST: reverse the order
-    _PER_QUALIFY_OPS: dict[tuple[str, ...], bool] = {
-        ("FIRST",): False,  # Don't reverse order
-        ("LAST",): True,  # Reverse order for "last"
-    }
-
-    # PER clause: window function operations - maps to (expr_class, default_alias)
-    _PER_WINDOW_OPS: dict[tuple[str, ...], tuple[type[exp.Func], str]] = {
-        ("NUMBER",): (exp.RowNumber, "row_num"),
-        ("RANK",): (exp.Rank, "rank"),
-        ("DENSE", "RANK"): (exp.DenseRank, "dense_rank"),
-        ("DENSE_RANK",): (exp.DenseRank, "dense_rank"),
-    }
 
     def _apply_set_to_dialect(self, set_stmt: exp.Set) -> None:
         """Mutate self.dialect.settings based on SET statement.
@@ -326,7 +239,7 @@ class ASQLParser(Parser):
                 return None
 
         # Check if current token is a transform keyword
-        if self._curr and self._curr.text.upper() in self._TRANSFORM_KEYWORDS:
+        if self._curr and self._curr.text.upper() in self.RESERVED_STEP_WORDS:
             return None
         return super()._parse_table_alias(alias_tokens)
 
@@ -377,7 +290,7 @@ class ASQLParser(Parser):
             and this is not None
             and self._curr
             and self._curr.token_type != TokenType.IDENTIFIER
-            and self._curr.text.upper() in self.TRANSFORM_PARSERS
+            and self._curr.text.upper() in self.STEPS
         ):
             return this
         explicit_as = bool(self._curr and self._curr.token_type == TokenType.ALIAS)
@@ -666,135 +579,16 @@ class ASQLParser(Parser):
         ),
     }
 
-    # Transform parsers for FROM-first pipeline operations
-    # These handle the transformation keywords that come after FROM (not using |>).
-    # Same handler signature as PIPE_SYNTAX_TRANSFORM_PARSERS above.
-    TRANSFORM_PARSERS: dict[str, t.Callable[[ASQLParser, t.Any], exp.Query | None]] = {
-        # Filtering
-        "WHERE": lambda self, query: self._parse_asql_where(query),
-        # Selection
-        "SELECT": lambda self, query: self._parse_asql_select(query),
-        # Core transforms
-        "LIMIT": lambda self, query: query.limit(
-            self._parse_limit(skip_limit_token=True), copy=False
-        ),
-        "OFFSET": lambda self, query: query.offset(self._parse_number(), copy=False),
-        "ORDER BY": lambda self, query: self._parse_asql_order_by(query),
-        "GROUP BY": lambda self, query: self._parse_asql_group_by(query),
-        "HAVING": lambda self, query: query.having(
-            self._parse_assignment(), copy=False
-        ),
-        "QUALIFY": lambda self, query: query.qualify(
-            self._parse_assignment(), copy=False
-        ),
-        "EXTEND": lambda self, query: self._parse_asql_extend(query),
-        "EXPLODE": lambda self, query: self._parse_asql_explode(query),
-        "STASH": lambda self, query: self._parse_asql_stash(query),
-        # Standard SQL joins
-        "JOIN": lambda self, query: self._parse_asql_join(query, kind="INNER"),
-        "LEFT": lambda self, query: self._parse_join_kind(
-            query, "LEFT", ("JOIN", "OUTER JOIN")
-        ),
-        "RIGHT": lambda self, query: self._parse_join_kind(
-            query, "RIGHT", ("JOIN", "OUTER JOIN")
-        ),
-        "FULL": lambda self, query: self._parse_join_kind(
-            query, "FULL OUTER", ("OUTER", "JOIN")
-        ),
-        "CROSS": lambda self, query: self._parse_join_kind(query, "CROSS", ("JOIN",)),
-        # ASQL symbolic join operators (& &? ?& ?&? *)
-        "ASQL_INNER_JOIN": lambda self, query: self._parse_asql_join(
-            query, kind="INNER"
-        ),
-        "ASQL_QMARK_JOIN": lambda self, query: self._parse_asql_qmark_join(query),
-        "ASQL_FULL_JOIN": lambda self, query: self._parse_asql_join(
-            query, kind="FULL OUTER"
-        ),
-        "ASQL_CROSS_JOIN": lambda self, query: self._parse_asql_join(
-            query, kind="CROSS"
-        ),
-        # Column operations
-        "DISTINCT": lambda self, query: self._parse_asql_distinct(query),
-        "EXCEPT": lambda self, query: self._parse_asql_except(query),
-        "RENAME": lambda self, query: self._parse_asql_rename(query),
-        "REPLACE": lambda self, query: self._parse_asql_replace(query),
-        "SAMPLE": lambda self, query: self._parse_asql_sample(query),
-        # Window/ranking operations
-        "PER": lambda self, query: self._parse_asql_per(query),
-        "NUMBER": lambda self, query: self._parse_asql_standalone_rank(
-            query, exp.RowNumber, "row_num"
-        ),
-        "RANK": lambda self, query: self._parse_asql_standalone_rank(
-            query, exp.Rank, "rank"
-        ),
-        "DENSE": lambda self, query: self._parse_asql_dense_rank_standalone(query),
-        "DEDUPLICATE": lambda self, query: self._parse_asql_deduplicate(query),
-        # Advanced transforms
-        "RECURSE": lambda self, query: self._parse_asql_recurse(query),
-        # Spine - explicit gap-filling: spine by month(date) (aggs)
-        "SPINE": lambda self, query: self._parse_asql_spine_by(query),
-    }
-
-    # Steps that read a grouped query's output as a table (see _apply_pipeline_transform).
-    _STEPS_ON_GROUPED_OUTPUT = frozenset(
-        {
-            "WHERE",
-            "SELECT",
-            "EXTEND",
-            "EXPLODE",
-            "JOIN",
-            "LEFT",
-            "RIGHT",
-            "FULL",
-            "CROSS",
-            "ASQL_INNER_JOIN",
-            "ASQL_QMARK_JOIN",
-            "ASQL_FULL_JOIN",
-            "ASQL_CROSS_JOIN",
-            "EXCEPT",
-            "RENAME",
-            "REPLACE",
-            "PER",
-            "NUMBER",
-            "RANK",
-            "DENSE",
-            "DEDUPLICATE",
-            "GROUP BY",
-            "SPINE",
-        }
-    )
-
-    # Steps that may follow `limit`/`offset` on the same SELECT: paging itself,
-    # and projections, which change the columns but not which rows are kept.
-    _STEPS_ON_SAME_LIMITED_STAGE = frozenset(
-        {"LIMIT", "OFFSET", "STASH", "SELECT", "EXCEPT", "RENAME", "REPLACE"}
-    )
-
-    # Single-word transforms for efficient _match_texts lookup
-    # (Multi-word transforms like "GROUP BY" are tokenized as single tokens)
-    _SINGLE_WORD_TRANSFORMS = frozenset(k for k in TRANSFORM_PARSERS if " " not in k)
-
-    # Token-type based transform starters (these are tokenized as keywords, not VAR).
-    _TOKEN_TRANSFORMS: dict[TokenType, str] = {
-        TokenType.WHERE: "WHERE",
-        TokenType.SELECT: "SELECT",
-        TokenType.LIMIT: "LIMIT",
-        TokenType.OFFSET: "OFFSET",
-        TokenType.HAVING: "HAVING",
-        TokenType.JOIN: "JOIN",
-        TokenType.LEFT: "LEFT",
-        TokenType.RIGHT: "RIGHT",
-        TokenType.FULL: "FULL",
-        TokenType.CROSS: "CROSS",
-        TokenType.DISTINCT: "DISTINCT",
-        TokenType.EXCEPT: "EXCEPT",
-        TokenType.QUALIFY: "QUALIFY",
-        # ASQL join operators
-        TokenType.AMP: "ASQL_INNER_JOIN",  # & → INNER JOIN
-        TokenType.QMARK_AMP: "ASQL_QMARK_JOIN",  # &? or ?& → LEFT/RIGHT JOIN
-        TokenType.PLACEHOLDER: "ASQL_FULL_JOIN",  # ?&? → FULL OUTER JOIN (checked in _match_transform)
-        TokenType.STAR: "ASQL_CROSS_JOIN",  # * → CROSS JOIN
-    }
+    # Pipeline steps come from the registry: the SQL clauses from
+    # asql/stdlib/pipeline.py, the sugar from asql/stdlib/steps.py. A step is
+    # found by its token type when it has one (WHERE, `&`), else by its word.
+    STEPS: t.ClassVar[dict[str, StepDef]] = REGISTRY.steps
+    TOKEN_STEPS: t.ClassVar[dict[TokenType, StepDef]] = REGISTRY.token_steps()
+    WORD_STEPS: t.ClassVar[frozenset[str]] = REGISTRY.word_steps()
+    # Step words are never read as a table alias (`from orders sample 10`).
+    RESERVED_STEP_WORDS: t.ClassVar[frozenset[str]] = REGISTRY.reserved_step_words()
+    # Steps that may follow a SELECT-first SQL query.
+    TRAILING_STEPS: t.ClassVar[frozenset[str]] = REGISTRY.trailing_steps()
 
     # Function aliases for natural language
     # Functions come from the registry (asql/stdlib/functions.py for the
@@ -824,6 +618,11 @@ class ASQLParser(Parser):
             },
             "NATURAL_FUNCTIONS": registry.natural_functions(),
             "SPOKEN_FUNCTIONS": registry.spoken_functions(),
+            "STEPS": registry.steps,
+            "TOKEN_STEPS": registry.token_steps(),
+            "WORD_STEPS": registry.word_steps(),
+            "RESERVED_STEP_WORDS": registry.reserved_step_words(),
+            "TRAILING_STEPS": registry.trailing_steps(),
         }
         return type(cls.__name__, (cls,), tables)
 
@@ -1481,47 +1280,18 @@ class ASQLParser(Parser):
         return exp.Array(expressions=[parsed] if parsed else [])
 
     def _match_transform(self) -> str | None:
-        """Match a transform keyword and return its name.
-
-        Uses efficient token matching:
-        1. Check multi-word keywords (GROUP BY, ORDER BY) as single tokens
-        2. Use _match_texts for single-word keywords (PRQL pattern)
-        """
-        # Tokenized-as-keyword transforms (PRQL doesn't need this because its tokenizer leaves these as VARs).
-        if self._curr and self._curr.token_type in self._TOKEN_TRANSFORMS:
-            # Special handling for PLACEHOLDER - only treat as ASQL_FULL_JOIN if text is ?&?
-            if self._curr.token_type == TokenType.PLACEHOLDER:
-                if self._curr.text == "?&?":
-                    self._advance()
-                    return "ASQL_FULL_JOIN"
-                # Other placeholders are not transforms
+        """Consume a step keyword and return the step's name, else None."""
+        if self._curr and self._curr.token_type in self.TOKEN_STEPS:
+            step = self.TOKEN_STEPS[self._curr.token_type]
+            # A token that also has another meaning (`*`, `?`) starts the step
+            # only where the step says so.
+            if step.guard is not None and not step.guard(self):
                 return None
-
-            # Special handling for STAR - only treat as CROSS JOIN if followed by table name
-            if self._curr.token_type == TokenType.STAR:
-                # Check if next token is a table name (VAR) - this indicates CROSS JOIN
-                next_tok = self._next
-                if next_tok and next_tok.token_type == TokenType.VAR:
-                    self._advance()
-                    return "ASQL_CROSS_JOIN"
-                # Otherwise it's SELECT * or multiplication
-                return None
-
-            transform = self._TOKEN_TRANSFORMS[self._curr.token_type]
             self._advance()
-            return transform
+            return step.keyword
 
-        # Check for multi-word keywords (tokenized as single tokens)
-        if self._match(TokenType.GROUP_BY):
-            return "GROUP BY"
-        if self._match(TokenType.ORDER_BY):
-            return "ORDER BY"
-
-        # Use efficient set-based matching for single-word transforms (PRQL pattern)
-        if self._match_texts(self._SINGLE_WORD_TRANSFORMS):
-            assert (
-                self._prev is not None
-            )  # _match_texts advanced past the matched token
+        if self._match_texts(self.WORD_STEPS):
+            assert self._prev is not None  # _match_texts advanced past the match
             return self._prev.text.upper()
 
         return None
@@ -1714,7 +1484,7 @@ class ASQLParser(Parser):
         depth = 0
         i = self._index
         # Keywords that can appear as trailing transforms after SELECT-first queries
-        trailing_keywords = {"STASH", "COHORT", "EXCEPT", "RENAME", "REPLACE"}
+        trailing_keywords = self.TRAILING_STEPS
         seen_group_by = False
         seen_set_op = False
 
@@ -1808,10 +1578,11 @@ class ASQLParser(Parser):
         grouped SELECT's projection; any other reading step has nothing to read yet
         and raises.
         """
-        if query.args.get("group") and transform_name in self._STEPS_ON_GROUPED_OUTPUT:
-            stage = query.meta.get(_GROUP_STAGE)
+        step = self.STEPS[transform_name]
+        if query.args.get("group") and step.reads_output:
+            stage = query.meta.get(GROUP_STAGE)
             if stage == "bare" and transform_name == "SELECT":
-                query.meta[_GROUP_STAGE] = "selected"
+                query.meta[GROUP_STAGE] = "selected"
             elif stage == "bare":
                 raise ASQLCompilationError(
                     f"`{transform_name.lower()}` after a bare `group by` has nothing "
@@ -1821,17 +1592,14 @@ class ASQLParser(Parser):
                 query = self._build_pipe_cte(query, [exp.Star()])
         elif (
             query.args.get("limit") or query.args.get("offset")
-        ) and transform_name not in self._STEPS_ON_SAME_LIMITED_STAGE:
+        ) and not step.after_limit:
             # `limit 10 where x = 1` filters the ten rows, not the table.
             query = self._build_pipe_cte(query, [exp.Star()])
-        elif (
-            not _is_plain_star_projection(query)
-            and transform_name in self._STEPS_ON_GROUPED_OUTPUT
-        ):
+        elif not is_plain_star_projection(query) and step.reads_output:
             # An earlier select (or except/rename/replace) fixed the
             # projection; this step reads it.
             query = self._build_pipe_cte(query, [exp.Star()])
-        return self.TRANSFORM_PARSERS[transform_name](self, query)
+        return t.cast("exp.Query | None", step.parse(self, query))
 
     def _parse_wrapped_select(self, table: bool = False) -> exp.Expr | None:
         if self._curr and self._curr.token_type == TokenType.FROM:
@@ -1888,7 +1656,7 @@ class ASQLParser(Parser):
             return None
 
         # Build initial SELECT * FROM table
-        query: exp.Query = _select_all(from_.this)
+        query: exp.Query = select_all(from_.this)
 
         # Transfer comments from FROM clause to SELECT (preserves leading comments)
         if from_.comments:
@@ -1915,7 +1683,7 @@ class ASQLParser(Parser):
         # `stash as x` followed by a fresh `from` (spec §11.2) starts a new
         # pipeline that can read x: carry the CTEs over to that pipeline.
         if (
-            query.meta.get(_STASHED)
+            query.meta.get(STASHED)
             and self._curr
             and self._curr.token_type == TokenType.FROM
             and self._passthrough_cte_name(query) is not None
@@ -2035,7 +1803,7 @@ class ASQLParser(Parser):
             return True
         if token_type in (TokenType.UNION, TokenType.INTERSECT):
             return True
-        return text.upper() in self.TRANSFORM_PARSERS
+        return text.upper() in self.STEPS
 
     def _starts_join_step(self, i: int) -> bool:
         """Return True if tokens at ``i`` open a join step (`& table ...`).
@@ -2238,7 +2006,7 @@ class ASQLParser(Parser):
                     group_col = exp.Column(this=exp.to_identifier(expr.name))
                     expressions.append(group_col)
                     query.group_by(*expressions, copy=False)
-                    query.meta[_GROUP_STAGE] = "block"
+                    query.meta[GROUP_STAGE] = "block"
                     select_exprs = list(expressions) + list(expr.expressions)
                     query.select(*select_exprs, append=False, copy=False)
                     return query
@@ -2256,11 +2024,11 @@ class ASQLParser(Parser):
             self.raise_error("Expected a column or expression after `group by`")
 
         query.group_by(*expressions, copy=False)
-        query.meta[_GROUP_STAGE] = "bare"
+        query.meta[GROUP_STAGE] = "bare"
 
         # Check for aggregate block: group by X (agg1, agg2)
         if self._match(TokenType.L_PAREN):
-            query.meta[_GROUP_STAGE] = "block"
+            query.meta[GROUP_STAGE] = "block"
             aggregates = self._parse_aggregate_block_items()
             if not self._match(TokenType.R_PAREN):
                 self.raise_error("Expected ) to close aggregate block")
@@ -2269,7 +2037,7 @@ class ASQLParser(Parser):
             # GROUP BY key only; the projection selects x itself.
             # Copies: a key shared by GROUP BY and the projection would only be
             # resolved (week start, ...) in one of them by node.replace().
-            select_exprs = [_unwrap_spine(e).copy() for e in expressions] + list(
+            select_exprs = [unwrap_spine(e).copy() for e in expressions] + list(
                 aggregates
             )
             query.select(*select_exprs, append=False, copy=False)
@@ -2524,45 +2292,6 @@ class ASQLParser(Parser):
         # Wrap in CTE so subsequent WHERE operates on grouped results
         return self._build_pipe_cte(query=query, expressions=[exp.Star()])
 
-    def _parse_asql_extend(self, query: exp.Query) -> exp.Query:
-        """Parse EXTEND clause: extend expr as alias."""
-        expressions = self._parse_csv(self._parse_expression)
-        if not expressions:
-            return query
-
-        # EXTEND adds columns: SELECT *, new_col
-        all_exprs = [exp.Star()] + list(expressions)
-        return self._build_pipe_cte(
-            query=query.select(*all_exprs, append=False, copy=False),
-            expressions=[exp.Star()],
-        )
-
-    def _parse_asql_explode(self, query: exp.Select) -> exp.Select:
-        """Parse EXPLODE clause: explode array_expr as alias.
-
-        We parse into a CROSS JOIN UNNEST(...) AS alias. Dialect-specific differences
-        (e.g. Snowflake FLATTEN) are handled in the compiler stage.
-        """
-        array_expr = self._parse_unary()
-        if not array_expr:
-            self.raise_error("Expected expression after 'explode'")
-            return query
-
-        if not self._match(TokenType.ALIAS):  # AS
-            self.raise_error("Expected 'as' after explode expression")
-
-        alias = self._parse_id_var()
-        if alias is None:
-            self.raise_error("Expected alias name after 'explode ... as'")
-            return query
-
-        unnest = exp.Unnest(
-            expressions=[array_expr],
-            alias=exp.TableAlias(this=exp.to_identifier(alias.name)),
-        )
-
-        return query.join(unnest, join_type="CROSS", copy=False)
-
     def _parse_table(
         self,
         schema: bool = False,
@@ -2642,7 +2371,7 @@ class ASQLParser(Parser):
             stashed: exp.Query = query
         else:
             stashed = self._build_pipe_cte(query, [exp.Star()], alias_name)  # type: ignore[arg-type]
-        stashed.meta[_STASHED] = True
+        stashed.meta[STASHED] = True
         return stashed
 
     @staticmethod
@@ -2955,297 +2684,6 @@ class ASQLParser(Parser):
             t.cast(exp.Select, query), kind="LEFT" if prev == "&?" else "RIGHT"
         )
 
-    def _parse_asql_per(self, query: exp.Query) -> exp.Query:
-        """Parse PER command for window operations.
-
-        Syntax:
-        - per <partition_cols> first by <order_expr>  → QUALIFY ROW_NUMBER()=1
-        - per <partition_cols> last by <order_expr>   → QUALIFY ROW_NUMBER()=1 (reversed order)
-        - per <partition_cols> number by <order_expr> [as alias] → add ROW_NUMBER() to SELECT
-        - per <partition_cols> rank by <order_expr> [as alias]   → add RANK() to SELECT
-        - per <partition_cols> dense rank by <order_expr> [as alias] → add DENSE_RANK() to SELECT
-        """
-        # Parse partition columns (comma-separated)
-        partition_cols: list[exp.Expr] = []
-        while True:
-            col = self._parse_column()
-            if col:
-                partition_cols.append(col)
-            if not self._match(TokenType.COMMA):
-                break
-
-        if not partition_cols:
-            self.raise_error("Expected partition columns after PER")
-            return query
-
-        # Check for operation type: first/last/number/rank/dense rank
-        # Use dict lookups instead of elif chains (SQLGlot idiomatic pattern)
-
-        # Check FIRST token type first (it has a dedicated TokenType)
-        if self._match(TokenType.FIRST):
-            return self._handle_per_qualify_op(
-                t.cast(exp.Select, query), partition_cols, reverse_order=False
-            )
-
-        # Check qualify operations (FIRST, LAST)
-        for tokens, reverse_order in self._PER_QUALIFY_OPS.items():
-            if self._match_text_seq(*tokens):
-                return self._handle_per_qualify_op(
-                    t.cast(exp.Select, query), partition_cols, reverse_order
-                )
-
-        # Check window operations (NUMBER, RANK, DENSE RANK)
-        for tokens, (expr_class, default_alias) in self._PER_WINDOW_OPS.items():
-            if self._match_text_seq(*tokens):
-                return self._handle_per_window_op(
-                    query, partition_cols, expr_class, default_alias
-                )
-
-        self.raise_error(
-            "Expected FIRST, LAST, NUMBER, RANK, or DENSE RANK after partition columns"
-        )
-        return query
-
-    def _handle_per_qualify_op(
-        self,
-        query: exp.Select,
-        partition_cols: list[exp.Expr],
-        reverse_order: bool,
-    ) -> exp.Query:
-        """Handle PER ... FIRST/LAST BY ... → QUALIFY ROW_NUMBER() = 1."""
-        if not self._match_text_seq("BY"):
-            self.raise_error("Expected BY after FIRST/LAST")
-            return query
-        order_expr, order_desc = self._parse_order_col_with_direction()
-        if reverse_order:
-            order_desc = not order_desc
-        return self._add_qualify_row_number(
-            query, partition_cols, order_expr, order_desc
-        )
-
-    def _handle_per_window_op(
-        self,
-        query: exp.Query,
-        partition_cols: list[exp.Expr],
-        expr_class: type[exp.Func],
-        default_alias: str,
-    ) -> exp.Query:
-        """Handle PER ... NUMBER/RANK/DENSE RANK BY ... → add window function to SELECT."""
-        if not self._match_text_seq("BY"):
-            self.raise_error(f"Expected BY after {default_alias.upper()}")
-            return query
-        order_expr, order_desc = self._parse_order_col_with_direction()
-        alias = self._parse_alias_after_as()
-        return self._add_window_to_select(
-            query,
-            expr_class,
-            partition_cols,
-            order_expr,
-            order_desc,
-            alias or default_alias,
-        )
-
-    def _parse_order_col_with_direction(self) -> tuple[exp.Expr, bool]:
-        """Parse order column with optional - prefix for DESC."""
-        order_desc = False
-        if self._match(TokenType.DASH):
-            order_desc = True
-        order_expr = self._parse_column() or exp.Null()
-        return order_expr, order_desc
-
-    def _parse_alias_after_as(self) -> str | None:
-        """Parse optional AS alias."""
-        if self._match(TokenType.ALIAS):
-            alias_expr = self._parse_id_var()
-            return alias_expr.this if alias_expr else None
-        return None
-
-    def _add_qualify_row_number(
-        self,
-        query: exp.Query,
-        partition_cols: list[exp.Expr],
-        order_expr: exp.Expr,
-        order_desc: bool,
-    ) -> exp.Query:
-        """Add QUALIFY ROW_NUMBER() OVER (...) = 1 to query."""
-        # Build window: ROW_NUMBER() OVER (PARTITION BY ... ORDER BY ...)
-        order = exp.Ordered(this=order_expr, desc=order_desc)
-        row_num = exp.Window(
-            this=exp.RowNumber(),
-            partition_by=partition_cols,
-            order=exp.Order(expressions=[order]),
-        )
-
-        # QUALIFY ROW_NUMBER() = 1
-        qualify_cond = exp.EQ(this=row_num, expression=exp.Literal.number(1))
-
-        assert isinstance(query, exp.Select)
-        return query.qualify(qualify_cond, copy=False)
-
-    def _add_window_to_select(
-        self,
-        query: exp.Query,
-        window_func: type[exp.Func],
-        partition_cols: list[exp.Expr],
-        order_expr: exp.Expr,
-        order_desc: bool,
-        alias: str,
-    ) -> exp.Query:
-        """Add a window function to the SELECT list."""
-        # Build window: func() OVER (PARTITION BY ... ORDER BY ...)
-        order = exp.Ordered(this=order_expr, desc=order_desc)
-        window = exp.Window(
-            this=window_func(),
-            partition_by=partition_cols,
-            order=exp.Order(expressions=[order]),
-        )
-
-        # Add as aliased column to SELECT
-        aliased = exp.Alias(this=window, alias=exp.to_identifier(alias))
-
-        return query.select(aliased, append=True, copy=False)
-
-    def _parse_asql_standalone_rank(
-        self, query: exp.Query, window_func: type[exp.Func], default_alias: str
-    ) -> exp.Query | None:
-        """Parse standalone ranking: number by <col> [as alias] or rank by <col> [as alias].
-
-        Only triggers if followed by BY. Otherwise returns None to fall through
-        to standard function parsing (e.g., rank() over (...)).
-        """
-        if not self._match_text_seq("BY"):
-            return None
-
-        order_expr, order_desc = self._parse_order_col_with_direction()
-        alias = self._parse_alias_after_as()
-
-        # Build window: func() OVER (ORDER BY ...)
-        order = exp.Ordered(this=order_expr, desc=order_desc)
-        window = exp.Window(this=window_func(), order=exp.Order(expressions=[order]))
-
-        # Add as aliased column to SELECT
-        aliased = exp.Alias(
-            this=window, alias=exp.to_identifier(alias or default_alias)
-        )
-
-        return query.select(aliased, append=True, copy=False)
-
-    def _parse_asql_dense_rank_standalone(self, query: exp.Query) -> exp.Query:
-        """Parse dense rank by <col> [as alias] (handles the space in 'dense rank')."""
-        if not self._match_text_seq("RANK"):
-            self.raise_error("Expected RANK after DENSE")
-            return query
-        result = self._parse_asql_standalone_rank(query, exp.DenseRank, "dense_rank")
-        return result if result is not None else query
-
-    def _parse_asql_deduplicate(self, query: exp.Query) -> exp.Query:
-        """Parse deduplicate by <cols> order by <col>.
-
-        This is syntactic sugar for: per <cols> first by <col>
-        """
-        if not self._match_text_seq("BY"):
-            self.raise_error("Expected BY after DEDUPLICATE")
-            return query
-
-        # Parse partition columns
-        partition_cols: list[exp.Expr] = []
-        while True:
-            col = self._parse_column()
-            if col:
-                partition_cols.append(col)
-            if not self._match(TokenType.COMMA):
-                break
-
-        if not partition_cols:
-            self.raise_error("Expected columns after DEDUPLICATE BY")
-            return query
-
-        # Expect ORDER BY
-        if not self._match(TokenType.ORDER_BY) and not self._match_text_seq(
-            "ORDER", "BY"
-        ):
-            self.raise_error("DEDUPLICATE BY requires ORDER BY clause")
-            return query
-
-        # Parse order expression with optional - prefix
-        order_expr, order_desc = self._parse_order_col_with_direction()
-
-        # Same as: per <cols> first by <order_col>
-        return self._add_qualify_row_number(
-            query, partition_cols, order_expr, order_desc
-        )
-
-    def _parse_asql_spine_by(self, query: exp.Query) -> exp.Query:
-        """Parse spine by <columns> (aggregations).
-
-        Syntax:
-            spine by month(created_at) (sum(amount))
-            spine by month(date), year(date) (sum(amount), count(*))
-
-        This is like GROUP BY but wraps each column in Spine() to mark it
-        for gap-filling transformation.
-
-        Returns a query with GROUP BY containing Spine-wrapped columns.
-        """
-        if not self._match_text_seq("BY"):
-            self.raise_error("Expected BY after SPINE")
-            return query
-
-        # Parse comma-separated columns (each will be wrapped in Spine)
-        # Use same logic as _parse_asql_group_by but wrap in Spine
-        columns: list[exp.Expr] = []
-
-        while True:
-            # Check if this is start of aggregate block
-            if self._curr and self._curr.token_type == TokenType.L_PAREN:
-                break
-
-            # Parse spine term (like group-by term)
-            expr = self._parse_group_by_term()
-            if not expr:
-                break
-
-            # Wrap in Spine; `quarter(d) as quarter` keeps the alias outside the
-            # Spine so every later stage (and the visual form) sees a normal
-            # aliased key.
-            if isinstance(expr, exp.Alias):
-                columns.append(
-                    exp.Alias(this=Spine(this=expr.this), alias=expr.args["alias"])
-                )
-            else:
-                columns.append(Spine(this=expr))
-
-            # After parsing expression, check for aggregate block
-            if self._curr and self._curr.token_type == TokenType.L_PAREN:
-                break
-
-            # Check for comma vs end
-            if not self._match(TokenType.COMMA):
-                break
-
-        if not columns:
-            self.raise_error("Expected column expression after SPINE BY")
-            return query
-
-        # Set GROUP BY with Spine-wrapped columns
-        query.set("group", exp.Group(expressions=columns))
-        query.meta[_GROUP_STAGE] = "bare"
-
-        # Parse optional aggregations in parens: (sum(amount), count(*))
-        if self._match(TokenType.L_PAREN):
-            query.meta[_GROUP_STAGE] = "block"
-            aggs = self._parse_aggregate_block_items()
-            if not self._match(TokenType.R_PAREN):
-                self.raise_error("Expected ) to close aggregate block")
-
-            # Replace SELECT * with spine columns + aggs; the projection selects
-            # the key itself (aliased as written), spine() only marks GROUP BY.
-            new_select = [_unwrap_spine(spine_col).copy() for spine_col in columns]
-            new_select.extend(aggs)
-            query.select(*new_select, append=False, copy=False)
-
-        return query
-
     def _parse_asql_distinct(self, query: exp.Query) -> exp.Query:
         """Parse DISTINCT / DISTINCT ON (...) for ASQL pipelines."""
         if self._match(TokenType.ON):
@@ -3258,185 +2696,8 @@ class ASQLParser(Parser):
         query.set("distinct", exp.Distinct())
         return query
 
-    def _parse_asql_except(self, query: exp.Query) -> exp.Query:
-        """Parse EXCEPT column operator."""
-        # EXCEPT col1, col2 - exclude columns
-        columns = self._parse_csv(self._parse_column)
-        if not columns:
-            self.raise_error("Expected one or more column names after `except`")
-
-        # In maintainer-style dialects, prefer mutating the query projection in-place
-        # rather than wrapping in synthetic CTEs unless semantics require it.
-        expressions: list[exp.Expr] = list(query.expressions)
-        star = next((e for e in expressions if isinstance(e, exp.Star)), None)
-        if not star:
-            star = exp.Star()
-            expressions.insert(0, star)
-
-        existing = star.args.get("except_") or star.args.get("except") or []
-        existing_names = {
-            (c.table, c.name) for c in existing if isinstance(c, exp.Column) and c.name
-        }
-        new_names = {
-            (c.table, c.name) for c in columns if isinstance(c, exp.Column) and c.name
-        }
-        star.set("except_", _except_columns(existing_names | new_names))
-
-        query.set("expressions", expressions)
-        return query
-
-    def _parse_asql_rename(self, query: exp.Query) -> exp.Query:
-        """Parse RENAME column operator."""
-        # Syntax:
-        #   rename old as new
-        #   rename old as new, old2 as new2
-        rename_pairs: list[tuple[exp.Column, exp.Expr]] = []
-
-        while True:
-            old = self._parse_column()
-            if not old or not isinstance(old, exp.Column):
-                self.raise_error("Expected column name after RENAME")
-                return query
-
-            if not self._match(TokenType.ALIAS) and not self._match_text_seq("AS"):
-                self.raise_error("Expected AS in RENAME mapping")
-                return query
-
-            new = self._parse_id_var()
-            if not new:
-                self.raise_error("Expected new column name after AS in RENAME mapping")
-                return query
-
-            rename_pairs.append((old, new))
-
-            if not self._match(TokenType.COMMA):
-                break
-
-        expressions: list[exp.Expr] = list(query.expressions)
-        star = next((e for e in expressions if isinstance(e, exp.Star)), None)
-        if not star:
-            star = exp.Star()
-            expressions.insert(0, star)
-
-        existing = star.args.get("except_") or star.args.get("except") or []
-        existing_names = {
-            (c.table, c.name) for c in existing if isinstance(c, exp.Column) and c.name
-        }
-
-        # Renames must exclude the original columns to avoid duplicates
-        rename_old_names = {(old.table, old.name) for old, _ in rename_pairs}
-        star.set("except_", _except_columns(existing_names | rename_old_names))
-
-        expressions.extend(
-            exp.Alias(this=old.copy(), alias=new) for old, new in rename_pairs
-        )
-        query.set("expressions", expressions)
-        return query
-
-    def _parse_asql_replace(self, query: exp.Query) -> exp.Query:
-        """Parse REPLACE column operator."""
-        # Syntax:
-        #   replace col with expr
-        #   replace col with expr, col2 with expr2
-        replace_pairs: list[tuple[exp.Column, exp.Expr]] = []
-
-        while True:
-            col = self._parse_column()
-            if not col or not isinstance(col, exp.Column):
-                self.raise_error("Expected column name after REPLACE")
-                return query
-
-            if not self._match_text_seq("WITH"):
-                self.raise_error("Expected WITH in REPLACE clause")
-                return query
-
-            expr = self._parse_assignment()
-            if not expr:
-                self.raise_error("Expected expression after WITH in REPLACE clause")
-                return query
-
-            replace_pairs.append((col, expr))
-
-            if not self._match(TokenType.COMMA):
-                break
-
-        expressions: list[exp.Expr] = list(query.expressions)
-        star = next((e for e in expressions if isinstance(e, exp.Star)), None)
-        if not star:
-            star = exp.Star()
-            expressions.insert(0, star)
-
-        existing = star.args.get("except_") or star.args.get("except") or []
-        existing_names = {
-            (c.table, c.name) for c in existing if isinstance(c, exp.Column) and c.name
-        }
-
-        exclude_names = {(col.table, col.name) for col, _ in replace_pairs}
-        star.set("except_", _except_columns(existing_names | exclude_names))
-
-        expressions.extend(
-            exp.Alias(this=expr, alias=exp.to_identifier(col.name))
-            for col, expr in replace_pairs
-        )
-        query.set("expressions", expressions)
-        return query
-
     # Note: PIVOT/UNPIVOT parsing is handled by _parse_pivot() (table expression level)
     # Note: EXPLODE is still handled by preparser markers (complex dialect-specific output)
-
-    def _parse_asql_sample(self, query: exp.Select) -> exp.Query:
-        """Parse SAMPLE clause."""
-        # Supported:
-        # - sample N         -> ORDER BY RANDOM() LIMIT N
-        # - sample N%        -> TABLESAMPLE BERNOULLI(N)
-        # - sample N per col -> QUALIFY ROW_NUMBER() OVER (PARTITION BY col ORDER BY RANDOM()) <= N
-        if not self._match(TokenType.NUMBER):
-            self.raise_error("Expected number after SAMPLE")
-
-        assert self._prev is not None  # _match(NUMBER) returned True: token consumed
-        n = exp.Literal.number(self._prev.text)
-
-        # sample N%
-        if self._match(TokenType.MOD):  # %
-            from_ = query.args.get("from_") or query.args.get("from")
-            if not from_:
-                return query
-
-            # Attach TABLESAMPLE to the FROM target
-            sampled = exp.TableSample(method="BERNOULLI", percent=n)
-            table = from_.this
-            if table:
-                table.set("sample", sampled)
-            return query
-
-        # sample N per col (stratified)
-        if self._match_text_seq("PER"):
-            partition_col = self._parse_column()
-            if not partition_col:
-                self.raise_error("Expected column after SAMPLE <n> PER")
-                return query
-
-            rand = exp.Rand()
-            window = exp.Window(
-                this=exp.RowNumber(),
-                partition_by=exp.Partition(expressions=[partition_col]),
-                order=exp.Order(expressions=[exp.Ordered(this=rand)]),
-            )
-            condition = exp.LTE(this=window, expression=n)
-            sampled_query = query.qualify(condition, copy=False)
-            sampled_query.meta[SAMPLE_META] = {
-                "size": n.this,
-                "per": partition_col.copy(),
-            }
-            return self._build_pipe_cte(query=sampled_query, expressions=[exp.Star()])
-
-        # sample N
-        rand = exp.Rand()
-        sampled_query = query.order_by(
-            exp.Order(expressions=[exp.Ordered(this=rand)]), copy=False
-        ).limit(n, copy=False)
-        sampled_query.meta[SAMPLE_META] = {"size": n.this, "per": None}
-        return self._build_pipe_cte(query=sampled_query, expressions=[exp.Star()])
 
     def _build_pipe_cte(
         self,
@@ -3670,10 +2931,10 @@ class ASQLParser(Parser):
             else exp.CurrentTimestamp()
         )
         if self._match_text_seq("AGO"):
-            return exp.Sub(this=now, expression=_interval(number_text, unit_text))
+            return exp.Sub(this=now, expression=time_interval(number_text, unit_text))
 
         if self._match_text_seq("FROM", "NOW"):
-            return exp.Add(this=now, expression=_interval(number_text, unit_text))
+            return exp.Add(this=now, expression=time_interval(number_text, unit_text))
 
         self._retreat(start_index)
         return None
@@ -3788,7 +3049,7 @@ class ASQLParser(Parser):
                         self._retreat(index - 1)
                         break
 
-                    interval = _interval(number, unit)
+                    interval = time_interval(number, unit)
                     assert op_class is not None
                     this = op_class(this=this, expression=interval)
                     continue
@@ -3873,121 +3134,3 @@ class ASQLParser(Parser):
 
         # Just a date
         return exp.Date(this=exp.Literal.string(date_str))
-
-    def _parse_asql_recurse(self, query: exp.Query) -> exp.Query:
-        """Parse recurse(fk_column [, max_depth]) for recursive CTEs.
-
-        Syntax:
-            from employees where id = 1 recurse(manager_id)
-            from employees where id = 1 recurse(manager_id, 5)
-
-        Generates a WITH RECURSIVE CTE for hierarchical traversal.
-        """
-        # Expect ( after RECURSE
-        if not self._match(TokenType.L_PAREN):
-            self.raise_error("Expected ( after RECURSE")
-            return query
-
-        # Parse FK column
-        fk_column = self._parse_column()
-        if not fk_column:
-            self.raise_error("Expected FK column name in RECURSE")
-            return query
-
-        fk_col_name = fk_column.name
-
-        # Optional max depth
-        max_depth = 100  # Default
-        if self._match(TokenType.COMMA):
-            if self._match(TokenType.NUMBER, advance=False):
-                assert (
-                    self._curr is not None
-                )  # _match(advance=False) matched: _curr is the token
-                max_depth = int(self._curr.text)
-                self._advance()
-
-        if not self._match(TokenType.R_PAREN):
-            self.raise_error("Expected ) after RECURSE arguments")
-            return query
-
-        # Extract table name and WHERE condition from the query
-        from_clause = query.find(exp.From)
-        if not from_clause:
-            self.raise_error("RECURSE requires a FROM clause")
-            return query
-
-        table_expr = from_clause.this
-        if isinstance(table_expr, exp.Table):
-            table_name = table_expr.name
-        else:
-            self.raise_error("RECURSE requires a simple table name")
-            return query
-
-        # Get the WHERE condition (anchor) - use AST directly
-        where_clause = query.find(exp.Where)
-        anchor_condition = (
-            where_clause.this.copy()
-            if where_clause
-            else exp.EQ(this=exp.Literal.number(1), expression=exp.Literal.number(1))
-        )
-
-        cte_name = f"_recurse_{table_name}"
-        table_alias = table_name[0].lower()
-
-        # Build anchor query using AST: SELECT *, 1 AS _level FROM table WHERE ...
-        anchor_query = (
-            exp.select(
-                exp.Star(), exp.Alias(this=exp.Literal.number(1), alias="_level")
-            )
-            .from_(table_name, copy=False)
-            .where(anchor_condition, copy=False)
-        )
-
-        # Build recursive query using AST
-        recursive_query = (
-            exp.select(
-                exp.Column(this=exp.Star(), table=table_alias),
-                exp.Add(
-                    this=exp.Column(this=exp.to_identifier("_level"), table=cte_name),
-                    expression=exp.Literal.number(1),
-                ),
-            )
-            .from_(
-                exp.Table(
-                    this=exp.to_identifier(table_name),
-                    alias=exp.TableAlias(this=exp.to_identifier(table_alias)),
-                ),
-                copy=False,
-            )
-            .join(
-                cte_name,
-                on=exp.EQ(
-                    this=exp.Column(
-                        this=exp.to_identifier(fk_col_name), table=table_alias
-                    ),
-                    expression=exp.Column(this=exp.to_identifier("id"), table=cte_name),
-                ),
-                copy=False,
-            )
-            .where(
-                exp.LT(
-                    this=exp.Column(this=exp.to_identifier("_level"), table=cte_name),
-                    expression=exp.Literal.number(max_depth),
-                ),
-                copy=False,
-            )
-        )
-
-        # Combine with UNION ALL
-        cte_body = exp.Union(
-            this=anchor_query, expression=recursive_query, distinct=False
-        )
-        cte_expr = exp.CTE(
-            this=cte_body, alias=exp.TableAlias(this=exp.to_identifier(cte_name))
-        )
-
-        # Final query: SELECT * FROM cte_name
-        new_query = exp.select("*").from_(cte_name, copy=False)
-        new_query.set("with_", exp.With(expressions=[cte_expr], recursive=True))
-
-        return new_query

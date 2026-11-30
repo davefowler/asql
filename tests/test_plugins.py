@@ -183,3 +183,71 @@ class TestDialect:
         mine.macro("days_since(a)", "a")
         with pytest.raises(ValueError, match="function 'days_since'"):
             asql.transpile("from t", plugins=[mine])
+
+
+class TestSteps:
+    @staticmethod
+    def _plugin() -> asql.Plugin:
+        plugin = asql.Plugin("steps")
+
+        @plugin.step("top", reads_output=False)
+        def top(p, query):  # top 5 by revenue
+            n = p._parse_number()
+            p._match_text_seq("BY")
+            key = exp.Ordered(this=p._parse_column(), desc=True)
+            return query.order_by(key, copy=False).limit(n, copy=False)
+
+        @plugin.step("keep")
+        def keep(p, query):  # keep positive amount  →  where amount > 0
+            p._match_text_seq("POSITIVE")
+            return query.where(
+                exp.GT(this=p._parse_column(), expression=exp.Literal.number(0)),
+                copy=False,
+            )
+
+        return plugin
+
+    def compile(self, query: str) -> str:
+        (sql,) = asql.transpile(query, plugins=[self._plugin()])
+        return sql
+
+    def test_step_completes_the_select_it_follows(self):
+        assert self.compile(
+            "from orders group by region ( sum(amount) as revenue ) top 5 by revenue"
+        ) == (
+            "SELECT region, SUM(amount) AS revenue FROM orders GROUP BY region "
+            "ORDER BY revenue DESC LIMIT 5"
+        )
+
+    def test_step_that_reads_output_is_staged_after_a_group(self):
+        # The default: `keep` filters the grouped rows, from a CTE.
+        sql = self.compile(
+            "from orders group by region ( sum(amount) as revenue ) keep positive revenue"
+        )
+        assert sql == (
+            "WITH __tmp1 AS (SELECT region, SUM(amount) AS revenue FROM orders "
+            "GROUP BY region) SELECT * FROM __tmp1 WHERE revenue > 0"
+        )
+
+    def test_step_word_is_not_read_as_a_table_alias(self):
+        assert self.compile("from orders top 3 by amount") == (
+            "SELECT * FROM orders ORDER BY amount DESC LIMIT 3"
+        )
+
+    def test_steps_chain_with_the_built_in_ones(self):
+        sql = self.compile(
+            "from orders where status = 'paid' keep positive amount top 2 by amount select id"
+        )
+        assert sql == (
+            "SELECT id FROM orders WHERE status = 'paid' AND amount > 0 "
+            "ORDER BY amount DESC LIMIT 2"
+        )
+
+    def test_without_the_plugin_the_word_is_just_a_word(self):
+        assert asql.transpile("from orders top") == ["SELECT * FROM orders AS top"]
+
+    def test_a_plugin_cannot_take_a_built_in_step(self):
+        plugin = asql.Plugin("clash")
+        plugin.step("where")(lambda p, q: q)
+        with pytest.raises(ValueError, match="step 'where' is registered by both"):
+            asql.transpile("from t", plugins=[plugin])
