@@ -557,7 +557,7 @@ Things the audit found that the rewrite removes, as opposed to preserves:
 | `setting` | Done. 22 settings declared once | `asql/stdlib/settings.py` |
 | `function`, `macro`, in-file `def` | Done. ~80 names registered; `def` in expression and table shapes | `asql/stdlib/functions.py`, `asql/core/macros.py` |
 | `rewrite` / `check` | Done. 12 parse-stage and 16 compile-stage passes, ordered by `after=` / `before=` | `asql/stdlib/passes.py` |
-| `step` | Done. 20 SQL clauses and 13 sugar steps registered; sugar implementations moved out of the parser | `asql/stdlib/pipeline.py`, `asql/stdlib/steps.py` |
+| `step` | Done. 19 SQL clauses and 13 sugar steps registered; sugar implementations moved out of the parser | `asql/stdlib/pipeline.py`, `asql/stdlib/steps.py` |
 | `operator` | Partly. Word operators only: 7 infix, 6 prefix | `asql/stdlib/operators.py` |
 | `spelling` | Not built | |
 | `syntax` escape hatch | Not built | |
