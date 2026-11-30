@@ -11,16 +11,16 @@ Contains:
 
 from __future__ import annotations
 
-import logging
 import re
+import typing as t
 from datetime import date, timedelta
 from typing import Any
 
+import sqlglot
 from sqlglot import exp
 
 from asql.functions import ALIAS_FUNC_META, unit_function_arg
-
-logger = logging.getLogger(__name__)
+from asql.stdlib.targets.date_parts import retarget_spine_weeks
 
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -46,18 +46,6 @@ TRUNC_TO_INTERVAL = {
     "hour": "1 hour",
     "quarter": "3 months",
 }
-
-
-def _expression_func_name(inner: exp.Expr) -> str | None:
-    """Return the lowercase SQL function name for a sqlglot expression, or None.
-
-    sql_name() is an unannotated sqlglot internal; the ignore is confined here.
-    """
-    if isinstance(inner, exp.Anonymous):
-        return inner.name.lower() if inner.name else None
-    if isinstance(inner, exp.Func):
-        return inner.sql_name().lower()
-    return None
 
 
 def generate_spine_comment(metadata: dict[str, Any]) -> str:
@@ -102,37 +90,6 @@ def generate_spine_comment(metadata: dict[str, Any]) -> str:
     return f"All distinct values of '{col_ref}' from {source_table}"
 
 
-def detect_rollup_cube(stmt: exp.Expr) -> tuple[bool, bool, list[str]]:
-    """Detect if a statement uses ROLLUP or CUBE in GROUP BY."""
-    has_rollup = False
-    has_cube = False
-    columns: list[str] = []
-
-    rollup = stmt.find(exp.Rollup)
-    if rollup:
-        has_rollup = True
-        for expr_ in rollup.expressions:
-            if isinstance(expr_, exp.Column):
-                columns.append(expr_.name)
-            elif isinstance(expr_, exp.Alias):
-                columns.append(expr_.alias)
-            else:
-                columns.append(expr_.sql())
-
-    cube = stmt.find(exp.Cube)
-    if cube:
-        has_cube = True
-        for expr_ in cube.expressions:
-            if isinstance(expr_, exp.Column):
-                columns.append(expr_.name)
-            elif isinstance(expr_, exp.Alias):
-                columns.append(expr_.alias)
-            else:
-                columns.append(expr_.sql())
-
-    return has_rollup, has_cube, columns
-
-
 def _get_source_column_from_trunc(trunc_expr: exp.Expr) -> exp.Expr | None:
     """Extract the source column from a date truncation expression."""
     expr_ = trunc_expr
@@ -166,20 +123,11 @@ def _columns_match(expr1: exp.Expr, expr2: exp.Expr) -> bool:
     return expr1.sql() == expr2.sql()
 
 
-def extract_date_bounds_from_where(
-    stmt: exp.Expr,
-    column_expr: exp.Expr,
-) -> tuple[str | None, str | None]:
-    """The (min, max) bounds of ``date_bounds_from_where``."""
-    min_date, max_date, _ = date_bounds_from_where(stmt, column_expr)
-    return min_date, max_date
-
-
 def date_bounds_from_where(
     stmt: exp.Expr,
     column_expr: exp.Expr,
     column_is_date: bool = False,
-) -> tuple[str | None, str | None, bool]:
+) -> tuple[exp.Expr | None, exp.Expr | None, bool]:
     """Extract date bounds from the query's own WHERE for a column expression.
 
     Looks for conditions like:
@@ -197,12 +145,12 @@ def date_bounds_from_where(
     if not where:
         return None, None, False
 
-    min_date: str | None = None
-    max_date: str | None = None
+    min_date: exp.Expr | None = None
+    max_date: exp.Expr | None = None
     max_exclusive = False
 
-    def bound(node: exp.Expr, day_offset: int = 0) -> str | None:
-        """SQL for a date-literal bound, shifted by ``day_offset`` days; None when
+    def bound(node: exp.Expr, day_offset: int = 0) -> exp.Expr | None:
+        """A date-literal bound, shifted by ``day_offset`` days; None when
         ``node`` is not a literal (e.g. a column or parameter).
 
         The shift is computed here and emitted as a plain DATE literal, so it is
@@ -226,9 +174,9 @@ def date_bounds_from_where(
         ):
             return None
         if iso is None or not _ISO_DATE.match(iso):
-            return node.sql()
+            return node.copy()
         shifted = date.fromisoformat(iso) + timedelta(days=day_offset)
-        return f"CAST('{shifted.isoformat()}' AS DATE)"
+        return exp.cast(exp.Literal.string(shifted.isoformat()), exp.DataType.Type.DATE)
 
     def check_condition(node: exp.Expr) -> None:
         nonlocal min_date, max_date, max_exclusive
@@ -267,387 +215,184 @@ def _is_date_literal(node: exp.Expr) -> bool:
     )
 
 
-def _series_end(max_date: str, trunc_unit: str, dialect: str, exclusive: bool) -> str:
-    """The last value of the series: ``max_date`` itself, or for an exclusive
-    bound the period just before it (one second earlier, truncated)."""
+# Where a template takes a node. They parse as plain columns (and the alias as
+# a plain name) in every dialect, and are swapped for syntax trees, so nothing
+# the user wrote is ever printed into SQL text and read back.
+_LO, _HI, _ALIAS = "__asql_lo__", "__asql_hi__", "__asql_alias__"
+_MIN_D, _MAX_D = "min_d", "max_d"
+
+
+def _series_end(trunc_unit: str, dialect: str, exclusive: bool) -> str:
+    """Template for the last value of the series: the upper bound itself, or
+    for an exclusive bound the period just before it (one second earlier,
+    truncated)."""
     if not exclusive:
-        return max_date
+        return _HI
     if dialect == "bigquery":
-        return f"TIMESTAMP_TRUNC(TIMESTAMP_SUB(TIMESTAMP({max_date}), INTERVAL 1 SECOND), {trunc_unit.upper()})"
+        return (
+            f"TIMESTAMP_TRUNC(TIMESTAMP_SUB(TIMESTAMP({_HI}), INTERVAL 1 SECOND), "
+            f"{trunc_unit.upper()})"
+        )
     if dialect == "snowflake":
-        return f"DATE_TRUNC('{trunc_unit}', DATEADD(second, -1, {max_date}))"
-    return f"DATE_TRUNC('{trunc_unit}', {max_date}::timestamp - INTERVAL '1 second')"
+        return f"DATE_TRUNC('{trunc_unit}', DATEADD(second, -1, {_HI}))"
+    return f"DATE_TRUNC('{trunc_unit}', {_HI}::timestamp - INTERVAL '1 second')"
 
 
-def build_date_spine_sql(
-    alias: str,
-    trunc_unit: str,
-    min_date: str,
-    max_date: str,
-    interval: str,
-    dialect: str | None = None,
-    include_null: bool = False,
-    max_exclusive: bool = False,
-) -> str:
-    """Build SQL for a date spine with explicit bounds.
+def _series_template(trunc_unit: str, dialect: str, end: str, source: str = "") -> str:
+    """The dialect's series generator from `_LO` to `end`, one row per period.
 
-    Uses generate_series (or equivalent) to create all date values
-    between min_date and max_date at the specified interval. An hour spine
-    is a timestamp series; the others are date series. ``max_exclusive``
-    ends the series in the period before ``max_date`` (see ``_series_end``).
+    ``trunc_unit`` comes from the fixed set of unit functions and the interval
+    from ``TRUNC_TO_INTERVAL``; ``source`` is a relation to read the bounds
+    from, for the dialects that can.
     """
-    dialect_lower = dialect.lower() if dialect else ""
-    null_union = f" UNION ALL SELECT NULL AS {alias}" if include_null else ""
-    end = _series_end(max_date, trunc_unit, dialect_lower, max_exclusive)
+    interval = TRUNC_TO_INTERVAL.get(trunc_unit, "1 day")
     # Sub-day periods need a timestamp series; a date series has no hours.
     t = "timestamp" if trunc_unit == "hour" else "date"
 
-    if dialect_lower == "bigquery":
+    if dialect == "bigquery":
         if trunc_unit == "hour":
             return (
-                f"SELECT DISTINCT TIMESTAMP_TRUNC(d, HOUR) AS {alias} "
-                f"FROM UNNEST(GENERATE_TIMESTAMP_ARRAY(TIMESTAMP({min_date}), TIMESTAMP({end}), INTERVAL 1 HOUR)) AS d"
-            ) + null_union
+                f"SELECT DISTINCT TIMESTAMP_TRUNC(d, HOUR) AS {_ALIAS} "
+                f"FROM UNNEST(GENERATE_TIMESTAMP_ARRAY(TIMESTAMP({_LO}), "
+                f"TIMESTAMP({end}), INTERVAL 1 HOUR)) AS d"
+            )
         return (
-            f"SELECT DISTINCT DATE_TRUNC(d, {trunc_unit.upper()}) AS {alias} "
-            f"FROM UNNEST(GENERATE_DATE_ARRAY({min_date}, DATE({end}))) AS d"
-        ) + null_union
-    if dialect_lower == "snowflake":
-        start = f"{min_date}::{t}"
+            f"SELECT DISTINCT DATE_TRUNC(d, {trunc_unit.upper()}) AS {_ALIAS} "
+            f"FROM UNNEST(GENERATE_DATE_ARRAY({_LO}, DATE({end}))) AS d"
+        )
+    if dialect == "snowflake":
+        step = f"DATE_TRUNC('{trunc_unit}', DATEADD({trunc_unit}, SEQ4(), {_LO}::{t}))"
         return (
-            f"SELECT DISTINCT DATE_TRUNC('{trunc_unit}', DATEADD({trunc_unit}, SEQ4(), {start})) AS {alias} "
-            f"FROM TABLE(GENERATOR(ROWCOUNT => 10000)) "
-            f"WHERE DATE_TRUNC('{trunc_unit}', DATEADD({trunc_unit}, SEQ4(), {start})) <= {end}"
-        ) + null_union
-    if dialect_lower == "duckdb":
+            f"SELECT DISTINCT {step} AS {_ALIAS} "
+            f"FROM TABLE(GENERATOR(ROWCOUNT => 10000)) WHERE {step} <= {end}"
+        )
+    series = (
+        f"generate_series(DATE_TRUNC('{trunc_unit}', {_LO}::{t})::{t}, "
+        f"{end}::{t}, INTERVAL '{interval}')"
+    )
+    if dialect == "duckdb":
         return (
-            f"SELECT DATE_TRUNC('{trunc_unit}', d) AS {alias} "
-            f"FROM generate_series(DATE_TRUNC('{trunc_unit}', {min_date}::{t})::{t}, {end}::{t}, INTERVAL '{interval}') AS t(d)"
-        ) + null_union
-
+            f"SELECT DATE_TRUNC('{trunc_unit}', d) AS {_ALIAS} "
+            f"FROM {source}{series} AS t(d)"
+        )
     # PostgreSQL, Redshift and generic SQL
     return (
-        f"SELECT DATE_TRUNC('{trunc_unit}', d::{t}) AS {alias} "
-        f"FROM generate_series(DATE_TRUNC('{trunc_unit}', {min_date}::{t})::{t}, {end}::{t}, INTERVAL '{interval}') AS d"
-    ) + null_union
+        f"SELECT DATE_TRUNC('{trunc_unit}', d::{t}) AS {_ALIAS} "
+        f"FROM {source}{series} AS d"
+    )
 
 
-def build_date_spine_from_data_sql(
+def _build(
+    template: str,
+    dialect: str,
+    alias: str,
+    week_start: str | None,
+    **nodes: exp.Expr,
+) -> exp.Expr:
+    """Parse a template and put the alias and ``nodes`` in their places.
+
+    The week retargeting runs on the template alone, before any of the
+    user's expressions are in the tree.
+    """
+    tree = sqlglot.parse_one(template, dialect=dialect or None)
+    if week_start:
+        tree = retarget_spine_weeks(tree, week_start)
+    for aliased in tree.find_all(exp.Alias):
+        if aliased.alias == _ALIAS:
+            aliased.set("alias", exp.to_identifier(alias))
+
+    def fill(node: exp.Expr) -> exp.Expr:
+        if isinstance(node, exp.Column) and not node.table and node.name in nodes:
+            return nodes[node.name].copy()
+        return node
+
+    return tree.transform(fill)
+
+
+def build_date_spine(
     alias: str,
     trunc_unit: str,
-    col_expr: str,
-    source_table: str,
-    where_sql: str,
-    interval: str,
+    min_date: exp.Expr,
+    max_date: exp.Expr,
     dialect: str | None = None,
-    include_null: bool = False,
-) -> str:
-    """Build SQL for a date spine derived from data MIN/MAX.
-
-    Used when explicit bounds aren't specified - determines range
-    from the MIN/MAX of the source column in the data.
-    """
-    dialect_lower = dialect.lower() if dialect else ""
-    null_union = f" UNION ALL SELECT NULL AS {alias}" if include_null else ""
-
-    t = "timestamp" if trunc_unit == "hour" else "date"
-    if dialect_lower in ("postgres", "postgresql", "redshift"):
-        return (
-            f"WITH bounds AS (SELECT MIN({col_expr}) as min_d, MAX({col_expr}) as max_d FROM {source_table} {where_sql}) "
-            f"SELECT DATE_TRUNC('{trunc_unit}', d::{t}) AS {alias} "
-            f"FROM bounds, generate_series(DATE_TRUNC('{trunc_unit}', min_d::{t})::{t}, max_d::{t}, INTERVAL '{interval}') AS d"
-        ) + null_union
-    if dialect_lower == "duckdb":
-        return (
-            f"WITH bounds AS (SELECT MIN({col_expr}) as min_d, MAX({col_expr}) as max_d FROM {source_table} {where_sql}) "
-            f"SELECT DATE_TRUNC('{trunc_unit}', d) AS {alias} "
-            f"FROM bounds, generate_series(DATE_TRUNC('{trunc_unit}', min_d::{t})::{t}, max_d::{t}, INTERVAL '{interval}') AS t(d)"
-        ) + null_union
-
-    # Every other dialect: the bounds are scalar subqueries over the data, and
-    # the explicit-bounds builder spells the series for that dialect.
-    bounds_from = f"FROM {source_table} {where_sql}".strip()
-    cast = (
-        "TIMESTAMP({0})"
-        if dialect_lower == "bigquery" and trunc_unit == "hour"
-        else "DATE({0})"
-        if dialect_lower == "bigquery"
-        else "{0}"
-    )
-    lo = cast.format(f"(SELECT MIN({col_expr}) {bounds_from})")
-    hi = cast.format(f"(SELECT MAX({col_expr}) {bounds_from})")
-    return build_date_spine_sql(
-        alias, trunc_unit, lo, hi, interval, dialect, include_null=include_null
-    )
-
-
-def _build_explicit_values_spine_ast(
-    alias: str,
-    values: list[str],
-    dialect: str | None = None,
-    include_null: bool = False,
+    max_exclusive: bool = False,
+    week_start: str | None = None,
 ) -> exp.Expr:
-    """Build AST for a categorical spine with explicit values.
+    """A date spine with explicit bounds.
 
-    Returns an exp.Select or exp.Union representing the spine query.
-    SQLGlot handles dialect-specific UNNEST/ARRAY syntax automatically.
+    Uses generate_series (or equivalent) to create every period between the
+    bounds. An hour spine is a timestamp series; the others are date series.
+    ``max_exclusive`` ends the series in the period before ``max_date``.
     """
-    # Build array of literal values
-    value_literals = [exp.Literal.string(v) for v in values]
-    array_expr = exp.Array(expressions=value_literals)
-
-    # UNNEST(array) AS alias - SQLGlot generates correct syntax per dialect
-    unnest_expr = exp.Unnest(expressions=[array_expr])
-
-    # SELECT alias FROM UNNEST(...) AS alias
-    main_select = exp.Select(
-        expressions=[exp.to_identifier(alias)],
-        from_=exp.From(
-            this=exp.Alias(this=unnest_expr, alias=exp.to_identifier(alias))
-        ),
+    name = dialect.lower() if dialect else ""
+    end = _series_end(trunc_unit, name, max_exclusive)
+    return _build(
+        _series_template(trunc_unit, name, end),
+        name,
+        alias,
+        week_start,
+        **{_LO: min_date, _HI: max_date},
     )
 
-    if include_null:
-        # UNION ALL SELECT NULL AS alias
-        null_select = exp.Select(
-            expressions=[exp.Alias(this=exp.Null(), alias=exp.to_identifier(alias))]
+
+def build_date_spine_from_data(
+    alias: str,
+    trunc_unit: str,
+    column: exp.Expr,
+    scope: exp.Select,
+    dialect: str | None = None,
+    week_start: str | None = None,
+) -> exp.Expr:
+    """A date spine running from the MIN to the MAX of ``column`` in ``scope``.
+
+    ``scope`` is the query's own source and filter (see ``spine_scope``).
+    """
+    name = dialect.lower() if dialect else ""
+    lowest = exp.Min(this=column.copy())
+    highest = exp.Max(this=column.copy())
+
+    if name in ("postgres", "postgresql", "redshift", "duckdb"):
+        # These can read the series bounds from a relation.
+        spine = _build(
+            _series_template(trunc_unit, name, _HI, source="bounds, "),
+            name,
+            alias,
+            week_start,
+            **{_LO: exp.column(_MIN_D), _HI: exp.column(_MAX_D)},
         )
-        return exp.Union(this=main_select, expression=null_select, distinct=False)
+        bounds = scope.copy().select(
+            exp.alias_(lowest, _MIN_D), exp.alias_(highest, _MAX_D), append=False
+        )
+        return t.cast(exp.Select, spine).with_("bounds", as_=bounds)
 
-    return main_select
-
-
-def _build_explicit_values_spine_sql(
-    alias: str,
-    values: list[str],
-    dialect: str | None = None,
-    include_null: bool = False,
-) -> str:
-    """Build SQL for a categorical spine with explicit values.
-
-    Uses UNNEST(ARRAY[...]) to generate rows from explicit values.
-    """
-    ast = _build_explicit_values_spine_ast(alias, values, dialect, include_null)
-    return ast.sql(dialect=dialect)
+    # Every other dialect: the bounds are scalar subqueries over the data.
+    lo: exp.Expr = scope.copy().select(lowest, append=False).subquery()
+    hi: exp.Expr = scope.copy().select(highest, append=False).subquery()
+    if name == "bigquery":
+        wrap = exp.Timestamp if trunc_unit == "hour" else exp.Date
+        lo, hi = wrap(this=lo), wrap(this=hi)
+    return build_date_spine(alias, trunc_unit, lo, hi, dialect, week_start=week_start)
 
 
-def build_categorical_spine_sql(
-    alias: str,
-    values: list[str],
-    dialect: str | None = None,
-    include_null: bool = False,
-) -> str:
-    """Build SQL for a categorical spine with explicit values.
-
-    This is an alias for _build_explicit_values_spine_sql for backwards compatibility.
-    """
-    return _build_explicit_values_spine_sql(alias, values, dialect, include_null)
-
-
-def build_distinct_values_spine_sql(
-    alias: str,
-    source_table: str,
-    col_expr: str,
-    where_sql: str = "",
-    dialect: str | None = None,
-    include_null: bool = False,
-) -> str:
-    """Build SQL for a categorical spine from distinct values in a table.
-
-    Used when no explicit values are provided - gets all distinct values
-    from the source column in the table.
-    """
-    null_union = f" UNION ALL SELECT NULL AS {alias}" if include_null else ""
-
+def build_distinct_values_spine(
+    alias: str, value: exp.Expr, scope: exp.Select
+) -> exp.Expr:
+    """A categorical spine: every distinct ``value`` in ``scope``."""
     return (
-        f"SELECT DISTINCT {col_expr} AS {alias} FROM {source_table}{' ' + where_sql if where_sql else ''}"
-        + null_union
+        scope.copy()
+        .select(exp.alias_(value.copy(), exp.to_identifier(alias)), append=False)
+        .distinct()
     )
 
 
-def _find_select_alias_for_expr(stmt: exp.Select, expr: exp.Expr) -> str | None:
-    """Find alias from SELECT for a matching expression.
-
-    If the SELECT has an alias for an expression matching expr, return that alias.
-    This is used to leverage auto-aliasing when GROUP BY expressions don't have aliases.
-    """
-    expr_sql = expr.sql()
-
-    for sel_expr in stmt.expressions:
-        if isinstance(sel_expr, exp.Alias):
-            # Compare the inner expression
-            if sel_expr.this.sql() == expr_sql:
-                return sel_expr.alias
-
-    return None
-
-
-def find_non_date_group_by_columns(
-    stmt: exp.Expr,
-) -> list[tuple[str, exp.Expr]]:
-    """Find non-date columns in GROUP BY that need cross-join with distinct values."""
-    results: list[tuple[str, exp.Expr]] = []
-
-    if not isinstance(stmt, exp.Select):
-        return results
-
-    group_by = stmt.find(exp.Group)
-    if not group_by:
-        return results
-
-    for group_expr in group_by.expressions:
-        alias: str | None
-        if isinstance(group_expr, exp.Alias):
-            alias = group_expr.alias
-            inner = group_expr.this
-        else:
-            inner = group_expr
-            alias = inner.name if isinstance(inner, exp.Column) else None
-
-        func_name = _expression_func_name(inner)
-
-        if func_name not in DATE_TRUNC_FUNCTIONS and alias:
-            results.append((alias, group_expr))
-
-    return results
-
-
-def get_all_group_by_columns(
-    stmt: exp.Expr,
-) -> list[tuple[str, exp.Expr, bool, str | None, list[str] | None, str | None]]:
-    """Get all GROUP BY columns with their spine information.
-
-    Returns list of tuples:
-    - alias: output column alias
-    - group_expr: the GROUP BY expression
-    - is_date: whether this is a date truncation
-    - trunc_unit: the truncation unit (month, day, etc.) if is_date
-    - explicit_values: explicit values from guarantee() if any (now deprecated)
-    - source_column: the source column name (for predicate extraction)
-    """
-    results: list[
-        tuple[str, exp.Expr, bool, str | None, list[str] | None, str | None]
-    ] = []
-
-    if not isinstance(stmt, exp.Select):
-        return results
-
-    group_by = stmt.find(exp.Group)
-    if not group_by:
-        return results
-
-    all_group_exprs: list[exp.Expr] = []
-
-    for group_expr in group_by.expressions:
-        if isinstance(group_expr, (exp.Rollup, exp.Cube)):
-            all_group_exprs.extend(list(group_expr.expressions))
-        else:
-            all_group_exprs.append(group_expr)
-
-    rollup_list = group_by.args.get("rollup", [])
-    for rollup in rollup_list or []:
-        if isinstance(rollup, exp.Rollup):
-            all_group_exprs.extend(list(rollup.expressions))
-
-    cube_list = group_by.args.get("cube", [])
-    for cube in cube_list or []:
-        if isinstance(cube, exp.Cube):
-            all_group_exprs.extend(list(cube.expressions))
-
-    for group_expr in all_group_exprs:
-        alias: str | None = None
-        is_date = False
-        trunc_unit: str | None = None
-        explicit_values: list[str] | None = None
-        source_column: str | None = None
-
-        if isinstance(group_expr, exp.Alias):
-            alias = group_expr.alias
-            inner = group_expr.this
-        else:
-            inner = group_expr
-            if isinstance(inner, exp.Column):
-                alias = inner.name
-
-        # If no alias found, check SELECT for matching auto-generated alias
-        if not alias:
-            alias = _find_select_alias_for_expr(stmt, group_expr)
-
-        if not alias:
-            alias = f"col_{len(results)}"
-
-        # Determine function name and source column
-        func_name = _expression_func_name(inner)
-
-        # Get source column for predicate extraction
-        if isinstance(inner, exp.Column):
-            source_column = inner.name
-        else:
-            source_col_expr = _get_source_column_from_trunc(group_expr)
-            if source_col_expr and isinstance(source_col_expr, exp.Column):
-                source_column = source_col_expr.name
-
-        if func_name in DATE_TRUNC_FUNCTIONS:
-            is_date = True
-            if func_name == "date_trunc":
-                if inner.expressions:
-                    unit_arg = inner.expressions[0]
-                    if isinstance(unit_arg, exp.Literal):
-                        trunc_unit = unit_arg.this.strip("'\"").lower()
-            else:
-                trunc_unit = func_name
-
-        results.append(
-            (alias, group_expr, is_date, trunc_unit, explicit_values, source_column)
-        )
-
-    return results
-
-
-def find_date_trunc_in_group_by(
-    stmt: exp.Expr,
-) -> list[tuple[str, str, exp.Expr, list[str] | None]]:
-    """Find date truncation expressions in GROUP BY clause.
-
-    Returns list of tuples: (alias, trunc_unit, group_expr, explicit_values)
-    """
-    results: list[tuple[str, str, exp.Expr, list[str] | None]] = []
-
-    if not isinstance(stmt, exp.Select):
-        return results
-
-    group_by = stmt.find(exp.Group)
-    if not group_by:
-        return results
-
-    for group_expr in group_by.expressions:
-        func_name = None
-        trunc_unit = None
-        alias = None
-        explicit_values = None
-
-        if isinstance(group_expr, exp.Alias):
-            alias = group_expr.alias
-            inner = group_expr.this
-        else:
-            inner = group_expr
-            if isinstance(inner, exp.Column):
-                alias = inner.name
-            elif hasattr(inner, "alias") and inner.alias:
-                alias = inner.alias
-
-        func_name = _expression_func_name(inner)
-
-        if func_name in DATE_TRUNC_FUNCTIONS:
-            if func_name == "date_trunc":
-                if inner.expressions:
-                    unit_arg = inner.expressions[0]
-                    if isinstance(unit_arg, exp.Literal):
-                        trunc_unit = unit_arg.this.strip("'\"").lower()
-            else:
-                trunc_unit = func_name
-
-            if trunc_unit and alias:
-                results.append((alias, trunc_unit, group_expr, explicit_values))
-
-    return results
+def spine_scope(stmt: exp.Select) -> exp.Select | None:
+    """The rows a spine's values are read from: the query's first source and
+    its WHERE. None when the query has no source."""
+    from_ = stmt.args.get("from_")
+    if from_ is None:
+        return None
+    scope = exp.Select().from_(from_.this.copy())
+    where = stmt.args.get("where")
+    if where is not None and where.this is not None:
+        scope = scope.where(where.this.copy())
+    return scope

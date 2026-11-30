@@ -14,9 +14,6 @@ module processes to generate gap-filling CTEs.
 
 from __future__ import annotations
 
-import logging
-
-import sqlglot
 from sqlglot import exp
 
 from asql.config import CompileSettings
@@ -29,18 +26,15 @@ from asql.stdlib.rewrites.spine_helpers import (
     DATE_TRUNC_FUNCTIONS,
     TRUNC_TO_INTERVAL,
     _get_source_column_from_trunc,
-    build_date_spine_from_data_sql,
-    build_date_spine_sql,
-    build_distinct_values_spine_sql,
+    build_date_spine,
+    build_date_spine_from_data,
+    build_distinct_values_spine,
     date_bounds_from_where,
-    detect_rollup_cube,
     generate_spine_comment,
+    spine_scope,
 )
-from asql.stdlib.targets.date_parts import retarget_spine_weeks, week_start_of
+from asql.stdlib.targets.date_parts import week_start_of
 
-logger = logging.getLogger(__name__)
-
-_WHERE_PLACEHOLDER = "__asql_spine_where__"
 _ROW_MARKER = "__asql_row"
 
 # Which coarser units a finer unit's periods nest in exactly. Weeks straddle
@@ -135,12 +129,17 @@ def transform_spine_expressions(
         group = select.args.get("group")
         if group is None or not any(_spine_of(g) for g in group.expressions):
             continue
-        has_rollup, has_cube, _ = detect_rollup_cube(select)
-        if has_rollup or has_cube:
-            logger.warning("Spine not supported with ROLLUP/CUBE - skipping")
-            _unwrap_spine_expressions(select)
-            continue
+        if select.find(exp.Rollup, exp.Cube):
+            raise ASQLCompilationError(
+                "spine cannot be combined with ROLLUP or CUBE; fill the gaps in "
+                "one stage (`spine by ...`) and add the subtotals in the next"
+            )
         _apply_spine_transform(select, _find_spine_columns(select), dialect, settings)
+    if stmt.find(Spine):
+        raise ASQLCompilationError(
+            "spine(...) marks a `group by` key to fill gaps for; it cannot be "
+            "used anywhere else"
+        )
     return stmt
 
 
@@ -255,29 +254,6 @@ def _get_trunc_unit(expr: exp.Expr) -> str | None:
     return None
 
 
-def _unwrap_spine_expressions(stmt: exp.Expr) -> exp.Expr:
-    """Remove Spine wrappers from GROUP BY, keeping inner expressions."""
-    if not isinstance(stmt, exp.Select):
-        return stmt
-
-    group = stmt.args.get("group")
-    if not group:
-        return stmt
-
-    new_exprs = []
-    for expr in group.expressions:
-        if isinstance(expr, Spine):
-            new_exprs.append(expr.this)
-        elif isinstance(expr, exp.Alias) and isinstance(expr.this, Spine):
-            # Preserve alias but unwrap Spine
-            new_exprs.append(exp.Alias(this=expr.this.this, alias=expr.alias))
-        else:
-            new_exprs.append(expr)
-
-    group.set("expressions", new_exprs)
-    return stmt
-
-
 def _apply_spine_transform(
     stmt: exp.Select,
     spine_columns: list[tuple[str, exp.Expr, str | None, bool]],
@@ -301,14 +277,26 @@ def _apply_spine_transform(
     derived = _derived_date_keys(spine_columns)
     derived_pending: list[tuple[int, str, exp.Expr, exp.Expr]] = []
 
-    # Get the source table for categorical spines
+    # Where the spines read their values from: the query's own source and filter.
     from_clause = stmt.args.get("from_")
     source_table = ""
     if from_clause and isinstance(from_clause.this, exp.Table):
         source_table = from_clause.this.name
+    scope = spine_scope(stmt)
+    if scope is None:
+        raise ASQLCompilationError(
+            "spine needs a source to read its values from; start the query with `from`"
+        )
 
-    # Extract WHERE bounds for date spines
-    where_clause = stmt.args.get("where")
+    def add_spine(alias: str, select: exp.Expr, comment: dict[str, object]) -> None:
+        if settings.include_transpilation_comments:
+            select.add_comments([generate_spine_comment(comment)])
+        spine_ctes.append(
+            exp.CTE(
+                this=select,
+                alias=exp.TableAlias(this=exp.to_identifier(f"{alias}_spine")),
+            )
+        )
 
     for index, (alias, inner_expr, trunc_unit, is_date) in enumerate(spine_columns):
         spine_alias = f"{alias}_spine"
@@ -317,16 +305,15 @@ def _apply_spine_transform(
         key_expr = inner_expr
 
         if is_date and trunc_unit:
-            # Generate date spine CTE
             source_col = _get_source_column_from_trunc(inner_expr)
+            week_start = week_start_of(inner_expr)
             if source_col is not None:
                 # Explicit truncation, so the join key matches the spine's DATE_TRUNC
                 # whatever month()/week() themselves compile to.
-                key_week_start = week_start_of(inner_expr)
-                if key_week_start:
+                if week_start:
                     # Sunday weeks shift the truncation; the spine side is
-                    # retargeted below, so the join key must be too.
-                    key_expr = week_trunc(source_col.copy(), key_week_start)
+                    # retargeted to match.
+                    key_expr = week_trunc(source_col.copy(), week_start)
                 else:
                     key_expr = exp.func(
                         "DATE_TRUNC", exp.Literal.string(trunc_unit), source_col.copy()
@@ -341,156 +328,69 @@ def _apply_spine_transform(
                 )
                 continue
 
-            # Get interval for this truncation unit
-            interval = TRUNC_TO_INTERVAL.get(trunc_unit, "1 day")
-
-            # Try to extract bounds from WHERE
+            # The range: the query's own bounds on the column, else the data's.
             min_date, max_date, max_exclusive = None, None, False
-            if where_clause and source_col_name:
-                # Convert string column name to exp.Column for comparison
-                source_col_expr = exp.Column(this=exp.to_identifier(source_col_name))
+            if source_col_name:
                 min_date, max_date, max_exclusive = date_bounds_from_where(
                     stmt,
-                    source_col_expr,
+                    exp.column(source_col_name),
                     column_is_date=_column_is_date(
                         settings, source_table, source_col_name
                     ),
                 )
-
-            # Build date spine SQL
-            # Note: signature is (alias, trunc_unit, min_date, max_date, interval, dialect)
-            if min_date and max_date:
-                spine_sql = build_date_spine_sql(
+            bounded = min_date is not None and max_date is not None
+            if min_date is not None and max_date is not None:
+                spine_select = build_date_spine(
                     spine_col,
                     trunc_unit,
                     min_date,
                     max_date,
-                    interval,
                     dialect,
                     max_exclusive=max_exclusive,
+                    week_start=week_start,
                 )
             else:
-                # Use data-based bounds
-                # signature is (alias, trunc_unit, col_expr, source_table, where_sql, interval, dialect)
-                col_expr = source_col_name or alias
-                # where_sql should be a full WHERE clause like "WHERE x >= y"
-                # Add null check for where_clause.this to handle malformed WHERE clauses
-                # The user's condition goes in as a placeholder and is swapped for
-                # its AST below, so the week retargeting never touches it.
-                if where_clause and where_clause.this is not None:
-                    where_sql = f"WHERE {_WHERE_PLACEHOLDER}"
-                else:
-                    where_sql = ""
-                spine_sql = build_date_spine_from_data_sql(
+                spine_select = build_date_spine_from_data(
                     spine_col,
                     trunc_unit,
-                    col_expr,
-                    source_table,
-                    where_sql,
-                    interval,
+                    source_col if source_col is not None else exp.column(alias),
+                    scope,
                     dialect,
+                    week_start=week_start,
                 )
-
-            # Parse the spine SQL into an expression
-            try:
-                spine_select = sqlglot.parse_one(spine_sql, dialect=dialect)
-                week_start = week_start_of(inner_expr)
-                if week_start:
-                    spine_select = retarget_spine_weeks(spine_select, week_start)
-                if where_clause and where_clause.this is not None:
-                    for placeholder in list(spine_select.find_all(exp.Column)):
-                        if placeholder.name == _WHERE_PLACEHOLDER:
-                            placeholder.replace(where_clause.this.copy())
-
-                # Add comment if enabled
-                if settings.include_transpilation_comments:
-                    comment = generate_spine_comment(
-                        {
-                            "alias": alias,
-                            "is_date": True,
-                            "trunc_unit": trunc_unit,
-                            "source_column": source_col_name,
-                            "source_table": source_table,
-                            "needs_data_bounds": min_date is None,
-                        }
-                    )
-                    spine_select.add_comments([comment])
-
-                spine_cte = exp.CTE(
-                    this=spine_select,
-                    alias=exp.TableAlias(this=exp.to_identifier(spine_alias)),
-                )
-                spine_ctes.append(spine_cte)
-                spine_keys.append(
-                    _SpineKey(
-                        exp.column(spine_col, table=spine_alias),
-                        inner_expr,
-                        key_expr,
-                        spine_alias,
-                    )
-                )
-            except Exception as e:  # noqa: BLE001
-                # Log at ERROR level with context to help debugging
-                logger.error(
-                    f"Failed to generate date spine CTE for column '{alias}' "
-                    f"(trunc_unit={trunc_unit}, table={source_table}): {e}. "
-                    f"Generated SQL was: {spine_sql[:200]}..."
-                )
-                continue
-        else:
-            # Generate categorical spine CTE (SELECT DISTINCT from table)
-            col_expr = inner_expr.sql()
-            # Add null check for where_clause.this
-            if where_clause and where_clause.this is not None:
-                where_sql = f"WHERE {where_clause.this.sql()}"
-            else:
-                where_sql = ""
-            spine_sql = build_distinct_values_spine_sql(
-                spine_col, source_table, col_expr, where_sql, dialect
+            add_spine(
+                alias,
+                spine_select,
+                {
+                    "alias": alias,
+                    "is_date": True,
+                    "trunc_unit": trunc_unit,
+                    "source_column": source_col_name,
+                    "source_table": source_table,
+                    "needs_data_bounds": not bounded,
+                },
             )
-
-            try:
-                spine_select = sqlglot.parse_one(spine_sql, dialect=dialect)
-
-                if settings.include_transpilation_comments:
-                    comment = generate_spine_comment(
-                        {
-                            "alias": alias,
-                            "is_date": False,
-                            "source_column": inner_expr.sql(),
-                            "source_table": source_table,
-                        }
-                    )
-                    spine_select.add_comments([comment])
-
-                spine_cte = exp.CTE(
-                    this=spine_select,
-                    alias=exp.TableAlias(this=exp.to_identifier(spine_alias)),
-                )
-                spine_ctes.append(spine_cte)
-                spine_keys.append(
-                    _SpineKey(
-                        exp.column(spine_col, table=spine_alias),
-                        inner_expr,
-                        key_expr,
-                        spine_alias,
-                    )
-                )
-            except Exception as e:  # noqa: BLE001
-                # Log at ERROR level with context
-                logger.error(
-                    f"Failed to generate categorical spine CTE for column '{alias}' "
-                    f"(table={source_table}): {e}. "
-                    f"Generated SQL was: {spine_sql[:200]}..."
-                )
-                continue
-
-    if not spine_ctes:
-        return _unwrap_spine_expressions(stmt)
-    if len(spine_ctes) + len(derived_pending) != len(spine_columns):
-        raise ASQLCompilationError(
-            "could not build a spine for every spine column; see logged errors"
+        else:
+            # Every distinct value of the key in the source.
+            add_spine(
+                alias,
+                build_distinct_values_spine(spine_col, inner_expr, scope),
+                {
+                    "alias": alias,
+                    "is_date": False,
+                    "source_column": inner_expr.sql(),
+                    "source_table": source_table,
+                },
+            )
+        spine_keys.append(
+            _SpineKey(
+                exp.column(spine_col, table=spine_alias),
+                inner_expr,
+                key_expr,
+                spine_alias,
+            )
         )
+
     built = {key.cte: key for key in spine_keys}
     for finest_index, unit, inner_expr, key_expr in derived_pending:
         finest = built[f"{spine_columns[finest_index][0]}_spine"]

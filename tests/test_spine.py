@@ -11,9 +11,7 @@ Usage:
 import pytest
 import sqlglot
 
-from asql.stdlib.rewrites.spine_helpers import (
-    find_non_date_group_by_columns,
-)
+from asql.errors import ASQLCompilationError
 
 from .fixtures import transpile
 
@@ -103,46 +101,54 @@ class TestGroupByWithoutSpine:
         assert "_spine" not in sql.lower()
 
 
-class TestMixedGroupByHandling:
-    """Test detection of non-date columns in GROUP BY."""
+class TestSpineIsNeverDropped:
+    """A spine the compiler cannot build is an error, not a query without it."""
 
-    def test_find_non_date_columns_in_mixed_group_by(self):
-        """Test finding non-date columns in mixed GROUP BY."""
-        stmt = sqlglot.parse_one(
-            "SELECT month(created_at) as m, status FROM orders GROUP BY month(created_at), status"
+    def test_spine_with_rollup_raises(self):
+        with pytest.raises(ASQLCompilationError, match="ROLLUP or CUBE"):
+            transpile(
+                "select month(created_at) as m, region, count(*) as n from orders "
+                "group by spine(month(created_at)), rollup(region)"
+            )
+
+    def test_spine_outside_group_by_keys_raises(self):
+        with pytest.raises(ASQLCompilationError, match="group by"):
+            transpile(
+                "select region, count(*) as n from orders group by rollup(spine(region))"
+            )
+
+
+class TestSpineSource:
+    """The spine reads its values from the query's own source, as written."""
+
+    def test_schema_qualified_source(self):
+        sql = transpile(
+            "from analytics.orders spine by month(created_at) (sum(amount) as total)"
         )
-        non_date_cols = find_non_date_group_by_columns(stmt)
+        assert "FROM analytics.orders)" in sql
+        assert "FROM orders" not in sql
 
-        # Should find 'status' as a non-date column
-        assert len(non_date_cols) == 1
-        alias, _ = non_date_cols[0]
-        assert alias == "status"
+    def test_schema_qualified_source_for_values(self):
+        sql = transpile("from analytics.orders spine by region (# as n)")
+        assert "SELECT DISTINCT region AS spine_col_0_key FROM analytics.orders" in sql
 
-    def test_pure_date_group_by_no_non_date(self):
-        """Test that pure date GROUP BY has no non-date columns."""
-        stmt = sqlglot.parse_one(
-            "SELECT month(created_at) as m FROM orders GROUP BY month(created_at)"
+    def test_subquery_source(self):
+        sql = transpile(
+            "from (from orders select *) spine by month(created_at) (# as n)"
         )
-        non_date_cols = find_non_date_group_by_columns(stmt)
+        assert "spine_col_0_spine" in sql
+        assert "MIN(created_at) AS min_d" in sql
 
-        assert len(non_date_cols) == 0
-
-    def test_only_non_date_group_by(self):
-        """Test GROUP BY with only non-date columns."""
-        stmt = sqlglot.parse_one(
-            "SELECT region, status FROM orders GROUP BY region, status"
+    @pytest.mark.parametrize("dialect", ["duckdb", "postgres", "bigquery", "snowflake"])
+    def test_filter_with_a_quote_keeps_the_spine(self, dialect):
+        """The filter is carried into the spine as a tree, not as SQL text read
+        back in the target dialect (BigQuery escapes the quote differently)."""
+        sql = transpile(
+            "from orders where status = 'it''s' spine by region (# as n)",
+            dialect=dialect,
         )
-        non_date_cols = find_non_date_group_by_columns(stmt)
-
-        # Should find both as non-date columns
-        assert len(non_date_cols) == 2
-
-    def test_no_group_by(self):
-        """Test query without GROUP BY returns empty."""
-        stmt = sqlglot.parse_one("SELECT * FROM orders")
-        non_date_cols = find_non_date_group_by_columns(stmt)
-
-        assert len(non_date_cols) == 0
+        assert "spine_col_0_spine" in sql
+        sqlglot.parse_one(sql, dialect=dialect)
 
 
 class TestSpineDialects:
