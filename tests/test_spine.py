@@ -11,9 +11,7 @@ Usage:
 import pytest
 import sqlglot
 
-from asql.compiler.spine_helpers import (
-    find_non_date_group_by_columns,
-)
+from asql.errors import ASQLCompilationError
 
 from .fixtures import transpile
 
@@ -103,46 +101,54 @@ class TestGroupByWithoutSpine:
         assert "_spine" not in sql.lower()
 
 
-class TestMixedGroupByHandling:
-    """Test detection of non-date columns in GROUP BY."""
+class TestSpineIsNeverDropped:
+    """A spine the compiler cannot build is an error, not a query without it."""
 
-    def test_find_non_date_columns_in_mixed_group_by(self):
-        """Test finding non-date columns in mixed GROUP BY."""
-        stmt = sqlglot.parse_one(
-            "SELECT month(created_at) as m, status FROM orders GROUP BY month(created_at), status"
+    def test_spine_with_rollup_raises(self):
+        with pytest.raises(ASQLCompilationError, match="ROLLUP or CUBE"):
+            transpile(
+                "select month(created_at) as m, region, count(*) as n from orders "
+                "group by spine(month(created_at)), rollup(region)"
+            )
+
+    def test_spine_outside_group_by_keys_raises(self):
+        with pytest.raises(ASQLCompilationError, match="group by"):
+            transpile(
+                "select region, count(*) as n from orders group by rollup(spine(region))"
+            )
+
+
+class TestSpineSource:
+    """The spine reads its values from the query's own source, as written."""
+
+    def test_schema_qualified_source(self):
+        sql = transpile(
+            "from analytics.orders spine by month(created_at) (sum(amount) as total)"
         )
-        non_date_cols = find_non_date_group_by_columns(stmt)
+        assert "FROM analytics.orders)" in sql
+        assert "FROM orders" not in sql
 
-        # Should find 'status' as a non-date column
-        assert len(non_date_cols) == 1
-        alias, _ = non_date_cols[0]
-        assert alias == "status"
+    def test_schema_qualified_source_for_values(self):
+        sql = transpile("from analytics.orders spine by region (# as n)")
+        assert "SELECT DISTINCT region AS spine_col_0_key FROM analytics.orders" in sql
 
-    def test_pure_date_group_by_no_non_date(self):
-        """Test that pure date GROUP BY has no non-date columns."""
-        stmt = sqlglot.parse_one(
-            "SELECT month(created_at) as m FROM orders GROUP BY month(created_at)"
+    def test_subquery_source(self):
+        sql = transpile(
+            "from (from orders select *) spine by month(created_at) (# as n)"
         )
-        non_date_cols = find_non_date_group_by_columns(stmt)
+        assert "spine_col_0_spine" in sql
+        assert "MIN(created_at) AS min_d" in sql
 
-        assert len(non_date_cols) == 0
-
-    def test_only_non_date_group_by(self):
-        """Test GROUP BY with only non-date columns."""
-        stmt = sqlglot.parse_one(
-            "SELECT region, status FROM orders GROUP BY region, status"
+    @pytest.mark.parametrize("dialect", ["duckdb", "postgres", "bigquery", "snowflake"])
+    def test_filter_with_a_quote_keeps_the_spine(self, dialect):
+        """The filter is carried into the spine as a tree, not as SQL text read
+        back in the target dialect (BigQuery escapes the quote differently)."""
+        sql = transpile(
+            "from orders where status = 'it''s' spine by region (# as n)",
+            dialect=dialect,
         )
-        non_date_cols = find_non_date_group_by_columns(stmt)
-
-        # Should find both as non-date columns
-        assert len(non_date_cols) == 2
-
-    def test_no_group_by(self):
-        """Test query without GROUP BY returns empty."""
-        stmt = sqlglot.parse_one("SELECT * FROM orders")
-        non_date_cols = find_non_date_group_by_columns(stmt)
-
-        assert len(non_date_cols) == 0
+        assert "spine_col_0_spine" in sql
+        sqlglot.parse_one(sql, dialect=dialect)
 
 
 class TestSpineDialects:
@@ -357,6 +363,26 @@ class TestSpineExecution:
         assert [(r[2], r[3]) for r in jan_east] == [(10, 1)]
 
     def test_spine_by_with_join_keeps_gap(self, conn):
+        """The spine covers the rows the query reads, which are the joined ones.
+
+        This used to pin a range read from `orders` alone (a month whose only
+        order has no customer stayed, as a trailing empty row). The spine now
+        reads the joined source, as it must when the key or a filter names a
+        joined table, so a month stays only between months that have rows.
+        """
+        conn.execute("CREATE TABLE customers (id INT, name VARCHAR)")
+        conn.execute("INSERT INTO customers VALUES (1, 'a'), (2, 'b'), (4, 'd')")
+        sql = transpile(
+            "from orders join customers on orders.id = customers.id "
+            "spine by month(created_at) ( sum(amount) as revenue ) order by 1",
+            dialect="duckdb",
+        )
+        rows = conn.execute(sql).fetchall()
+        # February's only order has no customer, so it drops out of the inner
+        # join, and March has no order: both months stay in the spine.
+        assert [r[1] for r in rows] == [15, None, None, 40]
+
+    def test_spine_range_ends_with_the_joined_rows(self, conn):
         conn.execute("CREATE TABLE customers (id INT, name VARCHAR)")
         conn.execute("INSERT INTO customers VALUES (1, 'a'), (2, 'b'), (3, 'c')")
         sql = transpile(
@@ -364,10 +390,9 @@ class TestSpineExecution:
             "spine by month(created_at) ( sum(amount) as revenue ) order by 1",
             dialect="duckdb",
         )
-        rows = conn.execute(sql).fetchall()
-        # April's only order has no customer, so it drops out of the inner join
-        # but its month stays in the spine.
-        assert [r[1] for r in rows] == [15, 20, None, None]
+        # April's only order has no customer: no joined row is later than
+        # February, as with a WHERE that excludes it.
+        assert [r[1] for r in conn.execute(sql).fetchall()] == [15, 20]
 
     def test_where_after_spine_block_filters_output(self, conn):
         sql = transpile(
@@ -471,8 +496,8 @@ class TestSpineExecution:
         assert got == [("2024-01-01", 7), ("2024-02-01", 3)]
 
     def test_unaliased_expression_key_projection_uses_spine(self, conn):
-        from asql.compiler.spine import transform_spine_expressions
         from asql.config import CompileSettings
+        from asql.stdlib.rewrites.spine import transform_spine_expressions
 
         stmt = sqlglot.parse_one(
             "SELECT created_at + INTERVAL 1 DAY, SUM(amount) AS s FROM orders "

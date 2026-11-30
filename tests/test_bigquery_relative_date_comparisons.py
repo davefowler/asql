@@ -88,4 +88,4 @@ def test_timestamps_unknown_types_and_user_columns_are_untouched(
 def test_other_dialects_are_untouched() -> None:
     assert asql.transpile(
         "from t where d >= 7 days ago", write="postgres", schema=SCHEMA
-    )[0].endswith("WHERE t.d >= CURRENT_TIMESTAMP - INTERVAL '7 DAY'")
+    )[0].endswith("WHERE d >= CURRENT_TIMESTAMP - INTERVAL '7 DAY'")

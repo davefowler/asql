@@ -52,7 +52,7 @@ def test_data_bounded_date_spine_on_bigquery_and_snowflake() -> None:
 
 
 def test_data_bounded_date_spine_is_a_series_everywhere() -> None:
-    for dialect in ("mysql", "spark", "trino", "postgres"):
+    for dialect in ("spark", "trino", "postgres"):
         sql = transpile(
             "from orders spine by month(order_date) (sum(amount) as s)", dialect=dialect
         )

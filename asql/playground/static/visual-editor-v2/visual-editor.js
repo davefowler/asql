@@ -515,7 +515,7 @@ class VisualEditorV2 {
         return '';
 
       case 'limit':
-        return `<span class="value-number">${transform.count || ''}</span>`;
+        return `<span class="value-number">${transform.count || ''}</span>${transform.percent ? ' <span class="value-operator">percent</span>' : ''}`;
 
       case 'join':
         const joinType = transform.join_type || 'join';
@@ -2124,7 +2124,11 @@ class VisualEditorV2 {
       const response = await fetch('/api/visual/parse', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ asql })
+        // The page's compile settings, when the page provides them.
+        body: JSON.stringify({
+          asql,
+          settings: typeof window.getCompileSettings === 'function' ? window.getCompileSettings() : {}
+        })
       });
 
       if (!response.ok) {

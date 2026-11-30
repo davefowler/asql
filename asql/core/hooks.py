@@ -1,0 +1,222 @@
+"""The hook records a plugin registers.
+
+- `FunctionDef`: a name that expands to an expression (`days_since(x)`).
+- `StepDef`: a pipeline keyword (`deduplicate by ...`).
+- `OperatorDef`: expression syntax that is not a function call (`x contains y`).
+- `PassDef`: an AST pass, at parse stage or at compile stage.
+- `SpellingDef`: how one node type prints back as ASQL.
+- `SyntaxDef`: a layer around one of the parser's methods.
+- `TableDef`: one entry in one of the parser's lookup tables.
+
+`Setting` (in `asql.core.settings`) is the remaining record; it declares an
+option.
+"""
+
+from __future__ import annotations
+
+import inspect
+import typing as t
+from dataclasses import dataclass
+
+from sqlglot import exp
+
+if t.TYPE_CHECKING:
+    from asql.core.context import Context
+
+# A builder is build(args), or build(args, dialect) when it has a `dialect`
+# parameter. (sqlglot finds out by calling build(args) and retrying with the
+# dialect on a TypeError; the registry hands it wrappers that always take the
+# dialect, so that retry never hides a TypeError raised inside a plugin.)
+Builder = t.Callable[..., t.Any]
+Stage = t.Literal["parse", "compile"]
+
+
+def takes_dialect(build: Builder) -> bool:
+    """Whether a builder has a `dialect` parameter."""
+    try:
+        return "dialect" in inspect.signature(build).parameters
+    except (TypeError, ValueError):  # a builtin without a signature
+        return False
+
+
+@dataclass(frozen=True)
+class FunctionDef:
+    """`name(args)` → expression.
+
+    `build` receives the parsed argument list and returns the node. `parse`
+    replaces argument parsing altogether, for functions with their own
+    argument grammar (`bucket(x, start=0, end=100, width=10)`); it is called
+    after the opening parenthesis has been consumed.
+
+    Besides `name(args)`, a one-argument function can be given two paren-free
+    spellings:
+
+    - `natural`: the name as a prefix word, `sum amount` / `sum of amount`,
+      and as an identifier prefix, `sum_amount`.
+    - `spoken`: the underscores of the name written as spaces,
+      `days since created_at` for `days_since`, and `days_since_created_at`.
+
+    `call=False` registers only those spellings, for a name whose call form
+    sqlglot already parses (`sum`, `count`).
+    """
+
+    name: str
+    build: Builder | None = None
+    parse: t.Callable[[t.Any], exp.Expr | None] | None = None
+    aliases: tuple[str, ...] = ()
+    natural: bool = False
+    spoken: bool = False
+    call: bool = True
+    # Another registered function this one is a second name for (`total` for
+    # `sum`), when the two cannot share one registration. Descriptive only.
+    alias_of: str | None = None
+    # Tag the built node with the written call so SQL → ASQL and the visual
+    # editor print `name(args)` and not its expansion.
+    remember: bool = False
+    # One line for editors and generated documentation.
+    doc: str = ""
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return (self.name, *self.aliases)
+
+
+@dataclass(frozen=True)
+class StepDef:
+    """A pipeline step: `keyword ...` after a source.
+
+    `parse(parser, query)` consumes the step's tokens (the keyword itself is
+    already consumed) and returns the transformed query, or None to decline.
+
+    How the step is staged against the query built so far:
+
+    - `reads_output` (default): the step reads the previous step's rows as a
+      table. After an aggregate block or a projection, that query is closed
+      into a CTE first, so `where` filters the grouped rows and not the input.
+      False for steps that complete the current SELECT (`order by`, `limit`).
+    - `after_limit`: the step may attach to a SELECT that already has
+      `limit`/`offset` (a projection, or more paging). Any other step after a
+      `limit` reads the limited rows from a CTE.
+    - `trailing`: the step may also follow a SELECT-first SQL query.
+
+    `token`: the keyword is a SQL keyword token (WHERE, `&`), recognized by
+    token type; without it the keyword is matched as a word. `guard(parser)`
+    decides whether such a token really starts the step here, for tokens with
+    another meaning (`*` is also multiplication).
+    """
+
+    keyword: str
+    parse: t.Callable[[t.Any, t.Any], t.Any]
+    reads_output: bool = True
+    after_limit: bool = False
+    trailing: bool = False
+    token: t.Any = None
+    guard: t.Callable[[t.Any], bool] | None = None
+    # One line for editors and generated documentation.
+    doc: str = ""
+
+
+@dataclass(frozen=True)
+class OperatorDef:
+    """Expression syntax keyed by words, at one precedence level.
+
+    position="infix":  `left WORDS right`, build(left, right)
+    position="prefix": `WORDS operand`,    build(operand)
+
+    `level` is the sqlglot precedence level the operator binds at:
+    "comparison" for infix, "unary" for prefix.
+    """
+
+    words: tuple[str, ...]
+    build: t.Callable[..., exp.Expr]
+    position: t.Literal["infix", "prefix"] = "infix"
+    level: t.Literal["comparison", "unary"] = "comparison"
+    # One line for editors and generated documentation.
+    doc: str = ""
+
+    @property
+    def spelling(self) -> str:
+        return " ".join(self.words).lower()
+
+
+@dataclass(frozen=True)
+class PassDef:
+    """An AST pass: `fn(ast, ctx) -> ast` (returning None keeps `ast`).
+
+    stage="parse" passes run inside the ASQL parser, with no target dialect,
+    so SQL → ASQL and the visual editor see their effect too. stage="compile"
+    passes run in `asql.transpile()` once the target is known.
+
+    `after` / `before` name passes this one must follow / precede; the runner
+    sorts on them and refuses a cycle. `targets` limits a compile pass to
+    those target dialects; `skip_targets` excludes some.
+    """
+
+    name: str
+    fn: t.Callable[[exp.Expr, Context], exp.Expr | None]
+    stage: Stage = "compile"
+    after: tuple[str, ...] = ()
+    before: tuple[str, ...] = ()
+    targets: tuple[str, ...] = ()
+    skip_targets: tuple[str, ...] = ()
+
+    def applies_to(self, target: str | None) -> bool:
+        if self.targets and target not in self.targets:
+            return False
+        return target not in self.skip_targets
+
+
+@dataclass(frozen=True)
+class SyntaxDef:
+    """A layer around one of the parser's methods: the escape hatch for
+    grammar that is neither a function, a step nor a word operator.
+
+    `fn(parser, parse_next, *args)` is called in place of the method;
+    `parse_next(*args)` continues to the layer below and finally to the
+    parser's own method. Layers apply in registration order, the last
+    registered outermost.
+
+    The method names are sqlglot's (`_parse_unary`, `_parse_bracket`, ...) and
+    are not a stable API across sqlglot releases.
+    """
+
+    method: str
+    fn: t.Callable[..., t.Any]
+
+
+@dataclass(frozen=True)
+class SpellingDef:
+    """How to print one node type back as ASQL: `fn(node, generator) -> str`,
+    or None to print it the default way. Used wherever ASQL text is written:
+    SQL → ASQL and the text carried in the visual editor's JSON.
+
+    Function calls and word operators need none: their written form is
+    recorded when they are parsed (`asql.core.provenance`).
+    """
+
+    node: type[exp.Expr]
+    fn: t.Callable[[t.Any, t.Any], str | None]
+
+
+# Marks a parser-table entry to delete (see `TableDef`).
+REMOVE: t.Final = object()
+
+
+@dataclass(frozen=True)
+class TableDef:
+    """One entry in one of the parser's lookup tables (`PRIMARY_PARSERS`,
+    `COLUMN_OPERATORS`, ...): set `key` to `value`, or delete it when `value`
+    is `REMOVE`. The second escape hatch, for syntax keyed by a single token.
+    """
+
+    table: str
+    key: t.Any
+    value: t.Any
+
+
+def summary(func: t.Any, doc: str | None = None) -> str:
+    """`doc` if given, else the first line of the function's docstring."""
+    if doc is not None:
+        return doc
+    text = (getattr(func, "__doc__", None) or "").strip()
+    return text.splitlines()[0].strip() if text else ""

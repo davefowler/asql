@@ -296,11 +296,21 @@ ASQL protects every shape it can prove from the declared FK matched against the
   `GROUP BY <join key>` stage that captures each one-side value once per key
   (Solution 3, with the join key standing in for the primary key).
 
-Query shapes that depend on raw many-side rows (grouping, filtering, or
-ordering by many-side columns) and aggregates that cannot cross the boundary
-are left unchanged with a diagnostic comment — provable-but-unrewritten risk
-emits an `ASQL fanout warning` rather than staying silent. Protection can be
-disabled per query with `SET fanout_protection = false`.
+This holds for any select with aggregates, with or without a `group by`,
+and for outer joins as well as inner ones. A column written without its table
+is placed through the schema's column lists.
+
+Some shapes cannot be rewritten: the query groups, filters or sorts by
+many-side columns, or a many-side aggregate cannot cross the boundary
+(`DISTINCT`, `FILTER`). They compile unchanged when nothing in them can be
+inflated: aggregates of the many side itself, aggregates that read both sides
+(the weighted metric below), and `MIN`, `MAX` or `DISTINCT` aggregates, which
+repeated rows cannot change. When an aggregate *would* be inflated, ASQL
+raises a compilation error that names it and says what to write instead; it
+does not emit the wrong number with a comment. It raises, too, when a
+column's table cannot be decided (no table prefix and no column list that
+places it) and the answer matters. Protection, and with it the error, can be
+switched off per query with `SET fanout_protection = false`.
 
 ---
 

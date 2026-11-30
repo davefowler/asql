@@ -15,7 +15,7 @@ VS Code extension providing syntax highlighting, snippets, and language support 
 
 1. Clone the repository:
    ```bash
-   git clone https://github.com/asql-lang/asql.git
+   git clone https://github.com/davefowler/asql.git
    cd asql/vscode-extension
    ```
 
@@ -62,24 +62,28 @@ Type snippet prefixes and press `Tab`:
 - `from` → Basic FROM clause
 - `fromwhere` → FROM with WHERE
 - `groupby` → GROUP BY with aggregation
-- `order by` → Sort descending
+- `orderby` → Sort descending
 - `query` → Complete query pipeline
 - `join` → JOIN clause
-- `with` → WITH variable (CTE) - supports both `=` and `as`
+- `stash` → name a stage with `stash as`, then read it with a fresh `from`
 
 ### Syntax Highlighting
 
 The extension highlights:
-- **Keywords**: `from`, `where`, `select`, `group by`, `order by`, `limit`, `join`, `with`
-- **Operators**: `==`, `!=`, `in`, `not in`, `and`, `or`
+- **Keywords**: every pipeline step (`from`, `where`, `select`, `group by`, `order by`, `limit`, `join`, `stash`, `per`, `extend`, ...)
+- **Operators**: `==`, `!=`, `in`, `and`, `or`, and the word operators (`contains`, `starts with`, ...)
 - **Functions**: `sum()`, `avg()`, `count()`, `month()`, etc.
 - **Literals**: Strings, numbers, booleans
-- **Comments**: `#` line comments
+- **Comments**: `--` line comments and `/* */` blocks
+- **Count shorthand**: `#`
+
+The grammar is generated from the language's registry (`just vocabulary` in the main repository), so it covers every registered step, operator and function.
 
 ## Language Features
 
 ### Comments
-- Line comments: `# This is a comment`
+- Line comments: `-- This is a comment`
+- Block comments: `/* ... */`
 
 ### Auto-closing Pairs
 - Parentheses: `()`
@@ -101,7 +105,7 @@ from users
 Create a file `example.asql`:
 
 ```asql
-# Get active users by country
+-- Get active users by country
 from users
   where status == "active"
   group by country ( # as total_users )
@@ -111,11 +115,11 @@ from users
 
 ## Contributing
 
-Contributions welcome! Please see the main [ASQL repository](https://github.com/asql-lang/asql) for contribution guidelines.
+Contributions welcome! Please see the main [ASQL repository](https://github.com/davefowler/asql) for contribution guidelines.
 
 ## Related Tools
 
-- **ASQL Compiler**: [asql Python package](https://github.com/asql-lang/asql)
+- **ASQL Compiler**: [asql Python package](https://github.com/davefowler/asql)
 - **Language Specification**: See `docs/spec.md` in the main repository
 - **Documentation**: See `docs/` directory in the main repository
 

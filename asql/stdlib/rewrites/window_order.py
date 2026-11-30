@@ -1,0 +1,139 @@
+"""Orderings for the running_* / rolling_* window helpers.
+
+The helpers build a frame-only window (see asql/functions.py); this pass gives
+each one a concrete ORDER BY, from an explicit `over (...)` or from the query.
+"""
+
+from __future__ import annotations
+
+from sqlglot import exp
+
+
+def _is_bare_frame_helper(node: exp.Expr) -> bool:
+    """The exact window a running_*/rolling_* helper emits: a ROWS/RANGE frame with
+    no ORDER BY and no PARTITION BY (see functions.py).
+
+    Used to spot the inner helper when the parser has wrapped it in an explicit
+    ``over (...)``; distinct from _frame_needs_order, which is the broader "any framed
+    window still missing its ordering" test applied after that wrapper is merged.
+    """
+    return _frame_needs_order(node) and not node.args.get("partition_by")
+
+
+def _frame_needs_order(node: exp.Expr) -> bool:
+    """A window carrying a ROWS/RANGE frame but no ORDER BY.
+
+    Such a frame accumulates over the engine's arbitrary physical row order — with or
+    without a PARTITION BY — so the value is meaningless until it gets an ordering.
+    """
+    return (
+        isinstance(node, exp.Window)
+        and node.args.get("spec") is not None
+        and node.args.get("order") is None
+    )
+
+
+def resolve_running_window_order(ast: exp.Expr) -> exp.Expr:
+    """Give running/rolling window helpers a concrete ORDER BY.
+
+    running_avg(x) etc. compile to a frame-only window (ROWS frame, no ORDER BY).
+    Two situations are fixed here:
+
+    - Explicit ``over (...)``: the parser wraps the frame window in an OUTER window
+      that carries the partition/order, yielding an invalid nested ``OVER``. Merge the
+      outer partition/order into the frame window and drop the wrapper.
+    - Bare helper: inherit the enclosing query's ``ORDER BY`` so the running value
+      accumulates in the same order the query returns rows. With no ``ORDER BY`` a
+      running total is undefined, so raise instead of emitting a wrong-but-plausible
+      number.
+    """
+    from asql.errors import ASQLCompilationError
+
+    # Pass 1: collapse `<frame window> OVER (partition/order)` into one window.
+    for outer in list(ast.find_all(exp.Window)):
+        if outer.args.get("spec") is not None:
+            continue
+        inner = outer.this
+        core = inner.this if isinstance(inner, exp.Coalesce) else inner
+        if not _is_bare_frame_helper(core):
+            continue
+        if outer.args.get("partition_by"):
+            core.set("partition_by", [p.copy() for p in outer.args["partition_by"]])
+        if outer.args.get("order") is not None:
+            core.set("order", outer.args["order"].copy())
+        outer.replace(inner)
+
+    # Pass 1.5: prior()/next() are LAG/LEAD, which only exist as window
+    # functions; give them the query's ordering (or an explicit `over`).
+    for shift in list(ast.find_all(exp.Lag, exp.Lead)):
+        if isinstance(shift.parent, exp.Window):
+            continue
+        select = shift.find_ancestor(exp.Select)
+        order = select.args.get("order") if select else None
+        if order is None or select is None:
+            name = "prior" if isinstance(shift, exp.Lag) else "next"
+            raise ASQLCompilationError(
+                f"{name}() needs an ordering: add `order by` to the query, or "
+                "write an explicit `over (order by ...)`"
+            )
+        window = exp.Window(this=shift.copy())
+        window.set("order", _order_without_aliases(order, select, window))
+        shift.replace(window)
+
+    # Pass 2: inherit the query ORDER BY into any framed window still missing one.
+    # After Pass 1 merges an explicit `over (partition by ...)`, the frame window may
+    # now carry a partition but still no order — it must not slip through here.
+    for win in list(ast.find_all(exp.Window)):
+        if not _frame_needs_order(win):
+            continue
+        select = win.find_ancestor(exp.Select)
+        order = select.args.get("order") if select else None
+        if order is None or select is None:
+            raise ASQLCompilationError(
+                "a framed window (e.g. running_avg / rolling_avg) needs an ordering — "
+                "add `order by` to the query, or write an explicit `over (order by ...)`"
+            )
+        win.set("order", _order_without_aliases(order, select, win))
+
+    return ast
+
+
+def _order_without_aliases(
+    order: exp.Order, select: exp.Select, window: exp.Window
+) -> exp.Order:
+    """A copy of the query ORDER BY with projection aliases replaced by their
+    expressions: inside OVER (...) an output alias is not yet defined."""
+    from asql.errors import ASQLCompilationError
+
+    aliases = {e.alias: e.this for e in select.expressions if isinstance(e, exp.Alias)}
+    own = window.find_ancestor(exp.Alias)
+    own_name = own.alias if own is not None and own.parent is select else None
+    copied = order.copy()
+    for ordered in copied.expressions:
+        position = ordered.this
+        if isinstance(position, exp.Literal) and position.is_int:
+            index = int(position.name) - 1
+            if not 0 <= index < len(select.expressions):
+                raise ASQLCompilationError(
+                    f"`order by {position.name}`: the query has no column "
+                    f"{position.name}"
+                )
+            target = select.expressions[index]
+            if target is own:
+                raise ASQLCompilationError(
+                    f"`order by {position.name}` orders the query by the running "
+                    "window itself; order by the column it accumulates over, or "
+                    "write an explicit `over (order by ...)`"
+                )
+            position.replace(target.unalias().copy())
+    for column in list(copied.find_all(exp.Column)):
+        if column.table or column.name not in aliases:
+            continue
+        if column.name == own_name:
+            raise ASQLCompilationError(
+                f"`order by {column.name}` orders the query by the running window "
+                f"`{column.name}` itself; order by the column it accumulates over, "
+                "or write an explicit `over (order by ...)`"
+            )
+        column.replace(aliases[column.name].copy())
+    return copied

@@ -219,6 +219,9 @@ class TestDialectAliases:
         """'postgresql' should be treated same as 'postgres'."""
         with pytest.raises(ASQLDialectError):
             transpile("from users except password", dialect="postgresql")
+        assert transpile("from users where id = 1", dialect="postgresql") == (
+            transpile("from users where id = 1", dialect="postgres")
+        )
 
 
 class TestNoDialectSpecified:

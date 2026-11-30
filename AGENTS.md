@@ -37,20 +37,37 @@ recipes pin the locked environment (`uv run --all-extras --locked`).
 
 ## Where things live
 
-- `asql/dialect/` is the sqlglot dialect: `tokenizer.py`, `parser.py`
-  (FROM-first pipelines, `TRANSFORM_PARSERS`), `generator.py` (SQL → ASQL),
-  `transforms/` (parser-stage rewrites such as auto aliases, week start).
-- `asql/compiler/` holds dialect-aware rewrites that run in
-  `asql.transpile()` after parsing (spine, alias reuse, fanout, ...).
+- `asql/core/` is the plugin framework: `Plugin`, `Registry`, the hook records
+  (`FunctionDef`, `StepDef`, `OperatorDef`, `PassDef`, `Setting`), `Context`
+  and the pass runner. It knows no ASQL syntax.
+- `asql/stdlib/` is the language, registered through those hooks:
+  `settings.py`, `functions.py`, `pipeline.py` (the clauses SQL has, with
+  `grouping.py` and `joins.py` for the two larger ones),
+  `steps.py` (sugar steps), `operators.py` (word operators) and `passes.py`
+  (which AST passes run, in what order, for which targets). A new function, step, operator, pass
+  or setting is a registration here, not a new parser table.
+- `asql/stdlib/rewrites/` holds the AST pass implementations, one module per
+  feature (auto aliases, join inference, spine, alias reuse, fanout, ...);
+  `asql/stdlib/targets/` holds the ones that exist for a single target
+  dialect. `asql/stdlib/syntax.py` holds token-shaped expression syntax
+  (`a ? b : c`, `7 days ago`, `when`, slices) as layers on parser methods,
+  and `asql/stdlib/spellings.py` how nodes print back as ASQL.
+- `asql/dialect/` is the sqlglot dialect: `tokenizer.py`, `parser.py` (the
+  FROM-first pipeline skeleton and the dispatchers that consult the
+  registry), `staging.py` (what the parser and the steps share),
+  `generator.py` (SQL → ASQL).
 - `asql/visual_dialect/generator.py` turns the AST into the Visual ASQL JSON;
   `asql/json_schema.py` turns that JSON back into ASQL text. The pair must be
   lossless: `tests/test_visual_roundtrip.py` is the contract.
-- `asql/functions.py` registers ASQL functions and the `meta` keys the parser
-  leaves on nodes so later stages can spell them back (`ALIAS_FUNC_META`,
-  `STRING_OP_META`, `SAMPLE_META`).
+- `asql/functions.py` holds the function builders. What the user wrote is
+  recorded on the node it expanded to as an `Origin`
+  (`asql/core/provenance.py`) for every function call and word operator;
+  `ALIAS_FUNC_META`, `SAMPLE_META` and the other keys in `asql/functions.py`
+  carry feature-specific details for particular passes.
 - `asql/playground/` is the FastAPI playground; its examples
   (`examples/asql/*.json`) double as test corpora.
-- `docs/` is the mkdocs site; `docs/spec.md` is the language reference.
+- `docs/` is the mkdocs site; `docs/spec.md` is the language reference and
+  `docs/architecture.md` describes the layers above.
 
 ## How to make a change
 
@@ -61,15 +78,20 @@ recipes pin the locked environment (`uv run --all-extras --locked`).
    new syntax usually deserves an example.
 2. Compare semantics, not strings, when a test checks generated SQL that may
    differ cosmetically: parse both sides with sqlglot and compare ASTs.
-3. Prefer declarative tables (`dict` maps, `TRANSFORMS`) over `elif` chains
-   when adding a node type or operator.
+3. Prefer a registration in `asql/stdlib/` over a new parser method or table,
+   and declarative tables (`dict` maps, `TRANSFORMS`) over `elif` chains when
+   adding a node type.
 4. Never drop a clause or substitute an operator silently. If a stage cannot
    represent something, emit it verbatim (`raw` nodes in the visual JSON) or
    raise `ASQLCompilationError` with a message that says what to write instead.
-5. `just check` before pushing; `just fix` for formatting. mypy is strict:
+5. A change in compiler output shows up in `tests/test_baseline.py`. Decide
+   whether the new output or the recorded one is right; when the new one is,
+   regenerate with `ASQL_UPDATE_BASELINE=1 just test tests/test_baseline.py`
+   and say why in the PR.
+6. `just check` before pushing; `just fix` for formatting. mypy is strict:
    type new functions fully.
-6. Add a line under `## [Unreleased]` in `CHANGELOG.md` (Added / Changed / Fixed).
-7. Docs: ` ```asql-play ` blocks must compile (the docs build runs them);
+7. Add a line under `## [Unreleased]` in `CHANGELOG.md` (Added / Changed / Fixed).
+8. Docs: ` ```asql-play ` blocks must compile (the docs build runs them);
    use ` ```asql ` for snippets. Follow `docs/style_guide.md` in examples.
 
 ## Pull requests

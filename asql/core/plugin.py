@@ -1,0 +1,720 @@
+"""Plugins and the registry that merges them.
+
+A `Plugin` is a named bundle of hook registrations. A `Registry` is an ordered
+set of plugins, checked for conflicts, from which the parser's tables and the
+pass order are read. The language's own features are plugins (`asql.stdlib`);
+a user's plugins are added on top with `asql.transpile(..., plugins=[...])`.
+"""
+
+from __future__ import annotations
+
+import inspect
+import typing as t
+from pathlib import Path
+
+from sqlglot import exp
+from sqlglot.tokens import Tokenizer, TokenType
+
+from asql.core import macros
+from asql.core.context import Context
+from asql.core.hooks import (
+    Builder,
+    FunctionDef,
+    OperatorDef,
+    PassDef,
+    SpellingDef,
+    Stage,
+    StepDef,
+    SyntaxDef,
+    TableDef,
+    summary,
+    takes_dialect,
+)
+from asql.core.passes import order_passes
+from asql.core.provenance import remember_call
+from asql.core.settings import Group, Setting
+from asql.errors import ASQLCompilationError
+
+F = t.TypeVar("F", bound=t.Callable[..., t.Any])
+
+
+class Plugin:
+    """A named bundle of functions, steps, operators, passes and settings."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.functions: list[FunctionDef] = []
+        self.steps: list[StepDef] = []
+        self.operators: list[OperatorDef] = []
+        self.passes: list[PassDef] = []
+        self.settings: list[Setting] = []
+        self.syntax_layers: list[SyntaxDef] = []
+        self.spellings: list[SpellingDef] = []
+        self.definitions: list[str] = []
+        self.table_entries: list[TableDef] = []
+
+    def __repr__(self) -> str:
+        return f"Plugin({self.name!r})"
+
+    @property
+    def revision(self) -> int:
+        """Grows with every registration, so a dialect built from this plugin
+        earlier is not reused after the plugin gains something."""
+        return sum(
+            len(registered)
+            for registered in (
+                self.functions,
+                self.steps,
+                self.operators,
+                self.passes,
+                self.settings,
+                self.syntax_layers,
+                self.spellings,
+                self.definitions,
+                self.table_entries,
+            )
+        )
+
+    # -- definitions written in ASQL --------------------------------------
+
+    def define(self, source: str) -> None:
+        """Add `def` statements written in ASQL, as they would be at the top
+        of a query file. Every shape works: expressions, sources and steps.
+
+            plugin.define('''
+                def safe_divide(a, b) = a / nullif(b, 0)
+                def paid() = where status = "paid"
+            ''')
+        """
+        self.definitions.append(source)
+
+    @classmethod
+    def from_file(cls, path: str | Path, name: str | None = None) -> Plugin:
+        """A plugin from a file of `def` statements (a shared `macros.asql`)."""
+        path = Path(path)
+        plugin = cls(name or path.stem)
+        plugin.define(path.read_text())
+        return plugin
+
+    # -- settings ---------------------------------------------------------
+
+    def setting(
+        self,
+        name: str,
+        default: t.Any = None,
+        *,
+        choices: t.Sequence[str] = (),
+        boolean: bool = False,
+        group: Group = "compile",
+        inline: bool = True,
+        description: str = "",
+    ) -> Setting:
+        """Declare an option, readable as `ctx.get(name)` and settable with
+        `SET name = value` or as a dialect keyword argument."""
+        declared = Setting(
+            name=name,
+            default=default,
+            choices=tuple(choices),
+            boolean=boolean or isinstance(default, bool),
+            group=group,
+            inline=inline,
+            description=description,
+        )
+        self.settings.append(declared)
+        return declared
+
+    # -- functions --------------------------------------------------------
+
+    @t.overload
+    def function(self, fn: F, /) -> F: ...
+    @t.overload
+    def function(
+        self,
+        fn: str | None = None,
+        /,
+        *,
+        name: str | None = None,
+        aliases: t.Sequence[str] = (),
+        natural: bool = False,
+        doc: str | None = None,
+    ) -> t.Callable[[F], F]: ...
+    def function(
+        self,
+        fn: F | str | None = None,
+        /,
+        *,
+        name: str | None = None,
+        aliases: t.Sequence[str] = (),
+        natural: bool = False,
+        doc: str | None = None,
+    ) -> F | t.Callable[[F], F]:
+        """Register a Python function as an ASQL function.
+
+        The function receives its arguments as sqlglot expressions and returns
+        one. A parameter named `ctx` receives the `Context` instead of an
+        argument; parameters with defaults are optional in the call.
+
+            @plugin.function
+            def pct(num, den):
+                return 100 * num / exp.Nullif(this=den, expression=exp.Literal.number(0))
+        """
+
+        written_name = fn if isinstance(fn, str) else name
+
+        def register(func: F) -> F:
+            written = written_name or func.__name__
+            self.functions.append(
+                FunctionDef(
+                    name=written,
+                    build=_positional_builder(written, func),
+                    aliases=tuple(aliases),
+                    natural=natural,
+                    remember=True,
+                    doc=summary(func, doc),
+                )
+            )
+            return func
+
+        if fn is None or isinstance(fn, str):
+            return register
+        return register(fn)
+
+    def builder(
+        self,
+        name: str,
+        build: Builder,
+        *,
+        aliases: t.Sequence[str] = (),
+        natural: bool = False,
+        spoken: bool = False,
+        call: bool = True,
+        remember: bool = False,
+        alias_of: str | None = None,
+        doc: str = "",
+    ) -> None:
+        """Register a builder that takes the raw argument list (sqlglot's
+        `Parser.FUNCTIONS` protocol). `function` is the friendlier form."""
+        self.functions.append(
+            FunctionDef(
+                name=name,
+                build=build,
+                aliases=tuple(aliases),
+                natural=natural,
+                spoken=spoken,
+                call=call,
+                remember=remember,
+                alias_of=alias_of,
+                doc=doc,
+            )
+        )
+
+    def function_parser(
+        self,
+        name: str,
+        parse: t.Callable[[t.Any], exp.Expr | None],
+        *,
+        doc: str | None = None,
+    ) -> None:
+        """Register a function that parses its own arguments (sqlglot's
+        `Parser.FUNCTION_PARSERS` protocol)."""
+        self.functions.append(
+            FunctionDef(name=name, parse=parse, doc=summary(parse, doc))
+        )
+
+    def macro(self, signature: str, body: str, *, doc: str | None = None) -> None:
+        """Register a template function whose body is ASQL.
+
+            plugin.macro("safe_divide(a, b)", "a / nullif(b, 0)")
+
+        The same thing as `def safe_divide(a, b) = a / nullif(b, 0)` in a
+        query file.
+        """
+        name, params = macros.parse_signature(signature)
+        self.functions.append(
+            FunctionDef(
+                name=name,
+                build=macros.template_builder(name, params, body),
+                remember=True,
+                doc=doc if doc is not None else f"{signature} = {body}",
+            )
+        )
+
+    # -- steps ------------------------------------------------------------
+
+    def step(
+        self,
+        keyword: str,
+        *,
+        reads_output: bool = True,
+        after_limit: bool = False,
+        trailing: bool = False,
+        token: t.Any = None,
+        guard: t.Callable[[t.Any], bool] | None = None,
+        doc: str | None = None,
+    ) -> t.Callable[[F], F]:
+        """Register a pipeline step (see `StepDef` for the staging flags).
+
+        @plugin.step("top", reads_output=False)
+        def top(p, query):          # top 5 by revenue
+            n = p._parse_number()
+            p._match_text_seq("BY")
+            key = exp.Ordered(this=p._parse_column(), desc=True)
+            return query.order_by(key, copy=False).limit(n, copy=False)
+        """
+
+        if token is None and len(keyword.split()) != 1:
+            raise ValueError(
+                f"a step keyword is one word, not {keyword!r}: the rest of the "
+                "phrase is for the step's parser to match"
+            )
+
+        def register(func: F) -> F:
+            self.steps.append(
+                StepDef(
+                    keyword=keyword.upper(),
+                    parse=func,
+                    reads_output=reads_output,
+                    after_limit=after_limit,
+                    trailing=trailing,
+                    token=token,
+                    doc=summary(func, doc),
+                    guard=guard,
+                )
+            )
+            return func
+
+        return register
+
+    # -- operators --------------------------------------------------------
+
+    def operator(
+        self,
+        words: str,
+        *,
+        position: t.Literal["infix", "prefix"] = "infix",
+        doc: str | None = None,
+    ) -> t.Callable[[F], F]:
+        """Register word syntax that is not a function call.
+
+        @plugin.operator("contains")
+        def contains(left, right): ...          # `name contains 'x'`
+
+        @plugin.operator("day of week", position="prefix")
+        def day_of_week(operand): ...           # `day of week created_at`
+        """
+
+        if position not in ("infix", "prefix"):
+            raise ValueError(f"position must be 'infix' or 'prefix', not {position!r}")
+        if not words.split():
+            raise ValueError("an operator needs at least one word")
+
+        def register(func: F) -> F:
+            self.operators.append(
+                OperatorDef(
+                    words=tuple(words.upper().split()),
+                    build=func,
+                    position=position,
+                    level="comparison" if position == "infix" else "unary",
+                    doc=summary(func, doc),
+                )
+            )
+            return func
+
+        return register
+
+    # -- printing ASQL back -----------------------------------------------
+
+    def spelling(self, node: type[exp.Expr]) -> t.Callable[[F], F]:
+        """Say how a node type is printed as ASQL.
+
+            @plugin.spelling(exp.Abs)
+            def absolute(node, gen):
+                return f"absolute {gen.sql(node, 'this')}"
+
+        Return None to print that node the default way.
+        """
+
+        def register(func: F) -> F:
+            self.spellings.append(SpellingDef(node=node, fn=func))
+            return func
+
+        return register
+
+    # -- escape hatches ---------------------------------------------------
+
+    def syntax(self, method: str) -> t.Callable[[F], F]:
+        """Layer a function around one of the parser's methods.
+
+            @plugin.syntax("_parse_assignment")
+            def ternary(p, parse_next):         # a ? b : c
+                this = parse_next()
+                ...
+
+        For grammar no other hook fits. It names sqlglot's own parser methods,
+        which are not stable across sqlglot releases.
+        """
+
+        def register(func: F) -> F:
+            self.syntax_layers.append(SyntaxDef(method=method, fn=func))
+            return func
+
+        return register
+
+    def table(self, table: str, key: t.Any, value: t.Any) -> None:
+        """Set (or, with `asql.core.REMOVE`, delete) one entry of a parser
+        lookup table such as `PRIMARY_PARSERS`. Unstable, like `syntax`."""
+        self.table_entries.append(TableDef(table=table, key=key, value=value))
+
+    # -- passes -----------------------------------------------------------
+
+    def rewrite(
+        self,
+        name: str | None = None,
+        *,
+        stage: Stage = "compile",
+        after: t.Sequence[str] = (),
+        before: t.Sequence[str] = (),
+        targets: t.Sequence[str] = (),
+        skip_targets: t.Sequence[str] = (),
+    ) -> t.Callable[[F], F]:
+        """Register an AST pass `fn(ast, ctx) -> ast | None`."""
+        if stage not in ("parse", "compile"):
+            raise ValueError(f"stage must be 'parse' or 'compile', not {stage!r}")
+        if stage == "parse" and (targets or skip_targets):
+            raise ValueError(
+                "a parse-stage pass runs before the target is known; "
+                "use stage='compile' with targets"
+            )
+        after, before = _names(after), _names(before)
+        targets, skip_targets = _names(targets), _names(skip_targets)
+
+        def register(func: F) -> F:
+            self.passes.append(
+                PassDef(
+                    name=name or func.__name__,
+                    fn=func,
+                    stage=stage,
+                    after=tuple(after),
+                    before=tuple(before),
+                    targets=tuple(targets),
+                    skip_targets=tuple(skip_targets),
+                )
+            )
+            return func
+
+        return register
+
+    # A pass that only raises reads better under this name.
+    check = rewrite
+
+
+def _names(value: str | t.Sequence[str]) -> tuple[str, ...]:
+    """One name or several: `after="spine"` means the pass named spine."""
+    return (value,) if isinstance(value, str) else tuple(value)
+
+
+def _positional_builder(name: str, func: t.Callable[..., t.Any]) -> Builder:
+    """Adapt `func(a, b, ctx)` to sqlglot's `build(args[, dialect])` protocol."""
+    # Arguments are passed by position: keyword-only parameters are the
+    # function's own options, not something a query can supply.
+    positional = (
+        inspect.Parameter.POSITIONAL_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+    )
+    params = [p for p in inspect.signature(func).parameters.values() if p.name != "ctx"]
+    wants_ctx = "ctx" in inspect.signature(func).parameters
+    variadic = any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in params)
+    named = [p for p in params if p.kind in positional]
+    required = sum(1 for p in named if p.default is inspect.Parameter.empty)
+
+    def call(args: list[t.Any], ctx: Context | None) -> t.Any:
+        if len(args) < required or (not variadic and len(args) > len(named)):
+            wanted = (
+                str(required)
+                if required == len(named) and not variadic
+                else f"{required} or more"
+                if variadic
+                else f"{required} to {len(named)}"
+            )
+            raise ASQLCompilationError(
+                f"{name}() takes {wanted} argument(s) "
+                f"({', '.join(p.name for p in named)}), got {len(args)}"
+            )
+        # Each argument is one operand wherever the function places it, and so
+        # is the result: `f(a + 1)` and `2 * f(a)` cannot regroup.
+        args = [macros.as_operand(a) if isinstance(a, exp.Expr) else a for a in args]
+        built = func(*args, ctx=ctx) if wants_ctx else func(*args)
+        return macros.as_operand(built) if isinstance(built, exp.Expr) else built
+
+    if wants_ctx:
+        # sqlglot passes the dialect to builders that name a `dialect` parameter.
+        def build_with_dialect(args: list[t.Any], dialect: t.Any) -> t.Any:
+            return call(args, Context.from_dialect(dialect))
+
+        return build_with_dialect
+
+    def build(args: list[t.Any]) -> t.Any:
+        return call(args, None)
+
+    return build
+
+
+class Registry:
+    """An ordered, conflict-checked set of plugins.
+
+    Built once per plugin set. Everything the parser and `transpile()` need is
+    read from here: the function tables, the steps, the operators, the passes
+    in run order, and the settings.
+    """
+
+    def __init__(self, plugins: t.Sequence[Plugin]) -> None:
+        # A plugin given twice counts once; two plugins may not share a name,
+        # which is how a registration is attributed in errors.
+        self.plugins = tuple({id(plugin): plugin for plugin in plugins}.values())
+        names = [plugin.name for plugin in self.plugins]
+        for name in names:
+            if names.count(name) > 1:
+                raise ValueError(
+                    f"two plugins are named {name!r}; give each its own name"
+                )
+        self.settings: dict[str, Setting] = {}
+        self.functions: dict[str, FunctionDef] = {}  # by upper-case name or alias
+        self.steps: dict[str, StepDef] = {}
+        self.operators: list[OperatorDef] = []
+        owners: dict[tuple[str, str], str] = {}
+
+        def claim(kind: str, key: str, plugin: Plugin) -> None:
+            holder = owners.get((kind, key))
+            if holder == plugin.name:
+                raise ValueError(
+                    f"{kind} {key.lower()!r} is registered twice by {holder!r}"
+                )
+            if holder is not None:
+                raise ValueError(
+                    f"{kind} {key.lower()!r} is registered by both "
+                    f"{holder!r} and {plugin.name!r}"
+                )
+            owners[(kind, key)] = plugin.name
+
+        all_passes: list[PassDef] = []
+        for plugin in self.plugins:
+            for setting in plugin.settings:
+                claim("setting", setting.name, plugin)
+                self.settings[setting.name] = setting
+            for function in plugin.functions:
+                for written in function.names:
+                    claim("function", written.upper(), plugin)
+                    self.functions[written.upper()] = function
+            for step in plugin.steps:
+                claim("step", step.keyword, plugin)
+                self.steps[step.keyword] = step
+            for operator in plugin.operators:
+                claim(f"{operator.position} operator", operator.spelling, plugin)
+                _check_operator_words(operator)
+                self.operators.append(operator)
+            for declared in plugin.passes:
+                claim("pass", declared.name, plugin)
+                all_passes.append(declared)
+        self.passes: list[PassDef] = order_passes(all_passes)
+        # Longest word sequence first, so `starts with` wins over `starts`.
+        self.operators.sort(key=lambda op: -len(op.words))
+        self._dialect: type | None = None
+
+    def extended(self, plugins: t.Sequence[Plugin]) -> Registry:
+        """This registry plus `plugins` (those already present are skipped)."""
+        extra = [p for p in plugins if p not in self.plugins]
+        return Registry([*self.plugins, *extra]) if extra else self
+
+    # -- tables the parser reads ------------------------------------------
+
+    def function_builders(self) -> dict[str, Builder]:
+        """`Parser.FUNCTIONS` entries: NAME → builder."""
+        return {
+            written: _remembering(written, function)
+            for written, function in self.functions.items()
+            if function.build is not None and function.call
+        }
+
+    def function_parsers(self) -> dict[str, t.Callable[[t.Any], exp.Expr | None]]:
+        """`Parser.FUNCTION_PARSERS` entries: NAME → argument parser."""
+        return {
+            written: function.parse
+            for written, function in self.functions.items()
+            if function.parse is not None
+        }
+
+    def natural_functions(self) -> dict[str, Builder]:
+        """NAME → builder for the prefix-word form (`sum amount`)."""
+        return {
+            written: function.build
+            for written, function in self.functions.items()
+            if function.natural and function.build is not None
+        }
+
+    def spoken_functions(self) -> dict[tuple[str, ...], Builder]:
+        """(WORD, ...) → builder for the spaced form (`days since x`)."""
+        return {
+            tuple(written.split("_")): _remembering(written, function)
+            for written, function in self.functions.items()
+            if function.spoken and function.build is not None
+        }
+
+    def spellings(self) -> dict[type[exp.Expr], t.Callable[[t.Any, t.Any], str | None]]:
+        """Node type → how to print it as ASQL; a later plugin's entry wins."""
+        return {
+            spelling.node: spelling.fn
+            for plugin in self.plugins
+            for spelling in plugin.spellings
+        }
+
+    def definitions(self) -> list[tuple[str, str]]:
+        """(plugin name, ASQL source) for each block of `def` statements."""
+        return [
+            (plugin.name, source)
+            for plugin in self.plugins
+            for source in plugin.definitions
+        ]
+
+    def syntax_layers(self, beyond: Registry | None = None) -> list[SyntaxDef]:
+        """Syntax layers in registration order; with `beyond`, only those of
+        plugins that registry does not already have."""
+        known = set(beyond.plugins) if beyond else set()
+        return [
+            layer
+            for plugin in self.plugins
+            if plugin not in known
+            for layer in plugin.syntax_layers
+        ]
+
+    def table_entries(self, beyond: Registry | None = None) -> list[TableDef]:
+        known = set(beyond.plugins) if beyond else set()
+        return [
+            entry
+            for plugin in self.plugins
+            if plugin not in known
+            for entry in plugin.table_entries
+        ]
+
+    def token_steps(self) -> dict[t.Any, StepDef]:
+        """Token type → the step that token starts."""
+        table: dict[t.Any, StepDef] = {}
+        for step in self.steps.values():
+            if step.token is None:
+                continue
+            if step.token in table:
+                raise ValueError(
+                    f"steps {table[step.token].keyword!r} and {step.keyword!r} "
+                    "start with the same token"
+                )
+            table[step.token] = step
+        return table
+
+    def word_steps(self) -> frozenset[str]:
+        """Keywords of the steps matched as words."""
+        return frozenset(s.keyword for s in self.steps.values() if s.token is None)
+
+    def reserved_step_words(self) -> frozenset[str]:
+        return self.word_steps()
+
+    def trailing_steps(self) -> frozenset[str]:
+        return frozenset(s.keyword for s in self.steps.values() if s.trailing)
+
+    def operators_at(self, position: str) -> list[OperatorDef]:
+        return [op for op in self.operators if op.position == position]
+
+    def describe(self) -> dict[str, t.Any]:
+        """What this plugin set adds, by name: for editors, completions and
+        documentation that should follow the registry and not a second list."""
+        distinct = list({id(f): f for f in self.functions.values()}.values())
+        functions = [
+            {
+                "name": function.name.lower(),
+                "aliases": sorted(
+                    [alias.lower() for alias in function.aliases]
+                    + [
+                        other.name.lower()
+                        for other in distinct
+                        if (other.alias_of or "").upper() == function.name.upper()
+                    ]
+                ),
+                "natural": function.natural,
+                "spoken": function.spoken,
+                "doc": function.doc,
+            }
+            for function in distinct
+            if function.alias_of is None
+        ]
+        return {
+            "plugins": [plugin.name for plugin in self.plugins],
+            "functions": sorted(functions, key=lambda f: f["name"]),
+            "steps": sorted(
+                step.keyword.lower()
+                for step in self.steps.values()
+                if not step.keyword.startswith("ASQL_")
+            ),
+            "operators": {
+                position: sorted(op.spelling for op in self.operators_at(position))
+                for position in ("infix", "prefix")
+            },
+            "passes": {
+                stage: [p.name for p in self.passes if p.stage == stage]
+                for stage in ("parse", "compile")
+            },
+            "settings": {
+                name: {
+                    "default": setting.default,
+                    "choices": list(setting.choices),
+                    "group": setting.group,
+                }
+                for name, setting in self.settings.items()
+                if name != "schema"
+            },
+        }
+
+    def setting_defaults(self) -> dict[str, t.Any]:
+        return {name: setting.default for name, setting in self.settings.items()}
+
+    def normalize_setting(self, key: str, value: t.Any) -> t.Any:
+        setting = self.settings.get(key)
+        return setting.normalize(value) if setting else value
+
+
+def _check_operator_words(operator: OperatorDef) -> None:
+    """An operator is recognized where a plain word can appear, so its first
+    word cannot be one the tokenizer already reads as a SQL keyword."""
+    first = operator.words[0]
+    token = Tokenizer.KEYWORDS.get(first)
+    if token is not None and token is not TokenType.VAR:
+        raise ValueError(
+            f"operator {operator.spelling!r} cannot start with {first.lower()!r}: "
+            "it is a SQL keyword"
+        )
+
+
+def _remembering(written: str, function: FunctionDef) -> Builder:
+    """The function's builder as sqlglot calls it.
+
+    sqlglot calls build(args) and, on a TypeError, build(args, dialect=...).
+    A function that wants the dialect asks for that retry before any of its
+    own code runs, so a TypeError raised inside a function is never mistaken
+    for the protocol and reaches the user as it is. The result is checked,
+    and tagged with the written call when the function asks to be remembered.
+    """
+    build = function.build
+    assert build is not None
+    wants_dialect = takes_dialect(build)
+
+    def builder(args: list[t.Any], dialect: t.Any = None) -> t.Any:
+        if wants_dialect and dialect is None:
+            raise TypeError(f"{written.lower()}() needs the dialect")
+        built = build(args, dialect) if wants_dialect else build(args)
+        if not isinstance(built, exp.Expr):
+            raise ASQLCompilationError(
+                f"{written.lower()}() cannot be called with these arguments"
+                if built is None
+                else f"{written.lower()}() returned {type(built).__name__}, "
+                "not a sqlglot expression"
+            )
+        return remember_call(written, args, built) if function.remember else built
+
+    return builder

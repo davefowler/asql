@@ -5,12 +5,15 @@ This dialect enables bidirectional conversion between JSON and SQL,
 making it easy to build visual query builder interfaces.
 """
 
+from __future__ import annotations
+
 import json
 import typing as t
 
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
 
+from asql.core import Plugin
 from asql.dialect import ASQL, ASQLParser, ASQLTokenizer
 from asql.json_schema import json_to_asql
 from asql.visual_dialect.generator import VisualASQLGenerator
@@ -46,6 +49,34 @@ class VisualASQL(Dialect):
 
         pass
 
+    # The ASQL dialect the JSON's text is parsed with.
+    ASQL_DIALECT: t.ClassVar[type[ASQL]] = ASQL
+    _extended: t.ClassVar[dict[tuple[t.Any, ...], type[VisualASQL]]] = {}
+
+    @classmethod
+    def with_plugins(cls, plugins: t.Sequence[Plugin]) -> type[VisualASQL]:
+        """This dialect with `plugins` added, as `ASQL.with_plugins` does:
+        the JSON spells what the plugins define and reads it back."""
+        asql_dialect = cls.ASQL_DIALECT.with_plugins(plugins)
+        if asql_dialect is cls.ASQL_DIALECT:
+            return cls
+        registry = asql_dialect.REGISTRY
+        key = (id(cls), *((id(p), p.revision) for p in registry.plugins))
+        if key not in cls._extended:
+            name = f"{cls.__name__}Extended"
+            cls._extended[key] = type(
+                name,
+                (cls,),
+                {
+                    "ASQL_DIALECT": asql_dialect,
+                    "Parser": asql_dialect.parser_class,
+                    "Generator": VisualASQLGenerator.for_registry(registry),
+                    "__module__": cls.__module__,
+                },
+            )
+            Dialect.classes.pop(name.lower(), None)
+        return cls._extended[key]
+
     def parse(self, sql: str, **opts: t.Any) -> list[exp.Expr | None]:
         """Intercept JSON input before tokenization.
 
@@ -65,7 +96,7 @@ class VisualASQL(Dialect):
             try:
                 asql_text = json_to_asql(query_json)
                 # Delegate to ASQL parser
-                return ASQL().parse(asql_text, **opts)
+                return self.ASQL_DIALECT().parse(asql_text, **opts)
             except (KeyError, TypeError, ValueError) as e:
                 # JSON is valid but schema is wrong
                 raise ValueError(f"Invalid visual_asql JSON structure: {e}") from e

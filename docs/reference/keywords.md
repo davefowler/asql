@@ -279,7 +279,7 @@ from orders
 | `dialect` | string | `"duckdb"` | Target SQL dialect |
 | `week_start` | string | `"monday"` | Week start day: `"monday"` or `"sunday"` |
 | `relative_date_type` | string | `"timestamp"` | Type for relative dates: `"timestamp"` or `"date"` |
-| `fanout_protection` | bool | `true` | Protect grouped joins from additive fanout (pre-aggregate, collapse, or stage-2 rewrite; warn when unrewritable). Disable per query for intentional fanout |
+| `fanout_protection` | bool | `true` | Protect aggregates over joins from additive fanout (pre-aggregate, collapse, or stage-2 rewrite; error when an aggregate would be inflated and no rewrite applies). Disable per query for intentional fanout |
 | `include_transpilation_comments` | bool | `false` | Add explanatory comments about ASQL transformations |
 | `passthrough_comments` | bool | `true` | Preserve source comments in output |
 

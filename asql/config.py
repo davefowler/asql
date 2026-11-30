@@ -17,22 +17,20 @@ if TYPE_CHECKING:
     from asql.schema import Schema
 
 
-# Registry of known compile settings for SET statement parsing
-KNOWN_COMPILE_SETTINGS = {
-    "week_start",
-    "relative_date_type",
-    "dialect",
-    # Auto-alias settings
-    "alias_template",
-    "alias_prefixes",
-    "alias_templates",
-    # Join key inference - used for docs/playground examples that don't have real schemas
-    "infer_join_keys",
-    "fanout_protection",
-    # Comment settings
-    "include_transpilation_comments",
-    "passthrough_comments",
-}
+def __getattr__(name: str) -> Any:
+    # KNOWN_COMPILE_SETTINGS: the compile settings a query can change with
+    # `SET` (plus `dialect`, the inline spelling of `extend_dialect`). Derived
+    # from the declarations, and resolved on first use because the modules
+    # that declare settings import this one.
+    if name == "KNOWN_COMPILE_SETTINGS":
+        from asql.stdlib import REGISTRY
+
+        return {
+            setting.name
+            for setting in REGISTRY.settings.values()
+            if setting.group == "compile" and setting.inline
+        } | {"dialect"}
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 @dataclass
@@ -261,6 +259,20 @@ class ASQLConfig:
     # Compile settings (affects SQL generation)
     compile: CompileSettings = field(default_factory=CompileSettings)
 
+    # Plugins to compile with, by name: a `.asql` definitions file (relative
+    # to the config file), `module:attribute`, or an installed plugin's name.
+    plugins: list[str] = field(default_factory=list)
+
+    # The config file this was loaded from, if any.
+    path: Path | None = None
+
+    def load_plugins(self) -> list[Any]:
+        """The `asql.Plugin` objects `plugins` names, for
+        `asql.transpile(query, plugins=config.load_plugins())`."""
+        from asql.plugins import load_all
+
+        return load_all(self.plugins, base=self.path.parent if self.path else None)
+
     @classmethod
     def load(cls, path: Path | None = None) -> "ASQLConfig":
         """Load config from file or return defaults.
@@ -277,7 +289,9 @@ class ASQLConfig:
         if path is None or not path.exists():
             return cls()
 
-        return cls._load_from_file(path)
+        config = cls._load_from_file(path)
+        config.path = path
+        return config
 
     @classmethod
     def _find_config_file(cls) -> Path | None:
@@ -391,6 +405,8 @@ class ASQLConfig:
         config = cls.from_preset(preset)
         config.dialect = dialect
 
+        config.plugins = [str(spec) for spec in data.get("plugins") or []]
+
         # Override style options if provided
         if "style" in data and isinstance(data["style"], dict):
             for key, value in data["style"].items():
@@ -427,4 +443,5 @@ class ASQLConfig:
             "dialect": self.dialect,
             "style": self.style.to_dict(),
             "compile": self.compile.to_dict(),
+            "plugins": list(self.plugins),
         }

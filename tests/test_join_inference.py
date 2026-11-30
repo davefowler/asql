@@ -1,7 +1,7 @@
 """Tests for shared join inference logic."""
 
-from asql.dialect.transforms.join_inference import JoinCondition, resolve_join_condition
 from asql.schema import Column, Relationship, Schema, Table
+from asql.stdlib.rewrites.join_inference import JoinCondition, resolve_join_condition
 
 
 class TestResolveJoinCondition:

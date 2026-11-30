@@ -10,6 +10,8 @@ Join operators:
 Also supports traditional JOIN keywords.
 """
 
+import pytest
+
 from ..validator import ASQLValidator
 
 
@@ -665,3 +667,72 @@ class TestNestedSelectJoins:
         )
         assert "ON orders.user_id = users.id" in sql, sql
         assert self._rows(sql) == [(1,)]
+
+
+class TestConditionBeforeAChainedJoin:
+    """An `on` condition is a full expression; it ends where the next join
+    starts. (It used to be read by a small parser of its own that knew only
+    `=`, `and` and `or` whenever another symbolic join followed.)"""
+
+    @staticmethod
+    def _sql(query: str) -> str:
+        import asql
+
+        return asql.transpile(query, write="duckdb")[0]
+
+    @pytest.mark.parametrize(
+        ("condition", "expected"),
+        [
+            ("a.id = b.id and b.amount > 5", "a.id = b.id AND b.amount > 5"),
+            (
+                "a.id = b.id and b.kind in ('x', 'y')",
+                "a.id = b.id AND b.kind IN ('x', 'y')",
+            ),
+            ("lower(a.k) = lower(b.k)", "LOWER(a.k) = LOWER(b.k)"),
+            ("a.id = b.id and not b.deleted", "a.id = b.id AND NOT b.deleted"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("symbol", "join"),
+        [("&", "INNER"), ("&?", "LEFT"), ("?&", "RIGHT"), ("?&?", "FULL OUTER")],
+    )
+    def test_any_expression(self, condition, expected, symbol, join):
+        sql = self._sql(f"from a & b on {condition} {symbol} c on b.c_id = c.id")
+        assert f"INNER JOIN b ON {expected} {join} JOIN c ON b.c_id = c.id" in sql
+
+    def test_bitwise_and_is_not_a_join(self):
+        sql = self._sql("from a & b on a.flags & 1 = b.bit")
+        assert sql.endswith("INNER JOIN b ON a.flags & 1 = b.bit")
+
+    def test_star_on_the_same_line_multiplies(self):
+        """As in `where`: a cross join's `*` starts a line."""
+        assert self._sql("from a & b on a.id = b.id * c").endswith("ON a.id = b.id * c")
+        assert self._sql("from a & b on a.id = b.id\n* c").endswith("CROSS JOIN c")
+
+    def test_subquery_source_after_a_condition(self):
+        sql = self._sql(
+            "from a & b on a.id = b.id & (from c select *) as s on s.id = a.id"
+        )
+        assert sql.endswith("INNER JOIN (SELECT * FROM c) AS s ON s.id = a.id")
+
+    def test_quoted_source_after_a_condition(self):
+        sql = self._sql(
+            "from a & b on a.id = b.id & `my table` on a.id = `my table`.id"
+        )
+        assert sql.endswith('INNER JOIN "my table" ON a.id = "my table".id')
+
+    def test_quoted_source_after_where(self):
+        sql = self._sql("from a where a.x = 1 & `my table` on a.id = `my table`.id")
+        assert sql.endswith(
+            'INNER JOIN "my table" ON a.id = "my table".id WHERE a.x = 1'
+        )
+
+    def test_missing_condition_raises(self):
+        with pytest.raises(Exception, match="condition after `on`"):
+            self._sql("from a & b on & c on b.c_id = c.id")
+
+    def test_column_named_like_a_step(self):
+        assert self._sql("from t where t.sample = 1").endswith("WHERE t.sample = 1")
+        assert 'ON t."limit" = u."limit"' in self._sql(
+            "from t & u on t.limit = u.limit"
+        )

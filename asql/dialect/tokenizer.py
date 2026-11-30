@@ -12,11 +12,11 @@ class ASQLTokenizer(Tokenizer):
     Key mappings:
     - `|` → PIPE_GT to reuse SQLGlot's pipe syntax infrastructure
     - `#` → HASH for COUNT() shorthand
-    - `&` → AMP for INNER JOIN
+    - `&` (sqlglot's AMP) is INNER JOIN and `*` (STAR) is CROSS JOIN where a
+      step can start; the parser decides, not the tokenizer
     - `&?` → QMARK_AMP for LEFT JOIN
     - `?&` → QMARK_AMP for RIGHT JOIN (differentiated by text)
     - `?&?` → uses PLACEHOLDER token (differentiated by text)
-    - `*` → STAR for CROSS JOIN (context-dependent)
 
     String handling:
     - Single quotes (') are string literals (SQL standard)
@@ -35,12 +35,6 @@ class ASQLTokenizer(Tokenizer):
 
     KEYWORDS = {
         **Tokenizer.KEYWORDS,
-        # ASQL-specific keywords
-        "STASH": TokenType.VAR,
-        "PER": TokenType.VAR,
-        "EXTEND": TokenType.VAR,
-        "RECURSE": TokenType.VAR,  # For recursive CTEs
-        "SPINE": TokenType.VAR,  # For explicit spine syntax
         # Natural language alternatives
         "OTHERWISE": TokenType.ELSE,  # Alias for ELSE in when expressions
         # Join operators (multi-char tokens)

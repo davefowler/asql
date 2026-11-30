@@ -12,12 +12,12 @@ A complete VS Code extension for ASQL, inspired by PRQL's VS Code tooling, provi
    - Grammar and snippet contributions
 
 2. **`language-configuration.json`** - Language settings
-   - Comments (`#`)
+   - Comments (`--`, `/* */`)
    - Brackets and auto-closing pairs
    - Indentation rules for pipe syntax
 
-3. **`syntaxes/asql.tmLanguage.json`** - TextMate grammar
-   - Syntax highlighting for all ASQL features
+3. **`syntaxes/asql.tmLanguage.json`** - TextMate grammar, generated from the language's registry by `just vocabulary` (do not edit by hand)
+   - Syntax highlighting for every registered step, operator and function
    - Keywords, operators, functions, literals
    - Special syntax highlighting (`#`, `-` prefix)
 
@@ -51,11 +51,11 @@ A complete VS Code extension for ASQL, inspired by PRQL's VS Code tooling, provi
 ## Features Implemented
 
 ### Syntax Highlighting
-- ✅ Keywords: `from`, `where`, `select`, `group by`, `order by`, `limit`, `join`, `with`
+- ✅ Keywords: `from`, `where`, `select`, `group by`, `order by`, `limit`, `join`, `stash`, and every other registered step
 - ✅ Operators: `==`, `!=`, `in`, `not in`, `and`, `or`, `not`
 - ✅ Functions: `sum()`, `avg()`, `count()`, `month()`, etc.
 - ✅ Literals: Strings, numbers, booleans
-- ✅ Comments: `#` line comments
+- ✅ Comments: `--` line comments, `/* */` blocks
 - ✅ Special syntax: `#` for COUNT, `-` for descending sort
 
 ### Code Snippets
@@ -63,16 +63,16 @@ A complete VS Code extension for ASQL, inspired by PRQL's VS Code tooling, provi
 - ✅ `fromwhere` - FROM with WHERE
 - ✅ `groupby` - GROUP BY with COUNT
 - ✅ `groupbyagg` - GROUP BY with multiple aggregations
-- ✅ `order by` - Sort descending
-- ✅ `sortmulti` - Sort multiple columns
+- ✅ `orderby` - Sort descending
+- ✅ `orderbymulti` - Sort multiple columns
 - ✅ `query` - Complete query pipeline
 - ✅ `wherein` - WHERE with IN
 - ✅ `whereand` - WHERE with AND/OR
 - ✅ `join` - JOIN clause
-- ✅ `with` - WITH variable (CTE) - supports both `=` and `as`
+- ✅ `stash` - name a stage with `stash as`
 
 ### Language Configuration
-- ✅ Line comments: `#`
+- ✅ Line comments: `--`
 - ✅ Auto-closing pairs: `()`, `[]`, `{}`, `""`, `''`
 - ✅ Smart indentation for pipe syntax
 - ✅ Word pattern for identifiers
@@ -117,9 +117,6 @@ vscode-extension/
    - Copy to VS Code extensions directory
    - Reload VS Code
 
-3. **Development Mode**
-   - Open in VS Code
-   - Press `F5` to launch Extension Development Host
 
 ## Next Steps
 
