@@ -42,10 +42,11 @@ from sqlglot.optimizer.annotate_types import annotate_types
 from sqlglot.schema import MappingSchema
 
 from asql.core import Registry
-from asql.core.provenance import DEFINITIONS_META, origin_of
+from asql.core.provenance import DEFINITIONS_META, SETTINGS_META, origin_of
 from asql.dialect import ASQL
 from asql.dialect.generator import ASQLGenerator, trunc_sql
 from asql.dialect.staging import AUTO_CTE_RE
+from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 from asql.functions import (
     ALIAS_FUNC_META,
@@ -53,7 +54,7 @@ from asql.functions import (
     SAMPLE_META,
     unit_function_arg,
 )
-from asql.json_schema import quote_identifier
+from asql.json_schema import name_sql, quote_identifier
 from asql.stdlib import operators as stdlib_operators
 
 # Spellings for the ASQL text carried in the JSON. Function style keeps every
@@ -98,14 +99,26 @@ _SUPPORTED_SELECT_ARGS = frozenset(
 )
 
 
-def _name_part(name: str) -> str:
-    """A name for a name slot: raw, unless json_to_asql would misread it.
+def _backticked(name: str) -> str:
+    return "`" + name.replace("`", "``") + "`"
 
-    json_to_asql splits name slots on dots and quotes each part, so a part that
-    itself contains a dot (or a backtick) is pre-quoted here.
+
+def _name_part(identifier: exp.Identifier) -> str | None:
+    """An identifier for a name slot, or None when no name slot can hold it.
+
+    json_to_asql quotes a name exactly when it is not a plain identifier, and
+    splits name slots on dots. A name it would get wrong (a quoted name that
+    looks plain, or holds a dot, a backtick or an operator character) is
+    pre-quoted here, which json_to_asql pastes as written. An unquoted name it
+    would quote (`$1`) has no spelling in a name slot: the caller carries the
+    expression as text instead.
     """
-    if "." in name or "`" in name:
-        return quote_identifier(name)
+    name = identifier.name
+    plain = quote_identifier(name) == name
+    if not identifier.args.get("quoted"):
+        return name if plain else None
+    if plain or name_sql(name) != quote_identifier(name):
+        return _backticked(name)
     return name
 
 
@@ -133,6 +146,43 @@ class _TextGenerator(ASQLGenerator):
             expression.args.get("true"),
             expression.args.get("false"),
         )
+
+    def trycast_sql(self, expression: exp.TryCast) -> str:
+        # ASQL's own printer drops the TRY_; this text is read back.
+        this = self.sql(expression, "this")
+        return f"TRY_CAST({this} AS {self.sql(expression, 'to')})"
+
+    def groupconcat_sql(self, expression: exp.GroupConcat) -> str:
+        """`STRING_AGG(x, sep ORDER BY k)`, the spelling the ASQL parser reads
+        back; the default (`GROUP_CONCAT(x ORDER BY k, sep)`) comes back with
+        the separator as a second sort key."""
+        extras = {
+            key
+            for key, value in expression.args.items()
+            if value and key not in ("this", "separator")
+        }
+        if extras:
+            return self.function_fallback_sql(expression)
+        value = expression.this
+        order = ""
+        if isinstance(value, exp.Order):
+            order = f" ORDER BY {self.expressions(value, flat=True)}"
+            value = value.this
+        separator = self.sql(expression, "separator")
+        separator = f", {separator}" if separator else ""
+        return f"STRING_AGG({self.sql(value)}{separator}{order})"
+
+    def star_sql(self, expression: exp.Star) -> str:
+        for key in ("replace", "rename"):
+            if expression.args.get(key):
+                # ASQL reads `replace` / `rename` after a star as its own
+                # steps, which move the column to the end without a schema.
+                raise ASQLCompilationError(
+                    f"`* {key.upper()} (...)` has no ASQL spelling that keeps "
+                    "the column where it was; list the columns in the select, "
+                    f"or use the `{key}` step"
+                )
+        return super().star_sql(expression)
 
     def sql(
         self,
@@ -231,6 +281,8 @@ class VisualASQLGenerator(Generator):
     def __init__(self, schema: MappingSchema | None = None, **kwargs: t.Any) -> None:
         super().__init__(**kwargs)
         self._schema = schema
+        # ids of the nodes whose comments a transform already carries
+        self._commented: set[int] = set()
         self._text_generator = self.TEXT_GENERATOR(
             dialect=_TEXT_DIALECT, comments=False
         )
@@ -238,15 +290,29 @@ class VisualASQLGenerator(Generator):
     def generate(self, expression: exp.Expr, copy: bool = True) -> str:
         """Generate JSON string from AST - always outputs array format."""
         definitions = expression.meta.get(DEFINITIONS_META)
+        settings = expression.meta.get(SETTINGS_META)
         if copy:
             expression = expression.copy()
 
         # Build JSON structure (always an array)
+        self._commented = set()
         result = self._build_pipelines(expression)
+        if result and (leftover := self._take_comments(expression)):
+            # On a node no transform stands for (the set operation itself).
+            result[-1].setdefault("comments", []).extend(leftover)
         if definitions and result:
             # `def` lines in scope, as ASQL text: the pipelines spell calls to
             # them (`safe_divide(a, b)`), so the text has to travel along.
             result[0]["definitions"] = list(definitions)
+        if settings and result:
+            # `SET` statements in effect, as written: they change how the
+            # text is read (`week_start`) and compiled (`auto_spine`).
+            # `after_definitions` places one among the `def` lines, whose
+            # bodies are read under the settings before them.
+            result[0]["settings"] = [
+                {"asql": text, **({"after_definitions": after} if after else {})}
+                for after, text in settings
+            ]
 
         return json.dumps(result, indent=2)
 
@@ -264,18 +330,35 @@ class VisualASQLGenerator(Generator):
     @staticmethod
     def _is_plain_column(expr: exp.Expr) -> TypeGuard[exp.Column]:
         """A column reference json_to_asql can emit from its name alone."""
-        return (
+        if not (
             isinstance(expr, exp.Column)
             and isinstance(expr.this, exp.Identifier)
             and not expr.args.get("db")
             and not expr.args.get("catalog")
+        ):
+            return False
+        table = expr.args.get("table")
+        return _name_part(expr.this) is not None and (
+            table is None or _name_part(table) is not None
         )
 
     @staticmethod
     def _column_name(column: exp.Column) -> str:
-        """Raw (unquoted) dotted name of a plain column: `col` or `t.col`."""
-        name = _name_part(column.name)
-        return f"{_name_part(column.table)}.{name}" if column.table else name
+        """Name-slot spelling of a plain column: `col` or `t.col`."""
+        name = _name_part(column.this) or column.name
+        table = column.args.get("table")
+        return f"{_name_part(table) or table.name}.{name}" if table else name
+
+    @staticmethod
+    def _alias_name(node: exp.Expr) -> str:
+        """Name-slot spelling of a node's alias: quoted here when it was
+        written quoted and json_to_asql would not quote it by itself."""
+        alias = node.args.get("alias")
+        if isinstance(alias, exp.TableAlias):
+            alias = alias.this
+        if isinstance(alias, exp.Identifier):
+            return _name_part(alias) or alias.name
+        return str(node.alias)
 
     def _name_or_text(self, expr: exp.Expr) -> str:
         """Raw name for a plain column, ASQL text for anything else."""
@@ -301,7 +384,7 @@ class VisualASQLGenerator(Generator):
         )
         if with_clause and with_clause.args.get("recursive"):
             # `recurse` / WITH RECURSIVE has no pipeline form.
-            return [self._raw_pipeline(expression)]
+            return [self._raw_pipeline(expression, with_emitted=False)]
         known_ctes: set[str] = set()
         if with_clause:
             for cte in with_clause.expressions:
@@ -313,7 +396,7 @@ class VisualASQLGenerator(Generator):
                     )
                 else:
                     pipeline = self._raw_pipeline(cte_query)
-                pipeline["name"] = cte_name
+                pipeline["name"] = self._alias_name(cte)
                 pipelines.append(pipeline)
                 known_ctes.add(cte_name)
 
@@ -340,22 +423,37 @@ class VisualASQLGenerator(Generator):
 
         return pipelines
 
-    def _raw_pipeline(self, expression: exp.Expr) -> dict[str, t.Any]:
-        """A pipeline the visual form cannot model: its body is ASQL text."""
+    def _raw_pipeline(
+        self, expression: exp.Expr, with_emitted: bool = True
+    ) -> dict[str, t.Any]:
+        """A pipeline the visual form cannot model: its body is ASQL text.
+
+        ``with_emitted`` is False when the statement's CTEs were not turned
+        into pipelines of their own, so the text has to keep its WITH.
+        """
         body = expression
-        if isinstance(expression, (exp.Select, exp.SetOperation)) and (
-            expression.args.get("with_")
+        with_ = None
+        if (
+            with_emitted
+            and isinstance(expression, (exp.Select, exp.SetOperation))
+            and expression.args.get("with_")
         ):
             # The CTEs were already emitted as their own pipelines.
+            with_ = expression.args["with_"]
             body = expression.copy()
             body.set("with_", None)
         text = self._text(body)
-        return {
+        pipeline: dict[str, t.Any] = {
             "name": None,
             "from": {"table": "", "raw": text, "output_columns": []},
             "transforms": [],
             "raw": text,
         }
+        # The text is printed without comments. All of the body's are listed,
+        # including those a transform had taken before the pipeline went raw.
+        if comments := self._take_comments(expression, again=True, skip=with_):
+            pipeline["comments"] = comments
+        return pipeline
 
     def _build_set_operation_pipelines(
         self,
@@ -454,13 +552,9 @@ class VisualASQLGenerator(Generator):
         # Pre-extract column references from the query for fallback when no schema
         inferred_columns_by_table = self._extract_columns_from_query(expression)
 
-        # Extract top-level comments from the SELECT statement
-        pipeline_comments = self._get_comments(expression)
-        if pipeline_comments:
-            result["comments"] = pipeline_comments
-
-        # Check if this is a multi-table query (has JOINs)
-        has_joins = bool(expression.args.get("joins"))
+        # Comments on the SELECT itself head the pipeline; each clause takes
+        # its own below, and what is left over joins these at the end.
+        pipeline_comments = self._take_comments(expression, own=True)
 
         # FROM clause (uses 'from_' because 'from' is a Python keyword)
         from_clause = expression.args.get("from_")
@@ -469,6 +563,22 @@ class VisualASQLGenerator(Generator):
             return self._raw_pipeline(expression)
 
         table_expr = from_clause.this
+        # `from t explode a as x` hangs its join on the table; a second
+        # `explode` step lands on the SELECT. They are one list of joins.
+        joins: list[exp.Join] = list(expression.args.get("joins") or [])
+        if isinstance(table_expr, exp.Table) and table_expr.args.get("joins"):
+            joins = [*table_expr.args["joins"], *joins]
+            join_comments = [self._take_comments(join) for join in joins]
+            from_comments = self._take_comments(from_clause)
+            table_expr = table_expr.copy()
+            table_expr.set("joins", None)
+        else:
+            join_comments = [self._take_comments(join) for join in joins]
+            from_comments = self._take_comments(from_clause)
+
+        # Check if this is a multi-table query (has JOINs)
+        has_joins = bool(joins)
+
         sample_transform: dict[str, t.Any] | None = None
         pivot_transforms: list[dict[str, t.Any]] = []
         pivoted = self._unfold_pivot(table_expr)
@@ -488,16 +598,11 @@ class VisualASQLGenerator(Generator):
 
             current_columns = table_cols.copy()
 
-            from_comments = self._get_comments(from_clause) or self._get_comments(
-                table_expr
-            )
             result["from"] = {
                 "table": table_name,
                 "alias": table_alias if table_alias != table_name else None,
                 "output_columns": table_cols,
             }
-            if from_comments:
-                result["from"]["comments"] = from_comments
             sample_transform = self._sample_transform(table_expr)
         else:
             # Subquery, pivot, table function, ...: keep the source verbatim.
@@ -507,6 +612,8 @@ class VisualASQLGenerator(Generator):
                 "alias": None,
                 "output_columns": [],
             }
+        if from_comments:
+            result["from"]["comments"] = from_comments
 
         if sample_transform:
             sample_transform["output_columns"] = current_columns.copy()
@@ -520,7 +627,7 @@ class VisualASQLGenerator(Generator):
         sample_stage = self._sample_stage(expression)
 
         # JOINs - accumulate columns
-        for join in expression.args.get("joins") or []:
+        for join, comments in zip(joins, join_comments, strict=True):
             join_transform = self._join_transform(join, inferred_columns_by_table)
             if join_transform is None:
                 return self._raw_pipeline(expression)
@@ -528,6 +635,8 @@ class VisualASQLGenerator(Generator):
             if transform["type"] == "join":
                 current_columns.extend(transform.pop("_columns"))
             transform["output_columns"] = current_columns.copy()
+            if comments:
+                transform["comments"] = comments
             transforms.append(transform)
 
         # WHERE - columns unchanged
@@ -537,9 +646,8 @@ class VisualASQLGenerator(Generator):
                 "condition": self._expression_to_json(where.this),
                 "output_columns": current_columns.copy(),
             }
-            # Collect all comments from the WHERE clause and its condition tree
-            if where_comments := self._collect_all_comments(where):
-                transform["comments"] = where_comments
+            if comments := self._take_comments(where):
+                transform["comments"] = comments
             transforms.append(transform)
 
         # GROUP BY - columns change to dimensions + aggregates
@@ -551,6 +659,9 @@ class VisualASQLGenerator(Generator):
                 current_columns = transform.pop("_columns")
                 transform["output_columns"] = current_columns.copy()
                 transforms.append(transform)
+            # The keys and the aggregates are one step in the text.
+            if comments := self._take_comments(group, *expression.expressions):
+                group_transforms[0]["comments"] = comments
 
         # SELECT - explicit columns (only if not SELECT *)
         else:
@@ -564,11 +675,16 @@ class VisualASQLGenerator(Generator):
                     current_columns = transform.pop("_columns")
                 transform["output_columns"] = current_columns.copy()
                 transforms.append(transform)
+            if select_transforms and (
+                comments := self._take_comments(*expression.expressions)
+            ):
+                select_transforms[0]["comments"] = comments
 
         if distinct:
-            transforms.append(
-                {"type": "distinct", "output_columns": current_columns.copy()}
-            )
+            transform = {"type": "distinct", "output_columns": current_columns.copy()}
+            if comments := self._take_comments(distinct):
+                transform["comments"] = comments
+            transforms.append(transform)
 
         # HAVING / QUALIFY - columns unchanged
         for key in ("having", "qualify"):
@@ -580,7 +696,7 @@ class VisualASQLGenerator(Generator):
                     "condition": self._expression_to_json(clause.this),
                     "output_columns": current_columns.copy(),
                 }
-                if comments := self._get_comments(clause):
+                if comments := self._take_comments(clause):
                     transform["comments"] = comments
                 transforms.append(transform)
 
@@ -603,7 +719,7 @@ class VisualASQLGenerator(Generator):
                 "expressions": self._extract_order_columns(order),
                 "output_columns": current_columns.copy(),
             }
-            if comments := self._get_comments(order):
+            if comments := self._take_comments(order):
                 transform["comments"] = comments
             transforms.append(transform)
 
@@ -612,9 +728,12 @@ class VisualASQLGenerator(Generator):
             if key == "limit" and sample_stage and not sample_stage.get("per"):
                 continue
             if clause := expression.args.get(key):
-                transform = self._count_transform(key, clause)
+                count_transform = self._count_transform(key, clause)
+                if count_transform is None:
+                    return self._raw_pipeline(expression)
+                transform = count_transform
                 transform["output_columns"] = current_columns.copy()
-                if comments := self._get_comments(clause):
+                if comments := self._take_comments(clause):
                     transform["comments"] = comments
                 transforms.append(transform)
 
@@ -632,6 +751,12 @@ class VisualASQLGenerator(Generator):
             transform["id"] = f"t{index}"
             # id first keeps the JSON readable
             transforms[index] = {"id": transform.pop("id"), **transform}
+
+        # Comments on nodes no transform printed (a clause folded into
+        # `sample`, the select list of a bare `group by`) stay with the pipeline.
+        pipeline_comments += self._take_comments(expression)
+        if pipeline_comments:
+            result["comments"] = pipeline_comments
 
         return result
 
@@ -707,7 +832,11 @@ class VisualASQLGenerator(Generator):
             for node in [*pivot.expressions, *pivot.args.get("fields", [])]
             for c in node.find_all(exp.Column)
         }
-        keys = [c.name for c in inner.expressions if c.name not in pivot_columns]
+        keys = [
+            self._column_name(c)
+            for c in inner.expressions
+            if c.name not in pivot_columns
+        ]
         if not keys:
             return None
         return inner.args["from_"].this, [
@@ -738,8 +867,8 @@ class VisualASQLGenerator(Generator):
             return {
                 "type": "unpivot",
                 "columns": [self._column_name(c) for c in field.expressions],
-                "name": field.this.name,
-                "value": value.name,
+                "name": _name_part(field.this) or field.this.name,
+                "value": _name_part(value) or value.name,
             }
         aggregate = pivot.expressions[0]
         if isinstance(aggregate, exp.Alias):
@@ -764,7 +893,16 @@ class VisualASQLGenerator(Generator):
         """A table reference `from.table` + `alias` can carry."""
         if not isinstance(table_expr, exp.Table):
             return False
-        if not isinstance(table_expr.this, exp.Identifier):
+        parts = [
+            table_expr.this,
+            table_expr.args.get("db"),
+            table_expr.args.get("catalog"),
+        ]
+        if not all(
+            part is None
+            or (isinstance(part, exp.Identifier) and _name_part(part) is not None)
+            for part in parts
+        ) or not isinstance(table_expr.this, exp.Identifier):
             return False
         extras = {
             key
@@ -781,7 +919,11 @@ class VisualASQLGenerator(Generator):
 
     @staticmethod
     def _percent_sample(sample: exp.TableSample) -> str | None:
-        """`sample 10%` is the only table sample the pipeline form spells."""
+        """`sample 10%` is the only table sample the pipeline form spells.
+
+        It reads back as BERNOULLI, so a sample with another method, or with
+        none (the engine's default, SYSTEM on some), keeps its SQL text.
+        """
         extras = {
             key
             for key, value in sample.args.items()
@@ -791,7 +933,7 @@ class VisualASQLGenerator(Generator):
         method = sample.args.get("method")
         if extras or not isinstance(percent, exp.Literal) or not percent.is_number:
             return None
-        if method and str(method).upper() != "BERNOULLI":
+        if not method or str(method).upper() != "BERNOULLI":
             return None
         return f"{percent.this}%"
 
@@ -802,10 +944,10 @@ class VisualASQLGenerator(Generator):
         return {"type": "sample", "size": self._percent_sample(sample)}
 
     def _get_table_name(self, table_expr: exp.Expr) -> str:
-        """Fully qualified table name (`catalog.schema.table`), unquoted."""
+        """Fully qualified table name (`catalog.schema.table`) for a name slot."""
         if isinstance(table_expr, exp.Table):
             parts = [
-                part.name
+                part
                 for part in (
                     table_expr.args.get("catalog"),
                     table_expr.args.get("db"),
@@ -813,7 +955,10 @@ class VisualASQLGenerator(Generator):
                 )
                 if part is not None
             ]
-            return ".".join(_name_part(part) for part in parts)
+            return ".".join(
+                (isinstance(part, exp.Identifier) and _name_part(part)) or part.name
+                for part in parts
+            )
         if hasattr(table_expr, "name"):
             return str(table_expr.name)
         return str(table_expr)
@@ -821,7 +966,7 @@ class VisualASQLGenerator(Generator):
     def _get_alias(self, table_expr: exp.Expr) -> str | None:
         """Extract alias from table expression."""
         if isinstance(table_expr, exp.Table) and table_expr.alias:
-            return table_expr.alias
+            return self._alias_name(table_expr)
         return None
 
     def _inferred_columns(
@@ -849,7 +994,6 @@ class VisualASQLGenerator(Generator):
     ) -> dict[str, t.Any] | None:
         """join / explode transform, or None when the join has no pipeline form."""
         join_table_expr = join.this
-        comments = self._get_comments(join)
 
         extras = {
             key
@@ -880,7 +1024,7 @@ class VisualASQLGenerator(Generator):
             transform = {
                 "type": "explode",
                 "column": self._name_or_text(join_table_expr.expressions[0]),
-                "alias": join_table_expr.alias,
+                "alias": self._alias_name(join_table_expr),
             }
         elif (
             self._is_plain_table(join_table_expr)
@@ -910,31 +1054,34 @@ class VisualASQLGenerator(Generator):
             # Subquery joins, USING, lateral, semi/anti joins, ...: the pipeline
             # parser has no spelling for them, so the whole SELECT goes raw.
             return None
-        if comments:
-            transform["comments"] = comments
         return transform
 
-    def _get_comments(self, expr: exp.Expr) -> list[str] | None:
-        """Extract comments from an expression node."""
-        if hasattr(expr, "comments") and expr.comments:
-            # Clean up comments (strip whitespace, remove empty ones)
-            cleaned = [c.strip() for c in expr.comments if c and c.strip()]
-            return cleaned if cleaned else None
-        return None
+    def _take_comments(
+        self,
+        *nodes: exp.Expr | None,
+        again: bool = False,
+        skip: exp.Expr | None = None,
+        own: bool = False,
+    ) -> list[str]:
+        """The comments in these subtrees that no transform carries yet.
 
-    def _collect_all_comments(self, expr: exp.Expr) -> list[str]:
-        """Recursively collect all comments from an expression tree."""
+        Every comment of a statement ends up on exactly one transform, source
+        or pipeline: the clause it sits in takes it, and the pipeline takes
+        what is left. `own` looks at the nodes themselves only, `again` also
+        returns comments already taken, `skip` leaves a subtree out.
+        """
         comments: list[str] = []
-
-        def collect(node: exp.Expr) -> None:
-            if hasattr(node, "comments") and node.comments:
-                for c in node.comments:
-                    if c and c.strip():
-                        comments.append(c.strip())
-            for child in node.iter_expressions():
-                collect(child)
-
-        collect(expr)
+        for root in nodes:
+            if root is None:
+                continue
+            walk = [root] if own else root.walk(prune=lambda node: node is skip)
+            for node in walk:
+                if node is skip or not node.comments:
+                    continue
+                if id(node) in self._commented and not again:
+                    continue
+                self._commented.add(id(node))
+                comments.extend(c.strip() for c in node.comments if c and c.strip())
         return comments
 
     def _get_table_columns(
@@ -1070,10 +1217,10 @@ class VisualASQLGenerator(Generator):
                 return self._raw(expr)
             result: dict[str, t.Any] = {
                 "type": "column",
-                "name": expr.name,
+                "name": _name_part(expr.this) or expr.name,
             }
-            if expr.table:
-                result["table"] = expr.table
+            if table := expr.args.get("table"):
+                result["table"] = _name_part(table) or table.name
             if hasattr(expr, "type") and expr.type:
                 result["data_type"] = str(expr.type)
             return result
@@ -1356,8 +1503,7 @@ class VisualASQLGenerator(Generator):
                     return None
                 # `select *, expr as alias` in place
                 star_columns: list[dict[str, t.Any]] = [{"name": "*"}] + [
-                    {"name": alias.alias, "expression": self._text(alias.this)}
-                    for alias in aliases
+                    self._aliased_column(alias) for alias in aliases
                 ]
                 return [
                     {
@@ -1368,15 +1514,13 @@ class VisualASQLGenerator(Generator):
                 ]
             if not all(self._is_plain_column(c) and not c.table for c in except_cols):
                 return None
-            return self._column_op_transforms([c.name for c in except_cols], aliases)
+            return self._column_op_transforms(
+                {c.name: self._column_name(c) for c in except_cols}, aliases
+            )
 
         columns = self._select_columns(exprs)
         if columns is None:
             return None
-        select_comments: list[str] = []
-        for expr in exprs:
-            if expr_comments := self._get_comments(expr):
-                select_comments.extend(expr_comments)
         transform: dict[str, t.Any] = {
             "type": "select",
             "columns": [
@@ -1389,25 +1533,38 @@ class VisualASQLGenerator(Generator):
             ],
             "_columns": columns,
         }
-        if select_comments:
-            transform["comments"] = select_comments
         return [transform]
 
+    @staticmethod
+    def _alias_fits(alias: exp.Alias) -> bool:
+        """Can a name slot hold this alias? Not an unquoted keyword
+        (`a as case`): json_to_asql would quote it."""
+        identifier = alias.args.get("alias")
+        return not (
+            isinstance(identifier, exp.Identifier) and _name_part(identifier) is None
+        )
+
+    def _aliased_column(self, alias: exp.Alias) -> dict[str, t.Any]:
+        """Column entry for `expr as name`; an alias that does not fit a name
+        slot stays in the expression text."""
+        if not self._alias_fits(alias):
+            text = self._text(alias)
+            return {"name": text, "expression": text}
+        return {"name": self._alias_name(alias), "expression": self._text(alias.this)}
+
     def _extend_transform(self, aliases: list[exp.Alias]) -> dict[str, t.Any]:
-        columns = [
-            {"name": alias.alias, "expression": self._text(alias.this)}
-            for alias in aliases
-        ]
+        columns = [self._aliased_column(alias) for alias in aliases]
         return {"type": "extend", "columns": columns}
 
     def _column_op_transforms(
-        self, except_names: list[str], aliases: list[exp.Alias]
+        self, except_names: dict[str, str], aliases: list[exp.Alias]
     ) -> list[dict[str, t.Any]] | None:
         """Decompose `* EXCLUDE (...), a AS b, f(c) AS c` into except/rename/replace.
 
         The parser merges those stages into one projection (excluded names
         sorted, aliases in stage order), so emitting them in alias order
-        rebuilds the same projection.
+        rebuilds the same projection. ``except_names`` maps each excluded
+        column to its name-slot spelling.
         """
         consumed: set[str] = set()
         ops: list[tuple[str, dict[str, t.Any]]] = []
@@ -1421,18 +1578,34 @@ class VisualASQLGenerator(Generator):
                 and source.name not in consumed
                 and source.name != new_name
             ):
-                ops.append(("rename", {"from": source.name, "to": new_name}))
+                ops.append(
+                    (
+                        "rename",
+                        {
+                            "from": except_names[source.name],
+                            "to": self._alias_name(alias),
+                        },
+                    )
+                )
                 consumed.add(source.name)
             elif new_name in except_names and new_name not in consumed:
                 ops.append(
-                    ("replace", {"name": new_name, "expression": self._text(source)})
+                    (
+                        "replace",
+                        {
+                            "name": except_names[new_name],
+                            "expression": self._text(source),
+                        },
+                    )
                 )
                 consumed.add(new_name)
             else:
                 return None
 
         transforms: list[dict[str, t.Any]] = []
-        leftover = [name for name in except_names if name not in consumed]
+        leftover = [
+            spelled for name, spelled in except_names.items() if name not in consumed
+        ]
         if leftover:
             transforms.append({"type": "except", "columns": leftover})
         for kind, entry in ops:
@@ -1452,10 +1625,7 @@ class VisualASQLGenerator(Generator):
             if isinstance(expr, exp.Star):
                 return None
             if isinstance(expr, exp.Alias):
-                col_info: dict[str, t.Any] = {
-                    "name": expr.alias,
-                    "expression": self._text(expr.this),
-                }
+                col_info: dict[str, t.Any] = self._aliased_column(expr)
                 if hasattr(expr, "type") and expr.type:
                     col_info["type"] = str(expr.type)
                 columns.append(col_info)
@@ -1465,9 +1635,10 @@ class VisualASQLGenerator(Generator):
                 # orders.* keeps its table; json_to_asql pastes the expression.
                 columns.append({"name": "*", "expression": self._text(expr)})
             elif self._is_plain_column(expr):
-                col_info = {"name": _name_part(expr.name)}
-                if expr.table:
-                    col_info["source"] = expr.table  # json_to_asql writes t.col
+                col_info = {"name": _name_part(expr.this) or expr.name}
+                if table := expr.args.get("table"):
+                    # json_to_asql writes t.col
+                    col_info["source"] = _name_part(table) or table.name
                 if hasattr(expr, "type") and expr.type:
                     col_info["type"] = str(expr.type)
                 columns.append(col_info)
@@ -1502,8 +1673,16 @@ class VisualASQLGenerator(Generator):
                 if hasattr(expr, "type") and expr.type:
                     dim_info["type"] = str(expr.type)
                 dim_columns.append(dim_info)
+            elif isinstance(expr, exp.Alias) and not self._alias_fits(expr):
+                dims.append({"expression": self._text(expr), "alias": None})
+                dim_columns.append({"name": expr.alias})
             elif isinstance(expr, exp.Alias):
-                dims.append({"expression": self._text(expr.this), "alias": expr.alias})
+                dims.append(
+                    {
+                        "expression": self._text(expr.this),
+                        "alias": self._alias_name(expr),
+                    }
+                )
                 dim_columns.append({"name": expr.alias})
             else:
                 dims.append({"expression": self._text(expr), "alias": None})
@@ -1598,7 +1777,9 @@ class VisualASQLGenerator(Generator):
 
     def _aggregate_json(self, expr: exp.Expr) -> dict[str, t.Any]:
         """Aggregate entry: structured for `agg(column)`, expression text otherwise."""
-        alias = expr.alias if isinstance(expr, exp.Alias) else None
+        if isinstance(expr, exp.Alias) and not self._alias_fits(expr):
+            return {"expression": self._text(expr), "alias": None}
+        alias = self._alias_name(expr) if isinstance(expr, exp.Alias) else None
         core = expr.this if isinstance(expr, exp.Alias) else expr
         if isinstance(core, exp.AggFunc):
             this = core.this
@@ -1664,17 +1845,32 @@ class VisualASQLGenerator(Generator):
 
         return expressions
 
-    def _count_transform(
-        self, key: str, clause: exp.Limit | exp.Offset
-    ) -> dict[str, t.Any]:
-        """limit/offset transform; a non-integer count keeps its expression."""
-        extras = {
-            k for k, v in clause.args.items() if v and k not in ("expression", "this")
-        }
+    def _count_transform(self, key: str, clause: exp.Expr) -> dict[str, t.Any] | None:
+        """limit/offset transform; a non-integer count keeps its expression.
+
+        None when the clause is more than a count (`FETCH FIRST n ROWS WITH
+        TIES`, `LIMIT n BY k`): the pipeline has no step for it.
+        """
+        if not isinstance(clause, (exp.Limit, exp.Offset)):
+            return None  # exp.Fetch sits in the `limit` slot too
+        percent = False
+        for name, value in clause.args.items():
+            if name in ("expression", "this") or not value:
+                continue
+            if name != "limit_options" or key != "limit":
+                return None
+            if value.args.get("rows") or value.args.get("with_ties"):
+                return None
+            percent = bool(value.args.get("percent"))
+        if clause.expression is None:
+            return None
+        transform: dict[str, t.Any] = {"type": key, "count": None}
         value = clause.expression
-        if not extras and isinstance(value, exp.Literal) and value.is_number:
-            try:
-                return {"type": key, "count": int(value.this)}
-            except ValueError:
-                pass
-        return {"type": key, "count": None, "expression": self._text(clause.expression)}
+        if isinstance(value, exp.Literal) and value.is_number:
+            with contextlib.suppress(ValueError):
+                transform["count"] = int(value.this)
+        if transform["count"] is None:
+            transform["expression"] = self._text(value)
+        if percent:
+            transform["percent"] = True  # `limit 10 percent`
+        return transform

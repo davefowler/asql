@@ -2543,6 +2543,9 @@ function renderPipeStepContent(transform) {
             const count = transform.count || transform.limit || 0;
             const offset = transform.offset;
             let limitStr = `<span class="value-number">${count}</span>`;
+            if (transform.percent) {
+                limitStr += ` <span class="value-operator">percent</span>`;
+            }
             if (offset) {
                 limitStr += ` <span class="value-operator">offset</span> <span class="value-number">${offset}</span>`;
             }
@@ -2667,7 +2670,7 @@ function renderOutputBlockBody(transform) {
             return `${keyword('order by')} ${orders}`;
         }
         case 'limit':
-            return `${keyword('limit')} ${num(transform.count ?? 10)}`;
+            return `${keyword('limit')} ${num(transform.count ?? 10)}${transform.percent ? ' ' + keyword('percent') : ''}`;
         case 'offset':
             return `${keyword('offset')} ${num(transform.offset ?? 0)}`;
         case 'distinct':

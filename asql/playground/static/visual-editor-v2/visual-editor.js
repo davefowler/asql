@@ -515,7 +515,7 @@ class VisualEditorV2 {
         return '';
 
       case 'limit':
-        return `<span class="value-number">${transform.count || ''}</span>`;
+        return `<span class="value-number">${transform.count || ''}</span>${transform.percent ? ' <span class="value-operator">percent</span>' : ''}`;
 
       case 'join':
         const joinType = transform.join_type || 'join';
