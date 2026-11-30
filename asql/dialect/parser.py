@@ -31,7 +31,7 @@ from sqlglot.parser import Parser
 from sqlglot.tokens import Token, TokenType
 
 from asql.core import Context, Registry, macros
-from asql.core.hooks import StepDef, takes_dialect
+from asql.core.hooks import OperatorDef, StepDef, takes_dialect
 from asql.core.passes import run_passes
 from asql.core.provenance import DEFINITIONS_META, remember_call
 from asql.dialect.staging import (
@@ -46,7 +46,6 @@ from asql.dialect.staging import (
 from asql.dialect.transforms.count_entity import ENTITY_CANDIDATE
 from asql.errors import ASQLCompilationError
 from asql.expressions import Definition
-from asql.functions import STRING_OP_META
 from asql.stdlib import REGISTRY
 
 if t.TYPE_CHECKING:
@@ -479,15 +478,6 @@ class ASQLParser(Parser):
         }
     )
 
-    # `month of year col` extracts an integer part; `month(col)` truncates.
-    _EXTRACT_PARTS: t.ClassVar[dict[tuple[str, str, str], str]] = {
-        ("DAY", "OF", "MONTH"): "DAY",
-        ("DAY", "OF", "YEAR"): "DOY",
-        ("WEEK", "OF", "YEAR"): "WEEK",
-        ("MONTH", "OF", "YEAR"): "MONTH",
-        ("QUARTER", "OF", "YEAR"): "QUARTER",
-    }
-
     # Use && for AND (like PRQL)
     CONJUNCTION = {
         **Parser.CONJUNCTION,
@@ -590,6 +580,10 @@ class ASQLParser(Parser):
     # Steps that may follow a SELECT-first SQL query.
     TRAILING_STEPS: t.ClassVar[frozenset[str]] = REGISTRY.trailing_steps()
 
+    # Word operators (asql/stdlib/operators.py), longest spelling first.
+    INFIX_OPERATORS: t.ClassVar[list[OperatorDef]] = REGISTRY.operators_at("infix")
+    PREFIX_OPERATORS: t.ClassVar[list[OperatorDef]] = REGISTRY.operators_at("prefix")
+
     # Function aliases for natural language
     # Functions come from the registry (asql/stdlib/functions.py for the
     # built-in ones): the call form, and the two paren-free spellings.
@@ -623,6 +617,8 @@ class ASQLParser(Parser):
             "WORD_STEPS": registry.word_steps(),
             "RESERVED_STEP_WORDS": registry.reserved_step_words(),
             "TRAILING_STEPS": registry.trailing_steps(),
+            "INFIX_OPERATORS": registry.operators_at("infix"),
+            "PREFIX_OPERATORS": registry.operators_at("prefix"),
         }
         return type(cls.__name__, (cls,), tables)
 
@@ -2732,90 +2728,21 @@ class ASQLParser(Parser):
         return exp.Is(this=this, expression=null, negate=isinstance(eq, exp.NEQ))
 
     def _parse_comparison(self, this: exp.Expr | None = None) -> exp.Expr | None:
-        """Parse comparison expressions with ASQL string-matching operators.
-
-        Supports:
-        - contains / icontains
-        - starts with / istarts with
-        - ends with / iends with
-        - matches
-        """
+        """Comparison level, with the registered infix word operators
+        (`name contains 'x'`, `name starts with 'J'`, ...)."""
         index = self._index
         left = this or self._parse_range()
 
         if left and self._curr and self._curr.token_type == TokenType.VAR:
-
-            def build_like(
-                right: exp.Expr,
-                *,
-                wrap_left: str,
-                wrap_right: str,
-                case_insensitive: bool,
-                written: str,
-            ) -> exp.Expr:
-                pattern: exp.Expr
-                if isinstance(right, exp.Literal) and right.is_string:
-                    pattern = exp.Literal.string(f"{wrap_left}{right.this}{wrap_right}")
-                else:
-                    parts: list[exp.Expr] = []
-                    if wrap_left:
-                        parts.append(exp.Literal.string(wrap_left))
-                    parts.append(right)
-                    if wrap_right:
-                        parts.append(exp.Literal.string(wrap_right))
-                    pattern = exp.Concat(expressions=parts) if len(parts) > 1 else right
-
-                like_cls: type[exp.Expr] = exp.ILike if case_insensitive else exp.Like
-                like = like_cls(this=left, expression=pattern)
-                like.meta[STRING_OP_META] = written
-                return like
-
-            # String operators: tokens to match -> (wrap_left, wrap_right, case_insensitive)
-            string_ops = {
-                ("CONTAINS",): ("%", "%", False),
-                ("ICONTAINS",): ("%", "%", True),
-                ("STARTS", "WITH"): ("", "%", False),
-                ("ISTARTS", "WITH"): ("", "%", True),
-                ("ENDS", "WITH"): ("%", "", False),
-                ("IENDS", "WITH"): ("%", "", True),
-                ("MATCHES",): ("", "", False),  # Regex - handled specially
-            }
-
-            matched = None
-            written = ""
-            for tokens, config in string_ops.items():
-                if self._match_text_seq(*tokens):
-                    matched = config
-                    written = " ".join(tokens).lower()
-                    break
-
-            if not matched:
-                self._retreat(index)
-                return super()._parse_comparison(this)
-
-            wrap_left, wrap_right, case_insensitive = matched
-
-            # Handle MATCHES specially - it's regex, not LIKE
-            if wrap_left == "" and wrap_right == "" and not case_insensitive:
-                # This was MATCHES - use REGEXP
+            for operator in self.INFIX_OPERATORS:
+                if not self._match_text_seq(*operator.words):
+                    continue
                 right = self._parse_range()
-                if not right:
-                    self.raise_error("Expected pattern after MATCHES")
-                return exp.RegexpLike(this=left, expression=right)
-
-            right = self._parse_range()
-            if right is None:
-                self.raise_error(
-                    "Expected string literal or expression after string operator"
-                )
-                return super()._parse_comparison(this)
-            return build_like(
-                right,
-                wrap_left=wrap_left,
-                wrap_right=wrap_right,
-                case_insensitive=case_insensitive,
-                written=written,
-            )
+                if right is None:
+                    self.raise_error(
+                        f"Expected an expression after `{operator.spelling}`"
+                    )
+                return operator.build(left, right)
 
         self._retreat(index)
         return super()._parse_comparison(this)
@@ -2880,21 +2807,14 @@ class ASQLParser(Parser):
         return super()._parse_unary()
 
     def _parse_asql_multiword_unary(self, start_index: int) -> exp.Expr | None:
-        """Parse ASQL multi-word unary sugar like `day of week col` and `row number()`."""
-        if self._match_text_seq("DAY", "OF", "WEEK"):
-            argument = self._parse_column()
-            if not argument:
-                self.raise_error("Expected expression after 'day of week'")
-            return exp.DayOfWeek(this=argument)
-
-        for words, part in self._EXTRACT_PARTS.items():
-            if self._match_text_seq(*words):
+        """The registered prefix word operators (`day of week col`), and
+        `row number()`."""
+        for operator in self.PREFIX_OPERATORS:
+            if self._match_text_seq(*operator.words):
                 argument = self._parse_column()
                 if not argument:
-                    self.raise_error(
-                        f"Expected expression after '{' '.join(words).lower()}'"
-                    )
-                return exp.Extract(this=exp.var(part), expression=argument)
+                    self.raise_error(f"Expected expression after '{operator.spelling}'")
+                return operator.build(argument)
 
         row_number_index = self._index
         if self._match_text_seq("ROW", "NUMBER") and self._match(TokenType.L_PAREN):

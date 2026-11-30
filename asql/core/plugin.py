@@ -12,6 +12,7 @@ import inspect
 import typing as t
 
 from sqlglot import exp
+from sqlglot.tokens import Tokenizer, TokenType
 
 from asql.core import macros
 from asql.core.context import Context
@@ -348,6 +349,7 @@ class Registry:
                 self.steps[step.keyword] = step
             for operator in plugin.operators:
                 claim(f"{operator.position} operator", operator.spelling, plugin)
+                _check_operator_words(operator)
                 self.operators.append(operator)
             for declared in plugin.passes:
                 claim("pass", declared.name, plugin)
@@ -429,6 +431,18 @@ class Registry:
     def normalize_setting(self, key: str, value: t.Any) -> t.Any:
         setting = self.settings.get(key)
         return setting.normalize(value) if setting else value
+
+
+def _check_operator_words(operator: OperatorDef) -> None:
+    """An operator is recognized where a plain word can appear, so its first
+    word cannot be one the tokenizer already reads as a SQL keyword."""
+    first = operator.words[0]
+    token = Tokenizer.KEYWORDS.get(first)
+    if token is not None and token is not TokenType.VAR:
+        raise ValueError(
+            f"operator {operator.spelling!r} cannot start with {first.lower()!r}: "
+            "it is a SQL keyword"
+        )
 
 
 def _remembering(written: str, function: FunctionDef) -> Builder:

@@ -251,3 +251,66 @@ class TestSteps:
         plugin.step("where")(lambda p, q: q)
         with pytest.raises(ValueError, match="step 'where' is registered by both"):
             asql.transpile("from t", plugins=[plugin])
+
+
+class TestOperators:
+    @staticmethod
+    def _plugin() -> asql.Plugin:
+        plugin = asql.Plugin("operators")
+
+        @plugin.operator("within range")
+        def within_range(left, right):  # x within range [lo, hi]
+            low, high = right.expressions
+            return exp.Between(this=left, low=low, high=high)
+
+        @plugin.operator("within")  # a shorter spelling of the same first word
+        def within(left, right):
+            return exp.In(this=left, expressions=right.expressions)
+
+        @plugin.operator("absolute", position="prefix")
+        def absolute(operand):
+            return exp.Abs(this=operand)
+
+        return plugin
+
+    def compile(self, query: str) -> str:
+        (sql,) = asql.transpile(query, plugins=[self._plugin()])
+        return sql
+
+    def test_infix_operator(self):
+        assert self.compile("from t where amount within range [1, 9]") == (
+            "SELECT * FROM t WHERE amount BETWEEN 1 AND 9"
+        )
+
+    def test_infix_operator_binds_at_comparison_level(self):
+        assert self.compile("from t where a + 1 within range [1, 9] and b = 2") == (
+            "SELECT * FROM t WHERE a + 1 BETWEEN 1 AND 9 AND b = 2"
+        )
+
+    def test_longest_spelling_wins(self):
+        assert self.compile("from t where status within ['a', 'b']") == (
+            "SELECT * FROM t WHERE status IN ('a', 'b')"
+        )
+
+    def test_operator_cannot_start_with_a_sql_keyword(self):
+        plugin = asql.Plugin("bad")
+        plugin.operator("is within")(lambda left, right: left)
+        with pytest.raises(ValueError, match="cannot start with 'is'"):
+            asql.transpile("from t", plugins=[plugin])
+
+    def test_prefix_operator(self):
+        assert self.compile("from t select absolute delta as d") == (
+            "SELECT ABS(delta) AS d FROM t"
+        )
+
+    def test_built_in_operators_still_work_alongside(self):
+        sql = self.compile(
+            "from t where name contains 'x' and day of week d = 1 and n within range [1, 2]"
+        )
+        assert "name LIKE '%x%'" in sql and "n BETWEEN 1 AND 2" in sql
+
+    def test_two_plugins_cannot_take_one_spelling(self):
+        clash = asql.Plugin("clash")
+        clash.operator("contains")(lambda left, right: left)
+        with pytest.raises(ValueError, match="infix operator 'contains'"):
+            asql.transpile("from t", plugins=[clash])
