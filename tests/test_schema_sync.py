@@ -519,3 +519,60 @@ class TestUISchemaModule:
         assert isinstance(transforms, dict)
         assert len(transforms) > 0
         assert "where" in transforms
+
+
+class TestRegistryIsTheSourceOfTruth:
+    """Facts the editor metadata repeats from the registry must agree with it."""
+
+    @staticmethod
+    def _entries() -> dict:
+        schema = get_schema()
+        entries: dict = {}
+        for functions in schema.get("functions", {}).values():
+            entries.update(functions)
+        for name, entry in schema.get("aggregates", {}).items():
+            entries.setdefault(name, entry)
+        return entries
+
+    def test_aliases_and_paren_free_forms_match_the_registry(self):
+        from asql.stdlib import REGISTRY
+
+        entries = self._entries()
+        wrong = []
+        for function in REGISTRY.describe()["functions"]:
+            entry = entries.get(function["name"])
+            if entry is None:
+                continue
+            aliases = sorted(alias.lower() for alias in entry.get("aliases", []))
+            if aliases != function["aliases"]:
+                wrong.append(
+                    f"{function['name']}: aliases {aliases} != {function['aliases']}"
+                )
+            paren_free = function["natural"] or function["spoken"]
+            if bool(entry.get("natural_syntax")) != paren_free:
+                wrong.append(
+                    f"{function['name']}: natural_syntax should be {paren_free}"
+                )
+        assert not wrong, "ui-metadata.json disagrees with the registry:\n" + "\n".join(
+            wrong
+        )
+
+    def test_playground_vocabulary_is_generated(self):
+        from asql.editor import VOCABULARY_JS, vocabulary_js
+
+        assert VOCABULARY_JS.read_text() == vocabulary_js(), (
+            "asql-vocabulary.js is out of date: run `just vocabulary`"
+        )
+
+    def test_vocabulary_follows_a_plugin(self):
+        import asql
+        from asql.editor import vocabulary
+        from asql.stdlib import REGISTRY
+
+        plugin = asql.Plugin("words")
+        plugin.macro("safe_divide(a, b)", "a / nullif(b, 0)")
+        plugin.step("top")(lambda p, q: q)
+        plugin.operator("within range")(lambda left, right: left)
+        words = vocabulary(REGISTRY.extended([plugin]))
+        assert "safe_divide" in words["functions"]
+        assert {"top", "within", "range"} <= set(words["keywords"])

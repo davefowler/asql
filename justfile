@@ -47,6 +47,10 @@ fix:
     uv run --all-extras --locked ruff check --fix .
     uv run --all-extras --locked ruff format .
 
+# Regenerate the playground's word lists from the registry (asql/editor.py)
+vocabulary:
+    uv run --all-extras --locked python -c "from asql.editor import write_vocabulary_js; print(write_vocabulary_js())"
+
 # Build the docs site into ./site
 docs-build:
     uv run --all-extras --locked mkdocs build -d site

@@ -77,11 +77,15 @@ for _name, _class in (
     ("MAX", exp.Max),
 ):
     plugin.builder(_name, f.build_natural_agg(_class), natural=True, call=False)
-plugin.builder("MINIMUM", f.build_natural_agg(exp.Min), natural=True, call=False)
-plugin.builder("MAXIMUM", f.build_natural_agg(exp.Max), natural=True, call=False)
+plugin.builder(
+    "MINIMUM", f.build_natural_agg(exp.Min), natural=True, call=False, alias_of="MIN"
+)
+plugin.builder(
+    "MAXIMUM", f.build_natural_agg(exp.Max), natural=True, call=False, alias_of="MAX"
+)
 
-plugin.builder("TOTAL", exp.Sum.from_arg_list, natural=True)
-plugin.builder("AVERAGE", exp.Avg.from_arg_list, natural=True)
+plugin.builder("TOTAL", exp.Sum.from_arg_list, natural=True, alias_of="SUM")
+plugin.builder("AVERAGE", exp.Avg.from_arg_list, natural=True, alias_of="AVG")
 # uniq(col) → COUNT(DISTINCT col)
 plugin.builder("UNIQ", f.build_count_distinct, natural=True)
 
@@ -96,8 +100,8 @@ def _offset(node: type[exp.Func]) -> t.Callable[[list[t.Any]], exp.Expr]:
 
 plugin.builder("PRIOR", _offset(exp.Lag))
 plugin.builder("NEXT", _offset(exp.Lead))
-plugin.builder("ARGMAX", exp.ArgMax.from_arg_list, remember=True)
-plugin.builder("ARGMIN", exp.ArgMin.from_arg_list, remember=True)
+plugin.builder("ARGMAX", exp.ArgMax.from_arg_list, remember=True, alias_of="ARG_MAX")
+plugin.builder("ARGMIN", exp.ArgMin.from_arg_list, remember=True, alias_of="ARG_MIN")
 
 # -- misc --------------------------------------------------------------------
 

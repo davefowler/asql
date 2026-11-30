@@ -162,6 +162,7 @@ class Plugin:
         spoken: bool = False,
         call: bool = True,
         remember: bool = False,
+        alias_of: str | None = None,
     ) -> None:
         """Register a builder that takes the raw argument list (sqlglot's
         `Parser.FUNCTIONS` protocol). `function` is the friendlier form."""
@@ -174,6 +175,7 @@ class Plugin:
                 spoken=spoken,
                 call=call,
                 remember=remember,
+                alias_of=alias_of,
             )
         )
 
@@ -539,14 +541,23 @@ class Registry:
     def describe(self) -> dict[str, t.Any]:
         """What this plugin set adds, by name: for editors, completions and
         documentation that should follow the registry and not a second list."""
+        distinct = list({id(f): f for f in self.functions.values()}.values())
         functions = [
             {
                 "name": function.name.lower(),
-                "aliases": sorted(alias.lower() for alias in function.aliases),
+                "aliases": sorted(
+                    [alias.lower() for alias in function.aliases]
+                    + [
+                        other.name.lower()
+                        for other in distinct
+                        if (other.alias_of or "").upper() == function.name.upper()
+                    ]
+                ),
                 "natural": function.natural,
                 "spoken": function.spoken,
             }
-            for function in {id(f): f for f in self.functions.values()}.values()
+            for function in distinct
+            if function.alias_of is None
         ]
         return {
             "plugins": [plugin.name for plugin in self.plugins],

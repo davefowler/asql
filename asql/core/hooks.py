@@ -62,6 +62,9 @@ class FunctionDef:
     natural: bool = False
     spoken: bool = False
     call: bool = True
+    # Another registered function this one is a second name for (`total` for
+    # `sum`), when the two cannot share one registration. Descriptive only.
+    alias_of: str | None = None
     # Tag the built node with the written call so SQL → ASQL and the visual
     # editor print `name(args)` and not its expansion.
     remember: bool = False
