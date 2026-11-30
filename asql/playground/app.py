@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from sqlglot.dialects import Dialects
 
 import asql
+from asql.dialect import ASQL
 from asql.errors import ASQLCompilationError, ASQLSyntaxError
 from asql.json_schema import json_to_asql
 
@@ -37,6 +38,7 @@ from .schema import (
     get_table_names,
     playground_schema,
 )
+from .settings_schema import settings_schema
 
 
 def get_dialect_options(panel: str = "from") -> list[dict[str, t.Any]]:
@@ -384,143 +386,9 @@ async def api_normalize(request: NormalizeRequest) -> dict[str, t.Any]:
 
 @app.get("/api/settings-schema")
 async def api_settings_schema() -> dict[str, t.Any]:
-    """Get the settings schema for the playground settings modal."""
-    return {
-        "compile": {
-            "title": "Compile Settings",
-            "description": "Settings that affect how ASQL is compiled to SQL",
-            "fields": [
-                {
-                    "name": "week_start",
-                    "label": "Week Start",
-                    "type": "select",
-                    "options": ["monday", "sunday"],
-                    "default": "monday",
-                    "description": "Which day the week() function starts on",
-                },
-                {
-                    "name": "relative_date_type",
-                    "label": "Relative Date Type",
-                    "type": "select",
-                    "options": ["timestamp", "date"],
-                    "default": "timestamp",
-                    "description": "What type '7 days ago' compiles to",
-                },
-                {
-                    "name": "infer_join_keys",
-                    "label": "Infer Join Keys",
-                    "type": "boolean",
-                    "default": False,
-                    "description": "Infer join keys using {table}_id convention when no schema is available",
-                },
-                {
-                    "name": "passthrough_comments",
-                    "label": "Passthrough Comments",
-                    "type": "boolean",
-                    "default": True,
-                    "description": "Preserve ASQL source comments in the generated SQL output",
-                },
-                {
-                    "name": "include_transpilation_comments",
-                    "label": "Transpilation Comments",
-                    "type": "boolean",
-                    "default": True,
-                    "description": "Add explanatory comments about ASQL transformations (auto-spine, cohort, etc.)",
-                },
-            ],
-        },
-        "style": {
-            "title": "Style Settings",
-            "description": "Settings that affect ASQL output style (for SQL → ASQL)",
-            "fields": [
-                {
-                    "name": "equality",
-                    "label": "Equality Operator",
-                    "type": "select",
-                    "options": [
-                        {"value": "single", "label": "= (SQL style)"},
-                        {"value": "double", "label": "== (Python style)"},
-                    ],
-                    "default": "single",
-                    "description": "Which equality operator to use",
-                },
-                {
-                    "name": "count",
-                    "label": "Count Notation",
-                    "type": "select",
-                    "options": [
-                        {"value": "hash", "label": "# (shorthand)"},
-                        {"value": "function", "label": "count(*) (function)"},
-                    ],
-                    "default": "hash",
-                    "description": "How to write count expressions",
-                },
-                {
-                    "name": "coalesce",
-                    "label": "Null Coalescing",
-                    "type": "select",
-                    "options": [
-                        {"value": "operator", "label": "?? (operator)"},
-                        {"value": "function", "label": "coalesce() (function)"},
-                    ],
-                    "default": "operator",
-                    "description": "How to write null coalescing",
-                },
-                {
-                    "name": "descending",
-                    "label": "Descending Order",
-                    "type": "select",
-                    "options": [
-                        {"value": "prefix", "label": "-col (prefix)"},
-                        {"value": "suffix", "label": "col DESC (suffix)"},
-                    ],
-                    "default": "prefix",
-                    "description": "How to write descending order",
-                },
-                {
-                    "name": "cast",
-                    "label": "Type Casting",
-                    "type": "select",
-                    "options": [
-                        {"value": "double_colon", "label": ":: (PostgreSQL)"},
-                        {"value": "function", "label": "CAST() (SQL standard)"},
-                    ],
-                    "default": "double_colon",
-                    "description": "How to write type casts",
-                },
-                {
-                    "name": "quotes",
-                    "label": "String Quotes",
-                    "type": "select",
-                    "options": [
-                        {"value": "double", "label": '"double"'},
-                        {"value": "single", "label": "'single'"},
-                    ],
-                    "default": "double",
-                    "description": "Which quote style to use for strings",
-                },
-                {
-                    "name": "function_shorthand",
-                    "label": "Function Shorthand",
-                    "type": "select",
-                    "options": [
-                        {"value": "underscore", "label": "sum_amount (underscore)"},
-                        {"value": "space", "label": "sum amount (space)"},
-                        {"value": "parens", "label": "sum(amount) (parens)"},
-                    ],
-                    "default": "underscore",
-                    "description": "How to write function shorthands",
-                },
-                {
-                    "name": "ignore_aliases",
-                    "label": "Ignore Aliases",
-                    "type": "boolean",
-                    "default": True,
-                    "description": "Strip column aliases from output (lets ASQL's auto-naming generate clean output)",
-                },
-            ],
-        },
-    }
+    """The settings form: every boolean or multiple-choice setting in the
+    registry, with the registry's own defaults and choices."""
+    return settings_schema(ASQL.REGISTRY)
 
 
 @app.get("/api/examples")

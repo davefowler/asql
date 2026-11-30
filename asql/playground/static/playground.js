@@ -114,25 +114,10 @@ let visualStylePreference = localStorage.getItem('asql_visual_style') || 'text';
 // Show columns preference (persisted in localStorage)
 let showColumnsPreference = localStorage.getItem('asql_show_columns') === 'true';
 
-const defaultSettings = {
-    compile: {
-        auto_spine: true,
-        week_start: 'monday',
-        relative_date_type: 'timestamp',
-        invent_join_keys: true,
-        passthrough_comments: true,
-        include_transpilation_comments: true
-    },
-    style: {
-        equality: 'single',
-        count: 'hash',
-        coalesce: 'operator',
-        descending: 'prefix',
-        cast: 'double_colon',
-        quotes: 'double',
-        function_shorthand: 'underscore'
-    }
-};
+// Defaults are the settings registry's, read from /api/settings-schema at
+// startup (applySettingsDefaults). Until they arrive, currentSettings holds
+// only the stored overrides, which is exactly what the requests send.
+const defaultSettings = { compile: {}, style: {} };
 
 // ========== Embedding Detection ==========
 const isEmbedded = window.ASQL_EMBEDDED || (window.parent !== window && window.parent.location.hostname === window.location.hostname);
@@ -296,12 +281,32 @@ async function fetchSettingsSchema() {
         const response = await fetch('/api/settings-schema');
         if (response.ok) {
             settingsSchemaCache = await response.json();
+            applySettingsDefaults(settingsSchemaCache);
             return settingsSchemaCache;
         }
     } catch (e) {
         console.warn('Failed to fetch settings schema:', e);
     }
     return null;
+}
+
+function applySettingsDefaults(schema) {
+    for (const category of ['compile', 'style']) {
+        const fields = (schema[category] && schema[category].fields) || [];
+        const known = new Set(fields.map(field => field.name));
+        for (const field of fields) {
+            defaultSettings[category][field.name] = field.default;
+            if (!(field.name in currentSettings[category])) {
+                currentSettings[category][field.name] = field.default;
+            }
+        }
+        // A stored override for a setting that no longer exists would be
+        // refused by the server on every request.
+        for (const name of Object.keys(currentSettings[category])) {
+            if (!known.has(name)) delete currentSettings[category][name];
+        }
+    }
+    updateSettingsButton();
 }
 
 async function renderSettingsForm() {
@@ -1708,6 +1713,7 @@ document.addEventListener('keydown', function(e) {
 
 // ========== Initialize ==========
 loadSettingsFromStorage();
+fetchSettingsSchema();
 
 document.addEventListener('DOMContentLoaded', function() {
     let modeCheckAttempts = 0;
