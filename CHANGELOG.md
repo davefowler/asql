@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/architecture.md` is rewritten to describe the code as it is (core, standard library, pipeline parser, passes)
 
 ### Fixed
+- `def`: a name SQL parses with its own grammar (`trim`, `cast`) and a keyword as a parameter name (`limit`, `left`) are refused when defined (the first was accepted and never used; the second was not substituted). A `plugin.macro` that calls itself raises instead of exhausting the stack
 - The visual editor's JSON no longer rewrites the query when it is given a schema: `from users` used to come back as an explicit select of every column, with every reference qualified
 - `select * except table.column` inside a CTE, a subquery or a union branch gets the same star expansion as at the top of a query
 - `json_to_asql` raises on a transform or expression type it does not know, and on a pipeline with no source (it used to skip the first two and emit `from # Enter table name`, which is not ASQL). Branches for transform types no writer produces (`per`, `rank`, `cohort`, ...), which emitted text the parser rejects, are removed: such steps travel as `raw`

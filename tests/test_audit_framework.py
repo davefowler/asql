@@ -202,3 +202,24 @@ class TestSettings:
         assert asql.transpile("from t", write="postgresql") == asql.transpile(
             "from t", write="postgres"
         )
+
+
+class TestDefinitions:
+    def test_macro_that_calls_itself(self):
+        """F13: it hit Python's recursion limit."""
+        plugin = Plugin("loop")
+        plugin.macro("again(a)", "again(a) + 1")
+        with pytest.raises(ASQLCompilationError, match="cannot call itself"):
+            asql.transpile("from t select again(x)", plugins=[plugin])
+
+    @pytest.mark.parametrize("name", ["trim", "cast", "extract"])
+    def test_def_cannot_take_a_name_with_its_own_sql_syntax(self, name):
+        """F12: the def was accepted and never used."""
+        with pytest.raises(ASQLCompilationError, match="own syntax"):
+            asql.transpile(f"def {name}(a) = a + 1\nfrom t select 1")
+
+    @pytest.mark.parametrize("param", ["limit", "left"])
+    def test_def_parameter_cannot_be_a_keyword(self, param):
+        """F14: the body read the keyword, not the parameter."""
+        with pytest.raises(sqlglot.errors.ParseError, match="keyword"):
+            asql.transpile(f"def f({param}) = {param} + 1\nfrom t select f(x)")

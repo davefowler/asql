@@ -670,8 +670,8 @@ gives query authors dbt-style macros with no Python and no warehouse objects.
 
 After the port, four read-only audits went over the whole package
 (`ai_notes/audit-2026-11-30.md`): 116 findings, most of them long-standing
-behavior the rewrite carried over. 49 are fixed with regression tests, 12
-partly, 55 are open and listed there with their status. The open ones that
+behavior the rewrite carried over. 52 are fixed with regression tests, 12
+partly, 52 are open and listed there with their status. The open ones that
 give wrong results rather than errors are in alias reuse on targets without
 lateral aliases (P2, P4, P5), fanout protection (P12 to P14), join inference
 in chains and with aliases (P15, P16), `recurse` (L6), SQL → ASQL dropping

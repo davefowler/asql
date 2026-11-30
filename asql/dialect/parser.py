@@ -619,6 +619,13 @@ class ASQLParser(Parser):
             if not self._curr or not self._curr.text.isidentifier():
                 self.raise_error(f"def {name}: expected a parameter name")
             assert self._curr is not None
+            if self._curr.token_type != TokenType.VAR:
+                # `limit`, `left`, `date`: the body would read it as the
+                # keyword, not as the parameter.
+                self.raise_error(
+                    f"def {name}: `{self._curr.text}` is a keyword and cannot "
+                    "name a parameter"
+                )
             params.append(self._curr.text)
             self._advance()
             if not self._match(TokenType.COMMA) and not (
@@ -629,6 +636,16 @@ class ASQLParser(Parser):
             self.raise_error(f"def {name}: expected = after the parameter list")
 
         upper = name.upper()
+        if (
+            upper in Parser.FUNCTION_PARSERS
+            or upper in Parser.NO_PAREN_FUNCTION_PARSERS
+        ):
+            # `trim(...)`, `cast(...)`: SQL reads these calls with a grammar of
+            # their own, before any function by that name is looked up.
+            raise ASQLCompilationError(
+                f"def {name}: `{name}` has its own syntax in SQL and cannot be "
+                "redefined; choose another name"
+            )
         # A def may stand in for a plain SQL function (`safe_divide` exists on
         # BigQuery only), but not for one of ASQL's own or an earlier def.
         if (

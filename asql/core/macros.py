@@ -90,11 +90,18 @@ def template_builder(
     """A function builder that parses `body` with the calling dialect on first
     use (so the body may use any function that dialect knows) and expands it."""
     parsed: dict[type, exp.Expr] = {}
+    parsing: set[type] = set()
 
     def build(args: list[t.Any], dialect: t.Any) -> exp.Expr:
         key = type(dialect)
+        if key in parsing:
+            raise ASQLCompilationError(f"{name}: a definition cannot call itself")
         if key not in parsed:
-            tree = dialect.parse_into(exp.Expr, body)[0]
+            parsing.add(key)
+            try:
+                tree = dialect.parse_into(exp.Expr, body)[0]
+            finally:
+                parsing.discard(key)
             if tree is None:
                 raise ASQLCompilationError(f"{name}: empty macro body")
             parsed[key] = tree
