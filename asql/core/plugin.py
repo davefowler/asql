@@ -21,6 +21,7 @@ from asql.core.hooks import (
     FunctionDef,
     OperatorDef,
     PassDef,
+    SpellingDef,
     Stage,
     StepDef,
     SyntaxDef,
@@ -46,6 +47,7 @@ class Plugin:
         self.passes: list[PassDef] = []
         self.settings: list[Setting] = []
         self.syntax_layers: list[SyntaxDef] = []
+        self.spellings: list[SpellingDef] = []
         self.table_entries: list[TableDef] = []
 
     def __repr__(self) -> str:
@@ -244,6 +246,24 @@ class Plugin:
 
         return register
 
+    # -- printing ASQL back -----------------------------------------------
+
+    def spelling(self, node: type[exp.Expr]) -> t.Callable[[F], F]:
+        """Say how a node type is printed as ASQL.
+
+            @plugin.spelling(exp.Abs)
+            def absolute(node, gen):
+                return f"absolute {gen.sql(node, 'this')}"
+
+        Return None to print that node the default way.
+        """
+
+        def register(func: F) -> F:
+            self.spellings.append(SpellingDef(node=node, fn=func))
+            return func
+
+        return register
+
     # -- escape hatches ---------------------------------------------------
 
     def syntax(self, method: str) -> t.Callable[[F], F]:
@@ -428,6 +448,14 @@ class Registry:
             tuple(written.split("_")): _remembering(written, function)
             for written, function in self.functions.items()
             if function.spoken and function.build is not None
+        }
+
+    def spellings(self) -> dict[type[exp.Expr], t.Callable[[t.Any, t.Any], str | None]]:
+        """Node type → how to print it as ASQL; a later plugin's entry wins."""
+        return {
+            spelling.node: spelling.fn
+            for plugin in self.plugins
+            for spelling in plugin.spellings
         }
 
     def syntax_layers(self, beyond: Registry | None = None) -> list[SyntaxDef]:

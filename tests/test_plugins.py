@@ -383,3 +383,112 @@ class TestSyntaxEscapeHatch:
         plugin.table("NO_SUCH_TABLE", 1, 2)
         with pytest.raises(ValueError, match="no table 'NO_SUCH_TABLE'"):
             asql.transpile("from t", plugins=[plugin])
+
+
+class TestRoundTrip:
+    """What a plugin adds is printed back as it was written."""
+
+    @staticmethod
+    def _plugin() -> asql.Plugin:
+        plugin = asql.Plugin("spelled")
+        plugin.macro("safe_divide(a, b)", "a / nullif(b, 0)")
+
+        @plugin.operator("within range")
+        def within_range(left, right):
+            low, high = right.expressions
+            return exp.Between(this=left, low=low, high=high)
+
+        @plugin.operator("absolute", position="prefix")
+        def absolute(operand):
+            return exp.Abs(this=operand)
+
+        @plugin.spelling(exp.Sqrt)
+        def root(node, gen):
+            return f"root({gen.sql(node, 'this')})"
+
+        @plugin.function
+        def root(x):  # noqa: F811 - the function the spelling prints
+            return exp.Sqrt(this=x)
+
+        return plugin
+
+    QUERY = (
+        "from orders where amount within range [1, 9] "
+        "select absolute discount as d, safe_divide(amount, tax) as r"
+    )
+
+    def _visual(self, query: str) -> tuple[str, list[dict]]:
+        import json
+
+        import sqlglot
+
+        from asql.visual_dialect import VisualASQL
+
+        dialect = asql.ASQL.with_plugins([self._plugin()])
+        visual = VisualASQL.with_plugins([self._plugin()])
+        (text,) = sqlglot.transpile(query, read=dialect(), write=visual())
+        return text, json.loads(text)
+
+    def test_origin_is_recorded_for_functions_and_operators(self):
+        import sqlglot
+
+        from asql.core.provenance import origin_of
+
+        dialect = asql.ASQL.with_plugins([self._plugin()])
+        tree = sqlglot.parse_one(self.QUERY, dialect=dialect())
+        written = sorted(
+            (origin.kind, origin.name)
+            for origin in (origin_of(node) for node in tree.walk())
+            if origin
+        )
+        assert written == [
+            ("call", "safe_divide"),
+            ("infix", "within range"),
+            ("prefix", "absolute"),
+        ]
+
+    def test_json_spells_plugin_operators_as_written(self):
+        text, _ = self._visual(self.QUERY)
+        assert "amount within range " in text
+        assert "absolute discount" in text
+        assert "safe_divide(amount, tax)" in text
+        assert "BETWEEN" not in text.upper()
+
+    def test_json_reads_back_to_the_same_query(self):
+        from asql.json_schema import json_to_asql
+
+        plugins = [self._plugin()]
+        _, pipelines = self._visual(self.QUERY)
+        back = json_to_asql(pipelines)
+        assert asql.transpile(back, plugins=plugins) == asql.transpile(
+            self.QUERY, plugins=plugins
+        )
+
+    def test_built_in_operators_keep_their_json_node_types(self):
+        _, pipelines = self._visual("from t where name contains 'x'")
+        (where,) = pipelines[0]["transforms"]
+        assert where["condition"]["type"] == "contains"
+
+    def test_spelling_prints_a_node_type_in_sql_to_asql(self):
+        import sqlglot
+
+        dialect = asql.ASQL.with_plugins([self._plugin()])
+        (text,) = sqlglot.transpile(
+            "SELECT SQRT(x) AS r FROM t", read="duckdb", write=dialect()
+        )
+        assert "root(x)" in text
+        (plain,) = sqlglot.transpile(
+            "SELECT SQRT(x) AS r FROM t", read="duckdb", write="asql"
+        )
+        assert "SQRT(x)" in plain
+
+    def test_spelling_can_decline(self):
+        import sqlglot
+
+        plugin = asql.Plugin("declines")
+        plugin.spelling(exp.Sqrt)(lambda node, gen: None)
+        dialect = asql.ASQL.with_plugins([plugin])
+        (text,) = sqlglot.transpile(
+            "SELECT SQRT(x) AS r FROM t", read="duckdb", write=dialect()
+        )
+        assert "SQRT(x)" in text

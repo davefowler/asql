@@ -170,6 +170,20 @@ class SyntaxDef:
     fn: t.Callable[..., t.Any]
 
 
+@dataclass(frozen=True)
+class SpellingDef:
+    """How to print one node type back as ASQL: `fn(node, generator) -> str`,
+    or None to print it the default way. Used wherever ASQL text is written:
+    SQL → ASQL and the text carried in the visual editor's JSON.
+
+    Function calls and word operators need none: their written form is
+    recorded when they are parsed (`asql.core.provenance`).
+    """
+
+    node: type[exp.Expr]
+    fn: t.Callable[[t.Any, t.Any], str | None]
+
+
 # Marks a parser-table entry to delete (see `TableDef`).
 REMOVE: t.Final = object()
 

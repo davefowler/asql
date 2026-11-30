@@ -35,7 +35,7 @@ from sqlglot.tokens import Token, TokenType
 from asql.core import REMOVE, Context, Registry, macros
 from asql.core.hooks import OperatorDef, StepDef, takes_dialect
 from asql.core.passes import run_passes
-from asql.core.provenance import DEFINITIONS_META, remember_call
+from asql.core.provenance import DEFINITIONS_META, remember, remember_call
 from asql.dialect.staging import (
     AUTO_CTE_RE,
     GROUP_STAGE,
@@ -1937,7 +1937,8 @@ class ASQLParser(Parser):
                     self.raise_error(
                         f"Expected an expression after `{operator.spelling}`"
                     )
-                return operator.build(left, right)
+                built = operator.build(left, right)
+                return remember(built, "infix", operator.spelling, (left, right))
 
         self._retreat(index)
         return super()._parse_comparison(this)
@@ -1964,7 +1965,8 @@ class ASQLParser(Parser):
                 argument = self._parse_column()
                 if not argument:
                     self.raise_error(f"Expected expression after '{operator.spelling}'")
-                return operator.build(argument)
+                built = operator.build(argument)
+                return remember(built, "prefix", operator.spelling, (argument,))
 
         self._retreat(start_index)
         return None

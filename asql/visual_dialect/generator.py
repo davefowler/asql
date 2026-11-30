@@ -28,6 +28,8 @@ Expression text (``expression`` fields and ``raw`` nodes) is ASQL and is
 pasted verbatim.
 """
 
+from __future__ import annotations
+
 import json
 import typing as t
 from typing import TypeGuard
@@ -38,19 +40,20 @@ from sqlglot.optimizer.annotate_types import annotate_types
 from sqlglot.optimizer.qualify_columns import qualify_columns
 from sqlglot.schema import MappingSchema
 
-from asql.core.provenance import CALL_META, DEFINITIONS_META
+from asql.core import Registry
+from asql.core.provenance import DEFINITIONS_META, origin_of
 from asql.dialect import ASQL
-from asql.dialect.generator import ASQLGenerator, _trunc_sql
+from asql.dialect.generator import ASQLGenerator, trunc_sql
 from asql.dialect.staging import AUTO_CTE_RE
 from asql.expressions import Spine
 from asql.functions import (
     ALIAS_FUNC_META,
     OVER_META,
     SAMPLE_META,
-    STRING_OP_META,
     unit_function_arg,
 )
 from asql.json_schema import quote_identifier
+from asql.stdlib import operators as stdlib_operators
 
 # Spellings for the ASQL text carried in the JSON. Function style keeps every
 # spelling a call the ASQL parser reads back to the same node (`COALESCE(a, b)`
@@ -69,6 +72,10 @@ _STRING_OP_WRAPS: dict[str, tuple[str, str, str]] = {
     "ends with": ("ends_with", "%", ""),
     "iends with": ("iends_with", "%", ""),
 }
+
+# Word operators the JSON models with node types of its own; any other
+# operator origin is carried as raw ASQL text.
+_JSON_OPERATORS = frozenset(op.spelling for op in stdlib_operators.plugin.operators)
 
 # Select args the pipeline model understands; a SELECT with anything else set
 # (named windows, laterals, hints, ...) becomes a raw pipeline.
@@ -135,22 +142,16 @@ class _TextGenerator(ASQLGenerator):
         # An ASQL-only function (`days_since(x)`, `slugify(x)`) is spelled as
         # written, not as the SQL it expanded to.
         if key is None and isinstance(expression, exp.Expr):
-            call = expression.meta.get(CALL_META)
-            if call:
-                name, args = call
-                text = f"{name}({', '.join(self.sql(arg) for arg in args)})"
+            origin = origin_of(expression)
+            if origin and (origin.kind == "call" or origin.name not in _JSON_OPERATORS):
+                text = origin.spell(self.sql)
                 over = expression.meta.get(OVER_META)
                 if over:
                     text += f" over {self.sql(exp.column(over))}"
                 return text
         return super().sql(expression, key, comment)
 
-    # Spine is not a sqlglot class, so it is dispatched through TRANSFORMS.
-    TRANSFORMS: t.ClassVar[dict[type[exp.Expr], t.Callable[..., str]]] = {
-        **ASQLGenerator.TRANSFORMS,
-        Spine: lambda self, e: f"spine({self.sql(e, 'this')})",
-        exp.DateTrunc: lambda self, e: _visual_trunc_sql(self, e),
-    }
+    TRANSFORMS: t.ClassVar[dict[type[exp.Expr], t.Callable[..., str]]] = {}
 
 
 def _visual_trunc_sql(generator: Generator, expression: exp.DateTrunc) -> str:
@@ -158,12 +159,35 @@ def _visual_trunc_sql(generator: Generator, expression: exp.DateTrunc) -> str:
     DATE_TRUNC so its auto alias (`date_trunc_x`) survives the round trip."""
     unit = expression.args.get("unit")
     if expression.meta.get(ALIAS_FUNC_META) or isinstance(unit, exp.WeekStart):
-        return _trunc_sql(generator, expression)
+        return trunc_sql(expression, generator)
     return generator.func("DATE_TRUNC", unit, expression.this)
+
+
+# What the JSON's text spells its own way, on top of the registry's spellings.
+# Spine is not a sqlglot class, so it is dispatched through TRANSFORMS.
+_TEXT_TRANSFORMS: dict[type[exp.Expr], t.Callable[..., str]] = {
+    Spine: lambda self, e: f"spine({self.sql(e, 'this')})",
+    exp.DateTrunc: lambda self, e: _visual_trunc_sql(self, e),
+}
+_TextGenerator.TRANSFORMS = {**ASQLGenerator.TRANSFORMS, **_TEXT_TRANSFORMS}
 
 
 class VisualASQLGenerator(Generator):
     """Generator that outputs JSON array of pipelines with column tracking."""
+
+    # Prints the ASQL text the JSON carries; a plugin-aware subclass swaps it.
+    TEXT_GENERATOR: t.ClassVar[type[ASQLGenerator]] = _TextGenerator
+
+    @classmethod
+    def for_registry(cls, registry: Registry) -> type[VisualASQLGenerator]:
+        """A JSON generator whose ASQL text uses `registry`'s spellings."""
+        spellings = ASQLGenerator.for_registry(registry).TRANSFORMS
+        text_generator = type(
+            "_TextGenerator",
+            (_TextGenerator,),
+            {"TRANSFORMS": {**spellings, **_TEXT_TRANSFORMS}},
+        )
+        return type(cls.__name__, (cls,), {"TEXT_GENERATOR": text_generator})
 
     # Declarative mappings per .cursorrules - use dicts instead of elif chains
     _SIDE_JOIN_MAP: t.ClassVar[dict[str, str]] = {
@@ -206,7 +230,9 @@ class VisualASQLGenerator(Generator):
     def __init__(self, schema: MappingSchema | None = None, **kwargs: t.Any) -> None:
         super().__init__(**kwargs)
         self._schema = schema
-        self._text_generator = _TextGenerator(dialect=_TEXT_DIALECT, comments=False)
+        self._text_generator = self.TEXT_GENERATOR(
+            dialect=_TEXT_DIALECT, comments=False
+        )
 
     def generate(self, expression: exp.Expr, copy: bool = True) -> str:
         """Generate JSON string from AST - always outputs array format."""
@@ -1000,17 +1026,20 @@ class VisualASQLGenerator(Generator):
                 "name": written,
                 "args": [self._expression_to_json(unit_function_arg(expr))],
             }
-        call = expr.meta.get(CALL_META)
-        if call:
-            name, args = call
+        origin = origin_of(expr)
+        if origin and origin.kind == "call":
             node: dict[str, t.Any] = {
                 "type": "function",
-                "name": name,
-                "args": [self._expression_to_json(arg) for arg in args],
+                "name": origin.name,
+                "args": [self._expression_to_json(arg) for arg in origin.args],
             }
             if expr.meta.get(OVER_META):
                 node["over"] = {"type": "column", "name": expr.meta[OVER_META]}
             return node
+        if origin and origin.name not in _JSON_OPERATORS:
+            # A word operator the JSON has no node type for (a plugin's):
+            # carried as the ASQL text that was written.
+            return self._raw(expr)
         if isinstance(expr, exp.Column):
             if not self._is_plain_column(expr):
                 return self._raw(expr)
@@ -1154,8 +1183,8 @@ class VisualASQLGenerator(Generator):
         return [self._expression_to_json(e) for e in expr.expressions]
 
     def _like_json(self, expr: exp.Like | exp.ILike) -> dict[str, t.Any]:
-        written = expr.meta.get(STRING_OP_META)
-        spec = _STRING_OP_WRAPS.get(written or "")
+        origin = origin_of(expr, "infix")
+        spec = _STRING_OP_WRAPS.get(origin.name if origin else "")
         if spec and not expr.args.get("negate"):
             node_type, wrap_left, wrap_right = spec
             value = self._unwrap_pattern(expr.expression, wrap_left, wrap_right)

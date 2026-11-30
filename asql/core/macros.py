@@ -13,7 +13,7 @@ import typing as t
 
 from sqlglot import exp
 
-from asql.core.provenance import CALL_META
+from asql.core.provenance import origin_of
 from asql.errors import ASQLCompilationError
 
 _SIGNATURE = re.compile(r"\s*([A-Za-z_]\w*)\s*\(([^()]*)\)\s*$")
@@ -107,7 +107,7 @@ def name_sources(ast: exp.Expr) -> exp.Expr:
     `from big_orders(100)` → `FROM (...) AS big_orders`. Several warehouses
     require a derived table to have an alias."""
     for subquery in ast.find_all(exp.Subquery):
-        call = subquery.meta.get(CALL_META)
+        call = origin_of(subquery, "call")
         parent = subquery.parent
         if (
             call
@@ -115,5 +115,5 @@ def name_sources(ast: exp.Expr) -> exp.Expr:
             and not parent.alias
             and not subquery.alias
         ):
-            subquery.set("alias", exp.TableAlias(this=exp.to_identifier(call[0])))
+            subquery.set("alias", exp.TableAlias(this=exp.to_identifier(call.name)))
     return ast

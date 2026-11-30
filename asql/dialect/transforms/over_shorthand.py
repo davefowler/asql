@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from sqlglot import exp
 
-from asql.core.provenance import CALL_META
+from asql.core.provenance import origin_of
 from asql.errors import ASQLCompilationError
 from asql.functions import OVER_META
 
@@ -74,7 +74,7 @@ def apply_over_shorthand(stmt: exp.Expr) -> exp.Expr:
             for target in targets:
                 _merge_into(target, shorthand.copy(), written)
             window.replace(inner)
-            if CALL_META in inner.meta:
+            if origin_of(inner, "call"):
                 inner.meta[OVER_META] = alias.name
         else:
             window.set("alias", None)

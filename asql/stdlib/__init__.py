@@ -11,6 +11,7 @@ from asql.stdlib import (
     passes,
     pipeline,
     settings,
+    spellings,
     steps,
     syntax,
 )
@@ -20,6 +21,7 @@ PLUGINS = (
     functions.plugin,
     operators.plugin,
     syntax.plugin,
+    spellings.plugin,
     pipeline.plugin,
     steps.plugin,
     passes.plugin,

@@ -3,6 +3,8 @@
 Converts SQLGlot AST back to ASQL syntax.
 """
 
+from __future__ import annotations
+
 import typing as t
 
 from sqlglot import exp
@@ -10,9 +12,12 @@ from sqlglot.generator import Generator
 
 from asql.functions import ALIAS_FUNC_META, unit_function_arg
 
+if t.TYPE_CHECKING:
+    from asql.core import Registry
+
 # ASQL's `month(x)` truncates, so sqlglot's extraction nodes must not print as
 # `MONTH(x)`. Value: (documented `<unit> of <period>` spelling, EXTRACT part).
-_EXTRACTION_SPELLINGS: dict[type[exp.Expr], tuple[str | None, str]] = {
+EXTRACTION_SPELLINGS: dict[type[exp.Expr], tuple[str | None, str]] = {
     exp.Month: ("month of year", "MONTH"),
     exp.Quarter: ("quarter of year", "QUARTER"),
     exp.Day: ("day of month", "DAY"),
@@ -31,23 +36,23 @@ _TRUNC_UNIT_FUNCTIONS = frozenset(
 )
 
 
-def _extraction_sql(generator: Generator, expression: exp.Expr) -> str:
-    spelling, part = _EXTRACTION_SPELLINGS[type(expression)]
+def extraction_sql(expression: exp.Expr, generator: Generator) -> str:
+    spelling, part = EXTRACTION_SPELLINGS[type(expression)]
     arg = expression.this
     if spelling and isinstance(arg, exp.Column):
         return f"{spelling} {generator.sql(arg)}"
     return f"EXTRACT({part} FROM {generator.sql(arg)})"
 
 
-def _paren_sql(generator: Generator, expression: exp.Paren) -> str:
+def paren_sql(expression: exp.Paren, generator: Generator) -> str:
     written = expression.meta.get(ALIAS_FUNC_META)  # shifted Sunday week
     if written:
         return f"{written}({generator.sql(unit_function_arg(expression))})"
     return generator.paren_sql(expression)
 
 
-def _trunc_sql(
-    generator: Generator, expression: exp.DateTrunc | exp.TimestampTrunc
+def trunc_sql(
+    expression: exp.DateTrunc | exp.TimestampTrunc, generator: Generator
 ) -> str:
     unit = expression.args["unit"]
     if isinstance(unit, exp.WeekStart):
@@ -131,13 +136,14 @@ class ASQLGenerator(Generator):
             return self.dialect.settings.get(name, default)
         return default
 
-    TRANSFORMS: t.ClassVar[dict[type[exp.Expr], t.Callable[..., str]]] = {
-        **Generator.TRANSFORMS,
-        **dict.fromkeys(_EXTRACTION_SPELLINGS, _extraction_sql),
-        exp.DateTrunc: _trunc_sql,
-        exp.TimestampTrunc: _trunc_sql,
-        exp.Paren: _paren_sql,
-    }
+    # Per-node spellings come from the registry (asql/stdlib/spellings.py
+    # for the built-in ones); `bind` installs them.
+    @classmethod
+    def for_registry(cls, registry: Registry) -> type[ASQLGenerator]:
+        """A generator class with `registry`'s spellings."""
+        extended = type(cls.__name__, (cls,), {})
+        bind(extended, registry)
+        return extended
 
     # Join symbols for ASQL output
     # Maps (side, kind) combinations to ASQL syntax
@@ -427,3 +433,27 @@ class ASQLGenerator(Generator):
         on_sql = f" on {self.sql(on)}" if on else ""
 
         return f"{join_word} {table_sql}{on_sql}"
+
+
+def _spelling(fn: t.Callable[[t.Any, t.Any], str | None]) -> t.Callable[..., str]:
+    """A registered spelling as a sqlglot TRANSFORMS entry: the node printed
+    by `fn`, or the default way when `fn` declines."""
+
+    def transform(generator: Generator, expression: exp.Expr) -> str:
+        written = fn(expression, generator)
+        if written is not None:
+            return written
+        default = getattr(generator, f"{expression.key}_sql", None)
+        if default is not None:
+            return t.cast(str, default(expression))
+        return generator.function_fallback_sql(t.cast(exp.Func, expression))
+
+    return transform
+
+
+def bind(cls: type[ASQLGenerator], registry: Registry) -> None:
+    """Install `registry`'s spellings on `cls`."""
+    cls.TRANSFORMS = {
+        **Generator.TRANSFORMS,
+        **{node: _spelling(fn) for node, fn in registry.spellings().items()},
+    }

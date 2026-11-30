@@ -9,7 +9,6 @@ from __future__ import annotations
 from sqlglot import exp
 
 from asql.core import Plugin
-from asql.functions import STRING_OP_META
 
 plugin = Plugin("asql.operators")
 
@@ -34,10 +33,7 @@ def _like(spelling: str, before: str, after: str, insensitive: bool) -> None:
                 *([exp.Literal.string(after)] if after else []),
             ]
             pattern = exp.Concat(expressions=parts) if len(parts) > 1 else right
-        like = (exp.ILike if insensitive else exp.Like)(this=left, expression=pattern)
-        # The written operator, so ASQL printed back says `contains`, not LIKE.
-        like.meta[STRING_OP_META] = spelling
-        return like
+        return (exp.ILike if insensitive else exp.Like)(this=left, expression=pattern)
 
 
 _like("contains", "%", "%", insensitive=False)

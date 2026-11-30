@@ -10,10 +10,12 @@ import typing as t
 from sqlglot.dialects.dialect import Dialect
 
 from asql.core import Plugin, Registry
-from asql.dialect.generator import ASQLGenerator
+from asql.dialect.generator import ASQLGenerator, bind
 from asql.dialect.parser import ASQLParser
 from asql.dialect.tokenizer import ASQLTokenizer
 from asql.stdlib import REGISTRY
+
+bind(ASQLGenerator, REGISTRY)
 
 
 class ASQL(Dialect):
@@ -108,6 +110,7 @@ class ASQL(Dialect):
                     },
                     "SETTING_DEFAULTS": registry.setting_defaults(),
                     "Parser": cls.parser_class.for_registry(registry),  # type: ignore[attr-defined]
+                    "Generator": cls.generator_class.for_registry(registry),  # type: ignore[attr-defined]
                     "__module__": cls.__module__,
                 },
             )
