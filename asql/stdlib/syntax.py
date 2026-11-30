@@ -22,6 +22,7 @@ from sqlglot.parser import Parser
 from sqlglot.tokens import TokenType
 
 from asql.core import REMOVE, Plugin
+from asql.core.provenance import remember
 from asql.dialect.staging import time_interval
 from asql.stdlib import grouping
 from asql.stdlib.rewrites.count_entity import ENTITY_CANDIDATE
@@ -355,9 +356,12 @@ def count_shorthand(p: ASQLParser) -> exp.Expr:
         if p._curr.text.lower() not in sql_keywords:
             col_name = p._curr.text
             p._advance()
-            count = exp.Count(this=exp.Column(this=exp.to_identifier(col_name)))
+            column = exp.Column(this=exp.to_identifier(col_name))
+            count = exp.Count(this=column)
             count.set(ENTITY_CANDIDATE, True)
-            return count
+            # Whether this counts a column or an entity depends on the schema
+            # it is compiled with, so a printer has to give `# name` back.
+            return remember(count, "prefix", "#", (column,))
 
     # Standalone # → COUNT(*)
     return exp.Count(this=exp.Star())
