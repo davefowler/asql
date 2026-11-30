@@ -384,12 +384,16 @@ def build_distinct_values_spine(
 
 
 def spine_scope(stmt: exp.Select) -> exp.Select | None:
-    """The rows a spine's values are read from: the query's first source and
-    its WHERE. None when the query has no source."""
+    """The rows a spine's values are read from: the query's source, joins
+    included, and its WHERE (a key or a filter may name any joined table).
+    None when the query has no source."""
     from_ = stmt.args.get("from_")
     if from_ is None:
         return None
     scope = exp.Select().from_(from_.this.copy())
+    joins = stmt.args.get("joins")
+    if joins:
+        scope.set("joins", [join.copy() for join in joins])
     where = stmt.args.get("where")
     if where is not None and where.this is not None:
         scope = scope.where(where.this.copy())

@@ -363,6 +363,26 @@ class TestSpineExecution:
         assert [(r[2], r[3]) for r in jan_east] == [(10, 1)]
 
     def test_spine_by_with_join_keeps_gap(self, conn):
+        """The spine covers the rows the query reads, which are the joined ones.
+
+        This used to pin a range read from `orders` alone (a month whose only
+        order has no customer stayed, as a trailing empty row). The spine now
+        reads the joined source, as it must when the key or a filter names a
+        joined table, so a month stays only between months that have rows.
+        """
+        conn.execute("CREATE TABLE customers (id INT, name VARCHAR)")
+        conn.execute("INSERT INTO customers VALUES (1, 'a'), (2, 'b'), (4, 'd')")
+        sql = transpile(
+            "from orders join customers on orders.id = customers.id "
+            "spine by month(created_at) ( sum(amount) as revenue ) order by 1",
+            dialect="duckdb",
+        )
+        rows = conn.execute(sql).fetchall()
+        # February's only order has no customer, so it drops out of the inner
+        # join, and March has no order: both months stay in the spine.
+        assert [r[1] for r in rows] == [15, None, None, 40]
+
+    def test_spine_range_ends_with_the_joined_rows(self, conn):
         conn.execute("CREATE TABLE customers (id INT, name VARCHAR)")
         conn.execute("INSERT INTO customers VALUES (1, 'a'), (2, 'b'), (3, 'c')")
         sql = transpile(
@@ -370,10 +390,9 @@ class TestSpineExecution:
             "spine by month(created_at) ( sum(amount) as revenue ) order by 1",
             dialect="duckdb",
         )
-        rows = conn.execute(sql).fetchall()
-        # April's only order has no customer, so it drops out of the inner join
-        # but its month stays in the spine.
-        assert [r[1] for r in rows] == [15, 20, None, None]
+        # April's only order has no customer: no joined row is later than
+        # February, as with a WHERE that excludes it.
+        assert [r[1] for r in conn.execute(sql).fetchall()] == [15, 20]
 
     def test_where_after_spine_block_filters_output(self, conn):
         sql = transpile(
