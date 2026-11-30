@@ -367,12 +367,41 @@ class VisualASQLGenerator(Generator):
         pipelines: list[dict[str, t.Any]],
         known_ctes: frozenset[str] = frozenset(),
     ) -> None:
-        """Recursively build pipelines for set operations."""
+        """Recursively build pipelines for set operations.
+
+        Only a flat chain is modeled (`a union b union all c`). Anything on
+        the operation itself (ORDER BY, LIMIT, BY NAME), a nested operation
+        on the right, or a branch with CTEs of its own is emitted as text.
+        """
         if isinstance(expression, exp.SetOperation):
+            modeled = {"this", "expression", "distinct", "with_"}
+            extra = [
+                key
+                for key, value in expression.args.items()
+                if key not in modeled and value not in (None, False, [])
+            ]
+            branches = (expression.this, expression.expression)
+            if (
+                extra
+                or isinstance(expression.expression, exp.SetOperation)
+                or any(
+                    isinstance(branch, exp.Select) and branch.args.get("with_")
+                    for branch in branches
+                )
+            ):
+                pipelines.append(self._raw_pipeline(expression))
+                return
+            op_type = self._SET_OP_MAP.get(type(expression), "union")
+            is_all = expression.args.get("distinct") is False
             # Process left side
             left = expression.this
             if isinstance(left, exp.SetOperation):
                 self._build_set_operation_pipelines(left, pipelines, known_ctes)
+                # The chain so far continues with this operation.
+                if "set_operation" in pipelines[-1] or pipelines[-1].get("raw"):
+                    pipelines[-1] = self._raw_pipeline(expression)
+                    return
+                pipelines[-1]["set_operation"] = {"type": op_type, "all": is_all}
             else:
                 pipeline = (
                     self._build_single_pipeline(left, None, known_ctes)

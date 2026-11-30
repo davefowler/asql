@@ -166,6 +166,19 @@ CASES: list[tuple[str, str]] = [
     ),
     ("stash_then_continue", "from t where a = 1 stash as act group by b ( # as n )"),
     ("stash_then_from", "from t where a = 1 stash as act\n\nfrom act select b"),
+    ("union_three", "from a union from b union all from c"),
+    ("intersect_then_union", "from a intersect from b union from c"),
+    ("union_order_limit", "from a union from b order by x limit 2"),
+    ("union_by_name", "from a union by name from b"),
+    ("union_with_stash", "from a where x = 1 stash as s select y union from b"),
+    (
+        "union_staged_both_sides",
+        "from t extend a + 1 as d where d > 2 union all from u extend a + 1 as d",
+    ),
+    (
+        "union_pipeline_rhs",
+        "from t select a, b union all from u group by a (sum(b) as b)",
+    ),
     (
         "stash_then_join",
         "from a where x = 1 stash as a1\n\nfrom b & a1 on b.id = a1.id",

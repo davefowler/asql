@@ -429,21 +429,7 @@ class ASQLParser(Parser):
         if not expression:
             self.raise_error(f"Expected a query after {operation.__name__.upper()}")
 
-        # A pipeline on the right may have staged CTEs. `UNION ALL WITH ...`
-        # is not SQL, so they join the WITH at the head of the whole query.
-        staged = expression.args.get("with_") if expression else None
-        if staged is not None and this is not None:
-            expression.set("with_", None)
-            head = this
-            while isinstance(head, exp.SetOperation) and not head.args.get("with_"):
-                head = head.this
-            if head.args.get("with_"):
-                for cte in staged.expressions:
-                    head.args["with_"].append("expressions", cte)
-            else:
-                head.set("with_", staged)
-
-        return self.expression(
+        combined = self.expression(
             operation(
                 this=this,
                 distinct=distinct,
@@ -455,6 +441,17 @@ class ASQLParser(Parser):
             ),
             comments=comments,
         )
+        # Either side may be a pipeline that staged CTEs. `UNION ALL WITH ...`
+        # is not SQL, so they all go to one WITH at the head of the operation.
+        ctes: list[exp.Expr] = []
+        for side_query in (this, expression):
+            staged = side_query.args.get("with_") if side_query else None
+            if staged is not None:
+                ctes.extend(staged.expressions)
+                side_query.set("with_", None)
+        if ctes:
+            combined.set("with_", exp.With(expressions=ctes))
+        return combined
 
     # Override PIPE_SYNTAX_TRANSFORM_PARSERS to add GROUP BY support
     # This extends SQLGlot's BigQuery-style pipe syntax
