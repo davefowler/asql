@@ -558,7 +558,7 @@ Things the audit found that the rewrite removes, as opposed to preserves:
 | `function`, `macro` | Done. 80 names registered | `asql/stdlib/functions.py` |
 | `def` in a query file | Done, in all three shapes: expression, source, step | `asql/core/macros.py`, the parser |
 | `rewrite` / `check` | Done. 12 parse-stage and 16 compile-stage passes, ordered by `after=` / `before=` | `asql/stdlib/passes.py`, `rewrites/`, `targets/` |
-| `step` | Done. 19 SQL clauses and 13 sugar steps | `asql/stdlib/pipeline.py`, `steps.py` |
+| `step` | Done. 19 SQL clauses and 13 sugar steps, all implemented as step functions | `asql/stdlib/pipeline.py`, `grouping.py`, `joins.py`, `steps.py` |
 | `operator` | Done for word operators: 7 infix, 6 prefix | `asql/stdlib/operators.py` |
 | `syntax`, `table` | Done. Every token-shaped form is a layer or a table entry | `asql/stdlib/syntax.py` |
 | `spelling` | Done. Three built-in spellings registered | `asql/stdlib/spellings.py` |
@@ -570,24 +570,26 @@ Around the hooks:
 - **Loading.** Plugins by name: a `.asql` file of `def` statements,
   `module:attribute`, or an `asql.plugins` entry point; `plugins:` in
   `asql.config.yaml`; `plugin.define(...)` for `def` statements in a plugin.
-- **Editors.** The playground's word lists are generated from the registry;
-  the metadata's aliases and paren-free flags are held to it by a test.
+- **Editors.** The playground's word lists and the VS Code grammar are
+  generated from the registry. `ui_schema` lays the registry over the
+  hand-written labels in `ui-metadata.json`, so aliases and paren-free forms
+  are stated once and a plugin's registrations reach the visual editor.
 - **Testing.** `asql.testing.check_plugin(plugin, examples)`.
 
 ### Measured
 
 | | Before (`origin/main`) | After |
 |---|---|---|
-| Tests passing | 5,256 | 5,864 |
-| `asql/dialect/parser.py` | 4,231 lines | 2,229 |
-| `asql/transpile.py` | 504 lines | 168 |
-| `asql/functions.py` | 706 lines | 474 |
-| `asql/core/` (framework) | none | 1,348 lines |
-| `asql/stdlib/` registrations, steps and syntax | none | 2,431 lines |
-| `asql/stdlib/rewrites/`, `targets/` (moved passes) | 4,900 lines elsewhere | 5,153 lines |
-| Net change in `asql/` | | +5,365 / −3,412 |
+| Tests passing | 5,256 | 5,975 |
+| `asql/dialect/parser.py` | 4,231 lines | 1,611 |
+| `asql/transpile.py` | 504 lines | 221 |
+| `asql/functions.py` | 706 lines | 486 |
+| `asql/core/` (framework) | none | 1,469 lines |
+| `asql/stdlib/` registrations, clauses, steps and syntax | none | 2,894 lines |
+| `asql/stdlib/rewrites/`, `targets/` (moved passes) | 4,900 lines elsewhere | 4,736 lines |
+| Net change in `asql/` | | +7,288 / −5,448 |
 
-The package is about 1,950 lines larger. About 1,350 of that is the
+The package is about 1,850 lines larger. About 1,470 of that is the
 framework; the rest is the new features (three shapes of `def`, plugin
 loading, the editor vocabulary, the test helper).
 
@@ -648,23 +650,33 @@ gives query authors dbt-style macros with no Python and no warehouse objects.
 
 | Planned | Done instead | Why |
 |---|---|---|
-| Write `core/parser.py` fresh as a pipeline skeleton | The existing parser reduced to that skeleton by moving everything else out (2,002 lines); what remains is the same code, tidied, in `asql/dialect/parser.py` | The remaining code is `group by` with its aggregate block, join-boundary lookahead and CTE staging: the part the suite pins hardest. Re-authoring it from a blank page would change no interface and risk every one of those cases |
+| Write `core/parser.py` fresh as a pipeline skeleton | The existing parser reduced to the skeleton by moving everything else out, the SQL clauses included (2,620 lines). `group by` keys and join conditions, which had hand-written parsers of their own, now go through the ordinary expression parser | The skeleton that remains (statements, `def`, the step loop, boundary lookahead, staging) is the existing code, tidied, in `asql/dialect/parser.py` |
 | `stdlib/operators/` for all ~12 expression forms through one `operator` table | Word operators through the table; token-shaped forms through `syntax` layers | Token-shaped forms need lookahead that does not fit a table. They are still out of the parser and registered through a hook |
 | One provenance record for everything | One record for function calls and operators. `ALIAS_FUNC_META`, `SAMPLE_META`, `OVER_META` and `COMPREHENSION_META` remain | Those four carry details particular passes need, not just "what was written" |
-| Editor metadata fully generated | Word lists generated; `ui-metadata.json` held to the registry by tests, its labels and descriptions still written by hand | The registry has no prose to generate them from |
+| Editor metadata fully generated | Word lists and the VS Code grammar generated; registry facts laid over `ui-metadata.json`, whose labels, descriptions and widgets stay hand-written | Registrations carry a one-line `doc`, which is what a plugin's entries show; the standard entries keep their fuller prose |
 | A long-lived branch with one PR per step | One branch, one commit per step, one pull request | Simpler to review as ordered commits than as 20 stacked PRs |
 
 ### Not done
 
-Listed in section 8 as cleanup the work would make possible, and still as
-they were:
+- Four feature-specific meta keys remain beside `Origin`. They were assessed
+  and kept: they mark live nodes that later passes rewrite, where `Origin`
+  keeps a copy of what was written at parse time.
+- `arg_max`, `alias_reuse`, `column_operators` and `spine` still decide what
+  to do by target name inside the function.
+- The spine's series generators are per-dialect templates (with the user's
+  expressions substituted as syntax trees, not text).
 
-- `select ... stash as x` re-parses a slice of the source text with
-  `sqlglot.parse_one`.
-- The spine helpers build SQL strings per dialect and parse them back.
-- Several passes check the target dialect by string name inside the function
-  as well as in their registration.
-- The VS Code grammar's keyword pattern is still written by hand.
+### Audit
+
+After the port, four read-only audits went over the whole package
+(`ai_notes/audit-2026-11-30.md`): 116 findings, most of them long-standing
+behavior the rewrite carried over. 49 are fixed with regression tests, 12
+partly, 55 are open and listed there with their status. The open ones that
+give wrong results rather than errors are in alias reuse on targets without
+lateral aliases (P2, P4, P5), fanout protection (P12 to P14), join inference
+in chains and with aliases (P15, P16), `recurse` (L6), SQL → ASQL dropping
+clauses it does not print (L7), and several visual round-trip cases (V5, V6,
+V8 to V16).
 
 ### Known limits
 
