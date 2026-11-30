@@ -25,6 +25,7 @@ For simple passthrough without ASQL transforms, you can use sqlglot.transpile() 
     >>> sqlglot.transpile("from users", read="asql", write="postgres")[0]
 """
 
+from asql import plugins
 from asql.config import ASQLConfig, CompileSettings, StyleConfig
 from asql.core import Context, Plugin
 from asql.dialect import ASQL
@@ -49,6 +50,7 @@ __all__ = [
     # Plugins
     "Plugin",
     "Context",
+    "plugins",
     # Custom AST nodes
     "Spine",
 ]

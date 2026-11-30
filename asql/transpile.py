@@ -30,7 +30,7 @@ def transpile(
     write: str | Dialect | None = "duckdb",
     pretty: bool = False,
     schema: dict[str, t.Any] | Schema | None = None,
-    plugins: t.Sequence[Plugin] = (),
+    plugins: t.Sequence[Plugin | str] = (),
     **kwargs: t.Any,
 ) -> list[str]:
     """Transpile SQL with full ASQL transform support.
@@ -44,7 +44,8 @@ def transpile(
         write: Target dialect (default: "duckdb")
         pretty: Format output with indentation
         schema: Schema dict or Schema object for column operators, joins, etc.
-        plugins: asql.Plugin objects adding functions, steps, passes or settings
+        plugins: asql.Plugin objects, or names of them (a `.asql` definitions
+            file, `module:attribute`, or an installed plugin's name)
         **kwargs: Passed to ASQL dialect constructor (e.g., week_start, infer_join_keys)
 
     Returns:
@@ -131,9 +132,12 @@ def transpile_one(
     return results[0]
 
 
-def _with_plugins(dialect_class: t.Any, plugins: t.Sequence[Plugin]) -> t.Any:
+def _with_plugins(dialect_class: t.Any, plugins: t.Sequence[Plugin | str]) -> t.Any:
     if not plugins:
         return dialect_class
+    from asql.plugins import load_all
+
+    plugins = load_all(plugins)
     if not hasattr(dialect_class, "with_plugins"):
         raise ValueError(f"{dialect_class.__name__} does not take plugins")
     return dialect_class.with_plugins(plugins)

@@ -48,6 +48,9 @@ from asql.errors import ASQLCompilationError
 from asql.expressions import Definition
 from asql.stdlib import REGISTRY
 
+# The tables a `def` adds to, shadowed per parser instance.
+_DEFINITION_TABLES = ("FUNCTIONS", "STEPS", "WORD_STEPS", "RESERVED_STEP_WORDS")
+
 
 class ASQLParser(Parser):
     """ASQL Parser that reads settings from dialect.settings.
@@ -92,7 +95,7 @@ class ASQLParser(Parser):
         1. Run the parse-stage passes on each statement
         2. Drop SET and `def` statements from the result (ASQL config, not SQL)
         """
-        # Call parent parse
+        self._ensure_shared_definitions()
         statements = super().parse(raw_tokens, sql)
 
         # Process statements: extract SETs, apply transforms
@@ -511,9 +514,11 @@ class ASQLParser(Parser):
         return None
 
     def _parse_statement(self) -> exp.Expr | None:
+        self._chunk_has_definition = False
         while self._at_definition():
             self._parse_definition()
-        if self._definitions and not self._curr:
+            self._chunk_has_definition = True
+        if self._chunk_has_definition and not self._curr:
             return Definition()  # nothing but `def` lines up to the `;`
         statement = self._parse_statement_unvalidated()
         if isinstance(statement, exp.Set):
@@ -534,9 +539,43 @@ class ASQLParser(Parser):
         super().reset()
         # Functions and steps defined by `def` live for one parse() call, as
         # instance tables shadowing the class's.
-        for table in ("FUNCTIONS", "STEPS", "WORD_STEPS", "RESERVED_STEP_WORDS"):
+        for table in _DEFINITION_TABLES:
             self.__dict__.pop(table, None)
+        # What the plugins' own `def` blocks define is there from the start.
+        self.__dict__.update(type(self)._shared_definitions or {})
         self._definitions: list[str] = []
+        self._chunk_has_definition = False
+
+    # Tables as left by the plugins' `def` blocks (Plugin.define), parsed once
+    # per parser class; None until then.
+    _shared_definitions: t.ClassVar[dict[str, t.Any] | None] = None
+
+    def _ensure_shared_definitions(self) -> None:
+        """Parse the registry's `def` blocks, once, and keep the function and
+        step tables they produce for every later parse."""
+        cls = type(self)
+        if cls._shared_definitions is not None:
+            return
+        cls._shared_definitions = {}
+        loader = cls(dialect=self.dialect)
+        for plugin_name, source in self.REGISTRY.definitions():
+            try:
+                statements = Parser.parse(loader, self.dialect.tokenize(source), source)
+            except Exception:
+                cls._shared_definitions = None
+                raise
+            if not all(isinstance(s, Definition) for s in statements):
+                cls._shared_definitions = None
+                raise ValueError(
+                    f"plugin {plugin_name!r}: a definitions block may hold only "
+                    "`def` statements"
+                )
+            # Carry what was defined into the next block.
+            cls._shared_definitions = {
+                table: loader.__dict__[table]
+                for table in _DEFINITION_TABLES
+                if table in loader.__dict__
+            }
 
     def _at_definition(self) -> bool:
         """At `def name(`: a function definition, not a column called `def`."""
@@ -2155,6 +2194,7 @@ def _bind(
     so for a subclass only those of the plugins `beyond` lacks are added.
     """
     cls.REGISTRY = registry
+    cls._shared_definitions = None  # parsed on first use, per class
     cls.FUNCTIONS = {**Parser.FUNCTIONS, **registry.function_builders()}
     cls.FUNCTION_PARSERS = {**Parser.FUNCTION_PARSERS, **registry.function_parsers()}
     cls.NATURAL_FUNCTIONS = registry.natural_functions()

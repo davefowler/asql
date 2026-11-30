@@ -142,7 +142,27 @@ A step body runs to the start of the query (`from` or `with`) or to the next
 
 ## Sharing definitions across files
 
-A definition lives in the file it is written in. To give a set of functions to
-every query a program compiles, register them from Python as a plugin, where
-`plugin.macro("safe_divide(a, b)", "a / nullif(b, 0)")` is the same thing as
-the `def` above. See [Extending ASQL](../learn-more/plugins.md).
+A definition lives in the file it is written in. To share a set, put the
+`def` statements in a file of their own and name it as a plugin:
+
+```asql
+-- macros.asql
+def safe_divide(a, b) = a / nullif(b, 0)
+def paid() = where status = "paid"
+```
+
+```python
+asql.transpile(query, plugins=["macros.asql"])
+```
+
+or list it in `asql.config.yaml`, where a relative path is resolved against
+the config file:
+
+```yaml
+plugins:
+  - macros.asql
+```
+
+A shared file may hold only `def` statements. A query file can build on the
+shared definitions but cannot redefine one. For definitions that need logic,
+see [Extending ASQL](../learn-more/plugins.md).

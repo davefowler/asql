@@ -21,6 +21,42 @@ query a program compiles, or when they need logic.
 `ASQL.with_plugins([mine])` returns the dialect class to use with `sqlglot`
 directly (SQL → ASQL, the visual editor JSON).
 
+## Naming a plugin
+
+Wherever a list of plugins is accepted, an entry can be a `Plugin` object or
+a name:
+
+| Name | Is |
+|---|---|
+| `macros.asql` | A file of `def` statements |
+| `acme_asql.finance:plugin` | A `Plugin` object, or a function returning one, in an importable module |
+| `finance` | A plugin an installed package advertises |
+
+A package advertises a plugin through an entry point in its `pyproject.toml`:
+
+```toml
+[project.entry-points."asql.plugins"]
+finance = "acme_asql.finance:plugin"
+```
+
+`asql.plugins.available()` lists the advertised names. Nothing is loaded just
+because it is installed: a plugin applies only where it is named, in
+`plugins=[...]` or under `plugins:` in `asql.config.yaml`:
+
+```python
+config = asql.ASQLConfig.load()
+asql.transpile(query, plugins=config.load_plugins(), write=config.dialect)
+```
+
+A plugin can also carry `def` statements itself, in any of the three shapes:
+
+```python
+mine.define('''
+    def safe_divide(a, b) = a / nullif(b, 0)
+    def paid() = where status = "paid"
+''')
+```
+
 ## The hooks
 
 | Hook | Adds | Example |
@@ -30,6 +66,8 @@ directly (SQL → ASQL, the visual editor JSON).
 | `operator` | Word syntax between or before operands | `x within range [1, 9]` |
 | `rewrite`, `check` | A pass over the parsed query | add a default `limit` |
 | `setting` | An option, settable with `SET` | `SET pct_scale = 1` |
+| `spelling` | How a node type prints back as ASQL | `root(x)` for `SQRT(x)` |
+| `syntax`, `table` | Escape hatches into the parser | `50 percent` |
 
 Hooks receive and return [sqlglot](https://sqlglot.com) expressions. Nothing a
 hook does is text substitution.
@@ -148,9 +186,49 @@ function name, step keyword, operator spelling, pass name or setting. The
 error names both owners and is raised when the plugins are loaded, not when a
 query happens to hit the clash.
 
+### Spellings
+
+```python
+@mine.spelling(exp.Sqrt)
+def root(node, gen):
+    return f"root({gen.sql(node, 'this')})"
+```
+
+A spelling says how a node type is printed wherever ASQL text is written:
+SQL → ASQL, and the text the visual editor's JSON carries. Return `None` to
+print a node the default way. Function calls and word operators need none;
+see [Round trips](#round-trips).
+
+### Escape hatches
+
+For grammar that is not a function, a step or a word operator:
+
+```python
+@mine.syntax("_parse_unary")
+def percent(p, parse_next):             # 50 percent  →  50 / 100
+    this = parse_next()
+    if this is not None and p._match_text_seq("PERCENT"):
+        return exp.Paren(this=exp.Div(this=this, expression=exp.Literal.number(100)))
+    return this
+
+mine.table("PRIMARY_PARSERS", TokenType.HASH, lambda p, token: ...)
+```
+
+`syntax` layers a function around one of the parser's methods; `parse_next`
+continues to the layer below and finally to sqlglot's own method. `table`
+sets one entry of a parser lookup table. ASQL's own token-shaped syntax
+(`a ? b : c`, `7 days ago`, `#`, slices) is registered this way, in
+`asql/stdlib/syntax.py`. Both name sqlglot internals, which are not stable
+across sqlglot releases.
+
 ## Round trips
 
-A function call made through `function`, `macro` or `def` is remembered on the
-expression it expands to, so the visual editor JSON shows the call. A step or
-operator from a plugin round-trips by meaning: the JSON shows what it expanded
+The framework records how each function call and word operator was written on
+the expression it expands to, for every plugin's as for the built-in ones.
+The visual editor JSON therefore shows `safe_divide(amount, tax)` and
+`amount within range [1, 9]`, not their expansions. To read that JSON back,
+and to have spellings apply in it, use the dialects with the same plugins:
+`ASQL.with_plugins([...])` and `VisualASQL.with_plugins([...])`.
+
+A plugin's step round-trips by meaning: the JSON shows the steps it expanded
 to.

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import inspect
 import typing as t
+from pathlib import Path
 
 from sqlglot import exp
 from sqlglot.tokens import Tokenizer, TokenType
@@ -48,10 +49,32 @@ class Plugin:
         self.settings: list[Setting] = []
         self.syntax_layers: list[SyntaxDef] = []
         self.spellings: list[SpellingDef] = []
+        self.definitions: list[str] = []
         self.table_entries: list[TableDef] = []
 
     def __repr__(self) -> str:
         return f"Plugin({self.name!r})"
+
+    # -- definitions written in ASQL --------------------------------------
+
+    def define(self, source: str) -> None:
+        """Add `def` statements written in ASQL, as they would be at the top
+        of a query file. Every shape works: expressions, sources and steps.
+
+            plugin.define('''
+                def safe_divide(a, b) = a / nullif(b, 0)
+                def paid() = where status = "paid"
+            ''')
+        """
+        self.definitions.append(source)
+
+    @classmethod
+    def from_file(cls, path: str | Path, name: str | None = None) -> Plugin:
+        """A plugin from a file of `def` statements (a shared `macros.asql`)."""
+        path = Path(path)
+        plugin = cls(name or path.stem)
+        plugin.define(path.read_text())
+        return plugin
 
     # -- settings ---------------------------------------------------------
 
@@ -457,6 +480,14 @@ class Registry:
             for plugin in self.plugins
             for spelling in plugin.spellings
         }
+
+    def definitions(self) -> list[tuple[str, str]]:
+        """(plugin name, ASQL source) for each block of `def` statements."""
+        return [
+            (plugin.name, source)
+            for plugin in self.plugins
+            for source in plugin.definitions
+        ]
 
     def syntax_layers(self, beyond: Registry | None = None) -> list[SyntaxDef]:
         """Syntax layers in registration order; with `beyond`, only those of
