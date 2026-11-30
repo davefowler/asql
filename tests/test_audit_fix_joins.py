@@ -271,3 +271,110 @@ class TestSpineOverJoins:
                 continue
             joined = {join.this.name for join in select.args.get("joins") or []}
             assert "users" in joined, select.sql(dialect=target)
+
+
+SHORTHAND_SCHEMA: dict[str, t.Any] = {
+    "tables": {
+        "orders": {
+            "columns": [
+                "id",
+                "user_id",
+                "amount",
+                "status",
+                "created_at",
+                "total_items",
+            ]
+        },
+        "users": {"columns": ["id", "name", "region", "signup_date"]},
+    }
+}
+
+
+class TestUnderscoreShorthandScope:
+    """P22: with a schema, a shorthand is decided per SELECT against that
+    SELECT's own sources; a join, a CTE or a second stage anywhere in the
+    statement used to turn every shorthand into a plain column."""
+
+    def shorthand(self, query: str) -> str:
+        return compile_one(query, schema=SHORTHAND_SCHEMA)
+
+    def test_join(self) -> None:
+        sql = self.shorthand(
+            "from orders & users on orders.user_id = users.id "
+            "group by region (sum_amount)"
+        )
+        assert same_sql(
+            sql,
+            "SELECT region, SUM(amount) AS sum_amount FROM orders "
+            "INNER JOIN users ON orders.user_id = users.id GROUP BY region",
+        )
+
+    def test_spoken_shorthand_over_a_joined_table(self) -> None:
+        sql = self.shorthand(
+            "from orders & users on orders.user_id = users.id "
+            "select days_since_signup_date as age"
+        )
+        tree = sqlglot.parse_one(sql, dialect="duckdb")
+        assert tree.find(exp.DateDiff) is not None
+        assert "days_since_signup_date" not in sql
+
+    def test_first_stage_of_a_pipeline(self) -> None:
+        sql = self.shorthand(
+            "from orders group by status (sum_amount) where sum_amount > 10"
+        )
+        assert same_sql(
+            sql,
+            "WITH __tmp1 AS (SELECT status, SUM(amount) AS sum_amount FROM orders "
+            "GROUP BY status) SELECT * FROM __tmp1 WHERE sum_amount > 10",
+        )
+
+    def test_second_stage_reads_the_columns_the_first_projects(self) -> None:
+        sql = self.shorthand(
+            "from orders where amount > 1 select status, amount select sum_amount"
+        )
+        assert same_sql(
+            sql,
+            "WITH __tmp1 AS (SELECT status, amount FROM orders WHERE amount > 1) "
+            "SELECT SUM(amount) AS sum_amount FROM __tmp1",
+        )
+
+    def test_cte_source(self) -> None:
+        sql = self.shorthand(
+            "with big as (from orders where amount > 5) from big select sum_amount"
+        )
+        assert same_sql(
+            sql,
+            "WITH big AS (SELECT * FROM orders WHERE amount > 5) "
+            "SELECT SUM(amount) AS sum_amount FROM big",
+        )
+
+    def test_executes_over_a_join(self, db: t.Any) -> None:
+        query = (
+            "from orders & users on orders.user_id = users.id "
+            "group by region (sum_amount)"
+        )
+        schema = {
+            "tables": {
+                "orders": {"columns": ["id", "user_id", "amount", "status"]},
+                "users": {"columns": ["id", "name", "region"]},
+            }
+        }
+        assert rows(db, query, schema=schema) == [("east", 30), ("west", 12)]
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            # A real column of a joined query's table.
+            "from orders & users on orders.user_id = users.id select total_items",
+            # The previous stage's output, whatever it is called.
+            "from orders group by status (sum(amount) as sum_amount) select sum_amount",
+            # No source has the base column.
+            "from orders & users on orders.user_id = users.id select sum_nothing",
+            # A source the schema does not describe may have the column.
+            "from orders & elsewhere on orders.id = elsewhere.id select sum_amount",
+        ],
+    )
+    def test_stays_a_column(self, query: str) -> None:
+        tree = sqlglot.parse_one(self.shorthand(query), dialect="duckdb")
+        assert isinstance(tree, exp.Select)
+        assert all(isinstance(e, exp.Column) for e in tree.expressions), tree.sql()

@@ -17,6 +17,7 @@ from asql.stdlib.rewrites.auto_alias import auto_alias_names
 
 if t.TYPE_CHECKING:
     from asql.core import Registry
+    from asql.schema import Schema
 
 _IDENTIFIER_PATTERN = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 
@@ -29,21 +30,104 @@ def _registry(registry: Registry | None) -> Registry:
     return registry
 
 
-def _single_from_table_name(stmt: exp.Expr) -> str | None:
-    """Return the single FROM table name if the query is a simple single-table query."""
-    query = stmt.find(exp.Query)
-    if not isinstance(query, exp.Query):
-        return None
+class _Scope:
+    """What the schema says about the columns each SELECT can read.
 
-    # If there are joins, table ownership becomes ambiguous (skip schema-aware logic).
-    if query.find(exp.Join):
-        return None
+    A shorthand is decided per SELECT, against that SELECT's own FROM and
+    joins: schema tables by their columns, CTEs and subqueries by what they
+    project. One source whose columns cannot be listed makes the SELECT
+    unknown, and an unknown SELECT expands nothing: the identifier may be a
+    column the schema does not describe.
+    """
 
-    tables = list(query.find_all(exp.Table))
-    if len(tables) != 1:
-        return None
+    def __init__(self, schema: Schema) -> None:
+        self.schema = schema
+        self._sources: dict[int, list[frozenset[str]] | None] = {}
 
-    return tables[0].name
+    def expands(self, select: exp.Select | None, name: str, base: str) -> bool:
+        """Whether `name` is a shorthand over the column `base` in `select`:
+        no source has a column `name`, and one has `base`."""
+        sources = self._select_sources(select) if select is not None else None
+        if not sources:
+            return False
+        name, base = name.lower(), base.lower()
+        if any(name in columns for columns in sources):
+            return False
+        return any(base in columns for columns in sources)
+
+    def _select_sources(self, select: exp.Select) -> list[frozenset[str]] | None:
+        """The column names of each source of `select`; None when any is unknown."""
+        key = id(select)
+        if key not in self._sources:
+            self._sources[key] = None  # a recursive CTE reading itself is unknown
+            self._sources[key] = self._read_sources(select)
+        return self._sources[key]
+
+    def _read_sources(self, select: exp.Select) -> list[frozenset[str]] | None:
+        from_ = select.args.get("from_")
+        if from_ is None:
+            return None
+        nodes = [
+            from_.this,
+            # A nested FROM-first query attaches its joins to the FROM table.
+            *(join.this for join in from_.this.args.get("joins") or []),
+            *(join.this for join in select.args.get("joins") or []),
+        ]
+        sources: list[frozenset[str]] = []
+        for node in nodes:
+            columns = self._source_columns(node, select)
+            if columns is None:
+                return None
+            sources.append(columns)
+        return sources
+
+    def _source_columns(
+        self, source: exp.Expr, reader: exp.Select
+    ) -> frozenset[str] | None:
+        if isinstance(source, exp.Subquery):
+            return self._output_columns(source.this)
+        if not isinstance(source, exp.Table):
+            return None
+        if not source.db:
+            cte = _visible_cte(reader, source.name)
+            if cte is not None:
+                return self._output_columns(cte.this)
+        table = self.schema.get_table(source.name)
+        return frozenset(table.columns) if table and table.columns else None
+
+    def _output_columns(self, query: exp.Expr) -> frozenset[str] | None:
+        """The names `query` projects; None when one of them cannot be told
+        (an unaliased expression is named later, by auto-aliasing)."""
+        if not isinstance(query, exp.Select):
+            return None
+        names: set[str] = set()
+        for projection in query.expressions:
+            star = projection.this if isinstance(projection, exp.Column) else projection
+            if isinstance(star, exp.Star):
+                if star.args.get("except_") or star.args.get("replace"):
+                    return None
+                sources = self._select_sources(query)
+                if sources is None or isinstance(projection, exp.Column):
+                    # `t.*` would need the one source; keep to what is certain.
+                    return None
+                names.update(*sources)
+            elif isinstance(projection, (exp.Alias, exp.Column)):
+                names.add(projection.alias_or_name.lower())
+            else:
+                return None
+        return frozenset(names)
+
+
+def _visible_cte(select: exp.Select, name: str) -> exp.CTE | None:
+    """The CTE called `name` that a table reference in `select` resolves to."""
+    scope: exp.Expr | None = select
+    while scope is not None:
+        with_ = scope.args.get("with_")
+        for cte in with_.expressions if with_ else []:
+            if cte.alias == name:
+                return t.cast(exp.CTE, cte)
+        scope = scope.parent
+    return None
 
 
 def apply_since_until_underscore_shorthands(
@@ -55,14 +139,12 @@ def apply_since_until_underscore_shorthands(
 
     Behavior:
     - If no schema is present: expand unconditionally.
-    - If schema is present and query is single-table:
-        - If the full identifier exists as a column: do NOT expand.
-        - Else if the base column exists: expand.
-        - Else: do NOT expand (unknown column).
-    - If schema is present but query is multi-table/ambiguous: do NOT expand.
+    - If schema is present, per SELECT (see `_Scope`):
+        - If the full identifier is a column of one of its sources: do NOT expand.
+        - Else if the base column is: expand.
+        - Else, or when a source's columns are unknown: do NOT expand.
     """
-    schema = settings.schema
-    from_table = _single_from_table_name(stmt) if schema else None
+    scope = _Scope(settings.schema) if settings.schema else None
     # `days_since` → its builder; longest name first so `x_y_z` wins over `x_y`.
     spoken = sorted(
         (
@@ -95,22 +177,8 @@ def apply_since_until_underscore_shorthands(
         if not _IDENTIFIER_PATTERN.match(col_name):
             return node
 
-        if schema:
-            if not from_table:
-                # With schema but ambiguous ownership, be conservative.
-                return node
-
-            table = schema.get_table(from_table)
-            if not table:
-                return node
-
-            # If the full identifier exists as a real column, leave it alone.
-            if table.has_column(name):
-                return node
-
-            # Only expand if the base column exists.
-            if not table.has_column(col_name):
-                return node
+        if scope and not scope.expands(node.find_ancestor(exp.Select), name, col_name):
+            return node
 
         col_expr = exp.Column(this=exp.to_identifier(col_name))
         return t.cast(exp.Expr, builder([col_expr]))
@@ -128,19 +196,17 @@ def apply_implicit_function_aliases(
     Behavior:
     - Only rewrites unqualified projection columns in SELECT lists.
     - If no schema is present: expand unconditionally.
-    - If schema is present and query is single-table:
-        - If the full identifier exists as a column: do NOT expand.
-        - Else if the base column exists: expand.
-        - Else: do NOT expand.
-    - If schema is present but query is multi-table/ambiguous: do NOT expand.
+    - If schema is present, per SELECT (see `_Scope`):
+        - If the full identifier is a column of one of its sources: do NOT expand.
+        - Else if the base column is: expand.
+        - Else, or when a source's columns are unknown: do NOT expand.
     """
-    schema = settings.schema
-    from_table = _single_from_table_name(stmt) if schema else None
+    scope = _Scope(settings.schema) if settings.schema else None
 
     natural = _registry(registry).natural_functions()
     prefixes: list[str] = sorted(natural, key=len, reverse=True)
 
-    def _expand_column(expr: exp.Expr) -> exp.Expr:
+    def _expand_column(expr: exp.Expr, select: exp.Select) -> exp.Expr:
         if not isinstance(expr, exp.Column):
             return expr
 
@@ -150,17 +216,6 @@ def apply_implicit_function_aliases(
         name = expr.name
         if not name or "_" not in name:
             return expr
-
-        if schema:
-            if not from_table:
-                return expr
-
-            table = schema.get_table(from_table)
-            if not table:
-                return expr
-
-            if table.has_column(name):
-                return expr
 
         parts = name.split("_")
         if len(parts) < 2:
@@ -178,10 +233,8 @@ def apply_implicit_function_aliases(
             if not col_name or not _IDENTIFIER_PATTERN.match(col_name):
                 continue
 
-            if schema:
-                table = schema.get_table(from_table) if from_table else None
-                if not table or not table.has_column(col_name):
-                    continue
+            if scope and not scope.expands(select, name, col_name):
+                continue
 
             builder = natural.get(prefix)
             if not builder:
@@ -193,14 +246,14 @@ def apply_implicit_function_aliases(
 
         return expr
 
-    def _rewrite_projection(expr: exp.Expr) -> exp.Expr:
+    def _rewrite_projection(expr: exp.Expr, select: exp.Select) -> exp.Expr:
         # `sum_amount as rev`: expand the shorthand, keep the user's alias.
         if isinstance(expr, exp.Alias):
-            expanded = _expand_column(expr.this)
+            expanded = _expand_column(expr.this, select)
             if isinstance(expanded, exp.Alias):
                 expr.set("this", expanded.this)
             return expr
-        return _expand_column(expr)
+        return _expand_column(expr, select)
 
     def _rewrite_select(node: exp.Expr) -> exp.Expr:
         if not isinstance(node, exp.Select):
@@ -214,7 +267,7 @@ def apply_implicit_function_aliases(
             [
                 e
                 if isinstance(e, exp.Column) and not e.table and e.name in known
-                else _rewrite_projection(e)
+                else _rewrite_projection(e, node)
                 for e in node.expressions
             ],
         )
