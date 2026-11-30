@@ -74,10 +74,12 @@ _parse(
     ),
 )
 _parse("count_entities", lambda ast, ctx: resolve_count_entities(ast, ctx.compile))
+# It predicts the names `auto_alias` will give an earlier stage's columns, so
+# it sees the same calls: after `# users` is resolved to its key.
 _parse(
     "implicit_function_aliases",
     lambda ast, ctx: apply_implicit_function_aliases(ast, ctx.compile, ctx.registry),
-    after=["underscore_shorthands"],
+    after=["underscore_shorthands", "count_entities"],
 )
 # After the shorthands, which also write `week(...)` calls.
 _parse(

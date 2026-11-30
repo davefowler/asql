@@ -1,5 +1,5 @@
 """Regressions for the alias findings of the 2026-11-30 audit
-(`ai_notes/audit-2026-11-30.md`: P2, P4, P5, P31).
+(`ai_notes/audit-2026-11-30.md`: P2, P4, P5, P10, P31, P32).
 
 DuckDB resolves a reference to an earlier alias itself, so running the SQL
 compiled for PostgreSQL on DuckDB proves the result but not that PostgreSQL
@@ -21,6 +21,7 @@ from sqlglot import exp
 
 import asql
 from asql.errors import ASQLCompilationError
+from asql.schema import Column, Schema, Table
 
 SETUP = """
 create table orders (id int, user_id int, region varchar, amount int);
@@ -291,3 +292,79 @@ class TestOutputAliasesInClauses:
             write="duckdb",
         )
         assert "HAVING total > 6" in sql
+
+
+# P10 --------------------------------------------------------------------------
+class TestAutoNamedColumnInALaterStage:
+    def test_reference_is_not_expanded_again(self) -> None:
+        """P10: `sum_amount` in the second stage became SUM(amount) over the
+        first stage's rows, which have no `amount`."""
+        sql = compile_(
+            "from orders group by region (sum(amount)) select region, sum_amount"
+        )
+        assert "SUM(" not in sql.split(")", 2)[-1], sql
+        assert execute(sql) == [("a", 30), ("b", 5)]
+
+    def test_shorthand_over_an_auto_named_column_still_expands(self) -> None:
+        sql = compile_(
+            "from orders group by region (sum(amount), #) select max_sum_amount, num",
+            write="duckdb",
+        )
+        assert "MAX(sum_amount) AS max_sum_amount" in sql
+
+    def test_subquery_source(self) -> None:
+        sql = compile_(
+            "from (from orders group by region (sum(amount))) as s select region, sum_amount"
+        )
+        assert execute(sql) == [("a", 30), ("b", 5)]
+
+
+# P32 --------------------------------------------------------------------------
+def _schema() -> Schema:
+    schema = Schema()
+    for name, columns in {
+        "users": ["id", "country", "bonus"],
+        "orders": ["id", "user_id", "region", "amount"],
+    }.items():
+        schema.add_table(Table(name=name, columns={c: Column(name=c) for c in columns}))
+    schema.infer_relationships()
+    return schema
+
+
+class TestAutoAliasCollisions:
+    QUERY = (
+        "from users & orders on users.id = orders.user_id "
+        "group by users.country (# users, # orders)"
+    )
+
+    def test_two_entity_counts_get_different_names(self) -> None:
+        """P32: both were `num_id`, the name of neither."""
+        sql = compile_(self.QUERY, write="duckdb", schema=_schema())
+        names = [p.alias_or_name for p in sqlglot.parse_one(sql, read="duckdb").selects]
+        assert names == ["country", "num_users_id", "num_orders_id"]
+        assert execute(sql, read="duckdb") == [("CA", 1, 1), ("US", 1, 2)]
+
+    def test_the_names_are_usable_in_the_next_stage(self) -> None:
+        sql = compile_(
+            self.QUERY + " select country, num_orders_id",
+            write="duckdb",
+            schema=_schema(),
+        )
+        assert execute(sql, read="duckdb") == [("CA", 1), ("US", 2)]
+
+    def test_a_lone_count_keeps_its_short_name(self) -> None:
+        sql = compile_(
+            "from users & orders on users.id = orders.user_id "
+            "group by users.country (# orders)",
+            write="duckdb",
+            schema=_schema(),
+        )
+        assert "AS num_id" in sql
+
+    def test_same_named_columns_of_two_tables(self) -> None:
+        sql = compile_(
+            "from users as u & orders as o on u.id = o.user_id select max(u.id), max(o.id)",
+            write="duckdb",
+        )
+        names = [p.alias_or_name for p in sqlglot.parse_one(sql, read="duckdb").selects]
+        assert names == ["max_u_id", "max_o_id"]

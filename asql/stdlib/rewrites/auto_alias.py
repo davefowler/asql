@@ -2,12 +2,15 @@
 
 An unaliased call gets a name from a template (`alias_templates`,
 `alias_template`) when one renders, else from its prefix and argument names
-(`sum(amount)` → `sum_amount`).
+(`sum(amount)` → `sum_amount`). When that name is already taken in the same
+SELECT, the argument's table joins the name (`sum(orders.amount)` →
+`sum_orders_amount`).
 """
 
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Any
 
 from jinja2 import Environment
@@ -29,13 +32,16 @@ DEFAULT_PREFIXES: dict[str, str] = {
 }
 
 
-def _get_column_name_from_expr(expr: exp.Expr) -> str | None:
+def _get_column_name_from_expr(expr: exp.Expr, qualified: bool = False) -> str | None:
     """Extract column name from an expression.
 
     Returns the column name if the expression is a simple column reference,
-    otherwise returns None (indicating a complex expression).
+    otherwise returns None (indicating a complex expression). `qualified`
+    puts the column's table, when it has one, in front: `orders_amount`.
     """
     if isinstance(expr, (exp.Column, exp.Identifier)):
+        if qualified and isinstance(expr, exp.Column) and expr.table:
+            return f"{expr.table}_{expr.name}"
         return expr.name
     elif isinstance(expr, exp.Star):
         return None  # count(*) has no column
@@ -67,6 +73,7 @@ def _extract_template_variables(
     func_call: exp.Expr,
     func_name: str,
     prefix: str,
+    qualified: bool = False,
 ) -> dict[str, Any]:
     """Extract template variables from a function call.
 
@@ -109,7 +116,7 @@ def _extract_template_variables(
             vars_dict["col"] = None
         else:
             for i, arg in enumerate(args, 1):
-                col_name = _get_column_name_from_expr(arg)
+                col_name = _get_column_name_from_expr(arg, qualified)
                 vars_dict[f"arg{i}"] = col_name or ""
                 if i == 1:
                     vars_dict["col"] = col_name or ""
@@ -267,6 +274,7 @@ def _generate_alias(
     func_call: exp.Expr,
     func_name: str,
     settings: CompileSettings,
+    qualified: bool = False,
 ) -> str | None:
     """Generate an alias for a function call.
 
@@ -279,7 +287,7 @@ def _generate_alias(
     Returns None if no alias can be generated (e.g., complex expressions).
     """
     prefix = _get_function_prefix(func_name, settings)
-    vars_dict = _extract_template_variables(func_call, func_name, prefix)
+    vars_dict = _extract_template_variables(func_call, func_name, prefix, qualified)
 
     # Special case: count(*) should use prefix only if template allows it
     # Note: For Count(*), the Star is stored in .this, not .expressions
@@ -348,6 +356,36 @@ def _should_add_alias(expr: exp.Expr) -> bool:
     return isinstance(expr, exp.Func) or ALIAS_FUNC_META in expr.meta
 
 
+def auto_alias_names(
+    expressions: list[exp.Expr], settings: CompileSettings
+) -> list[str | None]:
+    """The alias auto-aliasing gives each projection; None where it gives none.
+
+    Two projections of one SELECT should not get the same name
+    (`# users, # orders` are both a count of an `id`): a generated name that
+    another projection also has is rebuilt with the argument's table in it.
+    """
+    names = [
+        _generate_alias(e, _written_function_name(e), settings)
+        if _should_add_alias(e)
+        else None
+        for e in expressions
+    ]
+    written = [
+        e.alias_or_name
+        for e in expressions
+        if isinstance(e, exp.Alias)
+        or (isinstance(e, exp.Column) and not isinstance(e.this, exp.Star))
+    ]
+    taken = Counter([*written, *(name for name in names if name)])
+    return [
+        _generate_alias(e, _written_function_name(e), settings, qualified=True) or name
+        if name and taken[name] > 1
+        else name
+        for e, name in zip(expressions, names, strict=True)
+    ]
+
+
 def _add_alias_to_expression(
     expr: exp.Expr,
     alias: str,
@@ -381,10 +419,9 @@ def apply_auto_aliasing(
         if isinstance(node, exp.Select):
             # Process SELECT expressions
             new_expressions: list[exp.Expr] = []
-            for expr in node.expressions:
+            names = auto_alias_names(node.expressions, settings)
+            for expr, alias in zip(node.expressions, names, strict=True):
                 if _should_add_alias(expr):
-                    func_name = _written_function_name(expr)
-                    alias = _generate_alias(expr, func_name, settings)
                     if alias:
                         new_expr = _add_alias_to_expression(expr, alias)
                         new_expressions.append(new_expr)

@@ -13,6 +13,7 @@ import typing as t
 from sqlglot import exp
 
 from asql.config import CompileSettings
+from asql.stdlib.rewrites.auto_alias import auto_alias_names
 
 if t.TYPE_CHECKING:
     from asql.core import Registry
@@ -207,7 +208,7 @@ def apply_implicit_function_aliases(
 
         # `group by country ( # as total_users ) select country, total_users`:
         # total_users is the previous stage's output, not `total(users)`.
-        known = _source_output_columns(node)
+        known = _source_output_columns(node, settings)
         node.set(
             "expressions",
             [
@@ -222,30 +223,43 @@ def apply_implicit_function_aliases(
     return stmt.transform(_rewrite_select, copy=False)
 
 
-def _source_output_columns(select: exp.Select) -> set[str]:
-    """Names a SELECT reading a CTE of this statement is guaranteed to see.
+def _source_output_columns(select: exp.Select, settings: CompileSettings) -> set[str]:
+    """Names a SELECT is guaranteed to see in the CTE or subquery it reads.
 
-    Only the CTE's aliased or plainly named projections count; a `*` or an
-    unaliased expression makes the set empty (unknown), never partial.
+    The source's aliased and plainly named projections count, and its
+    unaliased calls under the name auto-aliasing will give them (it runs
+    after this pass): `group by region (sum(amount)) select sum_amount`
+    reads the column `sum_amount`. A `*` adds nothing, so the set may be
+    partial.
     """
     from_ = select.args.get("from_")
-    if from_ is None or not isinstance(from_.this, exp.Table) or from_.this.db:
+    source = _source_select(select, from_.this) if from_ is not None else None
+    if source is None:
         return set()
-    name = from_.this.name
+    names = {
+        projection.alias_or_name
+        for projection in source.expressions
+        if isinstance(projection, exp.Alias)
+        or (
+            isinstance(projection, exp.Column)
+            and not isinstance(projection.this, exp.Star)
+        )
+    }
+    generated = auto_alias_names(source.expressions, settings)
+    return names | {name for name in generated if name}
+
+
+def _source_select(select: exp.Select, source: exp.Expr) -> exp.Select | None:
+    """The SELECT behind a FROM source: a subquery, or a CTE of the statement."""
+    if isinstance(source, exp.Subquery):
+        return source.this if isinstance(source.this, exp.Select) else None
+    if not isinstance(source, exp.Table) or source.db:
+        return None
     scope: exp.Expr | None = select
     while scope is not None:
         with_ = scope.args.get("with_")
         for cte in with_.expressions if with_ else []:
-            if cte.alias != name or not isinstance(cte.this, exp.Select):
-                continue
-            names: set[str] = set()
-            for projection in cte.this.expressions:
-                plain = isinstance(projection, exp.Column) and not isinstance(
-                    projection.this, exp.Star
-                )
-                if not (isinstance(projection, exp.Alias) or plain):
-                    return set()
-                names.add(projection.alias_or_name)
-            return names
+            if cte.alias == source.name:
+                return cte.this if isinstance(cte.this, exp.Select) else None
         scope = scope.parent
-    return set()
+    return None
