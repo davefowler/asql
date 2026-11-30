@@ -65,8 +65,15 @@ pipeline skeleton:
   begins;
 - staging: closing the query so far into a CTE when the next step has to read
   its output (`_apply_pipeline_transform`, `_build_pipe_cte`);
-- `group by` with its aggregate block, joins and their operators, `stash`;
+- the payload readers a step uses to take its part of the token stream
+  (`_parse_asql_expression_until_transform_boundary`, `_parse_within`);
+- `def` and `SET` statements;
 - the dispatchers that consult the registry at each precedence level.
+
+`asql/dialect/staging.py` holds what the parser and the steps share: the
+stage markers on a query, the CTE helpers and the list and condition readers.
+The clauses themselves (`where`, `select`, `group by`, the joins, `stash`)
+are steps in `asql/stdlib/`, like the sugar steps.
 
 Everything looked up by name comes from the registry: functions, steps, word
 operators. A step is a function of `(parser, query)`; the sugar steps live in
@@ -88,10 +95,11 @@ of every parse.
 
 `asql/plugins.py` resolves a plugin name (a `.asql` file, `module:attribute`
 or an `asql.plugins` entry point). `asql/editor.py` reads the registry into
-the word lists the playground's highlighter loads; `just vocabulary`
-regenerates the checked-in copy and a test fails when it is stale.
-`asql/testing/plugins.py` is `check_plugin`, the contracts above applied to a
-plugin's example queries.
+the word lists the playground's highlighter loads and into the VS Code
+extension's grammar; `just vocabulary` regenerates the checked-in copies and
+a test fails when one is stale. `asql/ui_schema.py` lays the registry over
+the hand-written labels in `ui-metadata.json`. `asql/testing/plugins.py` is
+`check_plugin`, the contracts below applied to a plugin's example queries.
 
 ## Passes
 

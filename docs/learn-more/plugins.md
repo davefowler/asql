@@ -52,7 +52,7 @@ A plugin can also carry `def` statements itself, in any of the three shapes:
 
 ```python
 mine.define('''
-    def safe_divide(a, b) = a / nullif(b, 0)
+    def margin(revenue, cost) = (revenue - cost) / nullif(revenue, 0)
     def paid() = where status = "paid"
 ''')
 ```
@@ -166,8 +166,9 @@ mine.setting("rounding", "half_up", choices=("half_up", "half_even"))
 
 A declared setting is accepted as a keyword argument
 (`asql.transpile(q, plugins=[mine], pct_scale=1)`) and inline
-(`SET pct_scale = 1;`), validated against its choices or type, and read with
-`ctx.get("pct_scale")`.
+(`SET pct_scale = 1;`), and read with `ctx.get("pct_scale")`. A setting with
+`choices` accepts only those; one with `boolean=True` only true or false; one
+whose default is a number takes a number, also when set inline.
 
 ## The context
 
@@ -228,6 +229,8 @@ see [Round trips](#round-trips).
 For grammar that is not a function, a step or a word operator:
 
 ```python
+from sqlglot.tokens import TokenType
+
 @mine.syntax("_parse_unary")
 def percent(p, parse_next):             # 50 percent  →  50 / 100
     this = parse_next()
@@ -250,7 +253,8 @@ across sqlglot releases.
 The framework records how each function call and word operator was written on
 the expression it expands to, for every plugin's as for the built-in ones.
 The visual editor JSON therefore shows `safe_divide(amount, tax)` and
-`amount within range [1, 9]`, not their expansions. To read that JSON back,
+`amount within range ARRAY(1, 9)` (its arguments print as SQL), not their
+expansions. To read that JSON back,
 and to have spellings apply in it, use the dialects with the same plugins:
 `ASQL.with_plugins([...])` and `VisualASQL.with_plugins([...])`.
 

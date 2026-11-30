@@ -6,13 +6,15 @@ What this class keeps for itself is the pipeline skeleton:
   begins;
 - staging: closing the query so far into a CTE when the next step has to
   read its output (`_apply_pipeline_transform`, `_build_pipe_cte`);
-- the clauses whose parsing depends on that lookahead: `group by` with its
-  aggregate block, joins and their operators, `stash`, set operations;
+- the payload readers a step uses to take its part of the token stream
+  (`_parse_asql_expression_until_transform_boundary`, `_parse_within`);
+- set operations between pipelines;
 - `def` and `SET` statements;
 - the dispatchers that consult the registry at each precedence level.
 
 Everything with a name comes from the registry (`asql/stdlib/`): functions,
-steps, word operators. Token-shaped expression syntax is layered onto this
+steps (the SQL clauses included: `asql/stdlib/pipeline.py`, `grouping.py`,
+`joins.py`), word operators. Token-shaped expression syntax is layered onto this
 class from `asql/stdlib/syntax.py`. `_bind`, at the bottom, is where the
 registry is read.
 """
