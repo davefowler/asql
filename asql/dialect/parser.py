@@ -154,6 +154,20 @@ class ASQLParser(Parser):
                 # "dialect" is an alias for "extend_dialect"
                 key = "extend_dialect"
 
+            declared = self.REGISTRY.settings.get(key)
+            if key.endswith(("_alias_prefix", "_alias_template")):
+                pass  # per-function forms of alias_prefixes / alias_templates
+            elif declared is None:
+                self.raise_error(
+                    f"Unknown setting {key!r}. `SET` changes how ASQL compiles "
+                    "the statements after it; a database session setting "
+                    "belongs in the session, not in the query."
+                )
+            elif key == "schema":
+                # The one setting that is an object, not a value.
+                self.raise_error(
+                    "the schema cannot be set inline; pass schema= to asql.transpile()"
+                )
             value = self.normalize_setting(key, value)
 
             if key.endswith("_alias_prefix"):

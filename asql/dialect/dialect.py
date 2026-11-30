@@ -80,7 +80,7 @@ class ASQL(Dialect):
     class Generator(ASQLGenerator):
         pass
 
-    _extended: t.ClassVar[dict[tuple[int, ...], type[ASQL]]] = {}
+    _extended: t.ClassVar[dict[tuple[t.Any, ...], type[ASQL]]] = {}
 
     @classmethod
     def with_plugins(cls, plugins: t.Sequence[Plugin]) -> type[ASQL]:
@@ -95,7 +95,7 @@ class ASQL(Dialect):
         registry = cls.REGISTRY.extended(plugins)
         if registry is cls.REGISTRY:
             return cls
-        key = (id(cls), *map(id, registry.plugins))
+        key = (id(cls), *((id(p), p.revision) for p in registry.plugins))
         if key not in cls._extended:
             name = f"{cls.__name__}Extended"
             extended = type(

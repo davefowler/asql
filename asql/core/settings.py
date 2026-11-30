@@ -31,8 +31,27 @@ class Setting:
     inline: bool = True
     description: str = ""
 
+    def __post_init__(self) -> None:
+        # Choices are compared lowercase, so they are kept that way.
+        object.__setattr__(
+            self, "choices", tuple(choice.lower() for choice in self.choices)
+        )
+
     def normalize(self, value: t.Any) -> t.Any:
-        """Validate `value`; constrained choices come back lowercased."""
+        """Validate `value`; constrained choices come back lowercased, and a
+        number written as text (an inline `SET n = 5`) comes back a number
+        when the default is one."""
+        if (
+            isinstance(self.default, (int, float))
+            and not isinstance(self.default, bool)
+            and isinstance(value, str)
+        ):
+            try:
+                return type(self.default)(value)
+            except ValueError:
+                raise ValueError(
+                    f"Invalid value for {self.name}: '{value}' - must be a number"
+                ) from None
         if self.choices:
             text = str(value).lower() if value is not None else ""
             if text not in self.choices:

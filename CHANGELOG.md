@@ -26,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/architecture.md` is rewritten to describe the code as it is (core, standard library, pipeline parser, passes)
 
 ### Fixed
+- `asql.transpile(write=...)` gives the passes the dialect's name however the target is written: a settings string (`"bigquery, normalization_strategy=..."`), an instance, or a subclass used to skip or misroute the target-specific passes. `write="postgresql"` is PostgreSQL
+- `asql.transpile(json, read="visual_asql")` reads Visual ASQL JSON (it was parsed as ASQL text); settings passed with a dialect instance as `read` apply; `plugins` or `schema` with a non-ASQL `read` raise instead of being ignored
+- Plugins: a plugin named like a standard one could silently replace its functions; a plugin listed twice ran its passes twice; a registration made after the plugin's first use was ignored; a `TypeError` inside a plugin function was reported as "unexpected keyword argument 'dialect'"; keyword-only parameters counted as arguments
+- Registrations that could never take effect raise when made: a multi-word step keyword, an unknown stage or position, `targets` on a parse-stage pass. `after="name"` means that one pass
+- An inline `SET` of an unknown setting is an error (a typo used to be stored and ignored), a number set inline arrives as a number, and a setting choice containing an uppercase letter can be selected
 - `group by` and `spine by` keys are read by the ordinary expression parser: `group by left(name, 2)`, `created_at::date`, `a + 1`, `bucket(total, [0, 50, 100]) as tier` are keys (a hand-written key parser used to reject or mangle them)
 - A bare `group by a, b` with nothing after it selects the keys instead of emitting `SELECT * ... GROUP BY a, b`
 - A date literal with a partial time (`@2024-01-15T10:30`) is that timestamp, not the date alone; an impossible date (`@2024-13-45`) is an error

@@ -51,7 +51,7 @@ class VisualASQL(Dialect):
 
     # The ASQL dialect the JSON's text is parsed with.
     ASQL_DIALECT: t.ClassVar[type[ASQL]] = ASQL
-    _extended: t.ClassVar[dict[tuple[int, ...], type[VisualASQL]]] = {}
+    _extended: t.ClassVar[dict[tuple[t.Any, ...], type[VisualASQL]]] = {}
 
     @classmethod
     def with_plugins(cls, plugins: t.Sequence[Plugin]) -> type[VisualASQL]:
@@ -61,7 +61,7 @@ class VisualASQL(Dialect):
         if asql_dialect is cls.ASQL_DIALECT:
             return cls
         registry = asql_dialect.REGISTRY
-        key = (id(cls), *map(id, registry.plugins))
+        key = (id(cls), *((id(p), p.revision) for p in registry.plugins))
         if key not in cls._extended:
             name = f"{cls.__name__}Extended"
             cls._extended[key] = type(

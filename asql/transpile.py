@@ -35,8 +35,10 @@ def transpile(
 ) -> list[str]:
     """Transpile SQL with full ASQL transform support.
 
-    For ASQL/VisualASQL input: applies dialect-aware transforms between parse and generate.
-    For other inputs: passthrough to sqlglot.transpile().
+    For ASQL input (text, or Visual ASQL JSON with `read="visual_asql"`): the
+    registry's compile-stage passes run between parse and generate.
+    For other inputs: passthrough to sqlglot.transpile(); to print SQL as ASQL
+    with plugins, pass `write=ASQL.with_plugins(...)`.
 
     Args:
         sql: SQL string to transpile
@@ -46,7 +48,8 @@ def transpile(
         schema: Schema dict or Schema object for column operators, joins, etc.
         plugins: asql.Plugin objects, or names of them (a `.asql` definitions
             file, `module:attribute`, or an installed plugin's name)
-        **kwargs: Passed to ASQL dialect constructor (e.g., week_start, infer_join_keys)
+        **kwargs: Settings (e.g., week_start, infer_join_keys). With a dialect
+            instance as `read`, they override that instance's settings.
 
     Returns:
         List of SQL strings (usually one element)
@@ -69,9 +72,26 @@ def transpile(
     from asql.dialect import ASQL
     from asql.schema import Schema
 
+    if isinstance(write, str):
+        write = _WRITE_ALIASES.get(write.lower(), write)
+
     # Non-ASQL: passthrough to sqlglot (forward all parameters)
     if not _reads_asql(read):
+        if plugins or schema is not None:
+            raise ValueError(
+                "`plugins` and `schema` apply to ASQL input; this call reads "
+                f"{read!r}. To print SQL as ASQL with plugins, pass "
+                "write=ASQL.with_plugins(...)."
+            )
         return sqlglot.transpile(sql, read=read, write=write, pretty=pretty, **kwargs)
+    if _reads_visual(read):
+        # Visual ASQL is JSON for the same language: read it as its text.
+        import json
+
+        from asql.json_schema import json_to_asql
+
+        sql = json_to_asql(json.loads(sql))
+        read = "asql" if not isinstance(read, Dialect) else ASQL(**read.settings)
 
     # Every stage (parser transforms included) expects a Schema, never a dict.
     if isinstance(schema, dict):
@@ -82,14 +102,16 @@ def transpile(
     # caller's instance is copied so neither SET nor `schema` leaks into it.
     asql_dialect: Dialect
     if isinstance(read, Dialect):
-        settings = dict(read.settings)
+        settings = {**read.settings, **kwargs}
         if schema:
             settings["schema"] = schema
         asql_dialect = _with_plugins(type(read), plugins)(**settings)
     else:
         if schema:
             kwargs["schema"] = schema
-        dialect_class = read if isinstance(read, type) else ASQL
+        dialect_class = (
+            read if isinstance(read, type) and not _reads_visual(read) else ASQL
+        )
         asql_dialect = _with_plugins(dialect_class, plugins)(**kwargs)
 
     # Parse with ASQL (runs parser-stage transforms)
@@ -143,6 +165,8 @@ def _with_plugins(dialect_class: t.Any, plugins: t.Sequence[Plugin | str]) -> t.
     return dialect_class.with_plugins(plugins)
 
 
+# Names people use for a target that sqlglot spells differently.
+_WRITE_ALIASES = {"postgresql": "postgres"}
 _ASQL_NAMES = frozenset({"asql", "visual_asql", "visualasql"})
 
 
@@ -158,11 +182,27 @@ def _reads_asql(read: str | Dialect | type[Dialect] | None) -> bool:
     return isinstance(parser_class, type) and issubclass(parser_class, ASQLParser)
 
 
+def _reads_visual(read: str | Dialect | type[Dialect] | None) -> bool:
+    from asql.visual_dialect import VisualASQL
+
+    if isinstance(read, str):
+        return read.lower() in ("visual_asql", "visualasql")
+    dialect_class = read if isinstance(read, type) else type(read)
+    return issubclass(dialect_class, VisualASQL)
+
+
 def _get_dialect_name(dialect: str | Dialect | type[Dialect] | None) -> str:
-    """Lowercase name of a target dialect given by name, class or instance."""
+    """The registered name of a target dialect, however it was given.
+
+    `"bigquery, normalization_strategy=..."`, a `BigQuery()` instance and a
+    subclass of `BigQuery` are all "bigquery" to the passes.
+    """
     if dialect is None:
         return ""
-    if isinstance(dialect, str):
-        return dialect.lower()
-    dialect_class = dialect if isinstance(dialect, type) else type(dialect)
-    return dialect_class.__name__.lower()
+    resolved = Dialect.get_or_raise(dialect)
+    # The nearest dialect sqlglot itself ships: a user's subclass registers
+    # under its own name, which no pass knows.
+    for cls in type(resolved).__mro__:
+        if cls is not Dialect and cls.__module__.startswith("sqlglot.dialects."):
+            return cls.__name__.lower()
+    return type(resolved).__name__.lower()

@@ -202,7 +202,7 @@ def retarget_spine_weeks(spine: exp.Expr, start: str) -> exp.Expr:
     return spine
 
 
-_TIMESTAMP_FUNC_IS_INVALID = frozenset({"postgres", "postgresql", "redshift"})
+_TIMESTAMP_FUNC_IS_INVALID = frozenset({"postgres", "redshift"})
 
 
 def transform_timestamp_literals(ast: exp.Expr, dialect: str) -> exp.Expr:

@@ -12,6 +12,7 @@ Four carry behavior:
 
 from __future__ import annotations
 
+import inspect
 import typing as t
 from dataclasses import dataclass
 
@@ -22,16 +23,20 @@ if t.TYPE_CHECKING:
 
     from asql.core.context import Context
 
-# sqlglot's protocol: build(args), or build(args, dialect) when the builder
-# names a `dialect` parameter.
+# A builder is build(args), or build(args, dialect) when it has a `dialect`
+# parameter. (sqlglot finds out by calling build(args) and retrying with the
+# dialect on a TypeError; the registry hands it wrappers that always take the
+# dialect, so that retry never hides a TypeError raised inside a plugin.)
 Builder = t.Callable[..., t.Any]
 Stage = t.Literal["parse", "compile"]
 
 
 def takes_dialect(build: Builder) -> bool:
-    """Whether a builder wants the dialect as a second argument."""
-    code = getattr(build, "__code__", None)
-    return code is not None and "dialect" in code.co_varnames
+    """Whether a builder has a `dialect` parameter."""
+    try:
+        return "dialect" in inspect.signature(build).parameters
+    except (TypeError, ValueError):  # a builtin without a signature
+        return False
 
 
 @dataclass(frozen=True)

@@ -20,7 +20,7 @@ _NATIVE = frozenset(
     }
 )
 # No native form, but an ordered ARRAY_AGG exists.
-_ARRAY_AGG = frozenset({"postgres", "postgresql", "redshift"})
+_ARRAY_AGG = frozenset({"postgres", "redshift"})
 
 
 def transform_arg_max_min(stmt: exp.Expr, dialect: str) -> exp.Expr:
