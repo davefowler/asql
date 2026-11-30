@@ -1383,8 +1383,10 @@ class ASQLParser(Parser):
         if not table_expr:
             return table_expr
 
-        # Handle: FROM posts explode tags as tag
-        if self._match_text_seq("EXPLODE"):
+        # Handle: FROM posts explode tags as tag. Only a source that prints
+        # its joins takes one: after `cross join unnest(a) as x` the word is
+        # left for the `explode` step (an UNNEST would drop the join).
+        if "joins" in table_expr.arg_types and self._match_text_seq("EXPLODE"):
             array_expr = self._parse_unary()
             if not array_expr:
                 self.raise_error("Expected expression after 'explode'")
