@@ -32,6 +32,7 @@ from sqlglot.parser import Parser
 from sqlglot.tokens import TokenType
 
 from asql.dialect.tokenizer import ASQLTokenizer
+from asql.errors import ASQLCompilationError
 
 _PLAIN_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # Words the ASQL tokenizer reads as keywords (`order`, `select`, `limit`); a
@@ -138,7 +139,7 @@ def json_to_asql(query_json: dict[str, Any] | list[dict[str, Any]]) -> str:
     pipelines = [query_json] if isinstance(query_json, dict) else query_json
 
     if not pipelines:
-        return "from # Enter table name"
+        raise ASQLCompilationError("The visual JSON has no pipeline")
 
     result_lines: list[str] = []
 
@@ -324,14 +325,6 @@ def _transforms_to_asql_lines(transforms: list[dict[str, Any]]) -> list[str]:
             name = transform.get("name", "cte")
             lines.append(f"  stash as {quote_identifier(str(name))}")
 
-        elif transform_type == "deduplicate":
-            columns = transform.get("columns", [])
-            if columns:
-                col_names = [_name_sql(_column_entry_name(c)) for c in columns]
-                lines.append(f"  deduplicate {', '.join(col_names)}")
-            else:
-                lines.append("  deduplicate")
-
         # === COLUMN TRANSFORMS ===
         elif transform_type == "extend":
             columns = transform.get("columns", [])
@@ -372,41 +365,17 @@ def _transforms_to_asql_lines(transforms: list[dict[str, Any]]) -> list[str]:
             else:
                 lines.append(f"  explode {column}")
 
-        # === WINDOW TRANSFORMS ===
-        elif transform_type == "per":
-            columns = transform.get("columns", [])
-            if columns:
-                col_names = [_name_sql(_column_entry_name(c)) for c in columns]
-                lines.append(f"  per {', '.join(col_names)}")
-
-        elif transform_type == "number":
-            lines.append("  number")
-
-        elif transform_type == "rank":
-            lines.append("  rank")
-
-        elif transform_type == "dense":
-            lines.append("  dense")
-
-        # === ANALYTICS TRANSFORMS ===
-        elif transform_type == "cohort":
-            entity = transform.get("entity", "")
-            cohort_date = transform.get("cohort_date", "")
-            event_date = transform.get("event_date", "")
-            lines.append(f"  cohort {entity} by {cohort_date} on {event_date}")
-
-        elif transform_type == "recurse":
-            max_depth = transform.get("max_depth")
-            if max_depth:
-                lines.append(f"  recurse {max_depth}")
-            else:
-                lines.append("  recurse")
-
         # === VERBATIM ===
         elif transform_type == "raw":
             text = str(transform.get("asql", "")).strip()
             if text:
                 lines.append(f"  {text}")
+
+        else:
+            raise ASQLCompilationError(
+                f"Unknown transform type {transform_type!r} in visual JSON; "
+                'carry text the form cannot model as {"type": "raw", "asql": ...}'
+            )
 
     return lines
 
@@ -430,7 +399,9 @@ def _pipeline_to_asql(pipeline: dict[str, Any]) -> str:
     elif table:
         lines.append(f"from {_table_sql(table, from_clause.get('alias'))}")
     else:
-        return "from # Enter table name"
+        raise ASQLCompilationError(
+            "A pipeline in the visual JSON has no source: set `from.table`"
+        )
 
     # Add transforms
     transform_lines = _transforms_to_asql_lines(pipeline.get("transforms", []))
@@ -737,7 +708,10 @@ def _expression_to_asql(expr: dict[str, Any] | str) -> str:
         return str(expr.get("value", "")).strip()
 
     else:
-        return ""
+        raise ASQLCompilationError(
+            f"Unknown expression type {expr_type!r} in visual JSON; carry text "
+            'the form cannot model as {"type": "raw", "asql": ...}'
+        )
 
 
 # ============================================================================

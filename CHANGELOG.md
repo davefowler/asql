@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/architecture.md` is rewritten to describe the code as it is (core, standard library, pipeline parser, passes)
 
 ### Fixed
+- `json_to_asql` raises on a transform or expression type it does not know, and on a pipeline with no source (it used to skip the first two and emit `from # Enter table name`, which is not ASQL). Branches for transform types no writer produces (`per`, `rank`, `cohort`, ...), which emitted text the parser rejects, are removed: such steps travel as `raw`
 - Visual round trip: a chain of three or more set operations came back as separate statements, and `order by` / `limit` / `by name` on a set operation or a `stash` inside a branch were lost; a shape the JSON cannot model is carried as text
 - The right side of a set operation is a full pipeline: `from t union all from u group by a (...)`, or with `extend`, `per`, a join, or a `where` after its `select`, used to fail or filter the wrong column. CTEs it stages join the `WITH` at the head of the query
 - A SELECT-first query continued with `|` (`select a, b from t | extend ... | where ...`) is an ASQL pipeline. It used to go through sqlglot's BigQuery pipe reader, which lost the projection or failed on ASQL steps
