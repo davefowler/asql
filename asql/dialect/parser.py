@@ -562,6 +562,7 @@ class ASQLParser(Parser):
             self._reload_shared_definitions()
         elif statement is not None:
             self._reject_aggregates_in_group_by(statement)
+            staging.repoint_stage_references(statement, self._get_setting("schema"))
             if self._definitions:
                 statement.meta[DEFINITIONS_META] = list(self._definitions)
             if self._settings_written:
@@ -1664,6 +1665,7 @@ class ASQLParser(Parser):
             while f"__tmp{self._pipe_cte_counter + 1}" in taken:
                 self._pipe_cte_counter += 1
         staged = super()._build_pipe_cte(query, expressions, alias_cte)
+        staged.args["with_"].expressions[-1].meta[staging.STAGE] = True
         if recursive:
             staged.args["with_"].set("recursive", True)
         return staged

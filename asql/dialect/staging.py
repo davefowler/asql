@@ -12,6 +12,7 @@ import typing as t
 from sqlglot import exp
 from sqlglot.tokens import TokenType
 
+from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 
 
@@ -160,3 +161,211 @@ def condition(p: t.Any, after: str) -> exp.Expr:
     if parsed is None:
         p.raise_error(f"Expected a condition after `{after}`")
     return t.cast(exp.Expr, parsed)
+
+
+# =============================================================================
+# References to a table a stage has closed over
+# =============================================================================
+# `from t group by t.a (count(*) as n) where t.a > 1`: the `where` reads the
+# stage the group by was closed into, where the table `t` is no longer in
+# scope. `t.a` there means the stage's column `a`, when the stage outputs it.
+
+# CTE.meta key: the pipeline closed this CTE as a stage.
+STAGE = "asql_stage"
+
+
+def _sources(select: exp.Select) -> dict[str, exp.Expr]:
+    """What `select` reads, by the name its columns are qualified with."""
+    from_ = select.args.get("from_")
+    nodes = [from_.this] if from_ else []
+    nodes += [join.this for join in select.args.get("joins") or []]
+    nodes += select.args.get("laterals") or []
+    return {node.alias_or_name.lower(): node for node in nodes if node.alias_or_name}
+
+
+def _stage_read(select: exp.Select) -> exp.CTE | None:
+    """The stage `select` reads: its FROM names a CTE the pipeline closed."""
+    from_ = select.args.get("from_")
+    table = from_.this if from_ else None
+    if not isinstance(table, exp.Table) or table.db:
+        return None
+    node: exp.Expr | None = select
+    while node is not None:
+        with_ = node.args.get("with_")
+        for cte in with_.expressions if with_ else ():
+            if cte.alias == table.name:
+                return t.cast(exp.CTE, cte) if cte.meta.get(STAGE) else None
+        node = node.parent
+    return None
+
+
+def _refuse(written: str, why: str) -> t.NoReturn:
+    raise ASQLCompilationError(
+        f"`{written}` cannot be read here: the steps before it were closed into "
+        f"a stage, {why}"
+    )
+
+
+def _only_source_with(schema: t.Any, others: t.Iterable[exp.Expr], column: str) -> bool:
+    """The schema knows every one of `others` and none has `column`."""
+    from asql.schema import Schema
+
+    if not isinstance(schema, Schema):
+        return False
+    for other in others:
+        table = (
+            schema.get_table(other.name)
+            if isinstance(other, exp.Table) and isinstance(other.this, exp.Identifier)
+            else None
+        )
+        if table is None or table.has_column(column):
+            return False
+    return True
+
+
+def _stage_output(
+    stage: exp.Expr,
+    table: str,
+    column: exp.Expr,
+    schema: t.Any,
+    written: str,
+) -> exp.Expr | None:
+    """The name under which the column `table.column` leaves `stage`.
+
+    None when `stage` (and the stages it reads in turn) has no source called
+    `table`: the reference is not to something the pipeline closed. Raises
+    when it has one and does not output the column, or not under one name.
+    """
+    if not isinstance(stage, exp.Select):
+        return None
+    sources = _sources(stage)
+    source = table
+    if table not in sources:
+        # Not this stage's own table: one the stage before it closed, whose
+        # column then has to pass through this stage as well.
+        inner = _stage_read(stage)
+        passed = (
+            _stage_output(inner.this, table, column, schema, written) if inner else None
+        )
+        if passed is None:
+            return None
+        source, column = stage.args["from_"].this.alias_or_name.lower(), passed
+    if isinstance(column, exp.Star):
+        _refuse(
+            written,
+            f"where the table `{table}` is no longer in scope. Use `*` for the "
+            "stage's columns, or name the ones to keep",
+        )
+
+    wanted = column.name.lower()
+    explicit: list[exp.Expr] = []  # this very column, as a projection
+    names: list[str] = []  # what the named projections are called
+    starred: list[exp.Expr] = []  # sources whose every column passes
+    passes = False
+    for projection in stage.expressions:
+        inner_ = projection.unalias()
+        if isinstance(inner_, exp.Column):
+            # What this stage calls it, if it reads a stage itself.
+            _repoint(inner_, schema)
+        if isinstance(inner_, exp.Star) or (
+            isinstance(inner_, exp.Column) and isinstance(inner_.this, exp.Star)
+        ):
+            star = inner_ if isinstance(inner_, exp.Star) else inner_.this
+            of = "" if isinstance(inner_, exp.Star) else inner_.table.lower()
+            starred += [node for name, node in sources.items() if of in ("", name)]
+            excluded = any(
+                dropped.name.lower() == wanted and dropped.table.lower() in ("", source)
+                for dropped in star.args.get("except_") or []
+            )
+            passes = passes or (of in ("", source) and not excluded)
+            continue
+        if projection.alias_or_name:
+            names.append(projection.alias_or_name.lower())
+        if (
+            isinstance(inner_, exp.Column)
+            and inner_.name.lower() == wanted
+            and inner_.table.lower() in ("", source)
+        ):
+            explicit.append(
+                projection.args["alias"]
+                if isinstance(projection, exp.Alias)
+                else inner_.this
+            )
+
+    if passes:
+        others = [node for node in starred if node is not sources[source]]
+        if others and not _only_source_with(schema, others, wanted):
+            _refuse(
+                written,
+                "which outputs every column of the tables it joins, and "
+                f"`{wanted}` may be in more than one of them. Select it under a "
+                f"name of its own before that (`{written} as ...`) and use "
+                "that name, or use it before the stage ends",
+            )
+        output: exp.Expr = column
+    elif explicit:
+        output = next((e for e in explicit if e.name.lower() == wanted), explicit[0])
+    else:
+        listed = ", ".join(names) if names and not starred else "other columns"
+        _refuse(
+            written,
+            f"which outputs {listed}. Add it to that stage (its `select` or "
+            "`group by` keys), or use it before the stage ends",
+        )
+    if names.count(output.name.lower()) > (0 if passes else 1):
+        _refuse(
+            written,
+            f"which outputs more than one column named `{output.name}`. Give "
+            f"it a name of its own there (`{written} as ...`) and use that name",
+        )
+    return output
+
+
+def _repoint(column: exp.Column, schema: t.Any) -> None:
+    """Point `column` at the stage that closed over its table, if one did.
+
+    A column is looked up like SQL does: in the SELECT it is written in, then
+    in the ones around it. In each, a qualifier that names one of that
+    SELECT's own sources is in scope and stays. Otherwise, when that SELECT
+    reads a stage and the qualifier names a table inside it, the column is
+    re-pointed at the stage's output (or refused, see `_stage_output`).
+    """
+    table = column.table.lower()
+    scope = column.find_ancestor(exp.Select) if table else None
+    direct = True
+    while scope is not None:
+        if table in _sources(scope):
+            return
+        stage = _stage_read(scope)
+        output = (
+            _stage_output(
+                stage.this, table, column.this, schema, column.sql(dialect="duckdb")
+            )
+            if stage
+            else None
+        )
+        if output is not None:
+            # Bare where nothing else could own the name; by the stage's
+            # name next to a join or from inside a subquery.
+            bare = direct and not scope.args.get("joins")
+            stage_name = scope.args["from_"].this.alias_or_name
+            column.set("this", output.copy())
+            column.set("table", None if bare else exp.to_identifier(stage_name))
+            column.set("db", None)
+            column.set("catalog", None)
+            return
+        # The SELECT around this one, unless this one is a CTE's body.
+        outer = scope.parent
+        while outer is not None and not isinstance(outer, (exp.Select, exp.CTE)):
+            outer = outer.parent
+        scope = outer if isinstance(outer, exp.Select) else None
+        direct = False
+
+
+def repoint_stage_references(statement: exp.Expr, schema: t.Any = None) -> None:
+    """Point every table-qualified column whose table a stage closed over at
+    that stage (see `_repoint`)."""
+    if not any(cte.meta.get(STAGE) for cte in statement.find_all(exp.CTE)):
+        return
+    for column in list(statement.find_all(exp.Column)):
+        _repoint(column, schema)

@@ -72,6 +72,9 @@ pipeline skeleton:
 
 `asql/dialect/staging.py` holds what the parser and the steps share: the
 stage markers on a query, the CTE helpers and the list and condition readers.
+A stage closes over the tables it read: when a statement is parsed,
+`repoint_stage_references` points a later `orders.amount` at the stage's
+column `amount`, and raises when the stage does not output it.
 The clauses themselves (`where`, `select`, `group by`, the joins, `stash`)
 are steps in `asql/stdlib/`, like the sugar steps.
 
