@@ -418,6 +418,20 @@ class ASQLParser(Parser):
         rhs_index = self._index
         expression: exp.Expr | None = None
         if not (self._curr and self._curr.token_type == TokenType.FROM):
+            misplaced = self._clause_after_limit(rhs_index + 1)
+            if misplaced is not None:
+                # In SQL the limit belongs to the whole set operation, which
+                # is not built yet; the clause could also be meant for this
+                # branch alone.
+                clause = self._tokens[misplaced]
+                self.raise_error(
+                    f"`{clause.text.lower()}` comes after the limit of a set "
+                    "operation: put the set operation in parentheses and "
+                    "continue after it (`from (... union all ...) limit 2 "
+                    "where ...`), or move the clause before the limit if it "
+                    "belongs to the last query",
+                    token=clause,
+                )
             expression = self._try_parse(
                 lambda: Parser._parse_select(
                     self,
@@ -1016,7 +1030,11 @@ class ASQLParser(Parser):
                 TokenType.R_BRACKET,
                 TokenType.R_BRACE,
             ):
-                depth = max(depth - 1, 0)
+                if depth == 0:
+                    # Closes the parentheses this query is written in (a CTE
+                    # body): what follows is not a step of it.
+                    return None
+                depth -= 1
 
             if depth == 0:
                 if tok.token_type == TokenType.PIPE_GT:
@@ -1122,6 +1140,72 @@ class ASQLParser(Parser):
             # kept; on the same SELECT the WHERE would run before QUALIFY.
             query = self._build_pipe_cte(query, [exp.Star()])
         return t.cast("exp.Query | None", step.parse(self, query))
+
+    # sqlglot reads these clauses of a SELECT in whatever order they come.
+    _ROW_LIMITS = frozenset({TokenType.LIMIT, TokenType.OFFSET, TokenType.FETCH})
+    _ROW_CLAUSES = frozenset(
+        {
+            TokenType.WHERE,
+            TokenType.GROUP_BY,
+            TokenType.HAVING,
+            TokenType.QUALIFY,
+            TokenType.ORDER_BY,
+        }
+    )
+
+    def _clause_after_limit(self, start: int) -> int | None:
+        """Index of a WHERE / GROUP BY / HAVING / QUALIFY / ORDER BY that
+        follows a LIMIT or OFFSET among the clauses from `start`, else None.
+
+        No SQL dialect has that order, so the clause is a pipeline step: it
+        reads the rows the limit kept.
+        """
+        depth = 0
+        limited = False
+        for index in range(start, self._tokens_size):
+            kind = self._tokens[index].token_type
+            if kind in macros._OPEN:
+                depth += 1
+            elif kind in macros._CLOSE:
+                if depth == 0:
+                    return None
+                depth -= 1
+            elif depth:
+                continue
+            elif kind in self._ROW_LIMITS:
+                limited = True
+            elif kind in self._ROW_CLAUSES:
+                if limited:
+                    return index
+            elif kind in (
+                TokenType.SELECT,
+                TokenType.UNION,
+                TokenType.INTERSECT,
+                TokenType.EXCEPT,
+                TokenType.PIPE_GT,
+                TokenType.SEMICOLON,
+            ):
+                return None  # another query, or the pipeline's own steps
+        return None
+
+    def _parse_query_modifiers(self, this: t.Any) -> t.Any:
+        """The clauses after a SELECT-first query's FROM, up to a clause that
+        follows the limit; that one and the rest are applied as pipeline
+        steps (`select a from t limit 2 where a > 1` filters the two rows).
+        """
+        step_index = (
+            self._clause_after_limit(self._index)
+            if isinstance(this, exp.Select)
+            else None
+        )
+        if step_index is None:
+            return super()._parse_query_modifiers(this)
+        parsed = self._parse_within(
+            step_index, lambda: Parser._parse_query_modifiers(self, this)
+        )
+        if self._index != step_index:
+            return parsed  # not at the clause: the caller reports what is there
+        return self._parse_asql_trailing_transforms(parsed)
 
     def _parse_wrapped_select(self, table: bool = False) -> exp.Expr | None:
         if self._curr and self._curr.token_type == TokenType.FROM:
