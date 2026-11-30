@@ -152,4 +152,38 @@ class PassDef:
         return target not in self.skip_targets
 
 
+@dataclass(frozen=True)
+class SyntaxDef:
+    """A layer around one of the parser's methods: the escape hatch for
+    grammar that is neither a function, a step nor a word operator.
+
+    `fn(parser, parse_next, *args)` is called in place of the method;
+    `parse_next(*args)` continues to the layer below and finally to the
+    parser's own method. Layers apply in registration order, the last
+    registered outermost.
+
+    The method names are sqlglot's (`_parse_unary`, `_parse_bracket`, ...) and
+    are not a stable API across sqlglot releases.
+    """
+
+    method: str
+    fn: t.Callable[..., t.Any]
+
+
+# Marks a parser-table entry to delete (see `TableDef`).
+REMOVE: t.Final = object()
+
+
+@dataclass(frozen=True)
+class TableDef:
+    """One entry in one of the parser's lookup tables (`PRIMARY_PARSERS`,
+    `COLUMN_OPERATORS`, ...): set `key` to `value`, or delete it when `value`
+    is `REMOVE`. The second escape hatch, for syntax keyed by a single token.
+    """
+
+    table: str
+    key: t.Any
+    value: t.Any
+
+
 ParserMethod = t.Callable[["Parser"], exp.Expr | None]

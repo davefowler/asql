@@ -320,3 +320,66 @@ class TestOperators:
         clash.operator("contains")(lambda left, right: left)
         with pytest.raises(ValueError, match="infix operator 'contains'"):
             asql.transpile("from t", plugins=[clash])
+
+
+class TestSyntaxEscapeHatch:
+    @staticmethod
+    def _plugin() -> asql.Plugin:
+        plugin = asql.Plugin("syntax")
+
+        @plugin.syntax("_parse_unary")
+        def percent(p, parse_next):  # 50 percent  →  50 / 100
+            this = parse_next()
+            if this is not None and p._match_text_seq("PERCENT"):
+                return exp.Paren(
+                    this=exp.Div(this=this, expression=exp.Literal.number(100))
+                )
+            return this
+
+        return plugin
+
+    def test_layer_wraps_a_parser_method(self):
+        (sql,) = asql.transpile(
+            "from t where rate > 50 percent", plugins=[self._plugin()]
+        )
+        assert sql == "SELECT * FROM t WHERE rate > (50 / 100)"
+
+    def test_layer_sits_outside_the_built_in_layers(self):
+        # `7 days ago` is itself a layer on the same method; both still apply.
+        (sql,) = asql.transpile(
+            "from t where d > 7 days ago and rate > 5 percent",
+            plugins=[self._plugin()],
+            write="postgres",
+        )
+        assert "INTERVAL '7 DAY'" in sql and "/ 100)" in sql
+
+    def test_the_stdlib_parser_is_untouched(self):
+        asql.transpile("from t where rate > 50 percent", plugins=[self._plugin()])
+        assert asql.transpile("from t select 50 percent") == [
+            "SELECT 50 AS percent FROM t"
+        ]
+
+    def test_unknown_method_is_refused(self):
+        plugin = asql.Plugin("bad")
+        plugin.syntax("_parse_nothing")(lambda p, parse_next: parse_next())
+        with pytest.raises(ValueError, match="no method '_parse_nothing'"):
+            asql.transpile("from t", plugins=[plugin])
+
+    def test_table_entry(self):
+        from sqlglot.tokens import TokenType
+
+        plugin = asql.Plugin("tables")
+        # A plugin's entry replaces the built-in one for the same token.
+        plugin.table(
+            "PRIMARY_PARSERS", TokenType.HASH, lambda p, token: exp.Literal.number(42)
+        )
+        assert asql.transpile("from t select # as n", plugins=[plugin]) == [
+            "SELECT 42 AS n FROM t"
+        ]
+        assert asql.transpile("from t select # as n") == ["SELECT COUNT(*) AS n FROM t"]
+
+    def test_unknown_table_is_refused(self):
+        plugin = asql.Plugin("bad")
+        plugin.table("NO_SUCH_TABLE", 1, 2)
+        with pytest.raises(ValueError, match="no table 'NO_SUCH_TABLE'"):
+            asql.transpile("from t", plugins=[plugin])

@@ -5,7 +5,15 @@ registered through these same hooks in `asql.stdlib`.
 """
 
 from asql.core.context import Context
-from asql.core.hooks import FunctionDef, OperatorDef, PassDef, StepDef
+from asql.core.hooks import (
+    REMOVE,
+    FunctionDef,
+    OperatorDef,
+    PassDef,
+    StepDef,
+    SyntaxDef,
+    TableDef,
+)
 from asql.core.plugin import Plugin, Registry
 from asql.core.settings import Setting
 
@@ -14,8 +22,11 @@ __all__ = [
     "FunctionDef",
     "OperatorDef",
     "PassDef",
+    "REMOVE",
     "Plugin",
     "Registry",
     "Setting",
     "StepDef",
+    "SyntaxDef",
+    "TableDef",
 ]

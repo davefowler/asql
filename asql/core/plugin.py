@@ -23,6 +23,8 @@ from asql.core.hooks import (
     PassDef,
     Stage,
     StepDef,
+    SyntaxDef,
+    TableDef,
     takes_dialect,
 )
 from asql.core.passes import order_passes
@@ -43,6 +45,8 @@ class Plugin:
         self.operators: list[OperatorDef] = []
         self.passes: list[PassDef] = []
         self.settings: list[Setting] = []
+        self.syntax_layers: list[SyntaxDef] = []
+        self.table_entries: list[TableDef] = []
 
     def __repr__(self) -> str:
         return f"Plugin({self.name!r})"
@@ -240,6 +244,31 @@ class Plugin:
 
         return register
 
+    # -- escape hatches ---------------------------------------------------
+
+    def syntax(self, method: str) -> t.Callable[[F], F]:
+        """Layer a function around one of the parser's methods.
+
+            @plugin.syntax("_parse_assignment")
+            def ternary(p, parse_next):         # a ? b : c
+                this = parse_next()
+                ...
+
+        For grammar no other hook fits. It names sqlglot's own parser methods,
+        which are not stable across sqlglot releases.
+        """
+
+        def register(func: F) -> F:
+            self.syntax_layers.append(SyntaxDef(method=method, fn=func))
+            return func
+
+        return register
+
+    def table(self, table: str, key: t.Any, value: t.Any) -> None:
+        """Set (or, with `asql.core.REMOVE`, delete) one entry of a parser
+        lookup table such as `PRIMARY_PARSERS`. Unstable, like `syntax`."""
+        self.table_entries.append(TableDef(table=table, key=key, value=value))
+
     # -- passes -----------------------------------------------------------
 
     def rewrite(
@@ -400,6 +429,26 @@ class Registry:
             for written, function in self.functions.items()
             if function.spoken and function.build is not None
         }
+
+    def syntax_layers(self, beyond: Registry | None = None) -> list[SyntaxDef]:
+        """Syntax layers in registration order; with `beyond`, only those of
+        plugins that registry does not already have."""
+        known = set(beyond.plugins) if beyond else set()
+        return [
+            layer
+            for plugin in self.plugins
+            if plugin not in known
+            for layer in plugin.syntax_layers
+        ]
+
+    def table_entries(self, beyond: Registry | None = None) -> list[TableDef]:
+        known = set(beyond.plugins) if beyond else set()
+        return [
+            entry
+            for plugin in self.plugins
+            if plugin not in known
+            for entry in plugin.table_entries
+        ]
 
     def token_steps(self) -> dict[t.Any, StepDef]:
         """Token type → the step that token starts."""
