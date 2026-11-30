@@ -17,6 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plugins: `asql.Plugin` bundles functions (`@plugin.function`, `plugin.macro`), pipeline steps (`@plugin.step`), word operators (`@plugin.operator`), per-node ASQL spellings (`@plugin.spelling`), parser escape hatches (`@plugin.syntax`, `plugin.table`), AST passes (`@plugin.rewrite`, `@plugin.check`, ordered with `after=` / `before=`) and settings (`plugin.setting`); `asql.transpile(query, plugins=[...])`, `ASQL.with_plugins([...])` or `VisualASQL.with_plugins([...])` applies them. What a plugin's functions and operators expand to remembers how it was written, so the visual JSON spells it back. The language's own settings, functions, pipeline steps, operators, token-shaped syntax, spellings and passes are registered the same way (`asql/stdlib/`)
 
 ### Changed
+- A fan-out the schema proves, that cannot be rewritten and would inflate an aggregate, is an `ASQLCompilationError` instead of an `ASQL fanout warning` comment; so is an unqualified column whose table cannot be decided there. `SET fanout_protection = false` restores the joined-row result
+- SQL → ASQL raises `ASQLCompilationError` naming the clause for SQL that ASQL cannot express (NATURAL/SEMI/ANTI/ASOF joins, ROLLUP/CUBE/GROUPING SETS, WITH TIES, TRY_ functions other than TRY_CAST, FOR UPDATE) instead of printing the query without it; it prints `nulls first` / `nulls last` where the source dialect's NULL ordering differs from ASQL's, and a comma join as `cross join`
+- When two auto-aliased columns of one select would get the same name, the argument's table joins it (`# users, # orders` gives `num_users_id`, `num_orders_id`)
+- An unbounded date spine over a join spans the joined rows, not the first table's
+- List comprehensions raise `ASQLDialectError` on targets with no equivalent (MySQL, SQLite, Redshift, T-SQL)
+- `explode tags as tag` compiles to `UNNEST(tags) AS tag(tag)`; SQLite, which has no UNNEST, raises
+- The visual generator raises on `* REPLACE (...)` / `* RENAME (...)` instead of emitting text ASQL cannot read
+- Removed the playground's `/api/debug/examples-path` and `/api/detect-dialect` endpoints
 - Removed code nothing reached: unused `Feature` members and `Context.supports`, the no-op half of `auto_qualify`, fallbacks for argument names sqlglot no longer uses, tokenizer entries that mapped words to the default token. Passes registered for one target no longer re-check the target inside
 - With a schema, a query that has no `* except/rename/replace` is no longer rewritten on targets that cannot exclude columns (PostgreSQL, MySQL, ...): it used to come back with every column qualified and every `*` expanded, while DuckDB and BigQuery left it as written
 - The pipeline clauses (`where`, `select`, `order by`, `distinct`, `stash`, `group by`, the joins) are implemented in `asql/stdlib/pipeline.py`, `grouping.py` and `joins.py` as step functions, like the sugar steps and a plugin's; `asql/dialect/parser.py` keeps the statement and pipeline skeleton, the payload readers and the dispatchers
@@ -27,6 +35,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/architecture.md` is rewritten to describe the code as it is (core, standard library, pipeline parser, passes)
 
 ### Fixed
+- Fanout protection: unqualified columns are placed through the schema's column lists; aggregates inside expressions (`sum(a.x) / count(b.y)`), in HAVING and ORDER BY, selects with aggregates and no `group by`, `?&` / `?&?` joins and reverse-direction queries with HAVING / ORDER BY / LIMIT are protected; `SUM(DISTINCT ...)` and `FILTER` aggregates are no longer pre-aggregated per key
+- Alias reuse on targets without lateral aliases: grouped selects (`sum(amount) as total, total / count(*) as avg`), union branches and subqueries, table-qualified columns, aliases named like a source column, and output aliases in HAVING and ORDER BY expressions (PostgreSQL rejects them)
+- A later stage's reference to an auto-named column (`group by region (sum(amount)) select sum_amount`) is no longer expanded into a second call
+- A join in a chain attaches to the table the schema says has the key, not always the previous join; join inference and `on <column>` work with aliased tables (`from orders as o & users as u`)
+- `spine by` with a key or filter on a joined table produced SQL naming a table missing from the spine CTE
+- With a schema, underscore shorthands (`sum_amount`) expand in queries with joins, CTEs and several stages
+- List comprehensions compile to valid SQL on BigQuery, Snowflake, Spark, Databricks, Trino, Presto, Athena and ClickHouse
+- BigQuery date typing follows schema types through `SELECT *` stages and CTEs
+- A table-qualified column written after a stage (`... group by t.a (...) where t.a > 1`) reads the stage's column; it is an error when the stage does not output it or outputs it ambiguously
+- `select ... limit 2 where ...`: a clause after the LIMIT or OFFSET of a SELECT-first query reads the limited rows instead of being moved ahead of the limit
+- `recurse` keeps the table's schema and alias, earlier stages and stashed CTEs; a join, select, order by, distinct or dedupe before it is an error instead of being dropped. `WITH RECURSIVE` is kept through later stages, `stash` and set operations
+- A step `def` can start with `rename`, `replace`, `number` or another step def; step defs that call each other in a circle raise instead of hanging. A source `def` joined without an alias is named after the definition (was `"".*`)
+- `plugin.macro` / `plugin.define` bodies follow the settings of the query that uses them, not those of the first query; `plugin.table` entries survive chained `with_plugins`
+- `select a, left(name, 2)` parses (a step word followed by `(` after a comma is a function call); a step after a CTE whose body is a SELECT no longer fails to parse; an `explode` step after `cross join unnest(...)` is no longer dropped
+- SQL → ASQL no longer drops clauses: QUALIFY, DISTINCT ON, named WINDOWs, `* REPLACE`, null ordering, USING, WITH RECURSIVE, CTE column lists, MATERIALIZED, TRY_CAST, FETCH FIRST, GROUP BY ALL and ORDER BY ALL are printed as equivalent ASQL
+- `day of week` compiles to `EXTRACT(DOW ...)` on PostgreSQL/Redshift and `EXTRACT(DAYOFWEEK ...)` on BigQuery instead of a nonexistent `DAY_OF_WEEK()`; `explode ... as name` keeps the name on BigQuery and names the element, not the row, on DuckDB and Snowflake
+- Visual round trip keeps `# users`, `SET` statements (`settings` in the JSON), comments, `LIMIT n PERCENT`, `TRY_CAST`, `string_agg(x, sep order by k)`, two `explode` steps, identifier quoting (`$1`, unquoted keywords, quoted names), `WITH RECURSIVE` and a method-less `TABLESAMPLE`; `FETCH FIRST ... WITH TIES` no longer crashes it; a negated negative no longer prints `--`
+- Playground: every statement of a multi-statement input is compiled, reverse-compiled and normalized; the settings form is generated from the settings registry (`ignore_aliases` default corrected); the visual endpoints use the schema and the page's settings; error text has no ANSI codes and internal errors return HTTP 500; three stored visual examples that read tables out of scope are regenerated
 - `def`: a name SQL parses with its own grammar (`trim`, `cast`) and a keyword as a parameter name (`limit`, `left`) are refused when defined (the first was accepted and never used; the second was not substituted). A `plugin.macro` that calls itself raises instead of exhausting the stack
 - The visual editor's JSON no longer rewrites the query when it is given a schema: `from users` used to come back as an explicit select of every column, with every reference qualified
 - `select * except table.column` inside a CTE, a subquery or a union branch gets the same star expansion as at the top of a query
