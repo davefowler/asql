@@ -47,9 +47,10 @@ fix:
     uv run --all-extras --locked ruff check --fix .
     uv run --all-extras --locked ruff format .
 
-# Regenerate the playground's word lists from the registry (asql/editor.py)
+# Regenerate the editor files that follow the registry (asql/editor.py):
+# the playground's word lists and the VS Code grammar
 vocabulary:
-    uv run --all-extras --locked python -c "from asql.editor import write_vocabulary_js; print(write_vocabulary_js())"
+    uv run --all-extras --locked python -c "from asql.editor import write_editor_files; print(*write_editor_files(), sep='\n')"
 
 # Build the docs site into ./site
 docs-build:

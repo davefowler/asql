@@ -27,6 +27,7 @@ from asql.core.hooks import (
     StepDef,
     SyntaxDef,
     TableDef,
+    summary,
     takes_dialect,
 )
 from asql.core.passes import order_passes
@@ -116,6 +117,7 @@ class Plugin:
         name: str | None = None,
         aliases: t.Sequence[str] = (),
         natural: bool = False,
+        doc: str | None = None,
     ) -> t.Callable[[F], F]: ...
     def function(
         self,
@@ -125,6 +127,7 @@ class Plugin:
         name: str | None = None,
         aliases: t.Sequence[str] = (),
         natural: bool = False,
+        doc: str | None = None,
     ) -> F | t.Callable[[F], F]:
         """Register a Python function as an ASQL function.
 
@@ -146,6 +149,7 @@ class Plugin:
                     aliases=tuple(aliases),
                     natural=natural,
                     remember=True,
+                    doc=summary(func, doc),
                 )
             )
             return func
@@ -163,6 +167,7 @@ class Plugin:
         call: bool = True,
         remember: bool = False,
         alias_of: str | None = None,
+        doc: str = "",
     ) -> None:
         """Register a builder that takes the raw argument list (sqlglot's
         `Parser.FUNCTIONS` protocol). `function` is the friendlier form."""
@@ -176,17 +181,24 @@ class Plugin:
                 call=call,
                 remember=remember,
                 alias_of=alias_of,
+                doc=doc,
             )
         )
 
     def function_parser(
-        self, name: str, parse: t.Callable[[t.Any], exp.Expr | None]
+        self,
+        name: str,
+        parse: t.Callable[[t.Any], exp.Expr | None],
+        *,
+        doc: str | None = None,
     ) -> None:
         """Register a function that parses its own arguments (sqlglot's
         `Parser.FUNCTION_PARSERS` protocol)."""
-        self.functions.append(FunctionDef(name=name, parse=parse))
+        self.functions.append(
+            FunctionDef(name=name, parse=parse, doc=summary(parse, doc))
+        )
 
-    def macro(self, signature: str, body: str) -> None:
+    def macro(self, signature: str, body: str, *, doc: str | None = None) -> None:
         """Register a template function whose body is ASQL.
 
             plugin.macro("safe_divide(a, b)", "a / nullif(b, 0)")
@@ -200,6 +212,7 @@ class Plugin:
                 name=name,
                 build=macros.template_builder(name, params, body),
                 remember=True,
+                doc=doc if doc is not None else f"{signature} = {body}",
             )
         )
 
@@ -214,6 +227,7 @@ class Plugin:
         trailing: bool = False,
         token: t.Any = None,
         guard: t.Callable[[t.Any], bool] | None = None,
+        doc: str | None = None,
     ) -> t.Callable[[F], F]:
         """Register a pipeline step (see `StepDef` for the staging flags).
 
@@ -234,6 +248,7 @@ class Plugin:
                     after_limit=after_limit,
                     trailing=trailing,
                     token=token,
+                    doc=summary(func, doc),
                     guard=guard,
                 )
             )
@@ -248,6 +263,7 @@ class Plugin:
         words: str,
         *,
         position: t.Literal["infix", "prefix"] = "infix",
+        doc: str | None = None,
     ) -> t.Callable[[F], F]:
         """Register word syntax that is not a function call.
 
@@ -265,6 +281,7 @@ class Plugin:
                     build=func,
                     position=position,
                     level="comparison" if position == "infix" else "unary",
+                    doc=summary(func, doc),
                 )
             )
             return func
@@ -555,6 +572,7 @@ class Registry:
                 ),
                 "natural": function.natural,
                 "spoken": function.spoken,
+                "doc": function.doc,
             }
             for function in distinct
             if function.alias_of is None

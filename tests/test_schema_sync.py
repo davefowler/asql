@@ -1,19 +1,13 @@
-"""
-Tests to validate that ui-metadata.json stays in sync with the parser.
+"""The editor schema covers the language, and the language covers the schema.
 
-These tests ensure that the UI metadata (asql/ui-metadata.json) contains entries
-for all features that the parser (asql/dialect.py) supports, and vice versa.
+The schema is `asql/ui-metadata.json` (labels, descriptions, widgets) with the
+registry's facts laid over it by `asql.ui_schema.get_schema`.
 """
 
 import json
 from pathlib import Path
 
-
-def get_schema():
-    """Load ui-metadata.json."""
-    schema_path = Path(__file__).parent.parent / "asql" / "ui-metadata.json"
-    with open(schema_path) as f:
-        return json.load(f)
+from asql.ui_schema import get_schema
 
 
 def get_all_schema_functions():
@@ -534,28 +528,80 @@ class TestRegistryIsTheSourceOfTruth:
             entries.setdefault(name, entry)
         return entries
 
-    def test_aliases_and_paren_free_forms_match_the_registry(self):
+    def test_aliases_and_paren_free_forms_come_from_the_registry(self):
+        """The file does not repeat them; the schema carries the registry's."""
+        import json
+
         from asql.stdlib import REGISTRY
+        from asql.ui_schema import _SCHEMA_PATH
 
         entries = self._entries()
-        wrong = []
+        written = json.loads(_SCHEMA_PATH.read_text())
+        on_file: dict = {}
+        for functions in written["functions"].values():
+            on_file.update(functions)
+        on_file.update(written["aggregates"])
         for function in REGISTRY.describe()["functions"]:
-            entry = entries.get(function["name"])
+            name = function["name"]
+            entry = entries.get(name)
             if entry is None:
                 continue
-            aliases = sorted(alias.lower() for alias in entry.get("aliases", []))
-            if aliases != function["aliases"]:
-                wrong.append(
-                    f"{function['name']}: aliases {aliases} != {function['aliases']}"
-                )
+            assert entry.get("aliases", []) == function["aliases"], name
             paren_free = function["natural"] or function["spoken"]
-            if bool(entry.get("natural_syntax")) != paren_free:
-                wrong.append(
-                    f"{function['name']}: natural_syntax should be {paren_free}"
-                )
-        assert not wrong, "ui-metadata.json disagrees with the registry:\n" + "\n".join(
-            wrong
+            assert bool(entry.get("natural_syntax")) == paren_free, name
+            repeated = {"aliases", "natural_syntax"} & set(on_file.get(name, {}))
+            assert not repeated, f"{name}: {repeated} belongs to the registry"
+
+    def test_every_standard_function_has_prose(self):
+        """A standard function without an entry would land under "plugin"."""
+        from asql.ui_schema import PLUGIN_CATEGORY
+
+        assert PLUGIN_CATEGORY not in get_schema()["functions"]
+        assert all(
+            entry["description"]
+            for entry in get_schema()["operators"].get("words", {}).values()
         )
+
+    def test_a_plugin_appears_in_the_schema(self):
+        import asql
+        from asql.stdlib import REGISTRY
+        from asql.ui_schema import PLUGIN_CATEGORY
+
+        plugin = asql.Plugin("words")
+        plugin.macro("safe_divide(a, b)", "a / nullif(b, 0)")
+
+        @plugin.function(aliases=["percent"])
+        def pct(num, den):
+            """Share of a total, in percent."""
+            return num / den
+
+        @plugin.step("top")
+        def top(parser, query):
+            """Keep the first rows by a key."""
+            return query
+
+        @plugin.operator("within range")
+        def within(left, right):
+            """Whether a value lies in a range."""
+            return left
+
+        schema = get_schema(REGISTRY.extended([plugin]))
+        added = schema["functions"][PLUGIN_CATEGORY]
+        assert added["pct"] == {
+            "label": "pct",
+            "description": "Share of a total, in percent.",
+            "args": [],
+            "aliases": ["percent"],
+        }
+        assert added["safe_divide"]["description"] == (
+            "safe_divide(a, b) = a / nullif(b, 0)"
+        )
+        assert schema["transforms"]["top"]["description"] == (
+            "Keep the first rows by a key."
+        )
+        assert schema["operators"]["words"]["within range"]["position"] == "infix"
+        # the standard schema is untouched
+        assert "top" not in get_schema()["transforms"]
 
     def test_playground_vocabulary_is_generated(self):
         from asql.editor import VOCABULARY_JS, vocabulary_js
@@ -563,6 +609,27 @@ class TestRegistryIsTheSourceOfTruth:
         assert VOCABULARY_JS.read_text() == vocabulary_js(), (
             "asql-vocabulary.js is out of date: run `just vocabulary`"
         )
+
+    def test_vscode_grammar_is_generated(self):
+        import re
+
+        from asql.editor import VSCODE_GRAMMAR, vscode_grammar, vscode_grammar_json
+
+        assert VSCODE_GRAMMAR.read_text() == vscode_grammar_json(), (
+            "asql.tmLanguage.json is out of date: run `just vocabulary`"
+        )
+        repository = vscode_grammar()["repository"]
+        steps = re.compile(repository["steps"]["patterns"][0]["match"])
+        assert steps.findall("from t GROUP   BY a") == ["from", "GROUP   BY"]
+        assert steps.findall("from t stash as x") == ["from", "stash"]
+        functions = re.compile(repository["functions"]["patterns"][0]["match"])
+        assert functions.search("select days_since(d)").group(1) == "days_since"
+        assert not functions.search("select days_since")
+        for group in repository.values():
+            for pattern in group["patterns"]:
+                for key in ("match", "begin", "end"):
+                    if key in pattern:
+                        re.compile(pattern[key])
 
     def test_vocabulary_follows_a_plugin(self):
         import asql

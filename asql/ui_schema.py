@@ -1,25 +1,120 @@
-"""
-UI Schema for Visual ASQL Editor
+"""UI schema for the visual ASQL editor.
 
-Reads from ui-metadata.json - a static JSON file with all UI metadata.
-Validation that ui-metadata.json matches the parser is done in tests/test_schema_sync.py.
+Two sources, joined here:
+
+- `ui-metadata.json` holds what only a person can write: labels,
+  descriptions, categories and the widgets a step's parameters use.
+- The registry holds what the language itself knows: which functions, steps
+  and operators exist, their aliases and their paren-free spellings.
+
+`get_schema()` lays the registry's facts over the file, so they are never
+written twice, and anything a plugin registers appears in the editor (under
+the category "plugin") with the one-line `doc` it was registered with.
 """
 
+from __future__ import annotations
+
+import copy
 import json
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from asql.core import Registry
 
 _SCHEMA_PATH = Path(__file__).parent / "ui-metadata.json"
+PLUGIN_CATEGORY = "plugin"
+_prose_cache: dict[str, Any] | None = None
 _schema_cache: dict[str, Any] | None = None
 
 
-def get_schema() -> dict[str, Any]:
-    """Get the full ASQL UI schema."""
+def _prose() -> dict[str, Any]:
+    """The hand-written file, read once."""
+    global _prose_cache
+    if _prose_cache is None:
+        _prose_cache = json.loads(_SCHEMA_PATH.read_text())
+    return _prose_cache
+
+
+def _function_entries(schema: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Every function and aggregate entry by name (a function entry wins)."""
+    entries: dict[str, dict[str, Any]] = {}
+    for functions in schema["functions"].values():
+        entries.update(functions)
+    for name, entry in schema["aggregates"].items():
+        entries.setdefault(name, entry)
+    return entries
+
+
+def _overlay(schema: dict[str, Any], registry: Registry) -> dict[str, Any]:
+    """Lay the registry's facts over the hand-written entries."""
+    entries = _function_entries(schema)
+    known = set(entries)
+    for listed_entry in entries.values():
+        known.update(alias.lower() for alias in listed_entry.get("aliases", []))
+
+    for function in registry.describe()["functions"]:
+        name = function["name"]
+        entry = entries.get(name)
+        if entry is None:
+            if name in known:
+                continue  # listed in the file as another entry's alias
+            entry = {"label": name, "description": function["doc"], "args": []}
+            schema["functions"].setdefault(PLUGIN_CATEGORY, {})[name] = entry
+        if function["aliases"]:
+            entry["aliases"] = function["aliases"]
+        else:
+            entry.pop("aliases", None)
+        if function["natural"] or function["spoken"]:
+            entry["natural_syntax"] = True
+        else:
+            entry.pop("natural_syntax", None)
+
+    transforms = schema["transforms"]
+    listed = {
+        keyword.upper()
+        for transform in transforms.values()
+        for keyword in transform.get("keywords", [])
+    }
+    for step in registry.steps.values():
+        if step.keyword in listed or step.keyword.startswith("ASQL_"):
+            continue
+        if step.token is not None and not step.doc:
+            continue  # a symbol spelling of a listed step (`&`, `*`)
+        transforms.setdefault(
+            step.keyword.lower().replace(" ", "_"),
+            {
+                "keywords": [step.keyword],
+                "label": step.keyword.capitalize(),
+                "category": PLUGIN_CATEGORY,
+                "description": step.doc,
+                "parameters": [],
+            },
+        )
+
+    operators = schema["operators"]
+    described = {spelling for group in operators.values() for spelling in group}
+    for position in ("infix", "prefix"):
+        for operator in registry.operators_at(position):
+            if operator.spelling not in described:
+                operators.setdefault("words", {})[operator.spelling] = {
+                    "label": operator.spelling,
+                    "description": operator.doc,
+                    "position": position,
+                }
+    return schema
+
+
+def get_schema(registry: Registry | None = None) -> dict[str, Any]:
+    """The full UI schema, for the standard language or for `registry`."""
     global _schema_cache
+    if registry is not None:
+        return _overlay(copy.deepcopy(_prose()), registry)
     if _schema_cache is None:
-        with open(_SCHEMA_PATH) as f:
-            _schema_cache = json.load(f)
-    return cast(dict[str, Any], _schema_cache)
+        from asql.stdlib import REGISTRY
+
+        _schema_cache = _overlay(copy.deepcopy(_prose()), REGISTRY)
+    return _schema_cache
 
 
 def get_operation_schema(operation_type: str) -> dict[str, Any]:

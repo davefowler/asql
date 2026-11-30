@@ -68,6 +68,8 @@ class FunctionDef:
     # Tag the built node with the written call so SQL → ASQL and the visual
     # editor print `name(args)` and not its expansion.
     remember: bool = False
+    # One line for editors and generated documentation.
+    doc: str = ""
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -105,6 +107,8 @@ class StepDef:
     trailing: bool = False
     token: t.Any = None
     guard: t.Callable[[t.Any], bool] | None = None
+    # One line for editors and generated documentation.
+    doc: str = ""
 
 
 @dataclass(frozen=True)
@@ -122,6 +126,8 @@ class OperatorDef:
     build: t.Callable[..., exp.Expr]
     position: t.Literal["infix", "prefix"] = "infix"
     level: t.Literal["comparison", "unary"] = "comparison"
+    # One line for editors and generated documentation.
+    doc: str = ""
 
     @property
     def spelling(self) -> str:
@@ -204,3 +210,11 @@ class TableDef:
 
 
 ParserMethod = t.Callable[["Parser"], exp.Expr | None]
+
+
+def summary(func: t.Any, doc: str | None = None) -> str:
+    """`doc` if given, else the first line of the function's docstring."""
+    if doc is not None:
+        return doc
+    text = (getattr(func, "__doc__", None) or "").strip()
+    return text.splitlines()[0].strip() if text else ""

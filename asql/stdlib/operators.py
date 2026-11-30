@@ -57,11 +57,14 @@ def _matches(left: exp.Expr, right: exp.Expr) -> exp.Expr:
 
 @plugin.operator("day of week", position="prefix")
 def _day_of_week(operand: exp.Expr) -> exp.Expr:
+    """The day of the week of a date, as a number."""
     return exp.DayOfWeek(this=operand)
 
 
 def _extract(spelling: str, part: str) -> None:
-    @plugin.operator(spelling, position="prefix")
+    @plugin.operator(
+        spelling, position="prefix", doc=f"The {spelling} of a date, as a number."
+    )
     def build(operand: exp.Expr) -> exp.Expr:
         return exp.Extract(this=exp.var(part), expression=operand)
 

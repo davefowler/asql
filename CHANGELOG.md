@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `doc=` on function, step and operator registrations (default: the first line of the docstring). `asql.ui_schema.get_schema(registry)` lays the registry over `ui-metadata.json`, so a plugin's functions, steps and operators appear in the visual editor's metadata, and aliases and paren-free forms are no longer written in that file
+- `asql.editor.vscode_grammar()`; `just vocabulary` regenerates the VS Code grammar along with the playground's word lists
 - `def name(params) = expression` defines a function in the query file: `def safe_divide(a, b) = a / nullif(b, 0)`. A call expands at compile time on every target dialect, with arguments substituted on the AST (so `safe_divide(x + 1, y)` keeps `x + 1` as one operand). The body is ASQL and may use earlier definitions; a parenthesized pipeline as the body gives a parameterized source (`from big_orders(100)`). A body of pipeline steps defines a step, used as `name(args)` in a pipeline (`def latest_per(keys, k) = per keys first by k`). Visual ASQL JSON carries the definitions (`"definitions"`) and spells the calls
 - `asql.testing.check_plugin(plugin, examples)` checks a plugin's example queries: they compile for every target, to SQL that target parses, deterministically, and keep their meaning through the visual JSON round trip
 - Plugins by name: a `.asql` file of `def` statements, `module:attribute`, or an installed package's `asql.plugins` entry point, in `asql.transpile(plugins=[...])` and under `plugins:` in `asql.config.yaml` (`ASQLConfig.load_plugins()`); `plugin.define(...)` and `Plugin.from_file(...)` carry `def` statements in a plugin
@@ -22,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/architecture.md` is rewritten to describe the code as it is (core, standard library, pipeline parser, passes)
 
 ### Fixed
+- The VS Code extension treated `#` as a comment (it is the count shorthand) and highlighted a short, outdated list of words; its grammar is now generated from the registry, and comments are `--` and `/* */`
 - Spine CTEs are built as syntax trees instead of SQL text that was formatted and read back. That fixes: a schema-qualified source (`from analytics.orders spine by ...`) lost its schema inside the spine; a filter containing a quote dropped the spine on BigQuery; a subquery source dropped the spine on every dialect
 - A spine that cannot be built is an error instead of a query without it: `spine` combined with `ROLLUP`/`CUBE`, and `spine(...)` anywhere but a `group by` key (it used to reach the database as a `SPINE()` call)
 - A SELECT-first query followed by a step (`select ... stash as x`) is parsed in place instead of from a re-read slice of the text, so a `def`, an inline `SET` and plugins apply to it, and a fresh `from` may follow the `stash as`.
