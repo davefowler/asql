@@ -55,7 +55,7 @@
 
 ### Compile Settings
 - **SET**: `SET dialect = 'postgres'`, `SET week_start = 'sunday'`, etc.
-- **Fanout protection**: on by default; rewrites supported grouped joins when schema metadata is available — pre-aggregates many-side tables, collapses join-as-filter many sides to `SELECT DISTINCT <fk>`, and re-aggregates reverse-direction (`FROM many JOIN one`) selects through an inner `GROUP BY` join-key stage; provable risk it cannot rewrite emits `ASQL fanout warning` comments
+- **Fanout protection**: on by default; rewrites supported aggregating joins (grouped or not) when schema metadata is available — pre-aggregates many-side tables, collapses join-as-filter many sides to `SELECT DISTINCT <fk>`, and re-aggregates reverse-direction (`FROM many JOIN one`) selects through an inner `GROUP BY` join-key stage; a provable fan-out it cannot rewrite, next to an aggregate it would inflate, is a compilation error
 
 ### Utility Functions
 - **safe_divide()**: Returns NULL on divide-by-zero

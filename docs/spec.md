@@ -494,11 +494,15 @@ This works best when the grouped step aggregates columns that belong to a single
 If an aggregate expression mixes columns from both sides of a join, compute that row-level
 expression in an earlier pipe step and aggregate the derived column later.
 
-When ASQL can prove fanout risk from the schema but does not rewrite the query —
-a reverse-direction join (the FROM side is the many side), a join no aggregate
-references, or a bare `COUNT(*)` next to a multiplying join — it emits an
-`ASQL fanout warning` transpilation comment instead of staying silent (visible
-when `include_transpilation_comments` is on).
+When ASQL can prove from the schema that a join would inflate an aggregate
+and cannot rewrite the query (it groups or filters by many-side columns, say),
+compilation fails with an error that names the aggregate and the join; the
+ways out are in the message: restructure the query, use an aggregate that
+repeated rows cannot change (`min`, `max`, `count(distinct ...)`), or
+`SET fanout_protection = false` to keep the joined-row result. The same
+applies to an unqualified column whose table the schema does not decide. A
+bare `COUNT(*)` next to a multiplying join gets an `ASQL fanout warning`
+transpilation comment (visible when `include_transpilation_comments` is on).
 
 ### 4.10 String Functions
 
