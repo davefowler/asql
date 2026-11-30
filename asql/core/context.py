@@ -57,3 +57,11 @@ class Context:
         if self.get("relative_date_type", "timestamp") == "date":
             return exp.CurrentDate()
         return exp.CurrentTimestamp()
+
+    def supports(self, feature: t.Any) -> bool:
+        """Whether the target dialect has `feature`
+        (an `asql.dialect_features.Feature`). False at parse stage, where no
+        target is known."""
+        from asql.dialect_features import check_feature
+
+        return check_feature(feature, self.target)

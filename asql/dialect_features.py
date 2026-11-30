@@ -48,12 +48,6 @@ DIALECT_SUPPORT: dict[str, set[Feature]] = {
         Feature.SLICE_SYNTAX,  # ✅ Converted to SUBSTRING by the parser
         # Feature.COLUMN_EXCLUDE - ❌ Not supported
     },
-    "postgresql": {  # Alias for postgres
-        Feature.AUTO_SPINE,
-        Feature.AUTO_SPINE_ROLLUP,  # ⚠️ Partial support
-        Feature.GENERATE_SERIES,
-        Feature.SLICE_SYNTAX,  # ✅ Converted to SUBSTRING by the parser
-    },
     "mysql": {
         Feature.AUTO_SPINE,
         Feature.AUTO_SPINE_ROLLUP,  # ⚠️ Partial support

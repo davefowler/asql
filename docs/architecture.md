@@ -76,7 +76,21 @@ slices, `when`) is layered onto the parser's methods from
 place the registry is read into the parser.
 
 `def` statements and `SET` statements are consumed by the parser as they are
-read. Neither produces SQL.
+read. Neither produces SQL. An expression- or source-shaped `def` is parsed
+once and expanded on the AST at each call; a step-shaped `def` is kept as
+tokens and spliced into the pipeline where it is used
+(`asql/core/macros.py`). Definitions a plugin carries (`plugin.define`, a
+`.asql` file) are parsed once per parser class and are in force at the start
+of every parse.
+
+## Plugins and editors
+
+`asql/plugins.py` resolves a plugin name (a `.asql` file, `module:attribute`
+or an `asql.plugins` entry point). `asql/editor.py` reads the registry into
+the word lists the playground's highlighter loads; `just vocabulary`
+regenerates the checked-in copy and a test fails when it is stale.
+`asql/testing/plugins.py` is `check_plugin`, the contracts above applied to a
+plugin's example queries.
 
 ## Passes
 

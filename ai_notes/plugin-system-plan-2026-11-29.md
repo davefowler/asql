@@ -1,8 +1,8 @@
 # ASQL as a plugin framework: audit and plan
 
-2026-11-29. Status: implemented on the local branch `plugin-core` (9 commits
-on top of `origin/main`, nothing pushed). Sections 1 to 9 are the plan as
-written before the work; **section 10 is what was built and how it turned
+2026-11-29, updated 2026-11-30. Status: implemented on the branch
+`plugin-core` (pull request davefowler/asql#34). Sections 1 to 9 are the plan
+as written before the work; **section 10 is what was built and how it turned
 out**, and is the part to read first.
 
 Correction to the audit below: it was run on `railway-iac`, which was 13
@@ -555,41 +555,53 @@ Things the audit found that the rewrite removes, as opposed to preserves:
 | Hook | State | Where |
 |---|---|---|
 | `setting` | Done. 22 settings declared once | `asql/stdlib/settings.py` |
-| `function`, `macro`, in-file `def` | Done. ~80 names registered; `def` in expression and table shapes | `asql/stdlib/functions.py`, `asql/core/macros.py` |
-| `rewrite` / `check` | Done. 12 parse-stage and 16 compile-stage passes, ordered by `after=` / `before=` | `asql/stdlib/passes.py` |
-| `step` | Done. 19 SQL clauses and 13 sugar steps registered; sugar implementations moved out of the parser | `asql/stdlib/pipeline.py`, `asql/stdlib/steps.py` |
-| `operator` | Partly. Word operators only: 7 infix, 6 prefix | `asql/stdlib/operators.py` |
-| `spelling` | Not built | |
-| `syntax` escape hatch | Not built | |
+| `function`, `macro` | Done. 80 names registered | `asql/stdlib/functions.py` |
+| `def` in a query file | Done, in all three shapes: expression, source, step | `asql/core/macros.py`, the parser |
+| `rewrite` / `check` | Done. 12 parse-stage and 16 compile-stage passes, ordered by `after=` / `before=` | `asql/stdlib/passes.py`, `rewrites/`, `targets/` |
+| `step` | Done. 19 SQL clauses and 13 sugar steps | `asql/stdlib/pipeline.py`, `steps.py` |
+| `operator` | Done for word operators: 7 infix, 6 prefix | `asql/stdlib/operators.py` |
+| `syntax`, `table` | Done. Every token-shaped form is a layer or a table entry | `asql/stdlib/syntax.py` |
+| `spelling` | Done. Three built-in spellings registered | `asql/stdlib/spellings.py` |
 
-User-facing: `def name(params) = body` in a query file, `asql.Plugin`,
-`asql.transpile(..., plugins=[...])`, `ASQL.with_plugins([...])`. Documented in
-`docs/syntax/definitions.md` and `docs/learn-more/plugins.md`.
+Around the hooks:
+
+- **Provenance.** One `Origin` record, written by the framework for every
+  function call and word operator, replaces `CALL_META` and `STRING_OP_META`.
+- **Loading.** Plugins by name: a `.asql` file of `def` statements,
+  `module:attribute`, or an `asql.plugins` entry point; `plugins:` in
+  `asql.config.yaml`; `plugin.define(...)` for `def` statements in a plugin.
+- **Editors.** The playground's word lists are generated from the registry;
+  the metadata's aliases and paren-free flags are held to it by a test.
+- **Testing.** `asql.testing.check_plugin(plugin, examples)`.
 
 ### Measured
 
 | | Before (`origin/main`) | After |
 |---|---|---|
-| Tests passing | 5,256 | 5,788 |
-| `asql/dialect/parser.py` | 4,231 lines | 3,056 |
-| `asql/transpile.py` | 504 lines | 164 |
-| `asql/functions.py` | 706 lines | 478 |
-| `asql/core/` (framework) | none | 1,006 lines |
-| `asql/stdlib/` (registrations and moved steps) | none | 1,384 lines |
-| Net change in `asql/` | | +3,144 / −2,174 |
+| Tests passing | 5,256 | 5,864 |
+| `asql/dialect/parser.py` | 4,231 lines | 2,229 |
+| `asql/transpile.py` | 504 lines | 168 |
+| `asql/functions.py` | 706 lines | 474 |
+| `asql/core/` (framework) | none | 1,348 lines |
+| `asql/stdlib/` registrations, steps and syntax | none | 2,431 lines |
+| `asql/stdlib/rewrites/`, `targets/` (moved passes) | 4,900 lines elsewhere | 5,153 lines |
+| Net change in `asql/` | | +5,365 / −3,412 |
 
-The package is about 970 lines larger. Nearly all of that is the framework;
-the language's own code is roughly the same size, in different places.
+The package is about 1,950 lines larger. About 1,350 of that is the
+framework; the rest is the new features (three shapes of `def`, plugin
+loading, the editor vocabulary, the test helper).
 
 ### Places to edit to add one thing
 
 | To add | Before | After |
 |---|---|---|
-| A setting | 5 (`SUPPORTED_SETTINGS`, `SETTING_DEFAULTS`, validator table, `CompileSettings`, `KNOWN_COMPILE_SETTINGS`) | 1 declaration (plus a `CompileSettings` field if a pass takes it that way) |
-| A function | A builder, a registry dict entry, sometimes a second dict for the paren-free form, sometimes a parser method | 1 registration |
-| A pipeline step | A parser method and up to 5 tables (`TRANSFORM_PARSERS`, grouped-output set, limited-stage set, alias-reserved set, trailing set) | 1 function and 1 registration carrying its staging flags |
-| A pass | An import and a line in one of two hand-ordered functions, position chosen by reading comments | 1 registration with `after=` / `before=` |
-| A word operator | A branch inside `_parse_comparison` or `_parse_unary` | 1 registration |
+| A setting | 5 lists | 1 declaration (plus a `CompileSettings` field if a pass takes it that way) |
+| A function | A builder, a registry dict entry, sometimes a second dict and a parser method | 1 registration |
+| A pipeline step | A parser method and up to 5 tables | 1 function and 1 registration carrying its staging flags |
+| A pass | An import and a line in one of two hand-ordered functions | 1 registration with `after=` / `before=` |
+| A word operator | A branch inside a parser method | 1 registration |
+| Token-shaped syntax | A parser method override | 1 layer or table entry, in a module of its own |
+| An editor keyword | A hand edit to `asql-mode.js` | Nothing: generated |
 
 ### Behavior that changed
 
@@ -601,53 +613,73 @@ regression. These are the intended changes:
 | A subclass of `ASQL` gets the compile-stage passes | Bug fix |
 | An inline `SET` governs how later statements are parsed (`SET relative_date_type = 'date'; ... 7 days ago` used to give `CURRENT_TIMESTAMP`) | Bug fix, found during the work |
 | Alias-reuse CTE names are numbered per statement; the same query used to compile to different SQL on each call | Fix |
-| `now` and `spine` added to `ui-metadata.json`; the sync test only checked one of two places functions were registered | Gap found by the port |
+| `now` and `spine` added to `ui-metadata.json`; the date-difference functions marked as having a paren-free form | Gaps found by holding the metadata to the registry |
 | `matches` with no pattern reports "Expected an expression after `matches`" | Message only |
+| `asql.compiler.*` and `asql.dialect.transforms.*` are now `asql.stdlib.rewrites.*` / `asql.stdlib.targets.*`; the old packages are gone | Import paths, for anyone importing internals |
 
 ### Is it cleaner and more extensible?
 
 **More extensible: yes, clearly.** Before, nothing could be added without
-editing the package. Now a function, step, word operator, pass or setting can
-be added from outside, conflicts are caught when plugins load, and the
-language's own features use the same door. `def` gives query authors
-dbt-style macros with no Python and no warehouse objects.
+editing the package. Now a function, step, word operator, pass, setting,
+spelling or piece of grammar can be added from outside; conflicts are caught
+when plugins load; and the language's own features use the same door. `def`
+gives query authors dbt-style macros with no Python and no warehouse objects.
 
-**Cleaner: yes in the places the hooks reached, unchanged elsewhere.**
+**Cleaner: yes.**
 
-- Better: settings have one source of truth; the compile pipeline is a
-  declared, checked order and not two functions ordered by numbered comments;
-  the parser lost 1,175 lines and five parallel tables; `transpile.py` is the
-  entry point and nothing else.
-- Unchanged: the remaining 3,056 lines of `parser.py`. The pipeline skeleton
-  and the token-shaped expression syntax (`a ? b : c`, `== null`,
-  `7 days ago`, `x + 7 days`, `#`, `@date`, slices, `when`, pivot) are the
-  same code as before. That is the hardest code in the package and this work
-  did not make it easier to read.
-- A cost: there is one more layer. Finding where `deduplicate` is implemented
-  now means knowing to look in `asql/stdlib/steps.py`.
+- Settings have one source of truth.
+- The compile pipeline is a declared, checked order, not two functions
+  ordered by numbered comments.
+- The parser is 2,229 lines, down from 4,231, and holds only the pipeline
+  skeleton and the registry dispatchers. Each kind of sugar is in a module
+  named for it.
+- `transpile.py` is the entry point and nothing else.
+- The editor's word lists cannot drift from the language.
+
+**What it costs.**
+
+- One more layer. Finding where `deduplicate` or the ternary is implemented
+  means knowing to look in `asql/stdlib/`.
+- Token-shaped syntax is layered onto parser methods at import time, so a
+  stack trace through `_parse_unary` passes through wrappers.
+- The package is larger.
 
 ### Where this differs from the plan in section 8
 
 | Planned | Done instead | Why |
 |---|---|---|
-| Write `core/parser.py` fresh as a pipeline skeleton | Extracted from the existing parser; no rewrite of the core | The suite pins hundreds of edge cases in that code. Extraction kept it green at every commit; a rewrite of it is its own project and still open |
-| Move pass implementations into `stdlib/rewrites/` and `stdlib/targets/` | Left in `asql/compiler/` and `asql/dialect/transforms/`, registered from `stdlib/passes.py` | Tests import them by path, and they were already modular. Moving them is churn with no gain in what can be extended |
-| One `asql_origin` provenance record | The four keys remain; `CALL_META` moved to core | Both generators read each key in a different way. Unifying them belongs with the `spelling` hook |
-| `operator` for all ~12 expression forms | Word operators only | Token-shaped forms need lookahead that does not fit a table |
-| Editor metadata generated from the registry | `Registry.describe()` exists; `ui-metadata.json` and `asql-mode.js` are still by hand | The metadata carries labels and descriptions the registry does not have |
-| Entry-point discovery, plugins in `asql.config.yaml`, shared `macros.asql` | Not built | Plugins are passed in Python only |
-| Step-shaped `def` | Not built | Needs argument kinds (a column list versus one expression) |
-| A long-lived branch with one PR per step | One local branch, one commit per step | Nothing was pushed, so there were no PRs to open |
+| Write `core/parser.py` fresh as a pipeline skeleton | The existing parser reduced to that skeleton by moving everything else out (2,002 lines); what remains is the same code, tidied, in `asql/dialect/parser.py` | The remaining code is `group by` with its aggregate block, join-boundary lookahead and CTE staging: the part the suite pins hardest. Re-authoring it from a blank page would change no interface and risk every one of those cases |
+| `stdlib/operators/` for all ~12 expression forms through one `operator` table | Word operators through the table; token-shaped forms through `syntax` layers | Token-shaped forms need lookahead that does not fit a table. They are still out of the parser and registered through a hook |
+| One provenance record for everything | One record for function calls and operators. `ALIAS_FUNC_META`, `SAMPLE_META`, `OVER_META` and `COMPREHENSION_META` remain | Those four carry details particular passes need, not just "what was written" |
+| Editor metadata fully generated | Word lists generated; `ui-metadata.json` held to the registry by tests, its labels and descriptions still written by hand | The registry has no prose to generate them from |
+| A long-lived branch with one PR per step | One branch, one commit per step, one pull request | Simpler to review as ordered commits than as 20 stacked PRs |
+
+### Not done
+
+Listed in section 8 as cleanup the work would make possible, and still as
+they were:
+
+- `select ... stash as x` re-parses a slice of the source text with
+  `sqlglot.parse_one`.
+- The spine helpers build SQL strings per dialect and parse them back.
+- Several passes check the target dialect by string name inside the function
+  as well as in their registration.
+- The VS Code grammar's keyword pattern is still written by hand.
 
 ### Known limits
 
-- A plugin step or function parser calls sqlglot's private parser methods
-  (`p._parse_column()`). That API can change between sqlglot releases.
+- A plugin step, function parser or syntax layer calls sqlglot's private
+  parser methods (`p._parse_column()`). That API can change between sqlglot
+  releases.
 - A word operator cannot start with a SQL keyword (`is`, `in`); the registry
   refuses it.
-- A plugin step or operator round-trips through the visual JSON by meaning,
-  not by spelling: the JSON shows the expansion.
-- `def` has no default parameters, no overloading and no recursion.
+- A plugin's step round-trips through the visual JSON by meaning, not by
+  spelling. Functions and operators round-trip as written.
+- `def` has no default parameters, no overloading and no recursion. In a
+  step-shaped `def`, a parameter replaces its name wherever it appears as a
+  bare word in the body.
+- A step-shaped `def` body ends at the next `from`, `with` or `def`, so a
+  SELECT-first query cannot directly follow one.
 - `just lint` fails on this machine because ESLint walks a stray, gitignored
-  `venv/` directory. The same is true on `main`; ruff, mypy and the tests were
-  run separately and pass.
+  `venv/` directory. The same is true on `main`; ruff, mypy, ESLint on the
+  playground sources and the tests were run separately and pass.

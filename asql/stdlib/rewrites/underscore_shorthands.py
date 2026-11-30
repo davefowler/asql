@@ -53,7 +53,7 @@ def apply_since_until_underscore_shorthands(
     """Expand unit_since_col / unit_until_col shorthands into DateDiff expressions.
 
     Behavior:
-    - If no schema is present: expand unconditionally (matches historical preparser behavior).
+    - If no schema is present: expand unconditionally.
     - If schema is present and query is single-table:
         - If the full identifier exists as a column: do NOT expand.
         - Else if the base column exists: expand.
@@ -124,12 +124,9 @@ def apply_implicit_function_aliases(
 ) -> exp.Expr:
     """Expand `func_col` shorthand projections into `FUNC(col) AS func_col`.
 
-    This is the compiler/AST equivalent of the legacy preparser transform
-    `_transform_implicit_function_aliases`.
-
     Behavior:
     - Only rewrites unqualified projection columns in SELECT lists.
-    - If no schema is present: expand unconditionally (matches historical behavior).
+    - If no schema is present: expand unconditionally.
     - If schema is present and query is single-table:
         - If the full identifier exists as a column: do NOT expand.
         - Else if the base column exists: expand.
