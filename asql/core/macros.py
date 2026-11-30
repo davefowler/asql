@@ -234,7 +234,10 @@ def substitute_tokens(
 def name_sources(ast: exp.Expr) -> exp.Expr:
     """Alias a definition used as a source after its name:
     `from big_orders(100)` → `FROM (...) AS big_orders`. Several warehouses
-    require a derived table to have an alias."""
+    require a derived table to have an alias.
+
+    The alias goes on the table the call stands for, where one written with
+    `as` goes, so everything that asks a source for its name gets it."""
     for subquery in ast.find_all(exp.Subquery):
         call = origin_of(subquery, "call")
         parent = subquery.parent
@@ -244,5 +247,5 @@ def name_sources(ast: exp.Expr) -> exp.Expr:
             and not parent.alias
             and not subquery.alias
         ):
-            subquery.set("alias", exp.TableAlias(this=exp.to_identifier(call.name)))
+            parent.set("alias", exp.TableAlias(this=exp.to_identifier(call.name)))
     return ast
