@@ -229,6 +229,12 @@ CASES: list[tuple[str, str]] = [
         "from orders where margin(amount, cost) > 0.2 select id, net(amount, cost) as n",
     ),
     (
+        "def_step",
+        "def dedupe(keys, o) = per keys first by o\n"
+        "def paid() = where status = 'paid'\n"
+        "from orders paid() dedupe([customer_id, region], -created_at) select id, amount",
+    ),
+    (
         "def_shared_by_statements",
         "def double(x) = x * 2;\nfrom a select double(x) as y;\nfrom b select double(z) as w",
     ),

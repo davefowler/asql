@@ -80,12 +80,59 @@ from customers
   select name, tier
 ```
 
+## Pipeline steps as the body
+
+When the body starts with a step keyword, the definition is a step. It is used
+in a pipeline as `name(arguments)`:
+
+```asql-play
+def latest_per(keys, sort_key) = per keys first by sort_key
+def paid() = where status = "paid"
+
+from orders
+  paid()
+  latest_per(customer_id, -created_at)
+  select customer_id, amount, created_at
+```
+
+A body can hold several steps, and each is staged exactly as if it had been
+written at the point of use:
+
+```asql-play
+def top_by(key, n) =
+  group by key ( sum(amount) as total )
+  order by -total
+  limit n
+
+from orders
+  where status = "paid"
+  top_by(region, 3)
+```
+
+Arguments to a step are placed into its body like this:
+
+- `[a, b]` is a list, placed as `a, b`. Use it where the step takes several
+  columns: `latest_per([customer_id, region], -created_at)`.
+- A single name, call or parenthesized expression is placed as written, with
+  an optional leading `-` kept as the sort direction.
+- Any other expression is parenthesized, so `over(1 + 1)` in
+  `where amount > n * 2` compares against `(1 + 1) * 2`.
+
+A step body runs to the start of the query (`from` or `with`) or to the next
+`def`. The parentheses are required at the use, also with no arguments
+(`paid()`).
+
 ## Rules
 
 - A definition must come before its first use, and applies to every statement
   after it in the file.
 - Each call must pass exactly the parameters the definition names.
 - A definition cannot call itself.
+- A step definition cannot take the name of an existing step (`where`,
+  `sample`, ...).
+- A parameter is replaced wherever its name appears as a bare word in the
+  body, so do not name a parameter after a word the body needs: with a
+  parameter called `days`, `days days ago` loses its unit.
 - A name that ASQL already defines (`month`, `days_since`, ...) or that the
   file already defined cannot be defined again. A plain SQL function name can:
   the definition is used in place of the warehouse's function.

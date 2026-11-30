@@ -202,3 +202,120 @@ class TestVisualRoundTrip:
         back = json_to_asql(json.loads(text))
         assert back.startswith("def safe_divide(a, b) = a / nullif(b, 0)\n")
         assert asql.transpile(back) == asql.transpile(self.QUERY)
+
+
+class TestStepShape:
+    """`def name(params) = <pipeline steps>`, used as `name(args)` in a pipeline."""
+
+    def test_a_step_body_is_used_as_a_step(self):
+        sql = compile_one(
+            "def dedupe(keys, o) = per keys first by o\n"
+            "from orders dedupe(customer_id, -created_at)"
+        )
+        assert sql == (
+            "SELECT * FROM orders QUALIFY ROW_NUMBER() OVER "
+            "(PARTITION BY customer_id ORDER BY created_at DESC) = 1"
+        )
+
+    def test_a_bracketed_argument_is_a_list(self):
+        sql = compile_one(
+            "def dedupe(keys, o) = per keys first by o\n"
+            "from orders dedupe([customer_id, region], -created_at)"
+        )
+        assert "PARTITION BY customer_id, region" in sql
+
+    def test_an_expression_argument_stays_one_operand(self):
+        sql = compile_one("def over(n) = where amount > n * 2\nfrom orders over(1 + 1)")
+        assert sql == "SELECT * FROM orders WHERE amount > (1 + 1) * 2"
+
+    def test_several_steps_in_one_body(self):
+        sql = compile_one(
+            "def top_by(key, n) = group by key ( sum(amount) as total ) "
+            "order by -total limit n\n"
+            "from orders where status = 'paid' top_by(region, 3)"
+        )
+        assert sql == (
+            "SELECT region, SUM(amount) AS total FROM orders WHERE status = 'paid' "
+            "GROUP BY region ORDER BY total DESC LIMIT 3"
+        )
+
+    def test_expanded_steps_are_staged_like_written_ones(self):
+        # After an aggregate block, `where` reads the grouped rows from a CTE.
+        sql = compile_one(
+            "def over(n) = where total > n\n"
+            "from orders group by region ( sum(amount) as total ) over(100)"
+        )
+        assert sql == (
+            "WITH __tmp1 AS (SELECT region, SUM(amount) AS total FROM orders "
+            "GROUP BY region) SELECT * FROM __tmp1 WHERE total > 100"
+        )
+
+    def test_used_more_than_once(self):
+        sql = compile_one(
+            "def over(n) = where amount > n\n"
+            "from orders over(1) select id, amount over(2)"
+        )
+        assert "WHERE amount > 1" in sql and "WHERE amount > 2" in sql
+
+    def test_no_parameters(self):
+        sql = compile_one("def paid() = where status = 'paid'\nfrom orders paid()")
+        assert sql == "SELECT * FROM orders WHERE status = 'paid'"
+
+    def test_a_join_as_a_step(self):
+        sql = compile_one(
+            "def with_customer() = & customers on orders.customer_id = customers.id\n"
+            "from orders with_customer() select orders.id, customers.name"
+        )
+        assert "INNER JOIN customers ON orders.customer_id = customers.id" in sql
+
+    def test_expression_and_step_definitions_together(self):
+        sql = compile_one(
+            "def net(a, b) = a - b\n"
+            "def profitable(floor) = where net(amount, cost) > floor\n"
+            "from orders profitable(10)"
+        )
+        assert sql == "SELECT * FROM orders WHERE (amount - cost) > 10"
+
+    def test_a_step_keyword_followed_by_a_parenthesis_is_an_expression(self):
+        assert compile_one(
+            "def left2(s) = left(s, 2)\nfrom t select left2(name) as n"
+        ) == ("SELECT LEFT(name, 2) AS n FROM t")
+
+    def test_the_name_is_not_read_as_a_table_alias(self):
+        sql = compile_one(
+            "def paid() = where status = 'paid'\nfrom orders paid() select id"
+        )
+        assert sql == "SELECT id FROM orders WHERE status = 'paid'"
+
+    def test_wrong_argument_count(self):
+        with pytest.raises(
+            ASQLCompilationError, match=r"over\(\) takes 1 argument \(n\), got 2"
+        ):
+            asql.transpile("def over(n) = where a > n\nfrom t over(1, 2)")
+
+    def test_needs_parentheses_at_the_use(self):
+        with pytest.raises(
+            sqlglot.errors.ParseError, match="Expected \\( after the step `paid`"
+        ):
+            asql.transpile("def paid() = where status = 'paid'\nfrom orders paid")
+
+    def test_self_reference(self):
+        with pytest.raises(ASQLCompilationError, match="cannot call itself"):
+            asql.transpile("def over(n) = where a > n over(1)\nfrom t")
+
+    def test_cannot_take_a_built_in_step_name(self):
+        with pytest.raises(ASQLCompilationError, match="already a pipeline step"):
+            asql.transpile("def where(n) = limit n\nfrom t")
+
+    def test_does_not_leak_into_the_next_call(self):
+        asql.transpile("def paid() = where status = 'paid'\nfrom orders paid()")
+        assert asql.transpile("from orders paid") == ["SELECT * FROM orders AS paid"]
+
+    def test_round_trips_through_the_visual_json(self):
+        query = (
+            "def dedupe(keys, o) = per keys first by o\n"
+            "from orders where amount > 1 dedupe(customer_id, -created_at)"
+        )
+        (text,) = sqlglot.transpile(query, read="asql", write="visual_asql")
+        back = json_to_asql(json.loads(text))
+        assert asql.transpile(back) == asql.transpile(query)

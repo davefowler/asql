@@ -2533,6 +2533,26 @@
    "from orders\nwhere ((amount - cost) / NULLIF(amount, 0)) > 0.2\nselect id, (amount - cost) AS n"
   ]
  },
+ "def_step": {
+  "duckdb": [
+   "SELECT id, amount FROM orders WHERE status = 'paid' QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id, region ORDER BY created_at DESC) = 1"
+  ],
+  "postgres": [
+   "SELECT id, amount FROM (SELECT id, amount, ROW_NUMBER() OVER (PARTITION BY customer_id, region ORDER BY created_at DESC NULLS LAST) AS _w FROM orders WHERE status = 'paid') AS _t WHERE _w = 1"
+  ],
+  "snowflake": [
+   "SELECT id, amount FROM orders WHERE status = 'paid' QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id, region ORDER BY created_at DESC NULLS LAST) = 1"
+  ],
+  "bigquery": [
+   "SELECT id, amount FROM orders WHERE status = 'paid' QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id, region ORDER BY created_at DESC) = 1"
+  ],
+  "mysql": [
+   "SELECT id, amount FROM (SELECT id, amount, ROW_NUMBER() OVER (PARTITION BY customer_id, region ORDER BY created_at DESC) AS _w FROM orders WHERE status = 'paid') AS _t WHERE _w = 1"
+  ],
+  "asql<-duckdb": [
+   "from orders\nwhere status = 'paid'\nselect id, amount"
+  ]
+ },
  "def_shared_by_statements": {
   "duckdb": [
    "SELECT (x * 2) AS y FROM a",
@@ -7003,6 +7023,46 @@
   ],
   "asql<-duckdb": [
    "from customers\nwhere id IN (from orders\nwhere amount > 1000\nselect customer_id)\nselect name, tier"
+  ]
+ },
+ "docs:syntax/definitions.md#6": {
+  "duckdb": [
+   "SELECT customer_id, amount, created_at FROM orders WHERE status = 'paid' QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY created_at DESC) = 1"
+  ],
+  "postgres": [
+   "SELECT customer_id, amount, created_at FROM (SELECT customer_id, amount, created_at, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY created_at DESC NULLS LAST) AS _w FROM orders WHERE status = 'paid') AS _t WHERE _w = 1"
+  ],
+  "snowflake": [
+   "SELECT customer_id, amount, created_at FROM orders WHERE status = 'paid' QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY created_at DESC NULLS LAST) = 1"
+  ],
+  "bigquery": [
+   "SELECT customer_id, amount, created_at FROM orders WHERE status = 'paid' QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY created_at DESC) = 1"
+  ],
+  "mysql": [
+   "SELECT customer_id, amount, created_at FROM (SELECT customer_id, amount, created_at, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY created_at DESC) AS _w FROM orders WHERE status = 'paid') AS _t WHERE _w = 1"
+  ],
+  "asql<-duckdb": [
+   "from orders\nwhere status = 'paid'\nselect customer_id, amount, created_at"
+  ]
+ },
+ "docs:syntax/definitions.md#7": {
+  "duckdb": [
+   "SELECT region, SUM(amount) AS total FROM orders WHERE status = 'paid' GROUP BY region ORDER BY total DESC LIMIT 3"
+  ],
+  "postgres": [
+   "SELECT region, SUM(amount) AS total FROM orders WHERE status = 'paid' GROUP BY region ORDER BY total DESC NULLS LAST LIMIT 3"
+  ],
+  "snowflake": [
+   "SELECT region, SUM(amount) AS total FROM orders WHERE status = 'paid' GROUP BY region ORDER BY total DESC NULLS LAST LIMIT 3"
+  ],
+  "bigquery": [
+   "SELECT region, SUM(amount) AS total FROM orders WHERE status = 'paid' GROUP BY region ORDER BY total DESC LIMIT 3"
+  ],
+  "mysql": [
+   "SELECT region, SUM(amount) AS total FROM orders WHERE status = 'paid' GROUP BY region ORDER BY total DESC LIMIT 3"
+  ],
+  "asql<-duckdb": [
+   "from orders\nwhere status = 'paid'\ngroup by region\nselect region, SUM(amount) AS total\norder by -total\nlimit 3"
   ]
  },
  "docs:syntax/expressions.md#1": {

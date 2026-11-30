@@ -532,9 +532,10 @@ class ASQLParser(Parser):
 
     def reset(self) -> None:
         super().reset()
-        # Functions defined by `def` live for one parse() call, as an instance
-        # table shadowing the class's.
-        self.__dict__.pop("FUNCTIONS", None)
+        # Functions and steps defined by `def` live for one parse() call, as
+        # instance tables shadowing the class's.
+        for table in ("FUNCTIONS", "STEPS", "WORD_STEPS", "RESERVED_STEP_WORDS"):
+            self.__dict__.pop(table, None)
         self._definitions: list[str] = []
 
     def _at_definition(self) -> bool:
@@ -592,6 +593,11 @@ class ASQLParser(Parser):
         except ValueError as error:
             raise ASQLCompilationError(f"def {error}") from error
 
+        if self._starts_step_body():
+            self._define_step(name, params)
+            self._definitions.append(self.sql[start.start : self._prev.end + 1])
+            return
+
         body = self._parse_assignment()
         if body is None:
             self.raise_error(f"def {name}: expected an expression after =")
@@ -609,6 +615,92 @@ class ASQLParser(Parser):
         self.FUNCTIONS = {**self.FUNCTIONS, upper: build}  # type: ignore[misc]
         assert self._prev is not None
         self._definitions.append(self.sql[start.start : self._prev.end + 1])
+
+    def _starts_step_body(self) -> bool:
+        """After `def name(...) =`: the body is pipeline steps, not an
+        expression. A step keyword followed by `(` is a function call
+        (`left(s, 2)`, `rank()`)."""
+        current, following = self._curr, self._next
+        if not current or (following and following.token_type == TokenType.L_PAREN):
+            return False
+        step = self.TOKEN_STEPS.get(current.token_type)
+        if step is not None:
+            return step.guard is None
+        return (
+            current.token_type == TokenType.VAR
+            and current.text.upper() in self.WORD_STEPS
+        )
+
+    def _step_body_end(self) -> int:
+        """Index just past a step-shaped definition's body: it runs to the next
+        top-level `from` or `with` (the query), or the next `def`."""
+        depth = 0
+        for index in range(self._index, len(self._tokens)):
+            token = self._tokens[index]
+            if token.token_type in macros._OPEN:
+                depth += 1
+            elif token.token_type in macros._CLOSE:
+                depth -= 1
+            elif depth == 0 and (
+                token.token_type in (TokenType.FROM, TokenType.WITH)
+                or (
+                    token.token_type == TokenType.VAR
+                    and token.text.upper() == "DEF"
+                    and index + 2 < len(self._tokens)
+                    and self._tokens[index + 2].token_type == TokenType.L_PAREN
+                )
+            ):
+                return index
+        return len(self._tokens)
+
+    def _define_step(self, name: str, params: list[str]) -> None:
+        """Register `def name(params) = <steps>` as a pipeline step for this
+        parse. A use, `name(args)`, is replaced in the token stream by the
+        body with the arguments in place (see `asql.core.macros`), and the
+        steps are then parsed as if written there."""
+        upper = name.upper()
+        if upper in self.STEPS:
+            raise ASQLCompilationError(
+                f"def {name}: `{name}` is already a pipeline step; choose another name"
+            )
+        end = self._step_body_end()
+        body = list(self._tokens[self._index : end])
+        if any(
+            token.token_type != TokenType.STRING and token.text.upper() == upper
+            for token in body
+        ):
+            raise ASQLCompilationError(f"def {name}: a definition cannot call itself")
+        self._advance(end - self._index)
+
+        def expand(parser: ASQLParser, query: exp.Query) -> exp.Query:
+            if not parser._match(TokenType.L_PAREN):
+                parser.raise_error(f"Expected ( after the step `{name}`")
+            first = parser._index
+            depth, last = 1, first
+            while last < len(parser._tokens) and depth:
+                kind = parser._tokens[last].token_type
+                depth += (kind in macros._OPEN) - (kind in macros._CLOSE)
+                last += 1
+            if depth:
+                parser.raise_error(f"Expected ) to close {name}(...)")
+            args = macros.split_arguments(parser._tokens[first : last - 1])
+            expanded = macros.substitute_tokens(name, params, body, args)
+            # Replace `name ( args )` with the body and resume at its start.
+            call = first - 2
+            parser._tokens[call:last] = expanded
+            parser._tokens_size = len(parser._tokens)
+            parser._index = call - 1
+            parser._advance()
+            return query
+
+        # The call itself changes nothing; the steps it expands to stage
+        # themselves against the query.
+        step = StepDef(
+            keyword=upper, parse=expand, reads_output=False, after_limit=True
+        )
+        self.STEPS = {**self.STEPS, upper: step}  # type: ignore[misc]
+        self.WORD_STEPS = self.WORD_STEPS | {upper}  # type: ignore[misc]
+        self.RESERVED_STEP_WORDS = self.RESERVED_STEP_WORDS | {upper}  # type: ignore[misc]
 
     def _reject_aggregates_in_group_by(self, statement: exp.Expr) -> None:
         """Reject aggregate functions inside GROUP BY expressions.
