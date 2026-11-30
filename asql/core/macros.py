@@ -14,7 +14,7 @@ import typing as t
 from sqlglot import exp
 from sqlglot.tokens import Token, TokenType
 
-from asql.core.provenance import origin_of
+from asql.core.provenance import ORIGIN_META, Origin, origin_of
 from asql.errors import ASQLCompilationError
 
 _SIGNATURE = re.compile(r"\s*([A-Za-z_]\w*)\s*\(([^()]*)\)\s*$")
@@ -75,7 +75,21 @@ def expand(
                 return copy if isinstance(copy, _ATOMS) else exp.Paren(this=copy)
         return node
 
-    return as_operand(body.copy().transform(substitute))
+    def bind(tree: exp.Expr) -> exp.Expr:
+        tree = tree.copy()
+        for node in tree.walk():
+            # What the body wrote (`month(x)`) is kept on the node it expanded
+            # to (see provenance); the call writes it with the arguments.
+            # Done before substituting, so the arguments' own origins, which
+            # may use the same names, are left alone.
+            origin = origin_of(node)
+            if origin is not None:
+                node.meta[ORIGIN_META] = Origin(
+                    origin.kind, origin.name, tuple(bind(arg) for arg in origin.args)
+                )
+        return tree.transform(substitute)
+
+    return as_operand(bind(body))
 
 
 def as_operand(node: exp.Expr) -> exp.Expr:
