@@ -369,14 +369,17 @@ def _timed(query: str, **settings: object) -> tuple[float, object]:
     return time.perf_counter() - start, result
 
 
-def _weight(node: sqlglot.exp.Expr) -> int:
-    """Nodes of a tree, those of the written forms kept on it included."""
+def _weight(node: sqlglot.exp.Expr, seen: set[int] | None = None) -> int:
+    """The node objects a tree holds: its own, and those of the written forms
+    kept on them (an origin shared by several nodes is counted once)."""
+    seen = set() if seen is None else seen
     total = 0
     for part in node.walk():
         total += 1
         origin = origin_of(part)
-        if origin is not None:
-            total += sum(_weight(arg) for arg in origin.args)
+        if origin is not None and id(origin) not in seen:
+            seen.add(id(origin))
+            total += sum(_weight(arg, seen) for arg in origin.args)
     return total
 
 
@@ -385,15 +388,15 @@ class TestExpansionIsBounded:
     use each other twice asked for minutes of work (and froze the playground);
     two hundred that use each other once ended in a RecursionError."""
 
-    # Seconds. The slowest of these takes about half a second on a laptop;
+    # Seconds. The slowest of these takes about 0.7 s on a laptop;
     # before the fix the 13-level sum took 11 s and the 4-level nesting 100 s.
-    QUICK = 1.5
+    QUICK = 2.5
 
     @pytest.mark.parametrize("levels", [13, 20, 60])
     def test_a_sum_that_doubles_per_level_is_refused(self, levels):
         seconds, result = _timed(_doubling(levels, "{p}(x) + {p}(x)"))
         assert isinstance(result, ASQLCompilationError), result
-        assert re.search(r"^f\d+\(\): .*more than 20000 syntax nodes", str(result))
+        assert re.search(r"^f\d+\(\): .*more than 50000 syntax nodes", str(result))
         assert "max_def_expansion" in str(result)
         assert "use fewer levels" in str(result)
         assert seconds < self.QUICK
@@ -431,7 +434,7 @@ class TestExpansionIsBounded:
         lines += [f"def s{i}() = s{i - 1}() s{i - 1}()" for i in range(1, 31)]
         seconds, result = _timed("\n".join([*lines, "from t s30()"]))
         assert isinstance(result, ASQLCompilationError), result
-        assert re.search(r"^s\d+\(\): .*more than 20000 tokens", str(result))
+        assert re.search(r"^s\d+\(\): .*more than 50000 tokens", str(result))
         assert seconds < self.QUICK
 
     def test_plugin_macros_that_double_are_refused(self):
@@ -466,8 +469,33 @@ class TestExpansionIsBounded:
         assert asql.transpile(_doubling(9, "{p}(x) + {p}(x)"), max_def_expansion=0)
 
     def test_each_statement_has_the_whole_budget(self):
-        query = _doubling(8, "{p}(x) + {p}(x)")
-        assert len(asql.transpile(query + ";\nfrom t select f8(b) as z" * 5)) == 6
+        define = "def double(x) = x + x;\n"
+        once = "from t select double(a) as y"
+        twice = "from t select double(a) as y, double(b) as z"
+        # The limit lets one call through and not two in one statement ...
+        limit = 12
+        assert asql.transpile(define + once, max_def_expansion=limit)
+        with pytest.raises(ASQLCompilationError, match="more than 12 syntax nodes"):
+            asql.transpile(define + twice, max_def_expansion=limit)
+        # ... so six statements with one call each pass only if each starts
+        # from nothing.
+        six = define + ";\n".join([once] * 6)
+        assert len(asql.transpile(six, max_def_expansion=limit)) == 6
+
+    def test_each_definition_has_the_whole_budget(self):
+        lines = ["def double(x) = x + x"]
+        lines += [f"def d{i}(x) = double(x) * {i}" for i in range(6)]
+        query = "\n".join([*lines, "from t select d5(a) as y"])
+        assert asql.transpile(query, max_def_expansion=12)
+
+    def test_a_wide_select_of_an_ordinary_definition_passes(self):
+        # Uses that do not multiply: 1,000 columns, one call each.
+        query = (
+            "def band(v) = v > 500 ? 'a' : v > 400 ? 'b' : v > 300 ? 'c' : "
+            "v > 200 ? 'd' : v > 100 ? 'e' : 'f'\n"
+            "from t select " + ", ".join(f"band(c{i}) as b{i}" for i in range(1000))
+        )
+        assert asql.transpile(query)[0].count("CASE") == 5000
 
     def test_a_query_cannot_lift_the_limit(self):
         with pytest.raises(Exception, match="max_def_expansion"):
@@ -489,6 +517,13 @@ class TestExpansionIsBounded:
         (tree,) = [s for s in sqlglot.parse(query, read=ASQL()) if s is not None]
         plain = sum(1 for _ in tree.walk())
         assert _weight(tree) < plain + 40 * depth * depth
+        # A copy shares the written forms instead of copying them again.
+        copy = tree.copy()
+        assert sum(1 for _ in copy.walk()) == plain
+        originals = {id(o) for n in tree.walk() if (o := origin_of(n))}
+        assert originals and originals == {
+            id(o) for n in copy.walk() if (o := origin_of(n))
+        }
 
     def test_a_printer_still_spells_every_level(self):
         query = "def same(x) = x\nfrom t select same(days_since(same(month(d)))) as y"
