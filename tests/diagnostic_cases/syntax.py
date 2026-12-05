@@ -33,6 +33,7 @@ CASES: dict[str, dict[str, object]] = {
         "sql": "from orders group by region ( first(status order by a, b) as s )"
     },
     "ERR-INVALID-DATE-LITERAL": {"sql": "from orders where d > @2025-02-30"},
+    "ERR-EMPTY-QUERY": {"sql": "-- nothing yet"},
     "ERR-UNKNOWN-SETTING": {"sql": "SET search_path = public; from orders"},
     "ERR-SETTING-VALUE": {"sql": "SET week_start = 'tuesday'; from orders"},
     "ERR-SCHEMA-SET-INLINE": {"sql": "SET schema = public; from orders"},

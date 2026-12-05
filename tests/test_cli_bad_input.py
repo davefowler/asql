@@ -21,8 +21,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
+import yaml
 
 from asql.cli import main
+
+from .schema_shapes import MALFORMED
 
 QUERY = "from users where active"
 COMPILES = ("compile", "check")
@@ -49,6 +52,11 @@ def _file(tmp_path: Path, name: str, content: bytes | None, mode: int | None = N
     if mode is not None:
         path.chmod(mode)
     return str(path)
+
+
+def _schema_file(form: str, data: t.Any) -> t.Callable[[Path], str]:
+    text = json.dumps(data) if form == "json" else yaml.safe_dump(data)
+    return lambda tmp: _file(tmp, f"shape.{form}", text.encode())
 
 
 def _directory(tmp_path: Path, name: str) -> str:
@@ -159,6 +167,36 @@ CASES: list[Case] = [
                 lambda t: _file(t, "k.yml", b"relationships:\n  - from: 5\n"),
                 "relationship",
             ),
+            # The four of the third review: each was "a fault in ASQL".
+            "YAML tables with nothing under it": (
+                lambda t: _file(t, "n.yml", b"tables:\n"),
+                "tables must be",
+            ),
+            "JSON tables null": (
+                lambda t: _file(t, "n.json", b'{"tables": null}'),
+                "tables must be",
+            ),
+            "JSON relationships null": (
+                lambda t: _file(t, "o.json", b'{"tables": {}, "relationships": null}'),
+                "relationships must be",
+            ),
+            "a column name a number": (
+                lambda t: _file(
+                    t, "p.json", b'{"tables": {"t": {"columns": [{"name": 5}]}}}'
+                ),
+                "tables.t.columns[0].name must be a string, got 5",
+            ),
+        },
+    ),
+    # Every malformed shape of a schema, as a JSON file and as a YAML one.
+    *_argument(
+        "--schema",
+        ("check",),
+        {
+            f"{form} {name}": (_schema_file(form, data), f"{path} must be")
+            for name, (data, path) in MALFORMED.items()
+            for form in ("json", "yml")
+            if not (form == "yml" and data is None)  # an empty YAML file is no tables
         },
     ),
     # -- --plugin --------------------------------------------------------------

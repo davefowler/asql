@@ -174,6 +174,13 @@ An aggregate block with nothing in it. `group by region ( sum(amount) as revenue
 - Message: Empty aggregate block after `{after}`
 - Fix: Add an aggregate, for example `{after} ... ( # as n )`, or remove the parentheses to group without aggregating.
 
+### ERR-EMPTY-QUERY
+
+There is no query. The text held no statement: it was empty, or only comments. The `asql` command says the same of `SET` and `def` lines with no statement after them: they change how a statement compiles and produce no SQL of their own.
+
+- Message: The query is empty: there is no statement in it
+- Fix: Write a query, starting with `from`: `from orders limit 10`.
+
 ### ERR-FANOUT-COLUMN-UNDECIDED
 
 An unqualified column decides whether a join inflates an aggregate. The schema says the join repeats one table's rows, and the query has a SUM, COUNT or AVG. Whether that aggregate is inflated depends on which table its columns come from, and so does the rewrite that protects it. An unqualified name that the schema places in neither table, or in both, leaves that open, and ASQL does not guess.

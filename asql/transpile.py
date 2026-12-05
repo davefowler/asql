@@ -22,7 +22,7 @@ from sqlglot.errors import ErrorLevel, ParseError, TokenError, UnsupportedError
 from asql.core import Context, Diagnostic, Plugin, Registry
 from asql.core.diagnostics import ignored_codes
 from asql.core.passes import run_passes
-from asql.errors import ASQLDialectError
+from asql.errors import ASQLDialectError, ASQLSyntaxError
 
 if t.TYPE_CHECKING:
     from asql.schema import Schema
@@ -179,6 +179,12 @@ def compile(
 
     # Refuse a bad ignore_diagnostics whether or not anything is compiled.
     ignored_codes(asql_dialect.settings.get("ignore_diagnostics"), registry.diagnostics)
+
+    # Nothing at all (text of SET or def lines alone compiles to no SQL).
+    if asts and all(ast is None for ast in asts):
+        from asql.stdlib.diagnostics.syntax import EMPTY_QUERY
+
+        raise ASQLSyntaxError.from_code(EMPTY_QUERY)
 
     results = []
     for ast in asts:

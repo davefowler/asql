@@ -321,6 +321,19 @@ INVALID_DATE_LITERAL = plugin.diagnostic(
     ),
 )
 
+EMPTY_QUERY = plugin.diagnostic(
+    "ERR-EMPTY-QUERY",
+    title="There is no query",
+    message="The query is empty: there is no statement in it",
+    fix="Write a query, starting with `from`: `from orders limit 10`.",
+    doc=(
+        "The text held no statement: it was empty, or only comments. The "
+        "`asql` command says the same of `SET` and `def` lines with no "
+        "statement after them: they change how a statement compiles and "
+        "produce no SQL of their own."
+    ),
+)
+
 # --- SET ------------------------------------------------------------------------
 
 SETTING_VALUE = plugin.diagnostic(
