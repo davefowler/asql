@@ -234,11 +234,23 @@ def error_text(error: Exception, limit: int | None = None) -> str:
 
 
 def labelled_error(error: Exception, syntax: str = "Syntax Error") -> str:
+    if getattr(error, "diagnostic", None) is not None:
+        return error_text(error)  # already `error[CODE]: ...`
     if isinstance(error, _SYNTAX_ERRORS):
         return f"{syntax}: {error_text(error)}"
     if isinstance(error, ASQLCompilationError):
         return f"Compilation Error: {error_text(error)}"
     return f"Error: {error_text(error)}"
+
+
+def error_response(error: Exception) -> dict[str, t.Any]:
+    """`error` as the text every client shows, with the coded form beside it
+    when the error has a code."""
+    response: dict[str, t.Any] = {"error": labelled_error(error)}
+    diagnostic = getattr(error, "diagnostic", None)
+    if diagnostic is not None:
+        response["diagnostic"] = diagnostic.to_dict()
+    return response
 
 
 @app.exception_handler(Exception)
@@ -402,12 +414,14 @@ def api_compile(request: CompileRequest) -> dict[str, t.Any]:
     - Column operators (EXCEPT expansion for non-native dialects)
 
     Every statement of the input is compiled; `sql` holds them all,
-    separated by `;` and a blank line.
+    separated by `;` and a blank line. `diagnostics` lists the compiler's
+    warnings when there are any; a failed compile has `error`, and
+    `diagnostic` when the error has a code.
     """
     if not request.asql.strip():
         return {"error": "Empty ASQL query"}
     try:
-        results = asql.transpile(
+        result = asql.compile(
             request.asql,
             write=checked_dialect(request.dialect),
             pretty=True,
@@ -415,8 +429,11 @@ def api_compile(request: CompileRequest) -> dict[str, t.Any]:
             **checked_settings(request.settings),
         )
     except QUERY_ERRORS as e:
-        return {"error": labelled_error(e)}
-    return {"sql": join_statements(results)}
+        return error_response(e)
+    response: dict[str, t.Any] = {"sql": join_statements(result.sql)}
+    if result.diagnostics:
+        response["diagnostics"] = [d.to_dict() for d in result.diagnostics]
+    return response
 
 
 @app.post("/api/reverse-compile")

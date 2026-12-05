@@ -394,6 +394,7 @@ class TestErrors:
 
         if patched == "asql":
             monkeypatch.setattr(module.asql, "transpile", bug)
+            monkeypatch.setattr(module.asql, "compile", bug)
         else:
             monkeypatch.setattr(module, patched, bug)
         status, data = call("POST", path, body)
@@ -429,6 +430,61 @@ class TestRemovedEndpoints:
 
         labels = [option["label"] for option in get_dialect_options("from")]
         assert not any("detect" in label.lower() for label in labels)
+
+
+# =============================================================================
+# Diagnostics: warnings with the SQL, the coded form of an error beside its text
+# =============================================================================
+
+
+class TestDiagnostics:
+    def test_compile_returns_warnings_with_the_sql(self) -> None:
+        # `mystery` is not in the playground schema, so its column has no type.
+        data = post(
+            "/api/compile",
+            {"asql": "from mystery where seen_at >= 7 days ago", "dialect": "bigquery"},
+        )
+        assert "CURRENT_TIMESTAMP" in data["sql"]
+        (warning,) = data["diagnostics"]
+        assert warning["code"] == "WARN-RELATIVE-DATE-TYPE-UNKNOWN"
+        assert warning["span"] == {"line": 1, "column": 20}
+        assert "relative_date_type" in warning["fix"]
+
+    def test_no_diagnostics_key_without_warnings(self) -> None:
+        data = post(
+            "/api/compile",
+            {
+                "asql": "from users where created_at >= 7 days ago",
+                "dialect": "bigquery",
+            },
+        )
+        assert "diagnostics" not in data
+
+    def test_a_coded_error_has_its_diagnostic_beside_the_text(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import importlib
+
+        from .diagnostic_cases.fanout_and_dates import CASES, fanout_schema
+
+        module = importlib.import_module("asql.playground.app")
+        monkeypatch.setattr(module, "playground_schema", fanout_schema)
+        data = post(
+            "/api/compile",
+            {"asql": CASES["ERR-FANOUT-UNPROTECTED"]["sql"], "dialect": "duckdb"},
+        )
+        assert set(data) == {"error", "diagnostic"}
+        # Labelled once: the rendered form already says `error[CODE]`.
+        assert data["error"].startswith("error[ERR-FANOUT-UNPROTECTED]: ")
+        assert "Fix: " in data["error"]
+        assert data["diagnostic"]["code"] == "ERR-FANOUT-UNPROTECTED"
+        assert data["diagnostic"]["fields"]["many"] == "order_items"
+
+    def test_an_uncoded_error_is_text_only(self) -> None:
+        data = post(
+            "/api/compile", {"asql": "from users select (", "dialect": "duckdb"}
+        )
+        assert set(data) == {"error"}
 
 
 class TestACompileCannotStallTheServer:

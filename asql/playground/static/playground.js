@@ -1204,6 +1204,37 @@ async function translateQuery() {
         }
     };
 
+    // Warnings the compiler returned with the SQL: code, message, fix, docs.
+    const showWarnings = (diagnostics) => {
+        errorDiv.className = 'warning warning-banner';
+        errorDiv.style.display = 'block';
+        errorDiv.textContent = '';
+        for (const diagnostic of diagnostics) {
+            const item = document.createElement('div');
+            item.className = 'warning-item';
+            const title = document.createElement('div');
+            title.className = 'warning-title';
+            const where = diagnostic.span ? ` (line ${diagnostic.span.line})` : '';
+            title.textContent = `${diagnostic.code}${where}: ${diagnostic.message}`;
+            item.appendChild(title);
+            if (diagnostic.fix) {
+                const fix = document.createElement('div');
+                fix.className = 'warning-fix';
+                fix.textContent = diagnostic.fix;
+                item.appendChild(fix);
+            }
+            if (diagnostic.docs_url) {
+                const link = document.createElement('a');
+                link.href = diagnostic.docs_url;
+                link.target = '_blank';
+                link.rel = 'noopener';
+                link.textContent = 'What this means';
+                item.appendChild(link);
+            }
+            errorDiv.appendChild(item);
+        }
+    };
+
     const hideError = () => {
         errorDiv.style.display = 'none';
         errorDiv.className = '';
@@ -1284,6 +1315,9 @@ async function translateQuery() {
                     showError(data.error);
                 } else if (data.sql) {
                     outputEditor.setValue(data.sql);
+                    if (data.diagnostics && data.diagnostics.length) {
+                        showWarnings(data.diagnostics);
+                    }
                     updateURL();
                 }
             }

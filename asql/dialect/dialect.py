@@ -9,7 +9,7 @@ import typing as t
 
 from sqlglot.dialects.dialect import Dialect
 
-from asql.core import Plugin, Registry
+from asql.core import Diagnostic, Plugin, Registry
 from asql.dialect.generator import ASQLGenerator, bind
 from asql.dialect.parser import ASQLParser
 from asql.dialect.tokenizer import ASQLTokenizer
@@ -150,3 +150,6 @@ class ASQL(Dialect):
 
         # Call parent __init__ which validates against SUPPORTED_SETTINGS
         super().__init__(**kwargs)
+        # Warnings reported while this instance parses and compiles (see
+        # `asql.core.Context.warn`); `asql.compile()` returns them.
+        self.diagnostics: list[Diagnostic] = []

@@ -25,9 +25,11 @@ from dataclasses import dataclass
 from sqlglot import exp
 
 from asql.errors import ASQLCompilationError
+from asql.stdlib.diagnostics.fanout import FANOUT_COUNT_STAR, FANOUT_UNPROTECTED
 
 if t.TYPE_CHECKING:
     from asql.config import CompileSettings
+    from asql.core import Context
 
 # Owner of a column whose table cannot be decided from the schema.
 _UNDECIDED = "?"
@@ -157,6 +159,7 @@ class _Scope:
 def protect_fanout_aggregates(
     ast: exp.Expr,
     settings: CompileSettings,
+    ctx: Context | None = None,
 ) -> exp.Expr:
     """Rewrite aggregating join queries so a one-to-many join cannot inflate them.
 
@@ -176,12 +179,14 @@ def protect_fanout_aggregates(
     # Materialize before rewriting: the stage-2 rewrite nests a new aggregating
     # SELECT that must not itself be visited by this pass.
     for select in list(ast.find_all(exp.Select)):
-        _protect_select(select, settings)
+        _protect_select(select, settings, ctx)
 
     return ast
 
 
-def _protect_select(query: exp.Select, settings: CompileSettings) -> None:
+def _protect_select(
+    query: exp.Select, settings: CompileSettings, ctx: Context | None = None
+) -> None:
     from_clause = _select_from(query)
     if not from_clause or not isinstance(from_clause.this, exp.Table):
         return
@@ -275,11 +280,15 @@ def _protect_select(query: exp.Select, settings: CompileSettings) -> None:
     # so bare COUNT(*) is already row-accurate there. A rewritten join still
     # warns: the rewrite changed what COUNT(*) counts.
     if forward and _has_bare_count_star(query):
-        diagnostics.append(
-            "ASQL fanout warning: COUNT(*) counts joined rows at the current "
-            "grain and this join can multiply rows; use COUNT(<table>.<column>) "
-            "or COUNT(DISTINCT ...) to count entities."
-        )
+        if ctx is not None:
+            ctx.warn(FANOUT_COUNT_STAR, node=_bare_count_star(query))
+        # An ignored warning is not said in a comment either.
+        if ctx is None or FANOUT_COUNT_STAR.code not in ctx.ignored:
+            diagnostics.append(
+                "ASQL fanout warning: COUNT(*) counts joined rows at the current "
+                "grain and this join can multiply rows; use COUNT(<table>.<column>) "
+                "or COUNT(DISTINCT ...) to count entities."
+            )
 
     if diagnostics and settings.include_transpilation_comments:
         query.add_comments(diagnostics)
@@ -423,14 +432,20 @@ def _duplicate_sensitive(aggregate: exp.AggFunc) -> bool:
     )
 
 
+def _bare_count_star(query: exp.Select) -> exp.Count | None:
+    for agg in _own_aggregates(query):
+        if (
+            isinstance(agg, exp.Count)
+            and isinstance(agg.this, exp.Star)
+            # A metric's COUNT(*) declares its intent: rows of its home model.
+            and not agg.meta.get("semantic_metric")
+        ):
+            return agg
+    return None
+
+
 def _has_bare_count_star(query: exp.Select) -> bool:
-    return any(
-        isinstance(agg, exp.Count)
-        and isinstance(agg.this, exp.Star)
-        # A metric's COUNT(*) declares its intent: rows of its home model.
-        and not agg.meta.get("semantic_metric")
-        for agg in _own_aggregates(query)
-    )
+    return _bare_count_star(query) is not None
 
 
 def _depends_on_many_side_shape(query: exp.Select, scope: _Scope, edge: _Edge) -> bool:
@@ -567,11 +582,16 @@ def _raise_on_unprotected(
                     f"aggregate {many} by {edge.fk_column} in an earlier step "
                     f"and join that result."
                 )
-            raise ASQLCompilationError(
-                f"Fanout: {written} would count each {' / '.join(sorted(tables))} "
-                f"row once per matching {many} row ({many}.{edge.fk_column} "
-                f"references {one}), and the query cannot be rewritten to prevent "
-                f"it: {reason}. {advice} {_SWITCH_OFF}"
+            raise ASQLCompilationError.from_code(
+                FANOUT_UNPROTECTED,
+                node=aggregate,
+                aggregate=written,
+                tables=" / ".join(sorted(tables)),
+                many=many,
+                one=one,
+                fk_column=edge.fk_column,
+                reason=reason,
+                advice=advice,
             )
 
 

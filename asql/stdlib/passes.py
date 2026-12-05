@@ -123,7 +123,7 @@ _compile(
 )
 _compile(
     "fanout",
-    lambda ast, ctx: protect_fanout_aggregates(ast, ctx.compile),
+    lambda ast, ctx: protect_fanout_aggregates(ast, ctx.compile, ctx),
     after=["semantic_references"],
 )
 _compile(
@@ -177,7 +177,7 @@ _compile(
 _compile(
     "relative_date_comparisons",
     lambda ast, ctx: date_parts.transform_bigquery_relative_date_comparisons(
-        ast, ctx.schema
+        ast, ctx.schema, ctx
     ),
     targets=["bigquery"],
 )

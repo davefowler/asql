@@ -79,6 +79,11 @@ plugin.setting(
     description="Aggregate at each table's own grain when a one-to-many join would inflate sums and counts",
 )
 plugin.setting(
+    "ignore_diagnostics",
+    "",
+    description="Warning codes not to report, separated by commas, e.g. WARN-FANOUT-COUNT-STAR",
+)
+plugin.setting(
     "include_transpilation_comments",
     True,
     description="Add explanatory comments about ASQL transformations (auto-spine, cohort, etc.)",

@@ -461,6 +461,24 @@ def define_env(env):
         return _normalize_base_url(os.environ.get("DOCS_URL", DEFAULT_DOCS_URL))
 
 
+_DIAGNOSTICS_MARKER = re.compile(r"<!-- asql:diagnostics (error|warning) -->")
+
+
+def insert_diagnostics_reference(markdown_content: str) -> str:
+    """Replace `<!-- asql:diagnostics error -->` (or `warning`) with every
+    declared code of that level, from the registry: `docs/reference/errors.md`
+    and `warnings.md` hold only the marker."""
+    if "asql:diagnostics" not in markdown_content:
+        return markdown_content
+    from asql.core.diagnostics import render_reference
+    from asql.stdlib import REGISTRY
+
+    return _DIAGNOSTICS_MARKER.sub(
+        lambda match: render_reference(REGISTRY.diagnostics.values(), match.group(1)),
+        markdown_content,
+    )
+
+
 def on_pre_page_macros(env) -> None:
     """
     Hook called by mkdocs-macros-plugin before macro rendering.
@@ -474,6 +492,8 @@ def on_pre_page_macros(env) -> None:
 
         # Make markdown links environment-aware (so mkdocs serve can point at localhost).
         env.markdown = env.markdown.replace(DEFAULT_PLAYGROUND_URL, playground_url)
+
+        env.markdown = insert_diagnostics_reference(env.markdown)
 
         # Provide runtime config for docs/static/docs.js
         env.markdown = _runtime_config_script_tag() + env.markdown

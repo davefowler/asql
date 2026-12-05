@@ -66,6 +66,7 @@ mine.define('''
 | `operator` | Word syntax between or before operands | `x within range [1, 9]` |
 | `rewrite`, `check` | A pass over the parsed query | add a default `limit` |
 | `setting` | An option, settable with `SET` | `SET pct_scale = 1` |
+| `diagnostic` | An error or warning with a code and a fix | `WARN-ACME-NO-LIMIT` |
 | `spelling` | How a node type prints back as ASQL | `root(x)` for `SQRT(x)` |
 | `syntax`, `table` | Escape hatches into the parser | `50 percent` |
 
@@ -170,6 +171,55 @@ A declared setting is accepted as a keyword argument
 `choices` accepts only those; one with `boolean=True` only true or false; one
 whose default is a number takes a number, also when set inline.
 
+### Errors and warnings
+
+A plugin declares what it can say about a query, then says it from a hook:
+
+```python
+no_limit = mine.diagnostic(
+    "WARN-ACME-NO-LIMIT",
+    title="Query has no limit",
+    message="The query reads all of {table}",
+    fix="Add `limit 1000` as the last step.",
+    doc="Unbounded queries are slow on the Acme warehouse, which bills per row read.",
+)
+banned = mine.diagnostic(
+    "ERR-ACME-BANNED-TABLE",
+    title="Table is not for analysis",
+    message="{table} holds raw events and may not be queried directly",
+    fix="Query {table}_daily instead.",
+    doc="Raw event tables are unbounded; the daily rollups are the supported source.",
+)
+
+@mine.check()
+def house_rules(ast, ctx):
+    for table in ast.find_all(exp.Table):
+        if table.name == "events":
+            raise ASQLCompilationError.from_code(banned, node=table, table=table.name)
+    table = ast.find(exp.Table)
+    if isinstance(ast, exp.Select) and table and not ast.args.get("limit"):
+        ctx.warn(no_limit, node=table, table=table.name)
+```
+
+- The code's prefix is its level: `ERR-` stops the compile, `WARN-` is
+  returned with the SQL by `asql.compile()`. A warning must have a `fix`.
+- `message` and `fix` are templates over the keyword arguments the hook
+  passes. `node` gives the position in the query, when the parser recorded one.
+- A code is claimed like any other registration: two plugins declaring the
+  same one is an error when they are loaded, and `ctx.warn` refuses a code
+  that was not declared.
+- A user silences a warning with `SET ignore_diagnostics = 'WARN-ACME-NO-LIMIT'`.
+  Errors cannot be silenced.
+- `Plugin("acme", docs_url="https://acme.example/asql/{level}s#{code}")` gives
+  every code a "Docs" link to your own page; without it there is no link.
+- `asql.core.diagnostics.render_reference(registry.diagnostics.values(),
+  "warning")` gives the Markdown reference for a registry's codes, which is
+  how ASQL's own [errors](../reference/errors.md) and
+  [warnings](../reference/warnings.md) pages are made.
+
+Write the message for someone who sees nothing else: say what is wrong using
+the names from the query, and put what to write in the fix.
+
 ## The context
 
 | Member | What it is |
@@ -178,6 +228,7 @@ whose default is a number takes a number, also when set inline.
 | `ctx.schema` | The schema passed to `transpile`, if any |
 | `ctx.target` | The output dialect name; `None` in parse-stage hooks |
 | `ctx.now()` | The current moment, typed per `relative_date_type` |
+| `ctx.warn(definition, node=None, **fields)` | Report a declared warning |
 | `ctx.state` | A dict shared by the passes of one statement |
 
 ## Testing a plugin

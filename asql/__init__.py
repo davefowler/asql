@@ -27,16 +27,18 @@ For simple passthrough without ASQL transforms, you can use sqlglot.transpile() 
 
 from asql import plugins
 from asql.config import ASQLConfig, CompileSettings, StyleConfig
-from asql.core import Context, Plugin
+from asql.core import Context, Diagnostic, DiagnosticDef, Plugin
 from asql.dialect import ASQL
 from asql.expressions import Spine
-from asql.transpile import transpile, transpile_one
+from asql.transpile import CompileResult, compile, transpile, transpile_one
 from asql.visual_dialect import VisualASQL, register_visual_asql_dialect
 
 __version__ = "0.2.0"
 
 __all__ = [
     # Main entry point
+    "compile",
+    "CompileResult",
     "transpile",
     "transpile_one",
     # Dialects
@@ -50,6 +52,8 @@ __all__ = [
     # Plugins
     "Plugin",
     "Context",
+    "Diagnostic",
+    "DiagnosticDef",
     "plugins",
     # Custom AST nodes
     "Spine",

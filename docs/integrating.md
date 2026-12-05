@@ -30,6 +30,31 @@ print(sql)
 
 ### API Reference
 
+#### `asql.compile(sql, read="asql", write="duckdb", pretty=False, schema=None, plugins=(), **kwargs)`
+
+Compiles ASQL to SQL and returns the SQL together with the compiler's
+warnings. Takes the same arguments as `transpile()`.
+
+```python
+result = asql.compile("from orders where created_at >= 7 days ago", write="bigquery")
+result.sql                 # list of SQL strings, what transpile() returns
+for warning in result.warnings:
+    print(warning.render())  # warning[WARN-...]: message / Fix: / At: / Docs:
+    warning.to_dict()        # the same as JSON-ready data
+```
+
+A warning has a `code`, a `message`, a `fix`, a `span` (line and column, when
+known) and a `docs_url`. Silence one by code with
+`ignore_diagnostics="WARN-..."` or `SET ignore_diagnostics = '...'`.
+
+An error is raised, as with `transpile()`. An error that has a code carries
+the same data: `error.code` and `error.diagnostic`. If you pass compiler
+output to an AI agent, pass `str(error)` or `warning.render()`: both include
+the fix.
+
+See [Errors](reference/errors.md) and [Warnings](reference/warnings.md) for
+every code.
+
 #### `asql.transpile(sql, read="asql", write="duckdb", pretty=False, schema=None, **kwargs)`
 
 Transpiles ASQL to SQL for a target dialect.
