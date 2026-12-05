@@ -13,6 +13,13 @@ from typing import TYPE_CHECKING
 from sqlglot import exp
 
 from asql.errors import ASQLResolutionError
+from asql.stdlib.diagnostics.joins import (
+    JOIN_AMBIGUOUS_LEFT,
+    JOIN_KEY_NOT_FOUND,
+    JOIN_NO_RELATIONSHIP,
+    JOIN_SOURCE_NEEDS_ALIAS,
+    JOIN_SUBQUERY_NEEDS_ON,
+)
 from asql.stdlib.rewrites.join_inference import (
     JoinCondition,
     resolve_join_condition,
@@ -98,18 +105,12 @@ def _resolve_select_joins(
 
         if not right:
             if join.kind and on_cond is None and not join.args.get("using"):
-                raise ASQLResolutionError(
-                    "Cannot infer the join condition for a subquery: write it, "
-                    "e.g. `& (from users ...) as u on u.id = orders.user_id`."
-                )
+                raise ASQLResolutionError.from_code(JOIN_SUBQUERY_NEEDS_ON)
             continue
 
         if not scope and (on_cond is None or isinstance(on_cond, exp.Column)):
-            raise ASQLResolutionError(
-                f"Cannot infer the join condition for '{right.alias}': the FROM "
-                "subquery has no alias. Alias it, e.g. "
-                f"`from (from orders ...) as o & {right.alias} on ...`, or write "
-                "the full condition."
+            raise ASQLResolutionError.from_code(
+                JOIN_SOURCE_NEEDS_ALIAS, node=join, table=right.alias
             )
 
         if isinstance(on_cond, exp.Column):
@@ -194,9 +195,8 @@ def _from_schema(
         found.append(condition)
     if len(found) > 1:
         options = " or ".join(f"`on {condition.as_sql()}`" for condition in found)
-        raise ASQLResolutionError(
-            f"Cannot tell which table '{right.alias}' joins to: write the "
-            f"condition, {options}."
+        raise ASQLResolutionError.from_code(
+            JOIN_AMBIGUOUS_LEFT, table=right.alias, options=options
         )
     return found[0] if found else None
 
@@ -246,15 +246,12 @@ def _expand_fk_shorthand(
         condition = _from_convention(scope, right, schema, fk_col)
     if condition is None:
         left = scope[0]
-        raise ASQLResolutionError(
-            f"Cannot expand `on {fk_col}` to join '{left.alias}' to "
-            f"'{right.alias}': "
-            "no schema relationship or column metadata identifies the key, and "
-            "the column name does not match exactly one of the two tables. "
-            "Write the full condition, e.g. "
-            f"`on {left.alias}.{fk_col} = {right.alias}.id`, "
-            "provide a schema, or enable `infer_join_keys` "
-            "(`SET infer_join_keys = true`) to use the `{table}_id` naming convention."
+        raise ASQLResolutionError.from_code(
+            JOIN_KEY_NOT_FOUND,
+            node=join,
+            column=fk_col,
+            left=left.alias,
+            right=right.alias,
         )
     join.set("on", _on_clause(condition))
 
@@ -286,12 +283,11 @@ def _auto_infer_join_condition(
         example = (
             f"{left.alias}.{guess.left_column} = {right.alias}.{guess.right_column}"
         )
-        raise ASQLResolutionError(
-            f"Cannot infer how to join '{left.alias}' to '{right.alias}': no `on` "
-            "clause, and no relationship between the tables in the schema. "
-            f"Add one, e.g. `join {right.alias} on {example}`, "
-            "or define the relationship in your schema. To guess keys from the "
-            f"`{{table}}_id` naming convention instead, enable `infer_join_keys` "
-            f"(`SET infer_join_keys = true`). For a cartesian product use `* {right.alias}`."
+        raise ASQLResolutionError.from_code(
+            JOIN_NO_RELATIONSHIP,
+            node=join,
+            left=left.alias,
+            right=right.alias,
+            example=example,
         )
     join.set("on", _on_clause(condition))

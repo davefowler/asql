@@ -19,6 +19,17 @@ from sqlglot import exp
 
 from asql.errors import ASQLResolutionError
 from asql.semantic import GraphRelationship, Model, SemanticGraph, metric_references
+from asql.stdlib.diagnostics.metrics import (
+    ATTRIBUTE_AMBIGUOUS,
+    ATTRIBUTE_GRAIN_NOT_UNIQUE,
+    ATTRIBUTE_NOT_FOUND,
+    METRIC_IN_WHERE,
+    METRIC_JOIN_NEEDS_GROUP_BY,
+    METRIC_UNSAFE_JOIN,
+    METRIC_WRONG_MODEL,
+    RELATIONSHIP_ALIAS_CLASH,
+    RELATIONSHIP_PREDICATE_KEY,
+)
 from asql.stdlib.rewrites.fanout import adds_unmatched_rows, equi_join_columns
 
 if t.TYPE_CHECKING:
@@ -60,12 +71,10 @@ def check_metric_fanout(ast: exp.Expr) -> None:
             if outer or (not proven and alias not in rewritten)
         ]
         if unsafe:
-            raise ASQLResolutionError(
-                f"Metrics {', '.join(select.meta['semantic_metrics'])} cannot be "
-                f"computed over the join to {', '.join(unsafe)}: ASQL can only prove "
-                "a join safe when it follows a declared many-to-one relationship or "
-                "fanout protection rewrites it, and the join adds no unmatched rows. "
-                "Aggregate the metric in its own step and join the result instead."
+            raise ASQLResolutionError.from_code(
+                METRIC_UNSAFE_JOIN,
+                metrics=", ".join(select.meta["semantic_metrics"]),
+                joins=", ".join(unsafe),
             )
 
 
@@ -99,9 +108,8 @@ def _resolve_select(
             and column.find_ancestor(exp.Where) is where
             and _is_metric_ref(column, graph, model, projection_aliases)
         ):
-            raise ASQLResolutionError(
-                f'Metric "{column.name.lower()}" is an aggregate and cannot be used '
-                "in a where before group by; filter after the group by block."
+            raise ASQLResolutionError.from_code(
+                METRIC_IN_WHERE, node=column, metric=column.name.lower()
             )
 
     metric_refs = [
@@ -119,10 +127,10 @@ def _resolve_select(
     user_joins = list(select.args.get("joins") or [])
     if metric_refs and user_joins:
         if not select.args.get("group") or not settings.fanout_protection:
-            raise ASQLResolutionError(
-                "Metrics over a join need a group by with fanout protection on, so "
-                "the join cannot multiply the metric's rows; aggregate the metric in "
-                "its own step and join the result instead."
+            raise ASQLResolutionError.from_code(
+                METRIC_JOIN_NEEDS_GROUP_BY,
+                node=metric_refs[0],
+                metrics=", ".join(sorted({c.name.lower() for c in metric_refs})),
             )
         select.meta["semantic_metrics"] = sorted(
             {column.name.lower() for column in metric_refs}
@@ -224,9 +232,11 @@ def _expand_metric(
     unqualified = [c for c in expression.find_all(exp.Column) if not c.table]
     own_columns = [c for c in unqualified if c.name.lower() not in references]
     if metric.model != model.name and (own_columns or expression.find(exp.AggFunc)):
-        raise ASQLResolutionError(
-            f'Metric "{metric.name}" is defined on model "{metric.model}", not '
-            f'"{model.name}"; query it from {metric.model}.'
+        raise ASQLResolutionError.from_code(
+            METRIC_WRONG_MODEL,
+            metric=metric.name,
+            metric_model=metric.model,
+            model=model.name,
         )
     for column in own_columns:
         column.set("table", exp.to_identifier(from_alias))
@@ -254,9 +264,11 @@ def _resolve_attributes(
         if relationship is None:
             continue
         if rel_name in table_aliases:
-            raise ASQLResolutionError(
-                f'"{rel_name}" is both a relationship on model "{model.name}" and a '
-                "table alias in this query; rename the alias."
+            raise ASQLResolutionError.from_code(
+                RELATIONSHIP_ALIAS_CLASH,
+                node=column,
+                relationship=rel_name,
+                model=model.name,
             )
         refs.append(
             (column, _attribute_target(relationship, column.name.lower(), graph, model))
@@ -303,9 +315,10 @@ def _attribute_target(
     relationship: GraphRelationship, attribute: str, graph: SemanticGraph, model: Model
 ) -> _AttributeTarget:
     if isinstance(relationship.key, str):
-        raise ASQLResolutionError(
-            f'Relationship "{relationship.name}" on model "{model.name}" uses a '
-            "predicate key; only equality-map keys can be traversed."
+        raise ASQLResolutionError.from_code(
+            RELATIONSHIP_PREDICATE_KEY,
+            relationship=relationship.name,
+            model=model.name,
         )
 
     candidates: list[_AttributeTarget] = []
@@ -339,21 +352,28 @@ def _attribute_target(
         return candidates[0]
     if candidates:
         owners = ", ".join(c.model for c in candidates)
-        raise ASQLResolutionError(
-            f'Attribute "{attribute}" of entity "{relationship.entity}" is declared '
-            f"on several models ({owners}); keep it on one."
+        raise ASQLResolutionError.from_code(
+            ATTRIBUTE_AMBIGUOUS,
+            attribute=attribute,
+            entity=relationship.entity,
+            owners=owners,
         )
     if compound_owners:
         owner = compound_owners[0]
         grain_text = ", ".join(", ".join(g) for g in owner.grains)
-        raise ASQLResolutionError(
-            f'Attribute "{attribute}" of entity "{relationship.entity}" is only '
-            f'declared on model "{owner.name}", whose grain ({grain_text}) does not make '
-            "the join many-to-one; point-in-time joins are not supported yet."
+        raise ASQLResolutionError.from_code(
+            ATTRIBUTE_GRAIN_NOT_UNIQUE,
+            attribute=attribute,
+            entity=relationship.entity,
+            owner=owner.name,
+            grain=grain_text,
         )
-    raise ASQLResolutionError(
-        f'Relationship "{relationship.name}" (entity "{relationship.entity}") has no '
-        f'attribute "{attribute}". Available: {", ".join(sorted(available))}.'
+    raise ASQLResolutionError.from_code(
+        ATTRIBUTE_NOT_FOUND,
+        relationship=relationship.name,
+        entity=relationship.entity,
+        attribute=attribute,
+        available=", ".join(sorted(available)) or "none",
     )
 
 

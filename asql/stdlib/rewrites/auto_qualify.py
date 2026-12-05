@@ -5,6 +5,7 @@ from __future__ import annotations
 from sqlglot import exp
 
 from asql.errors import ASQLCompilationError
+from asql.stdlib.diagnostics.joins import STAR_COLUMN_NEEDS_TABLE
 
 
 def _collect_joined_tables(expression: exp.Expr) -> list[tuple[str, str | None]]:
@@ -101,10 +102,12 @@ def _expand_select_star_with_qualification(select: exp.Select) -> None:
             refs = [alias if alias else table_name for table_name, alias in tables]
             for column in excluded:
                 if not column.table or column.table not in refs:
-                    raise ASQLCompilationError(
-                        f"`{column.sql()}` in except/rename/replace: with a join, "
-                        "say which table the column belongs to "
-                        f"(one of {', '.join(refs)}), e.g. `{refs[0]}.{column.name}`"
+                    raise ASQLCompilationError.from_code(
+                        STAR_COLUMN_NEEDS_TABLE,
+                        node=column,
+                        column=column.sql(),
+                        tables=", ".join(refs),
+                        example=f"{refs[0]}.{column.name}",
                     )
             # Replace first * with table.* for each table
             for table_ref in refs:
