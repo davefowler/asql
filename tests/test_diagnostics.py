@@ -526,6 +526,11 @@ def test_relative_date_warning_names_the_whole_operand() -> None:
         "(a + b)",
     ]
     assert "(a + b)::date" in result.warnings[1].fix
+    # Spelled as ASQL, which prints coalesce as an operator: so it is wrapped.
+    (call,) = asql.compile(
+        "from t where coalesce(a, b) >= 7 days ago", write="bigquery"
+    ).warnings
+    assert "(a ?? b)::date" in call.fix
 
 
 def test_a_diagnostic_can_be_put_in_a_set() -> None:

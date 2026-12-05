@@ -157,7 +157,11 @@ def transform_bigquery_relative_date_comparisons(
         if dtype is None:
             if ctx is not None and other.find(exp.Column) is not None:
                 # What to cast is the whole operand: `a + b`, not `a`.
-                written = other.sql(dialect="bigquery")
+                from asql.dialect import ASQL
+
+                written = other.sql(dialect=ASQL)
+                # ASQL may spell a call as an operator (`a ?? b`), so
+                # anything but a plain column is wrapped.
                 if not isinstance(other, (exp.Column, exp.Paren)):
                     written = f"({written})"
                 ctx.warn(RELATIVE_DATE_TYPE_UNKNOWN, node=other, column=written)

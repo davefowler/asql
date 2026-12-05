@@ -33,7 +33,7 @@ class Context:
     registry: Registry | None = None
     state: dict[str, t.Any] = field(default_factory=dict)
     diagnostics: list[Diagnostic] = field(default_factory=list)
-    _reported: list[Diagnostic] = field(default_factory=list, repr=False)
+    _reported: list[Diagnostic] = field(default_factory=list, repr=False, init=False)
 
     @classmethod
     def from_dialect(cls, dialect: t.Any, target: str | None = None) -> Context:
