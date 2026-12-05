@@ -60,7 +60,8 @@ docs-build:
 docker-build tag="asql-playground:local":
     docker build -t {{tag}} .
 
-# Build the wheel, install it into a clean venv, and transpile a query with it
+# Build the wheel, install it into a clean venv, and compile a query with it
+# (as a library and through the `asql` command)
 smoke:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -76,7 +77,10 @@ smoke:
     assert sql.strip(), "asql.transpile returned empty SQL"
     print(sql)
     '
-    echo "smoke: package builds, installs, and transpiles"
+    # The installed command, from a directory that is not the checkout
+    (cd .smoke-venv && echo "from users where active" | bin/asql compile - --to postgres)
+    (cd .smoke-venv && echo "from users where active" | bin/asql check --json)
+    echo "smoke: package builds, installs, transpiles, and the asql command runs"
 
 # Start the playground and docs together
 serve playground_port="8011" docs_port="8012":

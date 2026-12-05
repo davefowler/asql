@@ -1,0 +1,206 @@
+"""The `asql` command, called through its entry function."""
+
+from __future__ import annotations
+
+import io
+import json
+import subprocess
+import sys
+
+import pytest
+import sqlglot
+
+from asql.cli import main
+
+SCHEMA_YAML = """\
+tables:
+  orders:
+    columns: [order_id, customer_id, shipping_cost]
+  order_items:
+    columns: [order_id, item_id, quantity]
+relationships:
+  - from: order_items.order_id
+    to: orders.order_id
+"""
+_JOIN = "from orders & order_items on orders.order_id = order_items.order_id "
+FANOUT_ERROR = (
+    _JOIN + "where order_items.quantity > 1 "
+    "group by orders.customer_id (sum(orders.shipping_cost) as s)"
+)
+FANOUT_WARNING = (
+    _JOIN + "group by orders.customer_id (sum(orders.shipping_cost) as s, # as n)"
+)
+
+
+@pytest.fixture
+def schema_file(tmp_path):
+    path = tmp_path / "schema.yml"
+    path.write_text(SCHEMA_YAML)
+    return str(path)
+
+
+def _query(tmp_path, text):
+    path = tmp_path / "query.asql"
+    path.write_text(text)
+    return str(path)
+
+
+def _same_sql(left, right, dialect):
+    return sqlglot.parse_one(left, read=dialect) == sqlglot.parse_one(
+        right, read=dialect
+    )
+
+
+class TestCompile:
+    def test_prints_sql_for_a_file(self, tmp_path, capsys):
+        path = _query(tmp_path, "from users where active")
+        assert main(["compile", path, "--to", "postgres"]) == 0
+        out, err = capsys.readouterr()
+        assert _same_sql(out, "SELECT * FROM users WHERE active", "postgres")
+        assert err == ""
+
+    @pytest.mark.parametrize("argv", [["compile", "-"], ["compile"]])
+    def test_reads_stdin(self, argv, monkeypatch, capsys):
+        monkeypatch.setattr(sys, "stdin", io.StringIO("from users limit 3"))
+        assert main(argv) == 0
+        assert _same_sql(
+            capsys.readouterr().out, "SELECT * FROM users LIMIT 3", "duckdb"
+        )
+
+    def test_target_dialect_changes_the_sql(self, tmp_path, capsys):
+        path = _query(tmp_path, "from users where days_since(created_at) > 3")
+        main(["compile", path, "--to", "bigquery"])
+        bigquery = capsys.readouterr().out
+        main(["compile", path, "--to", "postgres"])
+        assert bigquery != capsys.readouterr().out
+
+    def test_error_goes_to_stderr_with_exit_1(self, tmp_path, capsys):
+        assert main(["compile", _query(tmp_path, "from orders where")]) == 1
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert "Missing WHERE condition" in err
+        assert "\x1b[" not in err, (
+            "no terminal underlining for a reader that is not one"
+        )
+
+    def test_coded_error_is_rendered(self, tmp_path, schema_file, capsys):
+        path = _query(tmp_path, FANOUT_ERROR)
+        assert main(["compile", path, "--schema", schema_file]) == 1
+        err = capsys.readouterr().err
+        assert err.startswith("error[ERR-FANOUT-UNPROTECTED]: ")
+        assert "\n  Fix: " in err
+
+    def test_warning_goes_to_stderr_and_sql_to_stdout(
+        self, tmp_path, schema_file, capsys
+    ):
+        path = _query(tmp_path, FANOUT_WARNING)
+        assert main(["compile", path, "--schema", schema_file]) == 0
+        out, err = capsys.readouterr()
+        assert out.lstrip().upper().startswith(("SELECT", "WITH", "/*"))
+        assert err.startswith("warning[WARN-FANOUT-COUNT-STAR]: ")
+
+    def test_json_schema_file(self, tmp_path, capsys):
+        schema = tmp_path / "schema.json"
+        schema.write_text(
+            json.dumps(
+                {
+                    "tables": {
+                        "orders": {"columns": ["id", "customer_id"]},
+                        "customers": {"columns": ["id", "name"]},
+                    },
+                    "relationships": [
+                        {
+                            "from_table": "orders",
+                            "from_column": "customer_id",
+                            "to_table": "customers",
+                            "to_column": "id",
+                        }
+                    ],
+                }
+            )
+        )
+        path = _query(tmp_path, "from orders & customers")
+        assert main(["compile", path, "--schema", str(schema)]) == 0
+        assert "customer_id" in capsys.readouterr().out
+
+    def test_plugin(self, tmp_path, capsys):
+        definitions = tmp_path / "macros.asql"
+        definitions.write_text("def safe_divide(a, b) = a / nullif(b, 0)\n")
+        path = _query(tmp_path, "from t select safe_divide(x, y) as r")
+        assert main(["compile", path, "--plugin", str(definitions)]) == 0
+        assert "NULLIF" in capsys.readouterr().out
+
+    def test_missing_file_is_a_usage_error(self, tmp_path, capsys):
+        with pytest.raises(SystemExit) as raised:
+            main(["compile", str(tmp_path / "nope.asql")])
+        assert raised.value.code == 2
+        assert "nope.asql" in capsys.readouterr().err
+
+
+class TestJson:
+    def test_success(self, tmp_path, schema_file, capsys):
+        path = _query(tmp_path, FANOUT_WARNING)
+        assert main(["compile", path, "--schema", schema_file, "--json"]) == 0
+        out, err = capsys.readouterr()
+        assert err == ""
+        result = json.loads(out)
+        assert result["ok"] is True
+        assert len(result["sql"]) == 1
+        (warning,) = result["diagnostics"]
+        assert warning["code"] == "WARN-FANOUT-COUNT-STAR"
+        assert warning["fix"]
+        assert "error" not in result
+
+    def test_coded_error(self, tmp_path, schema_file, capsys):
+        path = _query(tmp_path, FANOUT_ERROR)
+        assert main(["compile", path, "--schema", schema_file, "--json"]) == 1
+        result = json.loads(capsys.readouterr().out)
+        assert result["ok"] is False
+        assert result["sql"] == []
+        assert result["diagnostic"]["code"] == "ERR-FANOUT-UNPROTECTED"
+        assert result["error"] == result["diagnostic"]["message"]
+
+    def test_uncoded_error(self, tmp_path, capsys):
+        path = _query(tmp_path, "from orders where")
+        assert main(["compile", path, "--json"]) == 1
+        result = json.loads(capsys.readouterr().out)
+        assert "Missing WHERE condition" in result["error"]
+        assert "diagnostic" not in result
+
+
+class TestCheck:
+    def test_ok_prints_no_sql(self, tmp_path, capsys):
+        assert main(["check", _query(tmp_path, "from users where active")]) == 0
+        out, err = capsys.readouterr()
+        assert out == "ok\n"
+        assert err == ""
+
+    def test_error(self, tmp_path, capsys):
+        assert main(["check", _query(tmp_path, "from orders where")]) == 1
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert "Missing WHERE condition" in err
+
+    def test_json_has_no_sql(self, tmp_path, schema_file, capsys):
+        path = _query(tmp_path, FANOUT_WARNING)
+        assert main(["check", path, "--schema", schema_file, "--json"]) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert "sql" not in result
+        assert result["ok"] is True
+        assert [d["code"] for d in result["diagnostics"]] == ["WARN-FANOUT-COUNT-STAR"]
+
+
+def test_no_command_prints_help(capsys):
+    assert main([]) == 2
+    assert "compile" in capsys.readouterr().err
+
+
+def test_python_dash_m():
+    done = subprocess.run(
+        [sys.executable, "-m", "asql", "compile", "-", "--to", "postgres"],
+        input="from users where active",
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert _same_sql(done.stdout, "SELECT * FROM users WHERE active", "postgres")
