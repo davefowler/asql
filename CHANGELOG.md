@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/architecture.md` is rewritten to describe the code as it is (core, standard library, pipeline parser, passes)
 
 ### Fixed
+- `group by util.clean(region)` is a call to a qualified function again (it compiled to the two keys `util.clean, region`); a dotted name before the aggregate block is a key when it is a column of a source of the query (`t.region ( volume )`) or the parentheses hold aggregates
 - Parsing nested calls took time exponential in the nesting depth (`days_since(` sixteen deep: 25 s): the comparison level parsed its left operand twice at every level
 - Fanout protection: unqualified columns are placed through the schema's column lists; aggregates inside expressions (`sum(a.x) / count(b.y)`), in HAVING and ORDER BY, selects with aggregates and no `group by`, `?&` / `?&?` joins and reverse-direction queries with HAVING / ORDER BY / LIMIT are protected; `SUM(DISTINCT ...)` and `FILTER` aggregates are no longer pre-aggregated per key
 - Alias reuse on targets without lateral aliases: grouped selects (`sum(amount) as total, total / count(*) as avg`), union branches and subqueries, table-qualified columns, aliases named like a source column, and output aliases in HAVING and ORDER BY expressions (PostgreSQL rejects them)
