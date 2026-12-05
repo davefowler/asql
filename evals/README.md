@@ -80,7 +80,7 @@ Outcomes:
 | `correct` | the rows match the reference |
 | `wrong_result` | it compiled and ran, the rows differ; `detail` has the first difference |
 | `compile_error` | ASQL refused the final query; `code` is the diagnostic code, or null for an error that has none. With `compiler_bug: true` the compiler did not refuse it but crashed on it: `detail` names the exception |
-| `execution_error` | it compiled, and DuckDB refused the SQL (often an ASQL bug worth a look) or the query hit a limit: 30 seconds, 100,000 rows, 1GB of memory |
+| `execution_error` | it compiled, and DuckDB refused the SQL (often an ASQL bug worth a look) or the query hit a limit (30 seconds, 100,000 rows, 1GB of memory with no spilling to disk) or tried to leave the database: once seeded it has external access disabled and its configuration locked, so `COPY ... TO`, `read_text(...)`, `ATTACH` and `SET` fail |
 | `no_answer` | no `query.asql`; see `agent_error` and the transcript |
 | `grader_error` | the harness or the scenario's reference failed, not the answer; `detail` says what |
 

@@ -66,7 +66,8 @@ class Limits:
 
     seconds: float = 30.0
     rows: int = 100_000
-    memory: str = "1GB"
+    # The memory limit belongs to the database (`Dataset.connect(memory=)`):
+    # it is set before the configuration is locked.
 
 
 @dataclass(frozen=True)
@@ -121,12 +122,12 @@ def run_sql(
     """Run the statements; the result is the last one's.
 
     Raises `duckdb.Error` for SQL DuckDB refuses and `LimitExceeded` when the
-    query runs too long, returns too many rows or needs too much memory.
+    query runs too long, returns too many rows or needs more memory than the
+    connection's limit.
     """
     import duckdb
 
     limits = limits or Limits()
-    connection.execute(f"SET memory_limit = '{limits.memory}'")
     timed_out = threading.Event()
 
     def stop() -> None:
@@ -150,8 +151,9 @@ def run_sql(
             ) from error
         raise
     except duckdb.OutOfMemoryException as error:
+        said = str(error).strip().splitlines()[0]
         raise LimitExceeded(
-            f"the query needed more than the {limits.memory} memory limit"
+            f"the query needed more than the memory limit: {said}"
         ) from error
     finally:
         timer.cancel()
@@ -177,7 +179,9 @@ def reference_result(
         ) from error
 
 
-_NOT_CODE = re.compile(r"--[^\n]*|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"")
+_NOT_CODE = re.compile(
+    r"--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"", re.DOTALL
+)
 
 
 def uses_required(scenario: Scenario, candidate: str) -> bool | None:

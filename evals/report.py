@@ -143,12 +143,11 @@ def summarize(report: dict[str, t.Any]) -> str:
         ]
         for result in bugs:
             if result.get("compiler_bug"):
-                lines.append(f"- {result['id']}, final query: `{result['detail']}`")
-            lines += [
-                f"- {result['id']}, along the way: `{crash}`"
-                for crash in result.get("asql_crashes", [])
-            ]
-        lines.append("")
+                lines += [f"- {result['id']}, final query:", ""]
+                lines += _fence(result["detail"], "text") + [""]
+            for crash in result.get("asql_crashes", []):
+                lines += [f"- {result['id']}, along the way:", ""]
+                lines += _fence(crash, "text") + [""]
 
     lines += ["## Diagnostics met along the way", ""]
     hits: collections.Counter[str] = collections.Counter()

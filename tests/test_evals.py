@@ -134,6 +134,9 @@ def test_requires_is_reported_beside_the_outcome_not_in_it(connection):
     # A comment or a string that names the feature is not a use of it.
     named = "-- no pivot here\n" + without + " where 'pivot' = 'pivot'"
     assert grade(scenario, named, connection).used_feature is False
+    block = "/* could use\n pivot */ " + without
+    assert grade(scenario, block, connection).outcome == "correct"
+    assert grade(scenario, block, connection).used_feature is False
     # Nothing required: nothing to report.
     plain = BY_ID["filter-paid-shipping"]
     assert not plain.requires
@@ -389,14 +392,54 @@ def test_grade_row_limit(connection):
 def test_grade_memory_limit():
     scenario = BY_ID["filter-paid-shipping"]
     hungry = BIG + " select a.id, b.id order by f.id, e.id, d.id, c.id, b.id, a.id"
-    connection = scenario.dataset.connect()
+    # Nothing is set up here beyond the limit: a sort that could spill to
+    # disk would get around it.
+    connection = scenario.dataset.connect(memory="20MB")
     try:
-        connection.execute("SET temp_directory = ''")
-        result = grade(scenario, hungry, connection, Limits(memory="20MB"))
+        result = grade(scenario, hungry, connection)
     finally:
         connection.close()
     assert result.outcome == "execution_error"
-    assert result.detail == "the query needed more than the 20MB memory limit"
+    assert result.detail.startswith("the query needed more than the memory limit")
+    assert "MiB used" in result.detail
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "COPY orders TO '{path}/stolen.csv'",
+        "from read_text('{path}/secret.txt') select content",
+        "select content from read_text('{path}/secret.txt')",
+        "SET memory_limit = '64GB'; from orders",
+        "SET enable_external_access = true; from orders",
+        "SET lock_configuration = false; from orders",
+        "ATTACH '{path}/other.db' AS other; from orders",
+    ],
+)
+def test_grade_answer_cannot_reach_outside_the_database(answer, tmp_path):
+    """Candidate SQL runs in the harness process: no files, no settings."""
+    (tmp_path / "secret.txt").write_text("secret")
+    scenario = BY_ID["filter-paid-shipping"]
+    result = grade(scenario, answer.format(path=tmp_path))
+    assert result.outcome in ("execution_error", "compile_error"), result
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["secret.txt"]
+
+
+def test_database_is_locked_after_seeding():
+    import duckdb
+
+    connection = load_dataset("shop").connect()
+    try:
+        for statement in (
+            "SET memory_limit = '64GB'",
+            "SET enable_external_access = true",
+            "COPY orders TO '/dev/null'",
+        ):
+            with pytest.raises(duckdb.Error):
+                connection.execute(statement)
+        assert connection.execute("SELECT COUNT(*) FROM orders").fetchone() == (12,)
+    finally:
+        connection.close()
 
 
 def test_grade_no_answer(connection):
@@ -829,9 +872,39 @@ def test_run_survives_an_answer_that_crashes_the_compiler(tmp_path, monkeypatch)
     assert json.loads((out / "results.json").read_text()) == report
     summary = (out / "summary.md").read_text()
     assert "## Compiler bugs" in summary
-    assert "- filter-paid-shipping, final query: `the compiler crashed: Recursion" in (
-        summary
-    )
+    assert "- filter-paid-shipping, final query:" in summary
+
+
+def test_summary_fences_a_compiler_crash_message():
+    """An exception message can hold newlines and backticks."""
+    from evals.run import _blank
+
+    message = "the compiler crashed: KeyError: `x`\n```\n# not a heading"
+    result = {
+        **_blank(BY_ID["all-emails"]),
+        "outcome": "compile_error",
+        "compiler_bug": True,
+        "detail": message,
+        "asql_crashes": ["TypeError: a `b`\nc"],
+    }
+    report = {
+        "run": {"id": "r", "agent": "fake", "asql_version": "0", "started": "now"},
+        "results": [result],
+    }
+    summary = summarize(report)
+    section = summary.split("## Compiler bugs")[1].split("\n## ")[0]
+    assert "````text\n" + message + "\n````" in section
+    assert "```text\nTypeError: a `b`\nc\n```" in section
+    assert "\n# not a heading" not in section.replace(message, "")
+
+
+def test_changelog_lists_every_outcome():
+    from evals.grader import OUTCOMES
+
+    text = (REPO_ROOT / "CHANGELOG.md").read_text()
+    entry = next(line for line in text.splitlines() if "Agent evals (`evals/`" in line)
+    for outcome in OUTCOMES:
+        assert f"`{outcome}`" in entry, outcome
 
 
 def test_run_survives_a_grader_failure_and_a_harness_failure(tmp_path, monkeypatch):

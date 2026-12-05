@@ -49,11 +49,20 @@ class Dataset:
     tables: tuple[TableSpec, ...]
     relationships: tuple[tuple[str, str], ...]
 
-    def connect(self) -> duckdb.DuckDBPyConnection:
-        """A new in-memory DuckDB database holding the tables and rows."""
+    def connect(self, memory: str = "1GB") -> duckdb.DuckDBPyConnection:
+        """A new in-memory DuckDB database holding the tables and rows.
+
+        Queries run on it are an agent's, inside this process: once seeded,
+        the database cannot read or write files, attach anything, spill to
+        disk past its memory limit, or have a setting changed.
+        """
         import duckdb
 
         connection = duckdb.connect(":memory:")
+        connection.execute(f"SET memory_limit = '{memory}'")
+        # No temp directory: what does not fit in memory fails, not spills.
+        connection.execute("SET temp_directory = ''")
+        connection.execute("SET max_temp_directory_size = '0MB'")
         for table in self.tables:
             columns = ", ".join(f'"{c.name}" {c.type}' for c in table.columns)
             connection.execute(f'CREATE TABLE "{table.name}" ({columns})')
@@ -63,6 +72,8 @@ class Dataset:
                     for value, column in zip(row, table.columns, strict=True)
                 )
                 connection.execute(f'INSERT INTO "{table.name}" VALUES ({values})')
+        connection.execute("SET enable_external_access = false")
+        connection.execute("SET lock_configuration = true")
         return connection
 
     def schema_dict(self) -> dict[str, t.Any]:
