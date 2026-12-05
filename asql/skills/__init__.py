@@ -23,6 +23,7 @@ goes out of date.
 
 from __future__ import annotations
 
+import functools
 import re
 import textwrap
 import typing as t
@@ -50,8 +51,43 @@ PAGES: dict[str, tuple[str, str]] = {
 }
 
 
+# The targets the pages speak for. An example one of them refuses is marked
+# on the page with the target and the error's code.
+TARGETS = ("duckdb", "postgres", "bigquery", "snowflake")
+
+
+def target_notes(example: str, plugins: t.Sequence[t.Any] = ()) -> dict[str, str]:
+    """target → the code of the error (or its first line), for each of
+    `TARGETS` that does not compile `example`."""
+    return dict(_target_notes(example, tuple(plugins)))
+
+
+@functools.cache
+def _target_notes(
+    example: str, plugins: tuple[t.Any, ...]
+) -> tuple[tuple[str, str], ...]:
+    import sqlglot.errors
+
+    import asql
+    from asql.core.settings import SettingError
+    from asql.errors import ASQLError
+
+    notes = []
+    for target in TARGETS if example.strip() else ():
+        try:
+            asql.compile(example, write=target, plugins=plugins)
+        except (ASQLError, sqlglot.errors.SqlglotError, SettingError) as error:
+            code = getattr(error, "code", None)
+            notes.append((target, code or "does not compile"))
+    return tuple(notes)
+
+
 class SkillError(LookupError):
     """A template names something the registry does not have."""
+
+
+class StubEdited(Exception):
+    """The pointer skill is already installed and someone changed it."""
 
 
 def render(name: str = "asql", registry: Registry | None = None) -> str:
@@ -115,12 +151,13 @@ def write_skill_files() -> list[Path]:
 def install_stub(directory: str | Path = ".claude/skills", force: bool = False) -> Path:
     """Write the pointer skill to `<directory>/asql/SKILL.md`.
 
-    A file already there with other content is left alone unless `force`.
+    A file already there with other content is left alone unless `force`
+    (`StubEdited`). A path that cannot be written is an `OSError`.
     """
     stub = STUB.read_text(encoding="utf-8")
     path = Path(directory) / "asql" / "SKILL.md"
-    if path.exists() and path.read_text(encoding="utf-8") != stub and not force:
-        raise FileExistsError(str(path))
+    if path.is_file() and path.read_bytes() != stub.encode() and not force:
+        raise StubEdited(str(path))
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(stub, encoding="utf-8")
     return path
@@ -179,6 +216,13 @@ class _Page:
 
         extra = [p for p in registry.plugins if p not in standard.plugins]
         self.extra = _Registry(extra) if extra else None
+        self.extra_plugins = tuple(extra)
+
+    def _doc(self, entry: dict[str, t.Any]) -> str:
+        """The one-line description, and which target refuses the example."""
+        notes = _target_notes(entry["example"], self.extra_plugins)
+        refused = "; ".join(f"{target}: `{code}`" for target, code in notes)
+        return _cell(entry["doc"]) + (f" ({refused})" if refused else "")
 
     def helpers(self) -> dict[str, t.Any]:
         return {
@@ -219,7 +263,7 @@ class _Page:
         return _table(("Step", "What it does"), self._step_rows(rest)) if rest else ""
 
     def _step_rows(self, keywords: t.Iterable[str]) -> list[tuple[str, str]]:
-        return [(_code(k), _cell(self.steps[k]["doc"])) for k in keywords]
+        return [(_code(k), self._doc(self.steps[k])) for k in keywords]
 
     # operators
 
@@ -232,7 +276,7 @@ class _Page:
                     if op["position"] == "infix"
                     else f"{op['spelling']} a"
                 ),
-                _cell(op["doc"]),
+                self._doc(op),
                 *([_code(op["example"])] if examples else []),
             )
             for op in self.operators
@@ -270,8 +314,7 @@ class _Page:
         self.placed_functions.update(f["name"] for f in rest)
         return self._functions_table(rest) if rest else ""
 
-    @staticmethod
-    def _functions_table(functions: t.Iterable[dict[str, t.Any]]) -> str:
+    def _functions_table(self, functions: t.Iterable[dict[str, t.Any]]) -> str:
         rows = []
         for function in functions:
             name = function["name"]
@@ -286,7 +329,7 @@ class _Page:
                 (
                     _code(name),
                     ", ".join(spellings),
-                    _cell(function["doc"]),
+                    self._doc(function),
                     _code(function["example"]),
                 )
             )
@@ -326,7 +369,7 @@ class _Page:
             parts += ["", self._functions_table(described["functions"])]
         if described["steps"]:
             rows = [
-                (_code(s["keyword"]), _cell(s["doc"]), _code(s["example"]))
+                (_code(s["keyword"]), self._doc(s), _code(s["example"]))
                 for s in described["steps"]
             ]
             parts += ["", _table(("Step", "What it does", "Example"), rows)]
@@ -337,7 +380,7 @@ class _Page:
                     if position == "infix"
                     else f"{o['spelling']} a"
                 ),
-                _cell(o["doc"]),
+                self._doc(o),
                 _code(o["example"]),
             )
             for position in ("infix", "prefix")

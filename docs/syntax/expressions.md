@@ -77,7 +77,7 @@ where filename iends with ".pdf"     -- Case-insensitive ends with
 The `matches` operator takes a regular expression. For a `LIKE` pattern with `%` and `_` wildcards, use `like`:
 
 ```asql
-where email matches "@gmail\\.com$"
+where email matches "@gmail\.com$"
 where phone like "555-___-____"
 ```
 

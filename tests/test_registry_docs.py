@@ -6,10 +6,16 @@ The generated skill and reference pages are built from these, so an empty
 
 from __future__ import annotations
 
+import re
+
+import duckdb
 import pytest
+import sqlglot
 
 import asql
+from asql import skills
 from asql.core import Plugin
+from asql.playground.schema import PLAYGROUND_SCHEMA
 from asql.stdlib import REGISTRY
 
 FUNCTIONS = sorted(
@@ -34,19 +40,86 @@ def test_has_a_one_line_doc(registered):
     assert not registered.doc.startswith("Parse "), "say what it does in a query"
 
 
+# The playground writes an array type as ARRAY<T>; DuckDB as T[].
+_ARRAY = re.compile(r"ARRAY<(.+)>")
+_DUCKDB_ARRAY = r"\1[]"
+
+
+@pytest.fixture(scope="module")
+def con() -> duckdb.DuckDBPyConnection:
+    """DuckDB with the playground's tables, empty: an example names real
+    tables and columns, so it can be run and not only compiled."""
+    con = duckdb.connect()
+    for table, columns in PLAYGROUND_SCHEMA.items():
+        cols = ", ".join(
+            f'"{name}" {_ARRAY.sub(_DUCKDB_ARRAY, dtype)}'
+            for name, dtype in columns.items()
+        )
+        con.sql(f'CREATE TABLE "{table}" ({cols})')
+    return con
+
+
 @pytest.mark.parametrize("registered", DOCUMENTED)
-def test_example_compiles(registered):
+def test_example_runs_on_duckdb(registered, con):
     assert registered.example.strip(), "add example= to the registration"
-    assert asql.compile(registered.example, write="duckdb").sql[0].strip()
+    (sql,) = asql.compile(registered.example, write="duckdb").sql
+    con.sql(sql).fetchall()
+
+
+def _written(registered) -> re.Pattern[str]:
+    """How the example has to use the thing: a function as a call, a step or
+    an operator as whole words."""
+    if hasattr(registered, "names"):
+        names = "|".join(re.escape(name) for name in registered.names)
+        return re.compile(rf"(?<![\w.])({names})\s*\(", re.IGNORECASE)
+    words = getattr(registered, "keyword", None) or registered.spelling
+    spaced = r"\s+".join(re.escape(word) for word in words.split())
+    return re.compile(rf"(?<![\w.]){spaced}(?!\w)", re.IGNORECASE)
 
 
 @pytest.mark.parametrize("registered", DOCUMENTED)
 def test_example_uses_what_it_documents(registered):
-    words = getattr(registered, "names", None) or [
-        getattr(registered, "keyword", None) or registered.spelling
-    ]
-    example = " ".join(registered.example.lower().split())
-    assert any(word.lower() in example for word in words)
+    assert _written(registered).search(registered.example)
+
+
+@pytest.mark.parametrize("registered", DOCUMENTED)
+def test_example_compiles_to_sql_the_target_parses(registered):
+    """On each main target the example compiles to SQL that target parses, or
+    the generated pages say which target refuses it (`skills.target_notes`)."""
+    refused = skills.target_notes(registered.example)
+    for target in skills.TARGETS:
+        if target in refused:
+            continue
+        (sql,) = asql.compile(registered.example, write=target).sql
+        assert sqlglot.parse_one(sql, read=target) is not None
+
+
+def test_examples_that_a_target_refuses_are_the_known_ones():
+    """A new entry here is a decision: the generated pages will print it."""
+    refused = {
+        getattr(r, "keyword", None) or getattr(r, "name", None) or r.spelling: notes
+        for r in [*FUNCTIONS, *STEPS, *OPERATORS]
+        if (notes := skills.target_notes(r.example))
+    }
+    star = {"postgres": "ERR-TARGET-STAR-NEEDS-SCHEMA"}
+    nulls = {"postgres": "ERR-TARGET-UNSUPPORTED"}
+    assert refused == {
+        "FILL_FORWARD": nulls,
+        "FILL_BACKWARD": nulls,
+        "EXCEPT": star,
+        "RENAME": star,
+        "REPLACE": star,
+    }
+
+
+@pytest.mark.parametrize("name", ["minimum", "maximum", "total", "average"])
+def test_second_names_work_as_a_call_and_as_a_word(name, con):
+    of = REGISTRY.functions[name.upper()].alias_of
+    assert of is not None
+    for form in (f"{name}(amount)", f"{name} amount", f"{name}_amount"):
+        (sql,) = asql.compile(f"from orders group by region ({form} as x)").sql
+        assert f"{of}(amount)" in sql
+        con.sql(sql).fetchall()
 
 
 def test_plugin_registrations_take_an_example():

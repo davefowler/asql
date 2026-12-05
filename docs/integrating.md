@@ -205,14 +205,24 @@ echo "from users limit 5" | asql compile -   # reads standard input; DuckDB by d
 asql check query.asql --to bigquery          # prints ok, or the error; no SQL
 ```
 
-`--schema FILE` gives the tables, columns and relationships (an
-`asql_schema.yml` file, or JSON in the form `asql.compile(schema=...)` takes),
-`--plugin NAME` loads a plugin (repeatable), and `--pretty` indents the SQL.
+Both commands take `--to DIALECT`, `--schema FILE` (the tables, columns and
+relationships: an `asql_schema.yml` file, or JSON in the form
+`asql.compile(schema=...)` takes), `--plugin NAME` (repeatable) and `--json`.
+`compile` alone takes `--pretty`, which indents the SQL.
+
 Warnings and errors go to standard error in their [text form](reference/errors.md).
-With `--json` the command prints one object instead: `ok`, `sql`,
-`diagnostics`, and `error` (with `diagnostic`, when the error has a code) if
-the query does not compile. The exit status is 0 when the query compiles and 1
-when it does not.
+With `--json` the command prints one object on standard output instead,
+whatever happens: `ok`, `diagnostics`, `sql` (from `compile`; `check` has no
+such key), and `error` when it failed, with `diagnostic` beside it when the
+error has a code.
+
+| Exit status | Meaning |
+|---|---|
+| 0 | The query compiles (warnings or not) |
+| 1 | The query does not compile |
+| 2 | The command could not run as given: an unknown option, dialect or plugin, or a query, schema or plugin file that cannot be read or parsed |
+
+`asql skill` and `asql init skills` use 0 and 2 the same way.
 
 ## AI Agents
 
@@ -355,12 +365,10 @@ def compile_asql_for_looker(asql_query, dialect):
 Then use in LookML:
 ```lookml
 sql: |
-  {% raw %}
   {{ compile_asql("""
   from users
   where status == 'active'
   """) }}
-  {% endraw %}
 ```
 
 #### Power BI Integration

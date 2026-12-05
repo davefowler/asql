@@ -193,7 +193,7 @@ from users where email iends with ".com"
 The `matches` operator takes a regular expression. For a `LIKE` pattern with `%` and `_` wildcards, use `like`:
 
 ```asql
-from users where email matches "@gmail\\.com$"
+from users where email matches "@gmail\.com$"
 from users where phone like "555-___-____"
 ```
 

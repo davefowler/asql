@@ -29,19 +29,19 @@ Each gives the start of the period as a date or timestamp. For the number
 | Function | Also written | What it does | Example |
 |---|---|---|---|
 | `days_since` | `day_since`, `days since x`, `days_since_x` | The number of days from a date to now. | `from users where days_since(last_login) > 30` |
-| `days_until` | `day_until`, `days until x`, `days_until_x` | The number of days from now to a date. | `from tasks select id, days_until(due_at) as days_left` |
+| `days_until` | `day_until`, `days until x`, `days_until_x` | The number of days from now to a date. | `from orders select id, days_until(estimated_delivery) as days_left` |
 | `weeks_since` | `week_since`, `weeks since x`, `weeks_since_x` | The number of weeks from a date to now. | `from users where weeks_since(last_login) > 30` |
-| `weeks_until` | `week_until`, `weeks until x`, `weeks_until_x` | The number of weeks from now to a date. | `from tasks select id, weeks_until(due_at) as weeks_left` |
+| `weeks_until` | `week_until`, `weeks until x`, `weeks_until_x` | The number of weeks from now to a date. | `from orders select id, weeks_until(estimated_delivery) as weeks_left` |
 | `months_since` | `month_since`, `months since x`, `months_since_x` | The number of months from a date to now. | `from users where months_since(last_login) > 30` |
-| `months_until` | `month_until`, `months until x`, `months_until_x` | The number of months from now to a date. | `from tasks select id, months_until(due_at) as months_left` |
+| `months_until` | `month_until`, `months until x`, `months_until_x` | The number of months from now to a date. | `from orders select id, months_until(estimated_delivery) as months_left` |
 | `years_since` | `year_since`, `years since x`, `years_since_x` | The number of years from a date to now. | `from users where years_since(last_login) > 30` |
-| `years_until` | `year_until`, `years until x`, `years_until_x` | The number of years from now to a date. | `from tasks select id, years_until(due_at) as years_left` |
+| `years_until` | `year_until`, `years until x`, `years_until_x` | The number of years from now to a date. | `from orders select id, years_until(estimated_delivery) as years_left` |
 | `hours_since` | `hour_since`, `hours since x`, `hours_since_x` | The number of hours from a date to now. | `from users where hours_since(last_login) > 30` |
-| `hours_until` | `hour_until`, `hours until x`, `hours_until_x` | The number of hours from now to a date. | `from tasks select id, hours_until(due_at) as hours_left` |
+| `hours_until` | `hour_until`, `hours until x`, `hours_until_x` | The number of hours from now to a date. | `from orders select id, hours_until(estimated_delivery) as hours_left` |
 | `minutes_since` | `minute_since`, `minutes since x`, `minutes_since_x` | The number of minutes from a date to now. | `from users where minutes_since(last_login) > 30` |
-| `minutes_until` | `minute_until`, `minutes until x`, `minutes_until_x` | The number of minutes from now to a date. | `from tasks select id, minutes_until(due_at) as minutes_left` |
+| `minutes_until` | `minute_until`, `minutes until x`, `minutes_until_x` | The number of minutes from now to a date. | `from orders select id, minutes_until(estimated_delivery) as minutes_left` |
 | `seconds_since` | `second_since`, `seconds since x`, `seconds_since_x` | The number of seconds from a date to now. | `from users where seconds_since(last_login) > 30` |
-| `seconds_until` | `second_until`, `seconds until x`, `seconds_until_x` | The number of seconds from now to a date. | `from tasks select id, seconds_until(due_at) as seconds_left` |
+| `seconds_until` | `second_until`, `seconds until x`, `seconds_until_x` | The number of seconds from now to a date. | `from orders select id, seconds_until(estimated_delivery) as seconds_left` |
 
 ## Aggregates
 
@@ -80,15 +80,15 @@ Window functions that follow the query's `order by`; put that step first.
 | `rolling_max` | `rolling_maximum` | Moving maximum over the current row and the N - 1 rows before it, in `order by` order: `rolling_max(col, N)`. | `from orders order by created_at select created_at, rolling_max(amount, 7) as last_7` |
 | `prior` |  | The value on the previous row, or N rows back with `prior(col, N)`, in `order by` order (SQL `LAG`). | `from orders order by created_at select amount, prior(amount) as previous` |
 | `next` |  | The value on the next row, or N rows ahead with `next(col, N)`, in `order by` order (SQL `LEAD`). | `from orders order by created_at select amount, next(amount) as following` |
-| `fill_forward` |  | Replace a null with the last non-null value before it, in `order by` order. | `from prices order by day select day, fill_forward(price) as price` |
-| `fill_backward` |  | Replace a null with the next non-null value after it, in `order by` order. | `from targets order by day select day, fill_backward(target) as target` |
+| `fill_forward` |  | Replace a null with the last non-null value before it, in `order by` order. (postgres: `ERR-TARGET-UNSUPPORTED`) | `from products order by updated_at select name, fill_forward(price) as price` |
+| `fill_backward` |  | Replace a null with the next non-null value after it, in `order by` order. (postgres: `ERR-TARGET-UNSUPPORTED`) | `from products order by updated_at select name, fill_backward(price) as price` |
 
 ## Other
 
 | Function | Also written | What it does | Example |
 |---|---|---|---|
-| `bucket` |  | Bin a number into labeled ranges: `bucket(x, [edges], [labels])` or `bucket(x, start=, end=, width=)`; out of range is null. | `from students select name, bucket(score, [0, 60, 80, 100], ['low', 'mid', 'high']) as band` |
+| `bucket` |  | Bin a number into labeled ranges: `bucket(x, [edges], [labels])` or `bucket(x, start=, end=, width=)`; out of range is null. | `from leads select name, bucket(score, [0, 60, 80, 100], ['low', 'mid', 'high']) as band` |
 | `key` |  | A stable surrogate key from one or more columns (MD5 of the values, nulls as empty text). | `from events select key(user_id, event_type) as event_key` |
 | `slugify` |  | A URL slug: lowercase, each run of other characters replaced by `-`. | `from posts select slugify(title) as slug` |
-| `now` |  | The current timestamp. | `from sessions where expires_at > now()` |
+| `now` |  | The current timestamp. | `from orders where estimated_delivery > now()` |
 | `spine` |  | Inside `group by`, mark a key for gap filling: every value in its range gets a row, with or without data. | `from orders group by spine(month(created_at)), region (sum(amount) as revenue)` |

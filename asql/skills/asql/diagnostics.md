@@ -12,8 +12,8 @@ With `--json` the same content is data: `diagnostics` holds the warnings and
 `diagnostic` the error, each with `code`, `message`, `fix` and `span`. In the
 messages below, `{name}` stands for a name from the query.
 
-Most errors have no code yet. Those are one-line messages ending in
-`Line N, Col: M`; the message says what was expected at that place.
+Some errors have no code yet. Those are plain one-line messages that say
+what was expected.
 
 A warning can be silenced for one query with
 `SET ignore_diagnostics = 'WARN-CODE';` as its first line. An error cannot.

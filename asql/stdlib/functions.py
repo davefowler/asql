@@ -68,7 +68,8 @@ for _unit in ("day", "week", "month", "year", "hour", "minute", "second"):
             example=(
                 f"from users where {_unit}s_since(last_login) > 30"
                 if _direction == "since"
-                else f"from tasks select id, {_unit}s_until(due_at) as {_unit}s_left"
+                else f"from orders select id, {_unit}s_until(estimated_delivery) "
+                f"as {_unit}s_left"
             ),
         )
 
@@ -122,14 +123,16 @@ plugin.builder(
     f.build_fill_function("forward"),
     remember=True,
     doc="Replace a null with the last non-null value before it, in `order by` order.",
-    example="from prices order by day select day, fill_forward(price) as price",
+    example="from products order by updated_at "
+    "select name, fill_forward(price) as price",
 )
 plugin.builder(
     "FILL_BACKWARD",
     f.build_fill_function("backward"),
     remember=True,
     doc="Replace a null with the next non-null value after it, in `order by` order.",
-    example="from targets order by day select day, fill_backward(target) as target",
+    example="from products order by updated_at "
+    "select name, fill_backward(price) as price",
 )
 
 # -- aggregates --------------------------------------------------------------
@@ -153,22 +156,20 @@ for _name, _class, _doc in (
     )
 
 
-def _second_name(
-    name: str, of: str, build: t.Callable[..., t.Any], call: bool = True
-) -> None:
+def _second_name(name: str, of: str, build: t.Callable[..., t.Any]) -> None:
     plugin.builder(
         name.upper(),
         build,
         natural=True,
-        call=call,
         alias_of=of.upper(),
         doc=f"Another name for `{of}`.",
         example=f"from orders group by region ({name}(amount) as amount)",
     )
 
 
-_second_name("minimum", "min", f.build_natural_agg(exp.Min), call=False)
-_second_name("maximum", "max", f.build_natural_agg(exp.Max), call=False)
+# sqlglot does not know these names, so their call form is registered too.
+_second_name("minimum", "min", exp.Min.from_arg_list)
+_second_name("maximum", "max", exp.Max.from_arg_list)
 _second_name("total", "sum", exp.Sum.from_arg_list)
 _second_name("average", "avg", exp.Avg.from_arg_list)
 # uniq(col) → COUNT(DISTINCT col)
@@ -244,7 +245,7 @@ plugin.builder(
     "NOW",
     _now,
     doc="The current timestamp.",
-    example="from sessions where expires_at > now()",
+    example="from orders where estimated_delivery > now()",
 )
 plugin.builder(
     "SPINE",
@@ -349,7 +350,7 @@ plugin.function_parser(
     _bucket,
     doc="Bin a number into labeled ranges: `bucket(x, [edges], [labels])` or "
     "`bucket(x, start=, end=, width=)`; out of range is null.",
-    example="from students select name, "
+    example="from leads select name, "
     "bucket(score, [0, 60, 80, 100], ['low', 'mid', 'high']) as band",
 )
 plugin.function_parser(

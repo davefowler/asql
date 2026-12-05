@@ -189,7 +189,7 @@ _DOCS: dict[str, tuple[str, str]] = {
     ),
     "CROSS": (
         "Cross join, every pairing of rows: `cross join t`, or `* t`.",
-        "from sizes cross join colors",
+        "from users cross join products",
     ),
 }
 

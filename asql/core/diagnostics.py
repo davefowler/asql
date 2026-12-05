@@ -198,17 +198,19 @@ def ignored_codes(
 ) -> frozenset[str]:
     """The codes an `ignore_diagnostics` value names, checked against the
     registry: only a declared warning can be ignored."""
+    from asql.core.settings import SettingError
+
     if not value:
         return frozenset()
     names = value.split(",") if isinstance(value, str) else list(value)
     codes = frozenset(str(name).strip().upper() for name in names if str(name).strip())
     for code in sorted(codes):
         if code not in declared:
-            raise ValueError(
+            raise SettingError(
                 f"ignore_diagnostics names {code}, which no loaded plugin declares"
             )
         if declared[code].level == "error":
-            raise ValueError(
+            raise SettingError(
                 f"ignore_diagnostics names {code}, an error: only warnings can be "
                 "ignored"
             )

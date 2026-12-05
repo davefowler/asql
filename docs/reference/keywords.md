@@ -2,6 +2,15 @@
 
 Complete reference of ASQL keywords and their meanings.
 
+## Every Step
+
+The steps a pipeline can have after `from`, each with a query that uses it.
+This table is generated from the compiler's registry; the sections after it
+explain the keywords by area. A note such as (postgres: `ERR-...`) names a
+target that refuses the example and the [error](errors.md) it gives.
+
+<!-- asql:steps -->
+
 ## Pipeline Keywords
 
 Core keywords that structure your queries.

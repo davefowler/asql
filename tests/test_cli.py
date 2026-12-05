@@ -130,11 +130,144 @@ class TestCompile:
         assert main(["compile", path, "--plugin", str(definitions)]) == 0
         assert "NULLIF" in capsys.readouterr().out
 
-    def test_missing_file_is_a_usage_error(self, tmp_path, capsys):
+    def test_pretty_indents_the_sql(self, tmp_path, capsys):
+        path = _query(tmp_path, "from users where active select id, name")
+        assert main(["compile", path]) == 0
+        plain = capsys.readouterr().out
+        assert main(["compile", path, "--pretty"]) == 0
+        pretty = capsys.readouterr().out
+        assert len(plain.strip().splitlines()) == 1
+        assert len(pretty.strip().splitlines()) > 2
+        assert _same_sql(plain, pretty, "duckdb")
+
+    def test_a_bad_setting_in_the_query_is_a_query_error(self, tmp_path, capsys):
+        path = _query(tmp_path, "SET week_start = 'bogus';\nfrom users")
+        assert main(["compile", path]) == 1
+        assert "week_start" in capsys.readouterr().err
+
+    def test_a_bug_in_the_compiler_is_not_reported_as_a_query_error(
+        self, tmp_path, monkeypatch
+    ):
+        import asql
+
+        def broken(*args, **kwargs):
+            raise ValueError("a bug inside a pass")
+
+        monkeypatch.setattr(asql, "compile", broken)
+        with pytest.raises(ValueError, match="a bug inside a pass"):
+            main(["compile", _query(tmp_path, "from users")])
+
+
+def _bad_schema(tmp_path, name, content):
+    path = tmp_path / name
+    if content is not None:
+        path.write_bytes(content)
+    return str(path)
+
+
+# Each is (what it is, argv after the command and the query file, a word the
+# message has). None of them is about the query, so none exits 1.
+USAGE_ERRORS = [
+    (
+        "missing schema",
+        lambda t: ["--schema", _bad_schema(t, "no.yml", None)],
+        "no.yml",
+    ),
+    (
+        "malformed YAML schema",
+        lambda t: ["--schema", _bad_schema(t, "bad.yml", b"tables: [")],
+        "bad.yml",
+    ),
+    (
+        "YAML schema of the wrong shape",
+        lambda t: ["--schema", _bad_schema(t, "list.yml", b"- a\n- b\n")],
+        "list.yml",
+    ),
+    (
+        "malformed JSON schema",
+        lambda t: ["--schema", _bad_schema(t, "bad.json", b"{")],
+        "bad.json",
+    ),
+    (
+        "schema that is not text",
+        lambda t: ["--schema", _bad_schema(t, "bin.yml", b"\xff\xfe")],
+        "bin.yml",
+    ),
+    ("unknown plugin", lambda t: ["--plugin", "no_such_plugin"], "no_such_plugin"),
+    (
+        "missing plugin file",
+        lambda t: ["--plugin", str(t / "gone.asql")],
+        "gone.asql",
+    ),
+    ("unknown dialect", lambda t: ["--to", "nodialect"], "nodialect"),
+]
+
+
+class TestUsageErrors:
+    """Exit status 2, one line on stderr, or one JSON object with --json:
+    never a traceback."""
+
+    @pytest.mark.parametrize("command", ["compile", "check"])
+    @pytest.mark.parametrize(
+        ("arguments", "word"),
+        [(arguments, word) for _, arguments, word in USAGE_ERRORS],
+        ids=[what for what, _, _ in USAGE_ERRORS],
+    )
+    def test_text(self, command, arguments, word, tmp_path, capsys):
+        argv = [command, _query(tmp_path, "from users"), *arguments(tmp_path)]
+        assert main(argv) == 2
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert err.startswith("asql: error: ")
+        assert word in err
+        assert "Traceback" not in err
+        assert len(err.strip().splitlines()) == 1
+
+    @pytest.mark.parametrize("command", ["compile", "check"])
+    @pytest.mark.parametrize(
+        ("arguments", "word"),
+        [(arguments, word) for _, arguments, word in USAGE_ERRORS],
+        ids=[what for what, _, _ in USAGE_ERRORS],
+    )
+    def test_json(self, command, arguments, word, tmp_path, capsys):
+        query = _query(tmp_path, "from users")
+        assert main([command, query, *arguments(tmp_path), "--json"]) == 2
+        out, err = capsys.readouterr()
+        assert err == ""
+        result = json.loads(out)
+        expected = {"ok": False, "diagnostics": [], "error": result["error"]}
+        if command == "compile":
+            expected["sql"] = []
+        assert result == expected
+        assert word in result["error"]
+
+    @pytest.mark.parametrize("json_flag", [[], ["--json"]])
+    def test_missing_query_file(self, json_flag, tmp_path, capsys):
+        assert main(["compile", str(tmp_path / "nope.asql"), *json_flag]) == 2
+        out, err = capsys.readouterr()
+        assert "nope.asql" in (out if json_flag else err)
+        if json_flag:
+            assert json.loads(out)["ok"] is False
+
+    @pytest.mark.parametrize("json_flag", [[], ["--json"]])
+    def test_query_file_that_is_not_text(self, json_flag, tmp_path, capsys):
+        path = tmp_path / "bin.asql"
+        path.write_bytes(b"\xff\xfe")
+        assert main(["compile", str(path), *json_flag]) == 2
+        out, err = capsys.readouterr()
+        assert "bin.asql" in (out if json_flag else err)
+        assert "UTF-8" in (out if json_flag else err)
+        if json_flag:
+            assert json.loads(out)["ok"] is False
+
+    def test_check_does_not_take_pretty(self, tmp_path, capsys):
         with pytest.raises(SystemExit) as raised:
-            main(["compile", str(tmp_path / "nope.asql")])
+            main(["check", _query(tmp_path, "from users"), "--pretty"])
         assert raised.value.code == 2
-        assert "nope.asql" in capsys.readouterr().err
+
+    def test_a_query_error_still_exits_1(self, tmp_path, capsys):
+        assert main(["check", _query(tmp_path, "from orders where"), "--json"]) == 1
+        assert json.loads(capsys.readouterr().out)["ok"] is False
 
 
 class TestJson:
