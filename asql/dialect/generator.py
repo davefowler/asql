@@ -12,6 +12,7 @@ from sqlglot.generator import Generator
 from sqlglot.optimizer.scope import find_all_in_scope
 from sqlglot.transforms import eliminate_window_clause
 
+from asql.core.diagnostics import DiagnosticDef
 from asql.errors import ASQLCompilationError
 from asql.functions import ALIAS_FUNC_META, unit_function_arg
 
@@ -141,11 +142,33 @@ _ONE_QUERY_PER_LEVEL = (
 _WRITE_ON = "Write the join with ON, naming the table each column comes from."
 
 
-def no_spelling(what: str, instead: str) -> ASQLCompilationError:
-    """The error for SQL that ASQL cannot say: never print the query without it."""
-    return ASQLCompilationError(
-        f"Cannot write this SQL as ASQL: there is no ASQL spelling for {what}. "
-        f"{instead}"
+class _Declared:
+    """`asql/stdlib/diagnostics/reverse.py`, imported when first used: the
+    standard library's modules import this one."""
+
+    def __getattr__(self, name: str) -> DiagnosticDef:
+        from asql.stdlib.diagnostics import reverse
+
+        definition: DiagnosticDef = getattr(reverse, name)
+        return definition
+
+
+dx = _Declared()
+
+
+def no_spelling(
+    what: str,
+    instead: str,
+    definition: DiagnosticDef | None = None,
+    node: exp.Expr | None = None,
+) -> ASQLCompilationError:
+    """The error for SQL that ASQL cannot say: never print the query without it.
+
+    `definition` is the code for this kind of clause (`ERR-NO-ASQL-SPELLING`
+    when it has none of its own); `node`, when given, places the error.
+    """
+    return ASQLCompilationError.from_code(
+        definition or dx.NO_ASQL_SPELLING, node=node, clause=what, advice=instead
     )
 
 
@@ -176,7 +199,12 @@ def using_to_on(select: exp.Select) -> None:
         if index > 0 or left is None or right is None:
             # With several tables before it, USING does not say which one
             # the column is read from.
-            raise no_spelling("USING on a join that follows another join", _WRITE_ON)
+            raise no_spelling(
+                "USING on a join that follows another join",
+                _WRITE_ON,
+                dx.SQL_JOIN_USING,
+                join,
+            )
         names = {identifier.name.lower() for identifier in using}
         merged = [
             column
@@ -189,6 +217,8 @@ def using_to_on(select: exp.Select) -> None:
                 "a column merged by FULL JOIN ... USING",
                 f"Write `coalesce({left.name}.{merged[0].name}, "
                 f"{right.name}.{merged[0].name})` and join with ON.",
+                dx.SQL_JOIN_USING,
+                join,
             )
         owner = right if side == "RIGHT" else left
         for column in merged:
@@ -420,11 +450,15 @@ class ASQLGenerator(Generator):
                 raise no_spelling(
                     "BigQuery's SAFE. prefix",
                     "Guard the argument instead, for example with `when`.",
+                    dx.SQL_SAFE_FUNCTION,
+                    node,
                 )
             if isinstance(node, _TRY_VARIANTS) and node.args.get("safe"):
                 raise no_spelling(
                     f"the TRY_ (or SAFE_) variant of {node.sql_name()}",
                     "Use TRY_CAST(x AS type) where a cast will do.",
+                    dx.SQL_SAFE_FUNCTION,
+                    node,
                 )
         return expression
 
@@ -648,12 +682,19 @@ class ASQLGenerator(Generator):
     def _group_keys(self, select: exp.Select, group: exp.Group) -> list[str]:
         """The keys of a GROUP BY; `GROUP BY ALL` is spelled out."""
         if group.args.get("totals"):
-            raise no_spelling("GROUP BY ... WITH TOTALS", _ONE_QUERY_PER_LEVEL)
+            raise no_spelling(
+                "GROUP BY ... WITH TOTALS",
+                _ONE_QUERY_PER_LEVEL,
+                dx.SQL_GROUPING_SETS,
+                group,
+            )
         for arg, (node_type, name) in _GROUPING_SETS.items():
             if group.args.get(arg) or any(
                 isinstance(key, node_type) for key in group.expressions
             ):
-                raise no_spelling(name, _ONE_QUERY_PER_LEVEL)
+                raise no_spelling(
+                    name, _ONE_QUERY_PER_LEVEL, dx.SQL_GROUPING_SETS, group
+                )
         if not group.args.get("all"):
             return [self.sql(key) for key in group.expressions]
 
@@ -665,6 +706,8 @@ class ASQLGenerator(Generator):
                 raise no_spelling(
                     "GROUP BY ALL over `*` or a window function",
                     "List the grouping columns.",
+                    dx.SQL_ALL_SHORTHAND,
+                    value,
                 )
             if not value.find(exp.AggFunc):
                 keys.append(self.sql(value))
@@ -684,6 +727,8 @@ class ASQLGenerator(Generator):
                     raise no_spelling(
                         "ORDER BY ALL over `*` or an unnamed column",
                         "List the columns to order by.",
+                        dx.SQL_ALL_SHORTHAND,
+                        projection,
                     )
                 column = exp.column(name, quoted=projection.find(exp.Identifier).quoted)
                 each = key.copy()
@@ -694,15 +739,28 @@ class ASQLGenerator(Generator):
     def _limit_count(self, limit: exp.Expr) -> str:
         options = limit.args.get("limit_options")
         if options and options.args.get("percent"):
-            raise no_spelling("LIMIT ... PERCENT", "Use `sample` or a row count.")
+            raise no_spelling(
+                "LIMIT ... PERCENT",
+                "Use `sample` or a row count.",
+                dx.SQL_LIMIT_VARIANT,
+                limit,
+            )
         if options and options.args.get("with_ties"):
             raise no_spelling(
-                "FETCH ... WITH TIES", "Use `rank by` and filter on the rank."
+                "FETCH ... WITH TIES",
+                "Use `rank by` and filter on the rank.",
+                dx.SQL_LIMIT_VARIANT,
+                limit,
             )
         if isinstance(limit, exp.Fetch):
             return self.sql(limit, "count") or "1"  # FETCH FIRST ROW ONLY
         if limit.args.get("expressions"):
-            raise no_spelling("LIMIT ... BY", "Use `per ... number by` and filter.")
+            raise no_spelling(
+                "LIMIT ... BY",
+                "Use `per ... number by` and filter.",
+                dx.SQL_LIMIT_VARIANT,
+                limit,
+            )
         return self.sql(limit, "expression")
 
     def _distinct_on_step(self, select: exp.Select) -> tuple[str, bool] | None:
@@ -725,12 +783,17 @@ class ASQLGenerator(Generator):
             tie_breaks.pop(0)
         if any(node.is_int for node in (*keys, *(o.this for o in tie_breaks))):
             raise no_spelling(
-                "DISTINCT ON with a column position", "Name the columns instead."
+                "DISTINCT ON with a column position",
+                "Name the columns instead.",
+                dx.SQL_DISTINCT_ON,
+                select,
             )
         if select.args.get("qualify"):
             raise no_spelling(
                 "DISTINCT ON together with QUALIFY",
                 "Write the dedupe as a ROW_NUMBER() filter in a later step.",
+                dx.SQL_DISTINCT_ON,
+                select,
             )
 
         # Which rows does it read? Source columns → dedupe, then project.
@@ -762,6 +825,8 @@ class ASQLGenerator(Generator):
                 "this DISTINCT ON",
                 "Its keys and ORDER BY mix source columns with computed ones; "
                 "select the columns it needs in a subquery first.",
+                dx.SQL_DISTINCT_ON,
+                select,
             )
 
         # An arbitrary row per key when nothing orders the rows within one.
@@ -798,10 +863,15 @@ class ASQLGenerator(Generator):
         """
         method = expression.text("method").upper()
         if method:
-            raise no_spelling(f"{method} JOIN", _WRITE_ON)
+            raise no_spelling(f"{method} JOIN", _WRITE_ON, dx.SQL_JOIN_KIND, expression)
         if expression.args.get("using"):
             # `select_sql` rewrites USING; a join printed on its own cannot be.
-            raise no_spelling("JOIN ... USING outside a SELECT", _WRITE_ON)
+            raise no_spelling(
+                "JOIN ... USING outside a SELECT",
+                _WRITE_ON,
+                dx.SQL_JOIN_USING,
+                expression,
+            )
         for arg, value in expression.args.items():
             if value and arg not in _PRINTED_JOIN_ARGS:
                 raise no_spelling(
@@ -832,6 +902,8 @@ class ASQLGenerator(Generator):
             raise no_spelling(
                 f"{lookup_key} JOIN",
                 "Filter with `in (...)` or `exists (...)` on a subquery instead.",
+                dx.SQL_JOIN_KIND,
+                expression,
             )
 
         table_sql = self.sql(expression.this)
