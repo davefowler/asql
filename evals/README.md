@@ -79,20 +79,38 @@ Outcomes:
 |---|---|
 | `correct` | the rows match the reference |
 | `wrong_result` | it compiled and ran, the rows differ; `detail` has the first difference |
-| `compile_error` | ASQL refused the final query; `code` is the diagnostic code, or null for an error that has none |
-| `execution_error` | it compiled, DuckDB refused the SQL (often an ASQL bug worth a look) |
+| `compile_error` | ASQL refused the final query; `code` is the diagnostic code, or null for an error that has none. With `compiler_bug: true` the compiler did not refuse it but crashed on it: `detail` names the exception |
+| `execution_error` | it compiled, and DuckDB refused the SQL (often an ASQL bug worth a look) or the query hit a limit: 30 seconds, 100,000 rows, 1GB of memory |
 | `no_answer` | no `query.asql`; see `agent_error` and the transcript |
+| `grader_error` | the harness or the scenario's reference failed, not the answer; `detail` says what |
 
-The summary has, in order: the pass rate; the outcome counts; effort (`asql`
-calls, scenarios finished without meeting any error, wall time, and tokens,
-turns and cost when the agent reports them); the pass rate by tag; every
-diagnostic code the agents were shown and in which scenarios, then the errors
-that had no code (the backlog for coded diagnostics); for scenarios built
-around a diagnostic, whether the agent met it and still got to the answer;
-each failure with the agent's final query; and the survey answers verbatim.
+One answer never stops a run: whatever it does to the compiler or the grader
+is that scenario's result, and `results.json` and `summary.md` are written.
+
+Beside the outcome, `used_feature` says whether the final query matches the
+scenario's `requires` patterns: `true`, `false`, or null when the scenario
+requires nothing. It is not part of the outcome. An agent that answers a
+pivot question with `sum(cond ? 1 : 0)` is `correct` with `used_feature:
+false`, and the difference between the two rates is how much of the language
+agents write around.
+
+The summary has, in order: the pass rate, and the rate of answers that are
+correct and use the feature; the outcome counts; effort (`asql` calls, how
+many of the scenarios that compiled anything met no error, how many never
+compiled anything, wall time, and tokens, turns and cost when the agent
+reports them); by tag, the pass rate and the feature-use rate; compiler bugs
+(internal errors of ASQL, on the final query or on any `asql` call along the
+way); every diagnostic code the agents were shown and in which scenarios,
+then the errors that had no code (the backlog for coded diagnostics); for
+scenarios built around a diagnostic, whether the agent met it and still got
+to the answer; each failure with the agent's final query; the correct answers
+that did not use the feature; and the survey answers verbatim.
 
 What to look for:
 
+- Anything under "Compiler bugs": file it, whatever the agent wrote.
+- A tag whose answers are correct but do not use the feature: the skill does
+  not teach it, or teaches it less convincingly than the SQL the agent knows.
 - A code that is shown often **and** whose scenarios fail: the message or its
   `Fix:` line is not getting agents to the answer.
 - A code that is shown often and whose scenarios pass: the skill could have
@@ -136,8 +154,15 @@ Optional keys:
   of by position; `float_tolerance` (default 1e-6, relative and absolute).
 - `given`: a query the agent starts from, written to `given.asql`; the task
   refers to it ("the query in given.asql does not compile ...").
-- `expect_diagnostics`: the codes `given` raises. The test checks it does, and
-  the report says whether the agent met the code.
+- `expect_diagnostics`: the code `given` raises, as a list of one (compiling
+  stops at the first error). The test checks that `given` raises exactly
+  that code, and the report says whether the agent met it.
+- `requires`: regular expressions that must all match the answer's code for
+  it to count as using the feature, for example `['\bpivot\b']`. They are
+  matched without regard to case against the query with its comments and
+  string literals removed. Keep them loose (a step keyword, a function name):
+  they say "the feature appears", not "the query is right". The test checks
+  the `solution` matches them.
 - `dataset`: another file in `evals/datasets/` (default `shop`).
 
 Rules of thumb:
@@ -166,7 +191,8 @@ not stored rows) as long as the scenarios still tell right from wrong.
 
 Compared with the plan in issue #37: one arm only (the generated skill; no
 "no docs", "spec only" or plain-SQL baseline arms), no held-out split, no
-`ast_equal` or `uses:` checks, no resumed-session follow-up scenarios, no
+`ast_equal` check (`requires` is the `uses:` check, on the source text
+rather than the AST), no resumed-session follow-up scenarios, no
 plugin or dialect-difference scenarios, and no experiments ledger. Token
 counts are recorded when the agent reports them but there is no per-step
 breakdown.

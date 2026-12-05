@@ -84,14 +84,18 @@ outcome, its `asql` calls, the diagnostic codes it was shown and its answers
 to three exit questions. `evals/README.md` says how to run it, read a
 summary and add a scenario.
 
-- `just evals --dry-run` and `tests/test_evals.py` run everything with a fake
-  agent; they are part of `just check`. A real run (`just evals`) starts
-  `claude -p` sessions, costs tokens, and is never part of CI.
+- `tests/test_evals.py` is part of `just check` and calls no model: it grades
+  every scenario's solution in-process and runs a handful of scenarios through
+  the runner and the logged `asql` with a fake agent. `just evals --dry-run`
+  does that for all of them and is not part of `just check`; run it after
+  changing the runner. A real run (`just evals`) starts `claude -p` sessions,
+  costs tokens, and is never part of CI.
 - Change the skill templates (`asql/skills/templates/`) or a diagnostic's
   message because a run showed the problem, and rerun the same scenarios
   after: say in the PR what the numbers were before and after.
-- A new language feature gets a scenario. A scenario's `solution` must grade
-  as correct, so a compiler change that breaks one fails the tests.
+- A new language feature gets a scenario, with `requires` patterns that say
+  what using the feature looks like. A scenario's `solution` must grade as
+  correct and match them, so a compiler change that breaks one fails the tests.
 - Results (`evals/results/`) are git-ignored and hold paths from the machine
   that ran them; do not commit them.
 
