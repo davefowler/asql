@@ -200,6 +200,11 @@ _compile(
     lambda ast, ctx: date_diff.transform_mysql_date_diff(ast),
     targets=["mysql"],
 )
+_compile(
+    "postgres_date_diff",
+    lambda ast, ctx: date_diff.transform_postgres_date_diff(ast),
+    targets=["postgres"],
+)
 # Snowflake's TRY_CAST takes text only; sqlglot would print a plain CAST.
 _compile(
     "snowflake_try_cast",

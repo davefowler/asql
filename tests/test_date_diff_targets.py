@@ -8,9 +8,12 @@ PostgreSQL. A target whose own week difference counts something else
 from __future__ import annotations
 
 import sqlite3
+import typing as t
 
+import duckdb
 import pytest
 import sqlglot
+from sqlglot import exp
 
 import asql
 from asql.errors import ASQLDialectError
@@ -161,3 +164,63 @@ class TestUnitsDifferOnEveryTarget:
     def test_no_two_units_compile_to_the_same_sql(self, write: str) -> None:
         compiled = {_compile(f"{unit}s_since(c)", write) for unit in UNITS}
         assert len(compiled) == len(UNITS)
+
+
+class TestPostgresWholeUnits:
+    """PostgreSQL's cast to BIGINT rounds, so 40 hours was 2 days; the
+    quotient is truncated first. Run on PostgreSQL in
+    tests/execution/test_date_diff_postgres.py when a server is configured."""
+
+    SECONDS: t.ClassVar[dict[str, int]] = {
+        "second": 1,
+        "minute": 60,
+        "hour": 3600,
+        "day": 86400,
+        "week": 604800,
+    }
+
+    @pytest.mark.parametrize("unit", list(SECONDS))
+    @pytest.mark.parametrize("direction", DIRECTIONS)
+    def test_truncates_before_the_cast(self, unit: str, direction: str) -> None:
+        sql = _compile(f"{unit}s_{direction}(c)", "postgres")
+        cast = sqlglot.parse_one(sql, read="postgres").find(exp.Cast)
+        assert cast is not None
+        assert cast.to.is_type("bigint")
+        assert cast.this.sql("postgres").startswith("TRUNC("), sql
+        if unit != "second":
+            assert f"/ {self.SECONDS[unit]})" in sql
+
+    # DuckDB reads the PostgreSQL spelling and rounds a cast the same way.
+    @pytest.mark.parametrize(
+        ("unit", "ago", "whole"),
+        [
+            ("day", "40 hours", 1),
+            ("day", "47 hours", 1),
+            ("day", "49 hours", 2),
+            ("hour", "100 minutes", 1),
+            ("minute", "110 seconds", 1),
+            ("week", "11 days", 1),
+            ("week", "13 days", 1),
+            ("week", "15 days", 2),
+        ],
+    )
+    def test_arithmetic(self, unit: str, ago: str, whole: int) -> None:
+        con = duckdb.connect()
+        con.execute(
+            "CREATE TABLE t AS SELECT "
+            f"CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - INTERVAL '{ago}' AS c, "
+            f"CAST(CURRENT_TIMESTAMP AS TIMESTAMP) + INTERVAL '{ago}' AS d"
+        )
+        since = con.execute(_compile(f"{unit}s_since(c)", "postgres")).fetchone()
+        until = con.execute(_compile(f"{unit}s_until(d)", "postgres")).fetchone()
+        behind = con.execute(_compile(f"{unit}s_since(d)", "postgres")).fetchone()
+        assert since == (whole,)
+        # A second may pass between the insert and the query.
+        assert until in ((whole,), (whole - 1,))
+        # Toward zero in both directions.
+        assert behind in ((-whole,), (-whole + 1,))
+
+    def test_months_and_years_are_unchanged(self) -> None:
+        assert "AGE(" in _compile("months_since(c)", "postgres")
+        assert "AGE(" in _compile("years_since(c)", "postgres")
+        assert "TRUNC" not in _compile("months_since(c)", "postgres")

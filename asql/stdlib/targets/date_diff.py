@@ -54,3 +54,36 @@ def transform_mysql_date_diff(ast: exp.Expr) -> exp.Expr:
                 ),
             )
     return ast
+
+
+_SECONDS = {"SECOND": 1, "MINUTE": 60, "HOUR": 3600, "DAY": 86400, "WEEK": 604800}
+
+
+def transform_postgres_date_diff(ast: exp.Expr) -> exp.Expr:
+    """Whole seconds to weeks on PostgreSQL: truncate, then cast.
+
+    sqlglot prints `CAST(EXTRACT(epoch FROM a - b) / 86400 AS BIGINT)`, and a
+    PostgreSQL cast to BIGINT rounds: 40 hours came out as 2 days. Months and
+    years, which it reads from AGE() as whole numbers, are left to it.
+    """
+    for node in list(ast.find_all(exp.DateDiff)):
+        seconds = _SECONDS.get(node.text("unit").upper())
+        if seconds is None:
+            continue
+        elapsed: exp.Expr = exp.Extract(
+            this=exp.var("epoch"),
+            expression=exp.Sub(
+                this=exp.cast(node.this.copy(), exp.DataType.Type.TIMESTAMP),
+                expression=exp.cast(
+                    node.expression.copy(), exp.DataType.Type.TIMESTAMP
+                ),
+            ),
+        )
+        if seconds != 1:
+            elapsed = exp.Div(this=elapsed, expression=exp.Literal.number(seconds))
+        ast = _replace(
+            ast,
+            node,
+            exp.cast(exp.func("TRUNC", elapsed), exp.DataType.Type.BIGINT),
+        )
+    return ast
