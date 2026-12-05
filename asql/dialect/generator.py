@@ -809,7 +809,7 @@ class ASQLGenerator(Generator):
             )
         return step, before_select
 
-    def join_sql(self, expression: exp.Join) -> str:
+    def join_sql(self, expression: exp.Join, join_op: str | None = None) -> str:
         """Generate ASQL join syntax with symbols.
 
         Converts SQL joins to ASQL notation:
