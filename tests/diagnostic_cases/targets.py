@@ -1,0 +1,31 @@
+"""What a target dialect cannot express."""
+
+from __future__ import annotations
+
+CASES: dict[str, dict[str, object]] = {
+    # sqlglot's generator, not an ASQL pass, refuses this one.
+    "ERR-TARGET-UNSUPPORTED": {
+        "sql": "from orders sample 10%",
+        "write": "mysql",
+    },
+    "ERR-TARGET-NO-DATE-SPINE": {
+        "sql": "from orders spine by month(created_at) (count(*) as n)",
+        "write": "mysql",
+    },
+    "ERR-TARGET-NO-COMPREHENSION": {
+        "sql": "from orders select [x * 2 for x in amounts] as doubled",
+        "write": "mysql",
+    },
+    "ERR-TARGET-NO-ARG-MAX": {
+        "sql": "from orders group by user_id (first(status order by created_at) as s)",
+        "write": "mysql",
+    },
+    "ERR-TARGET-STAR-NEEDS-SCHEMA": {
+        "sql": "from orders except password_hash",
+        "write": "postgres",
+    },
+    "ERR-TARGET-CALENDAR-INTERVAL-TYPE-UNKNOWN": {
+        "sql": "from orders select created_at + 1 month as due",
+        "write": "bigquery",
+    },
+}

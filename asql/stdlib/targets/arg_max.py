@@ -5,6 +5,7 @@ from __future__ import annotations
 from sqlglot import exp
 
 from asql.errors import ASQLDialectError
+from asql.stdlib.diagnostics.targets import TARGET_NO_ARG_MAX
 
 # sqlglot spells these natively (ARG_MAX, MAX_BY, argMax, ...).
 _NATIVE = frozenset(
@@ -33,10 +34,8 @@ def transform_arg_max_min(stmt: exp.Expr, dialect: str) -> exp.Expr:
         return stmt
     if name not in _ARRAY_AGG:
         written = "arg_max" if isinstance(nodes[0], exp.ArgMax) else "arg_min"
-        raise ASQLDialectError(
-            f"{dialect} has no {written}(): `first(x order by k)` inside an aggregate "
-            "block cannot be compiled for it. Use a window (`first(x order by k) "
-            "over g`) or a correlated subquery instead."
+        raise ASQLDialectError.from_code(
+            TARGET_NO_ARG_MAX, node=nodes[0], target=dialect, function=written
         )
     for node in nodes:
         ordered = exp.Ordered(

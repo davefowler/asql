@@ -18,6 +18,7 @@ from sqlglot import exp
 
 from asql.errors import ASQLDialectError
 from asql.functions import ALIAS_FUNC_META, unit_function_arg
+from asql.stdlib.diagnostics.targets import TARGET_NO_DATE_SPINE
 from asql.stdlib.targets.date_parts import retarget_spine_weeks
 
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -259,11 +260,7 @@ def _series_template(trunc_unit: str, dialect: str, end: str, source: str = "") 
             f"FROM TABLE(GENERATOR(ROWCOUNT => 10000)) WHERE {step} <= {end}"
         )
     if dialect in _NO_SERIES:
-        raise ASQLDialectError(
-            f"A date spine needs a series generator, which {dialect} does not "
-            "have: join a calendar table instead, or spine a column whose "
-            "values exist in the data (`spine by region`)."
-        )
+        raise ASQLDialectError.from_code(TARGET_NO_DATE_SPINE, target=dialect)
     series = (
         f"generate_series(DATE_TRUNC('{trunc_unit}', {_LO}::{t})::{t}, "
         f"{end}::{t}, INTERVAL '{interval}')"
