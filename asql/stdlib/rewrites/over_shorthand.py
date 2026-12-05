@@ -18,6 +18,7 @@ from sqlglot import exp
 from asql.core.provenance import origin_of
 from asql.errors import ASQLCompilationError
 from asql.functions import OVER_META
+from asql.stdlib.diagnostics.windows import WINDOW_SPEC_CLASH
 
 _SPEC_KEYS = ("partition_by", "order", "spec", "first")
 
@@ -29,9 +30,11 @@ def _merge_into(target: exp.Window, outer: exp.Window, written: str) -> None:
         if value is None:
             continue
         if target.args.get(key) is not None:
-            raise ASQLCompilationError(
-                f"`{written}` sets {key.replace('_', ' ')} on a window that "
-                "already has one; write a single `over (...)` with everything in it"
+            raise ASQLCompilationError.from_code(
+                WINDOW_SPEC_CLASH,
+                node=outer,
+                written=written,
+                part=key.replace("_", " "),
             )
         target.set(key, value)
 

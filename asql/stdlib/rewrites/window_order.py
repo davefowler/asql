@@ -48,6 +48,9 @@ def resolve_running_window_order(ast: exp.Expr) -> exp.Expr:
       number.
     """
     from asql.errors import ASQLCompilationError
+    from asql.stdlib.diagnostics.windows import (
+        WINDOW_NEEDS_ORDER,
+    )
 
     # Pass 1: collapse `<frame window> OVER (partition/order)` into one window.
     for outer in list(ast.find_all(exp.Window)):
@@ -72,9 +75,8 @@ def resolve_running_window_order(ast: exp.Expr) -> exp.Expr:
         order = select.args.get("order") if select else None
         if order is None or select is None:
             name = "prior" if isinstance(shift, exp.Lag) else "next"
-            raise ASQLCompilationError(
-                f"{name}() needs an ordering: add `order by` to the query, or "
-                "write an explicit `over (order by ...)`"
+            raise ASQLCompilationError.from_code(
+                WINDOW_NEEDS_ORDER, node=shift, function=f"{name}()"
             )
         window = exp.Window(this=shift.copy())
         window.set("order", _order_without_aliases(order, select, window))
@@ -89,9 +91,10 @@ def resolve_running_window_order(ast: exp.Expr) -> exp.Expr:
         select = win.find_ancestor(exp.Select)
         order = select.args.get("order") if select else None
         if order is None or select is None:
-            raise ASQLCompilationError(
-                "a framed window (e.g. running_avg / rolling_avg) needs an ordering — "
-                "add `order by` to the query, or write an explicit `over (order by ...)`"
+            raise ASQLCompilationError.from_code(
+                WINDOW_NEEDS_ORDER,
+                node=win,
+                function="a framed window (e.g. running_avg / rolling_avg)",
             )
         win.set("order", _order_without_aliases(order, select, win))
 
@@ -104,6 +107,10 @@ def _order_without_aliases(
     """A copy of the query ORDER BY with projection aliases replaced by their
     expressions: inside OVER (...) an output alias is not yet defined."""
     from asql.errors import ASQLCompilationError
+    from asql.stdlib.diagnostics.windows import (
+        ORDER_POSITION_OUT_OF_RANGE,
+        WINDOW_ORDERED_BY_ITSELF,
+    )
 
     aliases = {e.alias: e.this for e in select.expressions if isinstance(e, exp.Alias)}
     own = window.find_ancestor(exp.Alias)
@@ -114,26 +121,24 @@ def _order_without_aliases(
         if isinstance(position, exp.Literal) and position.is_int:
             index = int(position.name) - 1
             if not 0 <= index < len(select.expressions):
-                raise ASQLCompilationError(
-                    f"`order by {position.name}`: the query has no column "
-                    f"{position.name}"
+                raise ASQLCompilationError.from_code(
+                    ORDER_POSITION_OUT_OF_RANGE,
+                    node=position,
+                    position=position.name,
+                    count=len(select.expressions),
                 )
             target = select.expressions[index]
             if target is own:
-                raise ASQLCompilationError(
-                    f"`order by {position.name}` orders the query by the running "
-                    "window itself; order by the column it accumulates over, or "
-                    "write an explicit `over (order by ...)`"
+                raise ASQLCompilationError.from_code(
+                    WINDOW_ORDERED_BY_ITSELF, node=position, order=position.name
                 )
             position.replace(target.unalias().copy())
     for column in list(copied.find_all(exp.Column)):
         if column.table or column.name not in aliases:
             continue
         if column.name == own_name:
-            raise ASQLCompilationError(
-                f"`order by {column.name}` orders the query by the running window "
-                f"`{column.name}` itself; order by the column it accumulates over, "
-                "or write an explicit `over (order by ...)`"
+            raise ASQLCompilationError.from_code(
+                WINDOW_ORDERED_BY_ITSELF, node=column, order=column.name
             )
         column.replace(aliases[column.name].copy())
     return copied

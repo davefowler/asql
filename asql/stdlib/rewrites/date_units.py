@@ -6,6 +6,7 @@ from sqlglot import exp
 
 from asql.errors import ASQLCompilationError
 from asql.functions import ALIAS_FUNC_META, unit_function_arg, week_trunc
+from asql.stdlib.diagnostics.functions import DATE_UNIT_COMPARED_WITH_NUMBER
 
 _COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.GT, exp.LTE, exp.GTE)
 
@@ -55,11 +56,12 @@ def reject_numeric_comparisons(stmt: exp.Expr) -> exp.Expr:
             unit = _written_unit_function(call)
             if unit and _is_number(other):
                 col = unit_function_arg(call).sql()
-                raise ASQLCompilationError(
-                    f"{unit}({col}) truncates to the start of the {unit} (a date), "
-                    f"so it cannot be compared with the number {other.sql()}. "
-                    f"Use extract({unit} from {col}) for the {unit} number, or "
-                    f"compare {col} against a date range."
+                raise ASQLCompilationError.from_code(
+                    DATE_UNIT_COMPARED_WITH_NUMBER,
+                    node=node,
+                    unit=unit,
+                    column=col,
+                    number=other.sql(),
                 )
     return stmt
 
