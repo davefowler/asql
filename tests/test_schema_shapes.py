@@ -83,3 +83,21 @@ def test_from_yaml_takes_both_forms_of_relationship(tmp_path) -> None:
     file.write_text(json.dumps(GOOD), encoding="utf-8")  # JSON is YAML
     schema = Schema.from_yaml(file, infer_relationships=False)
     assert len(schema.relationships) >= 1
+
+
+@pytest.mark.parametrize(
+    "tables",
+    [{"users": None}, {"users": {"columns": None}}],
+    ids=["null table", "null columns"],
+)
+def test_a_null_table_is_a_table_with_no_columns(tables: dict[str, object]) -> None:
+    schema = Schema.from_dict({"tables": tables})
+    assert schema.get_table("users") is not None
+
+
+def test_a_column_named_distinct_values_in_the_mapping_form() -> None:
+    schema = Schema.from_dict(
+        {"tables": {"users": {"columns": {"distinct_values": "text", "id": "int"}}}}
+    )
+    table = schema.get_table("users")
+    assert table is not None and "distinct_values" in table.columns

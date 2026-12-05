@@ -192,7 +192,8 @@ def _compile(
     # Refuse a bad ignore_diagnostics whether or not anything is compiled.
     ignored_codes(asql_dialect.settings.get("ignore_diagnostics"), registry.diagnostics)
 
-    # Nothing at all (text of SET or def lines alone compiles to no SQL).
+    # Raises for text with no statement at all; SET or def lines alone still
+    # return [].
     if asts and all(ast is None for ast in asts):
         from asql.stdlib.diagnostics.syntax import EMPTY_QUERY
 
