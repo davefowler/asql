@@ -102,12 +102,16 @@ args=(-p "$prompt"
 
 echo "Reviewing PR #$pr ($sha8 against $base_ref) with a fresh agent..." >&2
 (cd "$tree" && claude "${args[@]}") >"$out.raw"
-# The report format is shown in a code fence, and the reviewer often prints
-# its fence too; a comment should render as Markdown.
-awk 'NR==1 && /^```/ {next} {lines[++n]=$0}
-     END {while (n && lines[n] ~ /^[[:space:]]*$/) n--
-          if (lines[n] ~ /^```$/) n--
-          for (i=1;i<=n;i++) print lines[i]}' "$out.raw" >"$out"
+# Keep the report alone: from its title to the verdict. The reviewer often
+# wraps it in the code fence the format is shown in, and sometimes adds a
+# remark after it; neither belongs in a PR comment.
+awk '/^# Independent review/ {on=1}
+     !on && /^```/ {next}
+     !on && !/^[[:space:]]*$/ {on=1}
+     on && done && /^(```)?[[:space:]]*$/ {exit}
+     on {print}
+     on && verdict && /APPROVED|REQUEST CHANGES/ {done=1}
+     /^## Verdict/ {verdict=1}' "$out.raw" >"$out"
 rm -f "$out.raw"
 
 verdict=$(grep -A2 '^## Verdict' "$out" | grep -Eo 'APPROVED|REQUEST CHANGES' | head -1 || true)
