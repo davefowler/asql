@@ -57,7 +57,18 @@ class TestExpressionArgument:
     @pytest.mark.parametrize("write", ["postgres", "mysql"])
     @pytest.mark.parametrize(
         ("argument", "printed"),
-        [("a", "a"), ("t.a", "t.a"), ("'12'", "'12'"), ("lower(a)", "(LOWER(a))")],
+        [
+            ("a", "a"),
+            ("t.a", "t.a"),
+            ("'12'", "'12'"),
+            # The rule `::` printing uses: a call needs no parentheses.
+            ("lower(a)", "LOWER(a)"),
+            ("f(a + 1, b)", "f(a + 1, b)"),
+            ("(a + 1)", "(a + 1)"),
+            ("a + 1", "(a + 1)"),
+            ("-a", "(-a)"),
+            ("a ?? b", "(a ?? b)"),
+        ],
     )
     def test_only_an_expression_is_wrapped(
         self, write: str, argument: str, printed: str

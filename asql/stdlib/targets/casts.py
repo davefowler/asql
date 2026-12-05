@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from sqlglot import exp
 
+from asql.dialect.generator import cast_operand_sql
 from asql.errors import ASQLDialectError
 
 # sqlglot reports TRY_CAST as unsupported for these and would print CAST.
@@ -21,9 +22,8 @@ def reject_try_cast(stmt: exp.Expr, dialect: str) -> exp.Expr:
         return stmt
     # The ASQL printer parenthesizes an operand `::` would not cover: `(a + 1)::INT`.
     cast = exp.Cast(this=node.this.copy(), to=node.to.copy()).sql(dialect="asql")
-    value = node.this.sql(dialect="asql")
-    if not isinstance(node.this, (exp.Column, exp.Literal, exp.Paren)):
-        value = f"({value})"
+    # The argument where it stands alone, parenthesized by the same rule.
+    value = cast_operand_sql(node.this, node.this.sql(dialect="asql"))
     integer = node.to.is_type(*exp.DataType.INTEGER_TYPES)
     if dialect == "sqlite":
         raise ASQLDialectError(_sqlite_message(cast, value, integer))

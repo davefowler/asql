@@ -280,7 +280,7 @@ def _is_single_call(text: str) -> bool:
     return False
 
 
-def _cast_operand_sql(operand: exp.Expr | None, text: str) -> str:
+def cast_operand_sql(operand: exp.Expr | None, text: str) -> str:
     """`text` in parentheses unless `::` applies to all of it as printed:
     `(a + 1)::INT`, because `a + 1::INT` casts the 1."""
     if isinstance(operand, exp.Window):
@@ -486,7 +486,7 @@ class ASQLGenerator(Generator):
         if cast_style == "function":
             return f"CAST({expr_sql} AS {type_sql})"
         else:
-            return f"{_cast_operand_sql(expression.this, expr_sql)}::{type_sql}"
+            return f"{cast_operand_sql(expression.this, expr_sql)}::{type_sql}"
 
     def preprocess(self, expression: exp.Expr) -> exp.Expr:
         """Refuse the TRY_/SAFE variants that would print as the failing form.
