@@ -26,6 +26,7 @@ from sqlglot import exp
 
 from asql.errors import ASQLCompilationError
 from asql.stdlib.diagnostics.fanout import FANOUT_COUNT_STAR, FANOUT_UNPROTECTED
+from asql.stdlib.diagnostics.fanout_columns import FANOUT_COLUMN_UNDECIDED
 
 if t.TYPE_CHECKING:
     from asql.config import CompileSettings
@@ -476,12 +477,13 @@ def _require_decidable(query: exp.Select, scope: _Scope, edges: list[_Edge]) -> 
             else "the schema lists it for none of the joined tables"
         )
         edge = edges[0]
-        raise ASQLCompilationError(
-            f"Fanout: cannot tell which table `{column.name}` belongs to ({where}), "
-            f"and the join between {edge.one_alias} and {edge.many_alias} repeats "
-            f"{edge.one_alias} rows, so the answer decides which aggregates are "
-            f"inflated. Please qualify it (`<table>.{column.name}`) or list the "
-            f"tables' columns in the schema. {_SWITCH_OFF}"
+        raise ASQLCompilationError.from_code(
+            FANOUT_COLUMN_UNDECIDED,
+            node=column,
+            column=column.name,
+            where=where,
+            one=edge.one_alias,
+            many=edge.many_alias,
         )
 
 
