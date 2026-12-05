@@ -12,6 +12,7 @@ from sqlglot.generator import Generator
 from sqlglot.optimizer.scope import find_all_in_scope
 from sqlglot.transforms import eliminate_window_clause
 
+from asql.core.macros import nested_too_deeply
 from asql.errors import ASQLCompilationError
 from asql.functions import ALIAS_FUNC_META, unit_function_arg
 
@@ -261,6 +262,13 @@ class ASQLGenerator(Generator):
     - Joins with symbols: INNER JOIN → &
     - Pipeline-style formatting with newlines between stages
     """
+
+    def generate(self, expression: exp.Expr, copy: bool = True) -> str:
+        try:
+            return super().generate(expression, copy=copy)
+        except RecursionError:
+            # sqlglot prints the tree on the Python stack.
+            raise nested_too_deeply() from None
 
     def maybe_comment(
         self,
