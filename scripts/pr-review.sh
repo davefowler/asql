@@ -49,6 +49,10 @@ base_ref=$(gh pr view "$pr" --json baseRefName -q .baseRefName)
 head_ref=$(gh pr view "$pr" --json headRefName -q .headRefName)
 head_sha=$(gh pr view "$pr" --json headRefOid -q .headRefOid)
 body=$(gh pr view "$pr" --json body -q .body)
+# Earlier review rounds and the author's answers, so a re-review checks the
+# blocking findings were dealt with and does not raise a settled point again.
+earlier=$(gh pr view "$pr" --json comments \
+    -q '.comments[] | "---- comment by \(.author.login), \(.createdAt)\n\(.body)\n"')
 
 # pull/N/head also exists for a PR from a fork, whose branch is not on origin.
 git fetch --quiet origin "$base_ref" "pull/$pr/head"
@@ -81,7 +85,11 @@ Its commits: git log --oneline $base_sha..HEAD
 
 ### Description, as its author wrote it
 
-$body"
+$body
+
+### Earlier comments on this pull request (reviews and replies), oldest first
+
+${earlier:-None.}"
 
 args=(-p "$prompt"
     --allowedTools Read Grep Glob Agent Task
