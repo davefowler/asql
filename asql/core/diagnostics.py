@@ -46,6 +46,8 @@ from dataclasses import dataclass, field
 
 from sqlglot import exp
 
+from asql.core.settings import SettingError
+
 if t.TYPE_CHECKING:
     from sqlglot.tokens import Token
 
@@ -243,8 +245,6 @@ def ignored_codes(
 ) -> frozenset[str]:
     """The codes an `ignore_diagnostics` value names, checked against the
     registry: only a declared warning can be ignored."""
-    from asql.core.settings import SettingError
-
     if not value:
         return frozenset()
     names = value.split(",") if isinstance(value, str) else list(value)

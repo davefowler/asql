@@ -128,9 +128,9 @@ def reference_table(
     from asql.stdlib import REGISTRY
 
     page = _Page(registry or REGISTRY, REGISTRY)
-    if kind == "functions":
+    if kind == "functions" and not which:
         return page.other_functions()
-    if kind == "steps":
+    if kind == "steps" and not which:
         return page.steps_table(*page.steps, examples=True)
     if kind == "operators" and which in ("", "infix", "prefix"):
         return page.operators_table(which, examples=True)

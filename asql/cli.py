@@ -7,23 +7,30 @@
 
 Warnings and errors go to stderr in their text form (`error[CODE]: ...` with
 `Fix:`, `At:` and `Docs:` lines when the diagnostic has a code). With `--json`
-`compile` and `check` print one JSON object on stdout instead, whatever
-happens.
+anywhere on the command line, `compile` and `check` print one JSON object on
+stdout instead and nothing on stderr, whatever happens: a mistyped option
+included.
 
 Exit status, for every command:
 
 - 0: done (for `compile` and `check`: the query compiles, warnings or not);
-- 1: the query does not compile;
-- 2: the command could not be run as given: an unknown option, dialect,
-  plugin or page, or a file that cannot be read, parsed or written.
+- 1: the query does not compile (an empty query included);
+- 2: the command could not be run as given: an unknown command, option,
+  dialect, plugin or page, or a schema, plugin or query file that cannot be
+  read, a schema or plugin that cannot be loaded, a path that cannot be
+  written;
+- 70: a fault inside ASQL. One line says so; `--debug` (or `ASQL_DEBUG=1`)
+  adds the traceback.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
+import traceback
 import typing as t
 from pathlib import Path
 
@@ -36,32 +43,68 @@ if t.TYPE_CHECKING:
     from asql.core import Plugin
     from asql.schema import Schema
 
-# What the text of a query can get wrong, a `SET` with a bad value included.
-# Any other exception (a bare ValueError from inside a pass, say) is a bug in
-# ASQL and is left to raise.
+# What the text of a query can get wrong. Any other exception from the
+# compiler (a bare ValueError from inside a pass, say) is a fault in ASQL and
+# is reported as one.
 QUERY_ERRORS = (ASQLError, sqlglot.errors.SqlglotError, SettingError)
+ISSUES_URL = "https://github.com/davefowler/asql/issues"
+EXIT_QUERY, EXIT_USAGE, EXIT_INTERNAL = 1, 2, 70
 _ANSI_CODES = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def main(argv: t.Sequence[str] | None = None) -> int:
     """Run the command; returns the exit status."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # Known before the arguments are parsed, so that a mistake in them is
+    # answered in the form that was asked for.
+    command = next((word for word in argv if not word.startswith("-")), None)
+    asked = argparse.Namespace(
+        json="--json" in argv and command in ("compile", "check"),
+        sql=command == "compile",
+        debug="--debug" in argv or bool(os.environ.get("ASQL_DEBUG")),
+    )
     parser = _parser()
-    args = parser.parse_args(argv)
-    if not getattr(args, "run", None):
-        parser.print_help(sys.stderr)
-        return 2
     try:
+        args = parser.parse_args(argv)
+        if not getattr(args, "run", None):
+            raise _UsageError("a command is required", parser.format_help())
         return t.cast(int, args.run(args))
     except _UsageError as error:
-        if getattr(args, "json", False):
-            print(json.dumps(_report(args, ok=False, error=str(error)), indent=2))
+        if asked.json:
+            print(json.dumps(_report(asked, ok=False, error=str(error)), indent=2))
         else:
-            print(f"asql: error: {error}", file=sys.stderr)
-        return 2
+            print(f"{error.usage}asql: error: {error}", file=sys.stderr)
+        return EXIT_USAGE
+    except Exception as error:  # noqa: BLE001 - the last line of defence
+        said = (
+            f"internal error ({type(error).__name__}: {_plain(str(error))}): this "
+            f"is a fault in ASQL, not in the query; please report it at {ISSUES_URL}"
+        )
+        if asked.debug:
+            traceback.print_exc(file=sys.stderr)
+        elif not asked.json:
+            said += " (run again with --debug for the traceback)"
+        if asked.json:
+            print(json.dumps(_report(asked, ok=False, error=said), indent=2))
+        else:
+            print(f"asql: {said}", file=sys.stderr)
+        return EXIT_INTERNAL
 
 
 class _UsageError(Exception):
     """The command cannot be run as given (exit status 2)."""
+
+    def __init__(self, message: str, usage: str = "") -> None:
+        super().__init__(message)
+        self.usage = usage
+
+
+class _Parser(argparse.ArgumentParser):
+    """argparse, reporting a mistake to `main` and not exiting on its own:
+    `main` answers it as text or, with `--json`, as the JSON object."""
+
+    def error(self, message: str) -> t.NoReturn:
+        raise _UsageError(message, self.format_usage())
 
 
 def _report(
@@ -76,10 +119,11 @@ def _report(
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="asql",
         description="ASQL: SQL written in pipeline order, compiled to SQL.",
     )
+    _debug_argument(parser)
     commands = parser.add_subparsers(metavar="COMMAND")
 
     compile_ = commands.add_parser(
@@ -110,6 +154,7 @@ def _parser() -> argparse.ArgumentParser:
     skill.add_argument("name", nargs="?", default="asql", metavar="NAME")
     skill.add_argument("--list", action="store_true", help="list the pages")
     _plugin_argument(skill)
+    _debug_argument(skill)
     skill.set_defaults(run=_skill)
 
     init = commands.add_parser(
@@ -160,12 +205,22 @@ def _query_arguments(command: argparse.ArgumentParser) -> None:
         "JSON in the form asql.compile(schema=...) takes",
     )
     _plugin_argument(command)
+    _debug_argument(command)
     command.add_argument(
         "--json",
         action="store_true",
         help="print one JSON object, whatever happens: ok, diagnostics, sql "
         "(compile only), and error (with diagnostic, when it has a code) when "
         "the query does not compile or the command cannot run",
+    )
+
+
+def _debug_argument(command: argparse.ArgumentParser) -> None:
+    command.add_argument(
+        "--debug",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="show the traceback of a fault inside ASQL (also: ASQL_DEBUG=1)",
     )
 
 
@@ -193,6 +248,10 @@ def _compile(args: argparse.Namespace) -> int:
         )
     except QUERY_ERRORS as error:
         return _failed(error, args)
+    if not result.sql:
+        return _failed(
+            ASQLError("the query is empty: there is no statement in it"), args
+        )
 
     if args.json:
         diagnostics = [d.to_dict() for d in result.diagnostics]
@@ -259,12 +318,16 @@ def _plain(text: str) -> str:
 
 
 def _read(name: str) -> str:
-    if name == "-":
-        return sys.stdin.read()
     try:
-        return Path(name).read_text(encoding="utf-8")
+        if name == "-":
+            # Bytes, so that text that is not UTF-8 is refused here and not
+            # by the stream, wherever it is first read.
+            stream = getattr(sys.stdin, "buffer", None)
+            return stream.read().decode("utf-8") if stream else sys.stdin.read()
+        return Path(name).read_bytes().decode("utf-8")
     except UnicodeDecodeError as error:
-        raise _UsageError(f"cannot read {name}: it is not UTF-8 text") from error
+        what = "standard input" if name == "-" else name
+        raise _UsageError(f"cannot read {what}: it is not UTF-8 text") from error
     except OSError as error:
         raise _UsageError(f"cannot read {name}: {error.strerror or error}") from error
 
@@ -276,38 +339,71 @@ def _schema(name: str | None) -> Schema | None:
 
     from asql.schema import Schema
 
-    path = Path(name)
+    def refuse(why: str, error: Exception | None = None) -> t.NoReturn:
+        raise _UsageError(f"cannot read schema {name}: {why}") from error
+
+    is_json = Path(name).suffix.lower() == ".json"
     try:
-        if path.suffix.lower() == ".json":
-            return Schema.from_dict(json.loads(path.read_text(encoding="utf-8")))
-        return Schema.from_yaml(path)
+        text = Path(name).read_bytes().decode("utf-8")
+        data = json.loads(text) if is_json else yaml.safe_load(text)
     except OSError as error:
-        raise _UsageError(
-            f"cannot read schema {name}: {error.strerror or error}"
-        ) from error
+        refuse(str(error.strerror or error), error)
     except UnicodeDecodeError as error:
-        raise _UsageError(f"cannot read schema {name}: not UTF-8 text") from error
+        refuse("it is not UTF-8 text", error)
     except (yaml.YAMLError, ValueError) as error:
         # A parser's message spans lines; the first says what and where.
-        first = " ".join(str(error).split("\n")[0].split())
-        raise _UsageError(f"cannot read schema {name}: {first}") from error
-    except (KeyError, TypeError, AttributeError) as error:
-        raise _UsageError(
-            f"cannot read schema {name}: not in the form of a schema "
-            "(tables with their columns, and relationships)"
-        ) from error
+        refuse(" ".join(str(error).split("\n")[0].split()), error)
+
+    # The loaders trust the shape, so it is checked here: what they raise
+    # after this is a fault of theirs and is not blamed on the file.
+    if data is None and not is_json:
+        data = {}
+    if not isinstance(data, dict):
+        refuse("it must be a mapping with `tables` (and `relationships`)")
+    tables = data.get("tables") or {}
+    if not isinstance(tables, dict):
+        refuse("`tables` must map each table's name to its columns")
+    for table, described in tables.items():
+        columns = described.get("columns") if isinstance(described, dict) else described
+        if described is not None and not isinstance(columns, (list, dict, type(None))):
+            refuse(f"table `{table}` must give its columns as a list")
+    relationships = data.get("relationships") or []
+    if not isinstance(relationships, list):
+        refuse("`relationships` must be a list")
+    ends = ("from_table", "from_column", "to_table") if is_json else ("from", "to")
+    for relationship in relationships:
+        if not isinstance(relationship, dict) or not all(
+            isinstance(relationship.get(end), str) for end in ends
+        ):
+            refuse(f"each relationship needs {', '.join(f'`{e}`' for e in ends)}")
+    return Schema.from_dict(data) if is_json else Schema.from_yaml(name)
 
 
 def _plugins(names: list[str]) -> list[Plugin]:
-    """The plugins named, loaded and checked against the language's own."""
-    from asql.plugins import load_all
-    from asql.stdlib import REGISTRY
+    """The plugins named: loaded, checked against the language's own, and
+    their `def` statements parsed, so that nothing about a plugin is left to
+    go wrong while the query is compiled."""
+    from asql.dialect import ASQL
+    from asql.plugins import load
 
-    try:
-        plugins = load_all(names)
-        REGISTRY.extended(plugins)
-    except ValueError as error:
-        raise _UsageError(str(error)) from error
+    plugins: list[Plugin] = []
+    for name in names:
+        try:
+            plugin = load(name)
+            ASQL.with_plugins([*plugins, plugin])
+        except OSError as error:
+            raise _UsageError(
+                f"cannot load plugin {name}: {error.strerror or error}"
+            ) from error
+        except Exception as error:  # noqa: BLE001 - a plugin is the user's code
+            # The first line: a coded error's Fix and Docs lines are about
+            # queries, and a parser's message underlines text over two lines.
+            first = _plain(str(error)).split("\n")[0].strip()
+            text = first or type(error).__name__
+            if name not in text:
+                text = f"cannot load plugin {name}: {text}"
+            raise _UsageError(text) from error
+        plugins.append(plugin)
     return plugins
 
 
@@ -318,6 +414,8 @@ def _dialect(name: str) -> str:
 
     name = _WRITE_ALIASES.get(name.lower(), name)
     try:
+        if not name.strip():
+            raise ValueError("no dialect named")
         Dialect.get_or_raise(name)
     except ValueError as error:
         raise _UsageError(

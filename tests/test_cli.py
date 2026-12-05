@@ -146,7 +146,7 @@ class TestCompile:
         assert "week_start" in capsys.readouterr().err
 
     def test_a_bug_in_the_compiler_is_not_reported_as_a_query_error(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, capsys
     ):
         import asql
 
@@ -154,8 +154,10 @@ class TestCompile:
             raise ValueError("a bug inside a pass")
 
         monkeypatch.setattr(asql, "compile", broken)
-        with pytest.raises(ValueError, match="a bug inside a pass"):
-            main(["compile", _query(tmp_path, "from users")])
+        assert main(["compile", _query(tmp_path, "from users")]) == 70
+        err = capsys.readouterr().err
+        assert "internal error (ValueError: a bug inside a pass)" in err
+        assert "Traceback" not in err
 
 
 def _bad_schema(tmp_path, name, content):
@@ -261,9 +263,8 @@ class TestUsageErrors:
             assert json.loads(out)["ok"] is False
 
     def test_check_does_not_take_pretty(self, tmp_path, capsys):
-        with pytest.raises(SystemExit) as raised:
-            main(["check", _query(tmp_path, "from users"), "--pretty"])
-        assert raised.value.code == 2
+        assert main(["check", _query(tmp_path, "from users"), "--pretty"]) == 2
+        assert "--pretty" in capsys.readouterr().err
 
     def test_a_query_error_still_exits_1(self, tmp_path, capsys):
         assert main(["check", _query(tmp_path, "from orders where"), "--json"]) == 1
@@ -301,12 +302,24 @@ class TestJson:
         assert result["diagnostic"]["span"]["line"] == 1
         assert result["error"] == result["diagnostic"]["message"]
 
-    def test_uncoded_error(self, tmp_path, capsys):
+    def test_a_bad_setting_value_has_a_code(self, tmp_path, capsys):
         path = _query(tmp_path, "SET week_start = someday; from users")
         assert main(["compile", path, "--json"]) == 1
         result = json.loads(capsys.readouterr().out)
         assert "week_start" in result["error"]
-        assert "diagnostic" not in result
+        assert result["diagnostic"]["code"] == "ERR-SETTING-VALUE"
+
+    def test_a_mistyped_option_is_answered_in_json_too(self, tmp_path, capsys):
+        path = _query(tmp_path, "from users")
+        assert main(["compile", path, "--json", "--bogus"]) == 2
+        out, err = capsys.readouterr()
+        assert err == ""
+        assert json.loads(out) == {
+            "ok": False,
+            "sql": [],
+            "diagnostics": [],
+            "error": "unrecognized arguments: --bogus",
+        }
 
 
 class TestCheck:

@@ -478,13 +478,13 @@ class TestDiagnostics:
         assert data["diagnostic"]["code"] == "ERR-FANOUT-UNPROTECTED"
         assert data["diagnostic"]["fields"]["many"] == "order_items"
 
-    def test_an_uncoded_error_is_text_only(self) -> None:
-        # A setting's value is refused with a ValueError, which has no code.
+    def test_a_bad_setting_value_has_a_code(self) -> None:
         data = post(
             "/api/compile",
             {"asql": "SET week_start = someday; from users", "dialect": "duckdb"},
         )
-        assert set(data) == {"error"}
+        assert set(data) == {"error", "diagnostic"}
+        assert data["diagnostic"]["code"] == "ERR-SETTING-VALUE"
 
     def test_a_syntax_error_has_a_code_and_a_position(self) -> None:
         data = post(

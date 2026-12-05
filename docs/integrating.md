@@ -211,18 +211,20 @@ relationships: an `asql_schema.yml` file, or JSON in the form
 `compile` alone takes `--pretty`, which indents the SQL.
 
 Warnings and errors go to standard error in their [text form](reference/errors.md).
-With `--json` the command prints one object on standard output instead,
-whatever happens: `ok`, `diagnostics`, `sql` (from `compile`; `check` has no
-such key), and `error` when it failed, with `diagnostic` beside it when the
-error has a code.
+With `--json` anywhere on the command line the command prints one object on
+standard output instead and nothing on standard error, whatever happens (a
+mistyped option included; only `--help` prints help): `ok`, `diagnostics`,
+`sql` (from `compile`; `check` has no such key), and `error` when it failed,
+with `diagnostic` beside it when the error has a code.
 
 | Exit status | Meaning |
 |---|---|
 | 0 | The query compiles (warnings or not) |
-| 1 | The query does not compile |
-| 2 | The command could not run as given: an unknown option, dialect or plugin, or a query, schema or plugin file that cannot be read or parsed |
+| 1 | The query does not compile: a syntax error, a compilation error, a `SET` with a bad value, or no statement at all |
+| 2 | The command could not run as given: an unknown command, option, dialect or plugin; a query, schema or plugin file that cannot be read (missing, a directory, not UTF-8); a schema that is not in the form of a schema; a plugin that cannot be loaded |
+| 70 | A fault inside ASQL, not in the query: one line that says so and asks for a report. `--debug`, or `ASQL_DEBUG=1` in the environment, adds the traceback |
 
-`asql skill` and `asql init skills` use 0 and 2 the same way.
+`asql skill` and `asql init skills` use 0, 2 and 70 the same way.
 
 ## AI Agents
 

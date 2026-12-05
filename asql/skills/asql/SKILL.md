@@ -144,9 +144,9 @@ echo "from users limit 5" | asql compile - --to duckdb
 
 `--schema schema.yml` gives the tables, columns and relationships (needed to
 join without `on`). `--plugin NAME` loads definitions. `--json` always prints
-one object: `ok`, `diagnostics`, `sql` (from `compile`), and `error` on
-failure. Exit 1: the query is wrong; 2: the command or a file is. Run
-`asql check` on every query you write, before you show it.
+one object, a bad option included: `ok`, `diagnostics`, `sql` (`compile`
+only), `error` on failure. Exit 1: the query is wrong; 2: the command or
+a file is; 70: ASQL is. Run `asql check` on every query before you show it.
 
 ## Reading a diagnostic
 
