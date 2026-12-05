@@ -352,6 +352,23 @@ def spine_by(p: ASQLParser, query: exp.Select) -> exp.Select:
     return grouping._project(query, marked, aggregates)
 
 
+def _except_is_set_operation(p: ASQLParser) -> bool:
+    """`except` with a query after it (`except from b select x`, `except
+    all ...`, `except (...)`) is the set operation, as `union` and
+    `intersect` are; with column names after it, it drops them."""
+    tokens = p._tokens[p._index + 1 : p._index + 3]
+    if tokens and tokens[0].token_type in (TokenType.ALL, TokenType.DISTINCT):
+        return True
+    if tokens and tokens[0].token_type == TokenType.L_PAREN:
+        tokens = tokens[1:]  # `except (from ...)`, not `except (a, b)`
+    return bool(tokens) and tokens[0].token_type in (
+        TokenType.FROM,
+        TokenType.SELECT,
+        TokenType.WITH,
+        TokenType.L_PAREN,
+    )
+
+
 def except_(p: ASQLParser, query: exp.Query) -> exp.Query:
     """Parse EXCEPT column operator."""
     # EXCEPT col1, col2 - exclude columns
@@ -715,6 +732,7 @@ plugin.step(
 plugin.step(
     "EXCEPT",
     token=TokenType.EXCEPT,
+    guard=lambda p: not _except_is_set_operation(p),
     after_limit=True,
     trailing=True,
     doc="Drop the named columns and keep the rest.",

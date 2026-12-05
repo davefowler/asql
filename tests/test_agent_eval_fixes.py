@@ -221,3 +221,28 @@ def test_count_shorthand_takes_a_function_call() -> None:
     )
     # `# name` alone is unchanged.
     assert transpile("from t select # a as n") == "SELECT COUNT(a) AS n FROM t"
+
+
+# `except` between two queries -------------------------------------------------
+@pytest.mark.parametrize(
+    ("second", "sql"),
+    [
+        ("from customers select email", "EXCEPT SELECT email FROM customers"),
+        ("select email from customers", "EXCEPT SELECT email FROM customers"),
+        ("(from customers select email)", "EXCEPT (SELECT email FROM customers)"),
+        ("all from customers select email", "EXCEPT ALL SELECT email FROM customers"),
+    ],
+)
+def test_except_before_a_query_is_the_set_operation(second: str, sql: str) -> None:
+    """Like `union` and `intersect`, with no parentheses needed."""
+    assert transpile(f"from newsletter select email\nexcept\n{second}") == (
+        f"SELECT email FROM newsletter {sql}"
+    )
+
+
+def test_except_before_columns_still_drops_them() -> None:
+    dropped = transpile("from users except password_hash, notes", dialect="duckdb")
+    assert dropped == "SELECT * EXCLUDE (notes, password_hash) FROM users"
+    assert transpile(
+        "from users where active except notes limit 3", dialect="duckdb"
+    ).startswith("SELECT * EXCLUDE (notes) FROM users")

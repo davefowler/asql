@@ -69,6 +69,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/architecture.md` is rewritten to describe the code as it is (core, standard library, pipeline parser, passes)
 
 ### Fixed
+- `except` followed by a query is the set operation without parentheses, like `union` and `intersect`: `from newsletter select email except from customers select email` (also `except all ...`, `except select ...`) failed with `ERR-MISSING-NAME`, the keyword having been read as the column-dropping step
 - `#` and `##` before a function call count its result: `# try_cast(raw as double)` and `## lower(email)` failed with `ERR-SYNTAX: Expecting )`, the name having been read as a column
 - Docs: `value::integer?` was shown as a working safe cast on five pages; it does not parse (it is a future idea, `docs/spec_future.md`). The pages show `try_cast(value as integer)`
 - A `group by` key whose alias is the name of a column the query reads elsewhere (`& customers on orders.customer_id = customers.id` then `group by customers.id as customer_id`) groups by its expression: `GROUP BY customer_id` bound to the input column and the database refused the select list. Only aliases named in the select list were checked before; the join conditions and `where` count now
