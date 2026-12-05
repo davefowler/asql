@@ -380,6 +380,15 @@ def process_asql_blocks(markdown_content: str, show_split_pane: bool = True) -> 
 
         return tabs_html
 
+    # A fence the pattern below does not read as one (`~~~`, or four backticks
+    # and more) would be shown as text, or cut short, and never compiled.
+    other = re.search(r"^[ \t]*(?:~{3,}|`{4,})asql-play[^\n]*$", markdown_content, re.M)
+    if other:
+        raise ValueError(
+            f"{other.group(0).strip()!r}: write an asql-play fence with exactly "
+            "three backticks (```asql-play)"
+        )
+
     # Replace all ASQL blocks
     processed_content = re.sub(
         asql_pattern, replace_asql_block, markdown_content, flags=re.DOTALL

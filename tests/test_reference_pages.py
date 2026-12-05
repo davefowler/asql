@@ -98,6 +98,8 @@ def test_keywords_page_lists_every_step_from_the_registry():
     [
         "<!-- asql:function -->",
         "<!-- asql:operators postfix -->",
+        "<!-- asql:steps extra -->",
+        "<!-- asql:functions infix -->",
         "<!-- asql:skill -->",
         "<!-- asql:skill nope -->",
         "<!-- asql:diagnostics errors -->",
@@ -131,6 +133,14 @@ def test_a_runnable_fence_the_build_would_skip_fails_it():
     with pytest.raises(ValueError, match="asql-play"):
         macros.process_asql_blocks(
             '```asql-play title="x"\nfrom users\n```\n', show_split_pane=False
+        )
+
+
+@pytest.mark.parametrize("fence", ["~~~", "~~~~", "````", "`````"])
+def test_a_runnable_fence_of_another_kind_fails_the_build(fence):
+    with pytest.raises(ValueError, match="three backticks"):
+        _macros().process_asql_blocks(
+            f"{fence}asql-play\nfrom users\n{fence}\n", show_split_pane=False
         )
 
 

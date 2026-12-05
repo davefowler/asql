@@ -624,12 +624,13 @@ def recurse(p: ASQLParser, query: exp.Query) -> exp.Query:
     # Optional max depth
     max_depth = 100  # Default
     if p._match(TokenType.COMMA):
-        if p._match(TokenType.NUMBER, advance=False):
-            assert (
-                p._curr is not None
-            )  # _match(advance=False) matched: _curr is the token
-            max_depth = int(p._curr.text)
-            p._advance()
+        depth = (
+            p._curr.text if p._curr and p._curr.token_type == TokenType.NUMBER else ""
+        )
+        if not depth.isdigit():
+            p.raise_coded(dx.MISSING_NUMBER, after=f"recurse({fk_col_name},")
+        max_depth = int(depth)
+        p._advance()
 
     if not p._match(TokenType.R_PAREN):
         p.raise_coded(dx.UNCLOSED, closer=")", opened="`recurse(`")

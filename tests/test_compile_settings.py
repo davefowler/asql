@@ -13,6 +13,7 @@ import asql
 from asql import CompileSettings
 from asql.config import KNOWN_COMPILE_SETTINGS, ASQLConfig
 from asql.dialect import ASQL
+from asql.errors import ASQLError
 
 from .fixtures import transpile
 
@@ -169,19 +170,19 @@ class TestSettingsValidation:
     """Test validation of SET statement values."""
 
     def test_invalid_week_start_raises_error(self):
-        """Invalid week_start value should raise ValueError."""
+        """An invalid week_start value in SET is a coded error."""
         asql = ASQL()
 
         query = "SET week_start = 'wednesday'; from orders"
-        with pytest.raises(ValueError, match="must be 'monday' or 'sunday'"):
+        with pytest.raises(ASQLError, match="must be 'monday' or 'sunday'"):
             sqlglot.transpile(query, read=asql, write="postgres")
 
     def test_invalid_equality_raises_error(self):
-        """Invalid equality value should raise ValueError."""
+        """An invalid equality value in SET is a coded error."""
         asql = ASQL()
 
         query = "SET equality = 'triple'; from orders"
-        with pytest.raises(ValueError, match="must be 'single' or 'double'"):
+        with pytest.raises(ASQLError, match="must be 'single' or 'double'"):
             sqlglot.transpile(query, read=asql, write="postgres")
 
     def test_valid_week_start_values(self):

@@ -127,7 +127,8 @@ MISSING_NUMBER = plugin.diagnostic(
     fix="Write a number after `{after}`, for example `{after} 10`.",
     doc=(
         "`limit`, `offset` and `sample` take a literal number. They were "
-        "followed by something else, or by nothing."
+        "followed by something else, or by nothing. The depth in "
+        "`recurse(column, depth)` is a whole number."
     ),
 )
 
@@ -321,6 +322,19 @@ INVALID_DATE_LITERAL = plugin.diagnostic(
 )
 
 # --- SET ------------------------------------------------------------------------
+
+SETTING_VALUE = plugin.diagnostic(
+    "ERR-SETTING-VALUE",
+    title="SET gives a setting a value it does not take",
+    message="{problem}",
+    fix="Give the setting a value it takes; the message says which.",
+    doc=(
+        "A setting takes a number, `true` or `false`, or one of a few words, "
+        "according to its declaration: `SET week_start = 'tuesday'` is "
+        "refused because `week_start` is 'monday' or 'sunday'. "
+        "`ignore_diagnostics` takes the codes of declared warnings only."
+    ),
+)
 
 UNKNOWN_SETTING = plugin.diagnostic(
     "ERR-UNKNOWN-SETTING",

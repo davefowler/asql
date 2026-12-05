@@ -38,6 +38,7 @@ from asql.core.diagnostics import (
     DEFINITION_RECURSION,
     SPAN_META,
     DiagnosticDef,
+    ignored_codes,
     span_at,
 )
 from asql.core.hooks import OperatorDef, StepDef, takes_dialect
@@ -48,6 +49,7 @@ from asql.core.provenance import (
     remember,
     remember_call,
 )
+from asql.core.settings import SettingError
 from asql.dialect import staging
 from asql.dialect.staging import (
     GROUP_STAGE,
@@ -232,7 +234,12 @@ class ASQLParser(Parser):
             elif key == "schema":
                 # The one setting that is an object, not a value.
                 self.raise_coded(dx.SCHEMA_SET_INLINE, setting=key)
-            value = self.normalize_setting(key, value)
+            try:
+                value = self.normalize_setting(key, value)
+                if key == "ignore_diagnostics":
+                    ignored_codes(value, self.REGISTRY.diagnostics)
+            except SettingError as error:
+                self.raise_coded(dx.SETTING_VALUE, problem=str(error))
 
             if key.endswith("_alias_prefix"):
                 # e.g., count_alias_prefix = 'num' → alias_prefixes['count'] = 'num'

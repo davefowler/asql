@@ -330,7 +330,7 @@ A name is missing. A place that takes a name has none, or has something that can
 
 ### ERR-MISSING-NUMBER
 
-A number is missing. `limit`, `offset` and `sample` take a literal number. They were followed by something else, or by nothing.
+A number is missing. `limit`, `offset` and `sample` take a literal number. They were followed by something else, or by nothing. The depth in `recurse(column, depth)` is a whole number.
 
 - Message: Expected a number after `{after}`
 - Fix: Write a number after `{after}`, for example `{after} 10`.
@@ -439,6 +439,13 @@ The schema set with SET. The schema is an object (tables, columns, relationships
 
 - Message: The schema cannot be set inline with `SET {setting}`
 - Fix: Pass the schema to the call: `asql.transpile(query, schema=...)`.
+
+### ERR-SETTING-VALUE
+
+SET gives a setting a value it does not take. A setting takes a number, `true` or `false`, or one of a few words, according to its declaration: `SET week_start = 'tuesday'` is refused because `week_start` is 'monday' or 'sunday'. `ignore_diagnostics` takes the codes of declared warnings only.
+
+- Message: {problem}
+- Fix: Give the setting a value it takes; the message says which.
 
 ### ERR-SPINE-NO-SOURCE
 
