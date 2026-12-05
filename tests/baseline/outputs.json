@@ -1907,7 +1907,7 @@
    "SELECT EXTRACT(DOW FROM d) AS dow FROM t"
   ],
   "snowflake": [
-   "SELECT DAYOFWEEK(d) AS dow FROM t"
+   "SELECT (DAYOFWEEKISO(d) % 7) AS dow FROM t"
   ],
   "bigquery": [
    "SELECT (EXTRACT(DAYOFWEEK FROM d) - 1) AS dow FROM t"
@@ -1927,7 +1927,7 @@
    "SELECT * FROM t WHERE EXTRACT(DOW FROM d) IN (0, 6)"
   ],
   "snowflake": [
-   "SELECT * FROM t WHERE DAYOFWEEK(d) IN (0, 6)"
+   "SELECT * FROM t WHERE (DAYOFWEEKISO(d) % 7) IN (0, 6)"
   ],
   "bigquery": [
    "SELECT * FROM t WHERE (EXTRACT(DAYOFWEEK FROM d) - 1) IN (0, 6)"
@@ -4839,7 +4839,7 @@
    "SELECT *, DATE_TRUNC('YEAR', order_date) AS year, DATE_TRUNC('MONTH', order_date) AS month, EXTRACT(DOW FROM order_date) AS day_of_week, CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(order_date AS TIMESTAMP)) / 86400 AS BIGINT) AS days_ago FROM orders"
   ],
   "snowflake": [
-   "SELECT *, DATE_TRUNC('YEAR', order_date) AS year, DATE_TRUNC('MONTH', order_date) AS month, DAYOFWEEK(order_date) AS day_of_week, DATEDIFF(DAY, order_date, CURRENT_TIMESTAMP()) AS days_ago FROM orders"
+   "SELECT *, DATE_TRUNC('YEAR', order_date) AS year, DATE_TRUNC('MONTH', order_date) AS month, (DAYOFWEEKISO(order_date) % 7) AS day_of_week, DATEDIFF(DAY, order_date, CURRENT_TIMESTAMP()) AS days_ago FROM orders"
   ],
   "bigquery": [
    "SELECT *, DATE_TRUNC(order_date, YEAR) AS year, DATE_TRUNC(order_date, MONTH) AS month, (EXTRACT(DAYOFWEEK FROM order_date) - 1) AS day_of_week, DATE_DIFF(CURRENT_TIMESTAMP(), order_date, DAY) AS days_ago FROM orders"

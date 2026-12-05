@@ -168,6 +168,12 @@ _compile(
     lambda ast, ctx: date_parts.transform_sqlite_day_of_week(ast),
     targets=["sqlite"],
 )
+# Snowflake's DAYOFWEEK depends on the session's WEEK_START.
+_compile(
+    "snowflake_day_of_week",
+    lambda ast, ctx: date_parts.transform_snowflake_day_of_week(ast),
+    targets=["snowflake"],
+)
 # Relative dates move to CURRENT_DATE first, so their intervals type as DATE.
 _compile(
     "relative_date_comparisons",

@@ -231,3 +231,18 @@ def transform_sqlite_day_of_week(ast: exp.Expr) -> exp.Expr:
             exp.DataType.Type.INT,
         ),
     )
+
+
+def transform_snowflake_day_of_week(ast: exp.Expr) -> exp.Expr:
+    """Snowflake's DAYOFWEEK follows the session's WEEK_START parameter (0 to
+    6 from Sunday only under the default). DAYOFWEEKISO is 1 (Monday) to 7
+    (Sunday) whatever the session says, so modulo 7 it is 0 (Sunday) to 6."""
+    return _replace_day_of_week(
+        ast,
+        lambda operand: exp.paren(
+            exp.Mod(
+                this=exp.DayOfWeekIso(this=operand),
+                expression=exp.Literal.number(7),
+            )
+        ),
+    )
