@@ -546,7 +546,7 @@ class Registry:
     def natural_functions(self) -> dict[str, Builder]:
         """NAME → builder for the prefix-word form (`sum amount`)."""
         return {
-            written: function.build
+            written: _remembering(written, function)
             for written, function in self.functions.items()
             if function.natural and function.build is not None
         }
