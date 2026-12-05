@@ -122,7 +122,9 @@ What to look for:
 
 Change one thing (a sentence in the skill template, one message), rerun the
 same scenarios with the same model, and compare the two summaries. Results
-are not committed; put what a round taught in the PR that acts on it.
+are not committed; put what a round taught in the PR that acts on it, and
+in a report under `evals/rounds/` (what was measured, what changed, the
+before/after table, what the numbers do not support).
 Transcripts contain paths from the machine they ran on: do not paste them
 into the repository.
 
