@@ -42,6 +42,7 @@ from asql.stdlib.rewrites.underscore_shorthands import (
 )
 from asql.stdlib.targets import casts, date_parts, unnest
 from asql.stdlib.targets.arg_max import transform_arg_max_min
+from asql.stdlib.targets.snowflake_try_cast import transform_snowflake_try_cast
 
 plugin = Plugin("asql.passes")
 
@@ -187,6 +188,12 @@ _compile(
     lambda ast, ctx: date_parts.transform_bigquery_calendar_intervals(ast, ctx.schema),
     targets=["bigquery"],
     after=["relative_date_comparisons"],
+)
+# Snowflake's TRY_CAST takes text only; sqlglot would print a plain CAST.
+_compile(
+    "snowflake_try_cast",
+    lambda ast, ctx: transform_snowflake_try_cast(ast),
+    targets=["snowflake"],
 )
 _compile("arg_max", lambda ast, ctx: transform_arg_max_min(ast, ctx.target or ""))
 _compile(

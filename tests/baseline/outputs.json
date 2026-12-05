@@ -3111,7 +3111,7 @@
   ],
   "postgres": "ERROR ASQLDialectError",
   "snowflake": [
-   "WITH __tmp1 AS (SELECT CAST(a AS INT) AS b FROM t) SELECT * FROM __tmp1 WHERE CAST(c AS DATE) > d"
+   "WITH __tmp1 AS (SELECT TRY_CAST(CAST(a AS VARCHAR) AS INT) AS b FROM t) SELECT * FROM __tmp1 WHERE TRY_CAST(CAST(c AS VARCHAR) AS DATE) > d"
   ],
   "bigquery": [
    "WITH __tmp1 AS (SELECT SAFE_CAST(a AS INT64) AS b FROM t) SELECT * FROM __tmp1 WHERE SAFE_CAST(c AS DATE) > d"

@@ -49,7 +49,7 @@ from events
 - DuckDB: `TRY_CAST(value AS INT)` ✅
 - BigQuery: `SAFE_CAST(value AS INT64)` ✅
 - Redshift: `TRY_CAST(value AS INTEGER)` ✅
-- Snowflake: ⚠️ `TRY_CAST` there takes text only, so it is kept when the argument is known to be text and otherwise compiles to a plain `CAST`
+- Snowflake: `TRY_CAST(CAST(value AS VARCHAR) AS INT)` ✅ (Snowflake's `TRY_CAST` takes text only, so an argument that is not known to be text is cast to text first; a string literal, a `::text` cast or a concatenation is passed as written)
 - PostgreSQL: ❌ **Not supported** - raises `ASQLDialectError`
 - MySQL: ❌ **Not supported** - raises `ASQLDialectError`
 - SQLite: ❌ **Not supported** - raises `ASQLDialectError`
@@ -99,7 +99,7 @@ group by rollup(year(date), month(date)) (
 | Feature | BigQuery | Snowflake | DuckDB | PostgreSQL | MySQL | SQLite | Redshift |
 |---------|----------|-----------|--------|------------|-------|--------|----------|
 | Column operators (`except`, `rename`, `replace`) | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
-| `try_cast` | ✅ | ⚠️ | ✅ | ❌ | ❌ | ❌ | ✅ |
+| `try_cast` | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ |
 | `spine by` (basic) | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ |
 | `spine by` with ROLLUP/CUBE | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ❌ | ⚠️ |
 | `generate_series` for spines | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ |
