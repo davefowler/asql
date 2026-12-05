@@ -2,6 +2,16 @@
 
 Complete reference of ASQL built-in functions.
 
+## Every Function
+
+The functions ASQL adds to those of the target dialect, which all work as
+well. This table is generated from the compiler's registry, so it is the list
+the installed version has; the sections after it explain each family. "Also
+written" gives other names for a function and its paren-free forms, where `x`
+is the argument (see [Function Shorthand](../concepts/shorthand.md)).
+
+<!-- asql:functions -->
+
 ## Aggregate Functions
 
 ### count

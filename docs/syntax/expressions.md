@@ -74,14 +74,14 @@ where filename iends with ".pdf"     -- Case-insensitive ends with
 
 ### Pattern Matching
 
-The `matches` operator supports SQL `LIKE` syntax with `%` and `_` wildcards:
+The `matches` operator takes a regular expression. For a `LIKE` pattern with `%` and `_` wildcards, use `like`:
 
 ```asql
-where email matches "%@gmail.com"
-where phone matches "555-___-____"
+where email matches "@gmail\.com$"
+where phone like "555-___-____"
 ```
 
-**Note**: `matches` uses LIKE syntax (with `%` and `_` wildcards), not regex.
+**Note**: the regular expression is passed to the target database, so its flavor is the target's (`REGEXP_MATCHES` on DuckDB, `~` on PostgreSQL, `REGEXP_CONTAINS` on BigQuery).
 
 ### SQL Equivalents
 
@@ -93,7 +93,7 @@ where phone matches "555-___-____"
 | `istarts with "pattern"` | `ILIKE 'pattern%'` or `LOWER(column) LIKE LOWER('pattern%')` |
 | `ends with "pattern"` | `LIKE '%pattern'` |
 | `iends with "pattern"` | `ILIKE '%pattern'` or `LOWER(column) LIKE LOWER('%pattern')` |
-| `matches "%pattern%"` | `LIKE '%pattern%'` |
+| `matches "^pat"` | `REGEXP_MATCHES(column, '^pat')` (DuckDB), `column ~ '^pat'` (PostgreSQL) |
 
 ### Examples
 

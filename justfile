@@ -52,6 +52,11 @@ fix:
 vocabulary:
     uv run --all-extras --locked python -c "from asql.editor import write_editor_files; print(*write_editor_files(), sep='\n')"
 
+# Regenerate the committed skill pages (asql/skills/asql/) from the registry
+# and the templates in asql/skills/templates/
+skills:
+    uv run --all-extras --locked python -c "from asql.skills import write_skill_files; print(*write_skill_files(), sep='\n')"
+
 # Build the docs site into ./site
 docs-build:
     uv run --all-extras --locked mkdocs build -d site
@@ -60,7 +65,8 @@ docs-build:
 docker-build tag="asql-playground:local":
     docker build -t {{tag}} .
 
-# Build the wheel, install it into a clean venv, and transpile a query with it
+# Build the wheel, install it into a clean venv, and compile a query with it
+# (as a library and through the `asql` command)
 smoke:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -76,7 +82,23 @@ smoke:
     assert sql.strip(), "asql.transpile returned empty SQL"
     print(sql)
     '
-    echo "smoke: package builds, installs, and transpiles"
+    # The installed command, from a directory that is not the checkout
+    (cd .smoke-venv && echo "from users where active" | bin/asql compile - --to postgres)
+    (cd .smoke-venv && echo "from users where active" | bin/asql check --json)
+    # The skill ships in the wheel: the templates, the committed pages, the stub
+    .smoke-venv/bin/python -I -c '
+    from asql import skills
+    assert "site-packages" in str(skills.SKILLS_DIR), skills.SKILLS_DIR
+    for name, (filename, _) in skills.PAGES.items():
+        # Not compared with each other: the wheel is installed with the newest
+        # dependencies, and which targets refuse an example follows sqlglot.
+        assert (skills.GENERATED_DIR / filename).read_text().startswith(("---", "# ASQL"))
+        assert skills.render(name).strip(), name
+    assert skills.STUB.exists()
+    '
+    (cd .smoke-venv && bin/asql skill | grep -q "^# ASQL")
+    (cd .smoke-venv && bin/asql init skills --dir skills-check && test -f skills-check/asql/SKILL.md)
+    echo "smoke: package builds, installs, transpiles, the asql command runs, and the skill is packaged"
 
 # Start the playground and docs together
 serve playground_port="8011" docs_port="8012":

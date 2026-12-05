@@ -15,7 +15,7 @@ import sqlglot
 
 import asql
 from asql.dialect import ASQL
-from asql.errors import ASQLCompilationError
+from asql.errors import ASQLCompilationError, ASQLError
 
 DIALECTS = ("duckdb", "postgres", "snowflake", "bigquery")
 
@@ -349,7 +349,7 @@ def test_kwarg_week_start_unknown_raises() -> None:
 
 
 def test_set_week_start_unknown_raises() -> None:
-    with pytest.raises(ValueError, match="week_start"):
+    with pytest.raises(ASQLError, match="ERR-SETTING-VALUE.*week_start"):
         _sql(
             "SET week_start = 'tuesday';\nfrom orders select week(created_at)", "duckdb"
         )

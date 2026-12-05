@@ -13,6 +13,11 @@ from dataclasses import dataclass
 Group = t.Literal["compile", "style"]
 
 
+class SettingError(ValueError):
+    """A setting was given a value it does not take: something in the query
+    (`SET week_start = 'tuesday'`) or the call, not a fault in the compiler."""
+
+
 @dataclass(frozen=True)
 class Setting:
     """A named option.
@@ -49,18 +54,18 @@ class Setting:
             try:
                 return type(self.default)(value)
             except ValueError:
-                raise ValueError(
+                raise SettingError(
                     f"Invalid value for {self.name}: '{value}' - must be a number"
                 ) from None
         if self.choices:
             text = str(value).lower() if value is not None else ""
             if text not in self.choices:
-                raise ValueError(
+                raise SettingError(
                     f"Invalid value for {self.name}: '{value}' - must be {_one_of(self.choices)}"
                 )
             return text
         if self.boolean and not isinstance(value, bool):
-            raise ValueError(
+            raise SettingError(
                 f"Invalid value for {self.name}: '{value}' - must be true or false"
             )
         return value

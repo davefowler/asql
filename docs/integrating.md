@@ -194,6 +194,61 @@ for query in queries:
         print(f"Error in query: {e}")
 ```
 
+## Command Line
+
+Installing the package installs the `asql` command (`python -m asql` is the
+same thing).
+
+```bash
+asql compile query.asql --to postgres        # prints the SQL
+echo "from users limit 5" | asql compile -   # reads standard input; DuckDB by default
+asql check query.asql --to bigquery          # prints ok, or the error; no SQL
+```
+
+Both commands take `--to DIALECT`, `--schema FILE` (the tables, columns and
+relationships: an `asql_schema.yml` file, or JSON in the form
+`asql.compile(schema=...)` takes), `--plugin NAME` (repeatable) and `--json`.
+`compile` alone takes `--pretty`, which indents the SQL.
+
+Warnings and errors go to standard error in their [text form](reference/errors.md).
+With `--json` anywhere on the command line the command prints one object on
+standard output instead and nothing on standard error, whatever happens (a
+mistyped option included; only `--help` prints help): `ok`, `diagnostics`,
+`sql` (from `compile`; `check` has no such key), and `error` when it failed,
+with `diagnostic` beside it when the error has a code.
+
+| Exit status | Meaning |
+|---|---|
+| 0 | The query compiles (warnings or not) |
+| 1 | The query does not compile: a syntax error, a compilation error, a `SET` with a bad value, or no statement at all |
+| 2 | The command could not run as given: an unknown command, option, dialect or plugin; a query, schema or plugin file that cannot be read (missing, a directory, not UTF-8); a schema that is not in the form of a schema; a plugin that cannot be loaded |
+| 70 | A fault inside ASQL, not in the query: one line that says so and asks for a report. `--debug`, or `ASQL_DEBUG=1` in the environment, adds the traceback |
+
+`asql skill` and `asql init skills` use 0, 2 and 70 the same way.
+
+## AI Agents
+
+An agent writes better ASQL after reading one page about it than after reading
+the whole reference. That page is generated from the compiler:
+
+```bash
+asql skill                 # the language on one page (the cheat sheet)
+asql skill functions       # every function, with an example
+asql skill diagnostics     # every error and warning code, with its fix
+asql skill --plugin macros.asql   # the same, with your own definitions on the page
+asql init skills           # writes .claude/skills/asql/SKILL.md
+```
+
+`asql init skills` installs one short file that tells the agent to run
+`asql skill` before it writes a query (`--dir DIR` for another agent's skills
+directory). Nothing else is copied into the project, so nothing goes out of
+date when ASQL is upgraded.
+
+On the web, the same page is the [cheat sheet](reference/cheatsheet.md). Every
+page of this site is also served as Markdown (`.md` in place of `.html`),
+[`/llms.txt`](https://analyticsql.com/llms.txt) is the index for agents and
+`/llms-full.txt` is the whole site in one file.
+
 ## Integration Patterns
 
 ### Integration with dbt
@@ -312,12 +367,10 @@ def compile_asql_for_looker(asql_query, dialect):
 Then use in LookML:
 ```lookml
 sql: |
-  {% raw %}
   {{ compile_asql("""
   from users
   where status == 'active'
   """) }}
-  {% endraw %}
 ```
 
 #### Power BI Integration

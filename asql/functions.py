@@ -20,6 +20,7 @@ import typing as t
 from sqlglot import exp
 from sqlglot.helper import seq_get
 
+from asql.core.diagnostics import ARGUMENT_COUNT
 from asql.errors import ASQLCompilationError
 
 # =============================================================================
@@ -295,6 +296,16 @@ def build_natural_agg(agg_class: type[exp.Expr]) -> t.Callable[..., t.Any]:
 
 def build_count_distinct(args: list[t.Any]) -> exp.Count:
     """Build COUNT(DISTINCT col) for uniq function."""
+    if len(args) != 1:
+        # COUNT(DISTINCT a, b) means different things in different databases
+        # (and nothing in some): a second column is refused, not dropped.
+        raise ASQLCompilationError.from_code(
+            ARGUMENT_COUNT,
+            name="uniq",
+            wanted="1 argument",
+            parameters="column",
+            count=len(args),
+        )
     col = seq_get(args, 0)
     return exp.Count(this=exp.Distinct(expressions=[col] if col is not None else []))
 

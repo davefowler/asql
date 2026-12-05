@@ -186,6 +186,7 @@ class Plugin:
         aliases: t.Sequence[str] = (),
         natural: bool = False,
         doc: str | None = None,
+        example: str = "",
     ) -> t.Callable[[F], F]: ...
     def function(
         self,
@@ -196,6 +197,7 @@ class Plugin:
         aliases: t.Sequence[str] = (),
         natural: bool = False,
         doc: str | None = None,
+        example: str = "",
     ) -> F | t.Callable[[F], F]:
         """Register a Python function as an ASQL function.
 
@@ -220,6 +222,7 @@ class Plugin:
                     natural=natural,
                     remember=True,
                     doc=summary(func, doc),
+                    example=example,
                 )
             )
             return func
@@ -240,6 +243,7 @@ class Plugin:
         remember: bool = False,
         alias_of: str | None = None,
         doc: str = "",
+        example: str = "",
     ) -> None:
         """Register a builder that takes the raw argument list (sqlglot's
         `Parser.FUNCTIONS` protocol). `function` is the friendlier form."""
@@ -254,6 +258,7 @@ class Plugin:
                 remember=remember,
                 alias_of=alias_of,
                 doc=doc,
+                example=example,
             )
         )
 
@@ -263,14 +268,19 @@ class Plugin:
         parse: t.Callable[[t.Any], exp.Expr | None],
         *,
         doc: str | None = None,
+        example: str = "",
     ) -> None:
         """Register a function that parses its own arguments (sqlglot's
         `Parser.FUNCTION_PARSERS` protocol)."""
         self.functions.append(
-            FunctionDef(name=name, parse=parse, doc=summary(parse, doc))
+            FunctionDef(
+                name=name, parse=parse, doc=summary(parse, doc), example=example
+            )
         )
 
-    def macro(self, signature: str, body: str, *, doc: str | None = None) -> None:
+    def macro(
+        self, signature: str, body: str, *, doc: str | None = None, example: str = ""
+    ) -> None:
         """Register a template function whose body is ASQL.
 
             plugin.macro("safe_divide(a, b)", "a / nullif(b, 0)")
@@ -285,6 +295,7 @@ class Plugin:
                 build=macros.template_builder(name, params, body),
                 remember=True,
                 doc=doc if doc is not None else f"{signature} = {body}",
+                example=example,
             )
         )
 
@@ -300,6 +311,7 @@ class Plugin:
         token: t.Any = None,
         guard: t.Callable[[t.Any], bool] | None = None,
         doc: str | None = None,
+        example: str = "",
     ) -> t.Callable[[F], F]:
         """Register a pipeline step (see `StepDef` for the staging flags).
 
@@ -327,6 +339,7 @@ class Plugin:
                     trailing=trailing,
                     token=token,
                     doc=summary(func, doc),
+                    example=example,
                     guard=guard,
                 )
             )
@@ -342,6 +355,7 @@ class Plugin:
         *,
         position: t.Literal["infix", "prefix"] = "infix",
         doc: str | None = None,
+        example: str = "",
     ) -> t.Callable[[F], F]:
         """Register word syntax that is not a function call.
 
@@ -365,6 +379,7 @@ class Plugin:
                     position=position,
                     level="comparison" if position == "infix" else "unary",
                     doc=summary(func, doc),
+                    example=example,
                 )
             )
             return func
@@ -695,6 +710,7 @@ class Registry:
                 "natural": function.natural,
                 "spoken": function.spoken,
                 "doc": function.doc,
+                "example": function.example,
             }
             for function in distinct
             if function.alias_of is None
@@ -702,13 +718,27 @@ class Registry:
         return {
             "plugins": [plugin.name for plugin in self.plugins],
             "functions": sorted(functions, key=lambda f: f["name"]),
+            # Steps named ASQL_... are symbol spellings (`&`) of a listed step.
             "steps": sorted(
-                step.keyword.lower()
-                for step in self.steps.values()
-                if not step.keyword.startswith("ASQL_")
+                (
+                    {
+                        "keyword": step.keyword.lower(),
+                        "doc": step.doc,
+                        "example": step.example,
+                    }
+                    for step in self.steps.values()
+                    if not step.keyword.startswith("ASQL_")
+                ),
+                key=lambda step: step["keyword"],
             ),
             "operators": {
-                position: sorted(op.spelling for op in self.operators_at(position))
+                position: sorted(
+                    (
+                        {"spelling": op.spelling, "doc": op.doc, "example": op.example}
+                        for op in self.operators_at(position)
+                    ),
+                    key=lambda op: op["spelling"],
+                )
                 for position in ("infix", "prefix")
             },
             "passes": {

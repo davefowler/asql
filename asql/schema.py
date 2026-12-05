@@ -44,6 +44,125 @@ def singularize(word: str) -> str:
     return result if result else word
 
 
+class SchemaError(ValueError):
+    """A schema description (the dict `Schema.from_dict` takes, or an
+    asql_schema.yml file) that is not in the form of one. The message names
+    the path that is wrong and what is expected there:
+    `tables.t.columns[0].name must be a string, got 5`."""
+
+
+def _refuse(path: str, wanted: str, got: Any) -> SchemaError:
+    import json
+
+    try:
+        shown = json.dumps(got)
+    except (TypeError, ValueError):
+        shown = repr(got)
+    if len(shown) > 60:
+        shown = shown[:57] + "..."
+    return SchemaError(f"{path} must be {wanted}, got {shown}")
+
+
+def _text(value: Any, path: str, wanted: str = "a string") -> None:
+    if not isinstance(value, str) or not value:
+        raise _refuse(path, wanted, value)
+
+
+def _checked(data: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The tables and relationships of a schema description, after checking
+    every part of it that `Schema.from_dict` reads. A key left out is fine;
+    one that is there must have the right form (null included)."""
+    if not isinstance(data, dict):
+        raise _refuse("the schema", "a mapping with `tables` and `relationships`", data)
+    tables = data.get("tables", {})
+    if not isinstance(tables, dict):
+        raise _refuse("tables", "a mapping of table name to columns", tables)
+    for name, table in tables.items():
+        _text(name, "a name in tables", "a string")
+        here = f"tables.{name}"
+        # A table, or its `columns`, left null is a table with no columns.
+        columns = [] if table is None else table
+        if isinstance(table, dict):
+            columns = table.get("columns")
+            columns = [] if columns is None else columns
+            here += ".columns"
+            for key, value in table.items():
+                if key == "columns":
+                    continue
+                if isinstance(value, dict) and "distinct_values" in value:
+                    _values(value["distinct_values"], f"tables.{name}.{key}")
+        elif table is not None and not isinstance(table, list):
+            raise _refuse(here, "a list of columns or a mapping with `columns`", table)
+        if isinstance(columns, dict):
+            for column, kind in columns.items():
+                _text(column, f"a name in {here}")
+                if isinstance(kind, dict):
+                    _column({"name": column, **kind}, f"{here}.{column}")
+                elif kind is not None:
+                    _text(
+                        kind,
+                        f"{here}.{column}",
+                        "a type name, a mapping with `type`, or null",
+                    )
+        elif isinstance(columns, list):
+            for index, column in enumerate(columns):
+                _column(column, f"{here}[{index}]")
+        else:
+            raise _refuse(
+                here, "a list of columns or a mapping of column name to type", columns
+            )
+
+    relationships = data.get("relationships", [])
+    if not isinstance(relationships, list):
+        raise _refuse("relationships", "a list", relationships)
+    for index, relationship in enumerate(relationships):
+        here = f"relationships[{index}]"
+        if not isinstance(relationship, dict):
+            raise _refuse(
+                here,
+                "a mapping with `from_table`, `from_column`, `to_table`",
+                relationship,
+            )
+        if "from" in relationship or "to" in relationship:
+            for end in ("from", "to"):
+                value = relationship.get(end)
+                if not isinstance(value, str) or not all(value.rpartition(".")[::2]):
+                    raise _refuse(f"{here}.{end}", "`table.column`", value)
+        else:
+            for end in ("from_table", "from_column", "to_table"):
+                _text(relationship.get(end), f"{here}.{end}")
+            if "to_column" in relationship:
+                _text(relationship["to_column"], f"{here}.to_column")
+        if relationship.get("alias") is not None:
+            _text(relationship["alias"], f"{here}.alias", "a string or null")
+        if relationship.get("source", "explicit") not in ("explicit", "inferred"):
+            raise _refuse(
+                f"{here}.source", "'explicit' or 'inferred'", relationship["source"]
+            )
+    return tables, relationships
+
+
+def _column(column: Any, here: str) -> None:
+    if isinstance(column, str):
+        _text(column, here, "a column name or a mapping with `name`")
+        return
+    if not isinstance(column, dict):
+        raise _refuse(here, "a column name or a mapping with `name`", column)
+    _text(column.get("name"), f"{here}.name")
+    if column.get("type") is not None:
+        _text(column["type"], f"{here}.type", "a type name or null")
+    for flag in ("primary_key", "unique"):
+        if flag in column and not isinstance(column[flag], bool):
+            raise _refuse(f"{here}.{flag}", "true or false", column[flag])
+    if column.get("distinct_values") is not None:
+        _values(column["distinct_values"], here)
+
+
+def _values(values: Any, here: str) -> None:
+    if not isinstance(values, list):
+        raise _refuse(f"{here}.distinct_values", "a list", values)
+
+
 @dataclass
 class Column:
     """Represents a table column."""
@@ -496,45 +615,9 @@ class Schema:
         if not path.exists():
             raise FileNotFoundError(f"Schema file not found: {path}")
 
-        with open(path) as f:
-            data = yaml.safe_load(f) or {}
-
-        schema = cls()
-
-        # Load tables
-        tables_data = data.get("tables", {})
-        for table_name, table_info in tables_data.items():
-            if isinstance(table_info, dict):
-                columns = table_info.get("columns", [])
-            elif isinstance(table_info, list):
-                columns = table_info
-            else:
-                columns = []
-
-            table = Table.from_column_list(table_name, columns)
-            schema.add_table(table)
-
-        # Load explicit relationships
-        rels_data = data.get("relationships", [])
-        for rel_info in rels_data:
-            from_ref = rel_info.get("from", "")
-            to_ref = rel_info.get("to", "")
-            alias = rel_info.get("alias")
-
-            # Parse "table.column" format
-            if "." in from_ref and "." in to_ref:
-                from_table, from_col = from_ref.rsplit(".", 1)
-                to_table, to_col = to_ref.rsplit(".", 1)
-
-                rel = Relationship(
-                    from_table=from_table,
-                    from_column=from_col,
-                    to_table=to_table,
-                    to_column=to_col,
-                    alias=alias,
-                    source="explicit",
-                )
-                schema.add_relationship(rel)
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        # An empty file is a schema of no tables.
+        schema = cls.from_dict({} if data is None else data)
 
         # Infer additional relationships from naming conventions
         if infer_relationships:
@@ -883,54 +966,55 @@ class Schema:
         }
         ```
 
+        A relationship is `{"from_table", "from_column", "to_table"}` (with
+        `to_column`, default `id`, and `alias`), or the form asql_schema.yml
+        uses: `{"from": "orders.user_id", "to": "users.id"}`.
+
         Args:
             data: Dictionary with 'tables' and 'relationships' keys
 
         Returns:
             Schema instance
+
+        Raises:
+            SchemaError: `data` is not in that form. The message names the
+                part that is wrong and the form it takes.
         """
+        tables, relationships = _checked(data)
         schema = cls()
-
-        # Load tables
-        for table_name, table_info in data.get("tables", {}).items():
+        for table_name, table_info in tables.items():
             if isinstance(table_info, dict):
-                columns = table_info.get("columns", [])
-            elif isinstance(table_info, list):
-                columns = table_info
+                columns = table_info.get("columns") or []
             else:
-                columns = []
+                columns = table_info or []
 
-            # Create table and add columns
             table = Table(name=table_name)
-
-            # Handle different column formats
             if isinstance(columns, dict):
                 # Dict format: {'id': 'INT', 'name': 'VARCHAR'}
-                for col_name, col_type in columns.items():
-                    is_pk = col_name.lower() == "id"
+                # or {'id': {'type': 'INT', 'unique': True}}
+                columns = [
+                    {"name": col_name, **described}
+                    if isinstance(described, dict)
+                    else {"name": col_name, "type": described}
+                    for col_name, described in columns.items()
+                ]
+            for col in columns:
+                if isinstance(col, str):
+                    table.add_column(Column(name=col, primary_key=col.lower() == "id"))
+                else:
+                    # Column dict format: {"name": "category", "distinct_values": [...]}
+                    col_name = col["name"]
                     table.add_column(
-                        Column(name=col_name, type=col_type, primary_key=is_pk)
+                        Column(
+                            name=col_name,
+                            type=col.get("type"),
+                            primary_key=col.get(
+                                "primary_key", col_name.lower() == "id"
+                            ),
+                            unique=col.get("unique", False),
+                            distinct_values=col.get("distinct_values"),
+                        )
                     )
-            elif isinstance(columns, list):
-                for col in columns:
-                    if isinstance(col, str):
-                        col_name = col
-                        is_pk = col_name.lower() == "id"
-                        table.add_column(Column(name=col_name, primary_key=is_pk))
-                    elif isinstance(col, dict):
-                        # Column dict format: {"name": "category", "distinct_values": [...]}
-                        col_name = col.get("name", "")
-                        if col_name:
-                            is_pk = col.get("primary_key", col_name.lower() == "id")
-                            table.add_column(
-                                Column(
-                                    name=col_name,
-                                    type=col.get("type"),
-                                    primary_key=is_pk,
-                                    unique=col.get("unique", False),
-                                    distinct_values=col.get("distinct_values"),
-                                )
-                            )
 
             # Check for per-column metadata as top-level keys
             # Format: {"columns": [...], "category": {"distinct_values": [...]}}
@@ -940,9 +1024,9 @@ class Schema:
                         continue
                     if isinstance(value, dict) and "distinct_values" in value:
                         # This is column metadata with distinct_values
-                        col = table.get_column(key)
-                        if col:
-                            col.distinct_values = value["distinct_values"]
+                        existing = table.get_column(key)
+                        if existing:
+                            existing.distinct_values = value["distinct_values"]
                         else:
                             # Column not in columns list, add it
                             table.add_column(
@@ -953,17 +1037,30 @@ class Schema:
 
             schema.add_table(table)
 
-        # Load relationships
-        for rel_info in data.get("relationships", []):
-            rel = Relationship(
-                from_table=rel_info["from_table"],
-                from_column=rel_info["from_column"],
-                to_table=rel_info["to_table"],
-                to_column=rel_info.get("to_column", "id"),
-                alias=rel_info.get("alias"),
-                source=rel_info.get("source", "explicit"),
+        for rel_info in relationships:
+            if "from" in rel_info:
+                # The form of asql_schema.yml: `from: orders.user_id`.
+                from_table, from_column = rel_info["from"].rsplit(".", 1)
+                to_table, to_column = rel_info["to"].rsplit(".", 1)
+            else:
+                from_table, from_column = (
+                    rel_info["from_table"],
+                    rel_info["from_column"],
+                )
+                to_table, to_column = (
+                    rel_info["to_table"],
+                    rel_info.get("to_column", "id"),
+                )
+            schema.add_relationship(
+                Relationship(
+                    from_table=from_table,
+                    from_column=from_column,
+                    to_table=to_table,
+                    to_column=to_column,
+                    alias=rel_info.get("alias"),
+                    source=rel_info.get("source", "explicit"),
+                )
             )
-            schema.add_relationship(rel)
 
         return schema
 

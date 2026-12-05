@@ -471,8 +471,9 @@ def test_from_code_refuses_a_warning() -> None:
     [("ERR-FANOUT-UNPROTECTED", "error"), ("WARN-NO-SUCH", "declares")],
 )
 def test_inline_ignore_is_checked_like_the_keyword(code: str, says: str) -> None:
-    with pytest.raises(ValueError, match=f"{code}.*{says}"):
+    with pytest.raises(ASQLError, match=f"{code}.*{says}") as raised:
         asql.compile(f"SET ignore_diagnostics = '{code}'; from t")
+    assert raised.value.code == "ERR-SETTING-VALUE"
 
 
 def test_ignore_is_checked_when_nothing_compiles() -> None:

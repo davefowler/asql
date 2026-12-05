@@ -28,8 +28,26 @@ plugin = Plugin("asql.functions")
 # -- date truncation: month(x), week(x), ... ---------------------------------
 # `month created_at` and `month_created_at` work too.
 
+_WEEK_DOCS = {
+    "WEEK": "Truncate a date to the start of its week (the `week_start` setting "
+    "says Monday or Sunday).",
+    "WEEK_MONDAY": "Truncate a date to the Monday that starts its week.",
+    "WEEK_SUNDAY": "Truncate a date to the Sunday that starts its week.",
+}
+
 for _name, _build in f.DATE_TRUNC_FUNCS.items():
-    plugin.builder(_name, _build, natural=True, remember=True)
+    plugin.builder(
+        _name,
+        _build,
+        natural=True,
+        remember=True,
+        doc=_WEEK_DOCS.get(
+            _name,
+            f"Truncate a date or timestamp to the start of its {_name.lower()}.",
+        ),
+        example=f"from orders group by {_name.lower()}(created_at) "
+        "(sum(amount) as revenue)",
+    )
 
 # -- date differences: days_since(x), months_until(x), ... -------------------
 # Plural is the name, singular an alias; `days since x` works too.
@@ -42,6 +60,17 @@ for _unit in ("day", "week", "month", "year", "hour", "minute", "second"):
             aliases=[f"{_unit}_{_direction}".upper()],
             spoken=True,
             remember=True,
+            doc=(
+                f"The number of {_unit}s from a date to now."
+                if _direction == "since"
+                else f"The number of {_unit}s from now to a date."
+            ),
+            example=(
+                f"from users where {_unit}s_since(last_login) > 30"
+                if _direction == "since"
+                else f"from orders select id, {_unit}s_until(estimated_delivery) "
+                f"as {_unit}s_left"
+            ),
         )
 
 # -- running and rolling aggregates ------------------------------------------
@@ -54,44 +83,103 @@ _WINDOW_AGGREGATES: list[tuple[str, tuple[str, ...], type[exp.AggFunc], bool]] =
     ("MIN", ("MINIMUM",), exp.Min, False),
     ("MAX", ("MAXIMUM",), exp.Max, False),
 ]
+_AGGREGATE_WORDS = {
+    "SUM": "sum",
+    "AVG": "average",
+    "COUNT": "count",
+    "MIN": "minimum",
+    "MAX": "maximum",
+}
 
 for _kind, _factory in (
     ("RUNNING", f.build_running_agg),
     ("ROLLING", f.build_rolling_agg),
 ):
     for _agg, _aliases, _class, _safe in _WINDOW_AGGREGATES:
+        _written = f"{_kind}_{_agg}".lower()
         plugin.builder(
             f"{_kind}_{_agg}",
             _factory(_class, safe=_safe),
             aliases=[f"{_kind}_{alias}" for alias in _aliases],
             remember=True,
+            doc=(
+                f"Cumulative {_AGGREGATE_WORDS[_agg]} from the first row to the "
+                "current one, in `order by` order."
+                if _kind == "RUNNING"
+                else f"Moving {_AGGREGATE_WORDS[_agg]} over the current row and "
+                f"the N - 1 rows before it, in `order by` order: `{_written}(col, N)`."
+            ),
+            example=(
+                "from orders order by created_at "
+                f"select created_at, {_written}(amount) as so_far"
+                if _kind == "RUNNING"
+                else "from orders order by created_at "
+                f"select created_at, {_written}(amount, 7) as last_7"
+            ),
         )
 
-plugin.builder("FILL_FORWARD", f.build_fill_function("forward"), remember=True)
-plugin.builder("FILL_BACKWARD", f.build_fill_function("backward"), remember=True)
+plugin.builder(
+    "FILL_FORWARD",
+    f.build_fill_function("forward"),
+    remember=True,
+    doc="Replace a null with the last non-null value before it, in `order by` order.",
+    example="from products order by updated_at "
+    "select name, fill_forward(price) as price",
+)
+plugin.builder(
+    "FILL_BACKWARD",
+    f.build_fill_function("backward"),
+    remember=True,
+    doc="Replace a null with the next non-null value after it, in `order by` order.",
+    example="from products order by updated_at "
+    "select name, fill_backward(price) as price",
+)
 
 # -- aggregates --------------------------------------------------------------
 # sqlglot parses the call form of these; ASQL adds `sum amount` / `sum_amount`.
 
-for _name, _class in (
-    ("SUM", exp.Sum),
-    ("AVG", exp.Avg),
-    ("COUNT", exp.Count),
-    ("MIN", exp.Min),
-    ("MAX", exp.Max),
+for _name, _class, _doc in (
+    ("SUM", exp.Sum, "Sum of a column"),
+    ("AVG", exp.Avg, "Average of a column"),
+    ("COUNT", exp.Count, "Number of rows with a value (`#` counts every row)"),
+    ("MIN", exp.Min, "Smallest value of a column"),
+    ("MAX", exp.Max, "Largest value of a column"),
 ):
-    plugin.builder(_name, f.build_natural_agg(_class), natural=True, call=False)
-plugin.builder(
-    "MINIMUM", f.build_natural_agg(exp.Min), natural=True, call=False, alias_of="MIN"
-)
-plugin.builder(
-    "MAXIMUM", f.build_natural_agg(exp.Max), natural=True, call=False, alias_of="MAX"
-)
+    _written = _name.lower()
+    plugin.builder(
+        _name,
+        f.build_natural_agg(_class),
+        natural=True,
+        call=False,
+        doc=f"{_doc}; also written `{_written} amount` or `{_written}_amount`.",
+        example=f"from orders group by region ({_written}(amount) as amount)",
+    )
 
-plugin.builder("TOTAL", exp.Sum.from_arg_list, natural=True, alias_of="SUM")
-plugin.builder("AVERAGE", exp.Avg.from_arg_list, natural=True, alias_of="AVG")
+
+def _second_name(name: str, of: str, build: t.Callable[..., t.Any]) -> None:
+    plugin.builder(
+        name.upper(),
+        build,
+        natural=True,
+        alias_of=of.upper(),
+        doc=f"Another name for `{of}`.",
+        example=f"from orders group by region ({name}(amount) as amount)",
+    )
+
+
+# sqlglot does not know these names, so their call form is registered too.
+_second_name("minimum", "min", exp.Min.from_arg_list)
+_second_name("maximum", "max", exp.Max.from_arg_list)
+_second_name("total", "sum", exp.Sum.from_arg_list)
+_second_name("average", "avg", exp.Avg.from_arg_list)
 # uniq(col) → COUNT(DISTINCT col)
-plugin.builder("UNIQ", f.build_count_distinct, natural=True)
+plugin.builder(
+    "UNIQ",
+    f.build_count_distinct,
+    natural=True,
+    doc="Number of distinct values: `count(distinct col)`.",
+    example="from orders group by region (uniq(customer_id) as customers)",
+)
 
 # -- neighbours --------------------------------------------------------------
 
@@ -102,10 +190,36 @@ def _offset(node: type[exp.Func]) -> t.Callable[[list[t.Any]], exp.Expr]:
     )
 
 
-plugin.builder("PRIOR", _offset(exp.Lag))
-plugin.builder("NEXT", _offset(exp.Lead))
-plugin.builder("ARGMAX", exp.ArgMax.from_arg_list, remember=True, alias_of="ARG_MAX")
-plugin.builder("ARGMIN", exp.ArgMin.from_arg_list, remember=True, alias_of="ARG_MIN")
+plugin.builder(
+    "PRIOR",
+    _offset(exp.Lag),
+    doc="The value on the previous row, or N rows back with `prior(col, N)`, in "
+    "`order by` order (SQL `LAG`).",
+    example="from orders order by created_at select amount, prior(amount) as previous",
+)
+plugin.builder(
+    "NEXT",
+    _offset(exp.Lead),
+    doc="The value on the next row, or N rows ahead with `next(col, N)`, in "
+    "`order by` order (SQL `LEAD`).",
+    example="from orders order by created_at select amount, next(amount) as following",
+)
+plugin.builder(
+    "ARGMAX",
+    exp.ArgMax.from_arg_list,
+    remember=True,
+    alias_of="ARG_MAX",
+    doc="Another name for `arg_max`.",
+    example="from orders group by customer_id (argmax(status, created_at) as latest)",
+)
+plugin.builder(
+    "ARGMIN",
+    exp.ArgMin.from_arg_list,
+    remember=True,
+    alias_of="ARG_MIN",
+    doc="Another name for `arg_min`.",
+    example="from orders group by customer_id (argmin(status, created_at) as first)",
+)
 
 # -- misc --------------------------------------------------------------------
 
@@ -127,8 +241,20 @@ def _spine(args: list[t.Any]) -> Spine:
     return Spine(this=col if col is not None else exp.Null())
 
 
-plugin.builder("NOW", _now)
-plugin.builder("SPINE", _spine)
+plugin.builder(
+    "NOW",
+    _now,
+    doc="The current timestamp.",
+    example="from orders where estimated_delivery > now()",
+)
+plugin.builder(
+    "SPINE",
+    _spine,
+    doc="Inside `group by`, mark a key for gap filling: every value in its range "
+    "gets a row, with or without data.",
+    example="from orders group by spine(month(created_at)), region "
+    "(sum(amount) as revenue)",
+)
 
 # =============================================================================
 # Functions that parse their own arguments
@@ -219,9 +345,46 @@ def _arg_extreme(is_max: bool) -> t.Callable[[t.Any], exp.Expr]:
     return parse
 
 
-plugin.function_parser("BUCKET", _bucket)
-plugin.function_parser("KEY", _key)
-plugin.function_parser("SLUGIFY", _slugify)
-plugin.function_parser("LAST", _last)
-plugin.function_parser("ARG_MAX", _arg_extreme(is_max=True))
-plugin.function_parser("ARG_MIN", _arg_extreme(is_max=False))
+plugin.function_parser(
+    "BUCKET",
+    _bucket,
+    doc="Bin a number into labeled ranges: `bucket(x, [edges], [labels])` or "
+    "`bucket(x, start=, end=, width=)`; out of range is null.",
+    example="from leads select name, "
+    "bucket(score, [0, 60, 80, 100], ['low', 'mid', 'high']) as band",
+)
+plugin.function_parser(
+    "KEY",
+    _key,
+    doc="A stable surrogate key from one or more columns (MD5 of the values, "
+    "nulls as empty text).",
+    example="from events select key(user_id, event_type) as event_key",
+)
+plugin.function_parser(
+    "SLUGIFY",
+    _slugify,
+    doc="A URL slug: lowercase, each run of other characters replaced by `-`.",
+    example="from posts select slugify(title) as slug",
+)
+plugin.function_parser(
+    "LAST",
+    _last,
+    doc="`last(value order by x)`: the value on the last row by that ordering "
+    "(`first(value order by x)` for the first).",
+    example="from orders group by customer_id "
+    "(last(status order by created_at) as latest_status)",
+)
+plugin.function_parser(
+    "ARG_MAX",
+    _arg_extreme(is_max=True),
+    doc="`arg_max(value, key)`: `value` on the row where `key` is largest.",
+    example="from orders group by customer_id "
+    "(arg_max(status, created_at) as latest_status)",
+)
+plugin.function_parser(
+    "ARG_MIN",
+    _arg_extreme(is_max=False),
+    doc="`arg_min(value, key)`: `value` on the row where `key` is smallest.",
+    example="from orders group by customer_id "
+    "(arg_min(status, created_at) as first_status)",
+)

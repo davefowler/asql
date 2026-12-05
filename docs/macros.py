@@ -380,10 +380,28 @@ def process_asql_blocks(markdown_content: str, show_split_pane: bool = True) -> 
 
         return tabs_html
 
+    # A fence the pattern below does not read as one (`~~~`, or four backticks
+    # and more) would be shown as text, or cut short, and never compiled.
+    other = re.search(r"^[ \t]*(?:~{3,}|`{4,})asql-play[^\n]*$", markdown_content, re.M)
+    if other:
+        raise ValueError(
+            f"{other.group(0).strip()!r}: write an asql-play fence with exactly "
+            "three backticks (```asql-play)"
+        )
+
     # Replace all ASQL blocks
     processed_content = re.sub(
         asql_pattern, replace_asql_block, markdown_content, flags=re.DOTALL
     )
+
+    # The pattern wants the fence's first line to be exactly ```asql-play: one
+    # with attributes after it would be shown as text and never compiled.
+    skipped = re.search(r"^[ \t]*`{3,}asql-play[^\n]*$", processed_content, re.M)
+    if skipped:
+        raise ValueError(
+            f"{skipped.group(0).strip()!r}: an asql-play fence takes nothing "
+            "after ```asql-play on its opening line"
+        )
 
     return processed_content
 
@@ -479,6 +497,72 @@ def insert_diagnostics_reference(markdown_content: str) -> str:
     )
 
 
+_SKILL_MARKER = re.compile(r"<!-- asql:skill (\w+) -->")
+
+
+def insert_skill(markdown_content: str) -> str:
+    """Replace `<!-- asql:skill asql -->` with that page of the generated
+    skill (`asql/skills`), without its front matter and its title: the page
+    that holds the marker has its own."""
+    if "asql:skill" not in markdown_content:
+        return markdown_content
+    from asql import skills
+
+    def page(match: re.Match) -> str:
+        try:
+            body = skills.body(match.group(1))
+        except skills.SkillError:
+            return match.group(0)  # no such page: reported by expand_markers
+        return re.sub(r"\A# .*\n+", "", body).rstrip()
+
+    return _SKILL_MARKER.sub(page, markdown_content)
+
+
+_REFERENCE_MARKER = re.compile(r"<!-- asql:(functions|operators|steps)(?: (\w+))? -->")
+
+
+def insert_reference_tables(markdown_content: str) -> str:
+    """Replace `<!-- asql:functions -->`, `<!-- asql:steps -->` and
+    `<!-- asql:operators infix -->` (or `prefix`) with the table of everything
+    of that kind in the registry: name, one-line description and example, as
+    written on the registration (`doc=`, `example=`)."""
+    if "<!-- asql:" not in markdown_content:
+        return markdown_content
+    from asql import skills
+
+    def table(match: re.Match) -> str:
+        try:
+            return skills.reference_table(match.group(1), match.group(2) or "")
+        except skills.SkillError:
+            return match.group(0)  # no such table: reported by expand_markers
+
+    return _REFERENCE_MARKER.sub(table, markdown_content)
+
+
+# A marker stands on a line of its own; whatever is still there after the
+# known ones are filled in was misspelt, and would silently leave a table out.
+_ANY_MARKER = re.compile(r"^[ \t]*<!--\s*asql:.*?-->[ \t]*$", re.MULTILINE)
+
+
+def expand_markers(markdown_content: str) -> str:
+    """Fill in every `<!-- asql:... -->` marker: the parts of a page that are
+    generated from the registry. Also used by the hook that publishes the
+    pages as Markdown (`scripts/mkdocs_agent_markdown.py`)."""
+    markdown_content = insert_diagnostics_reference(markdown_content)
+    markdown_content = insert_reference_tables(markdown_content)
+    markdown_content = insert_skill(markdown_content)
+    left = _ANY_MARKER.search(markdown_content)
+    if left:
+        raise ValueError(
+            f"unknown marker {left.group(0).strip()}: the markers are "
+            "<!-- asql:functions -->, <!-- asql:steps -->, "
+            "<!-- asql:operators infix -->, <!-- asql:operators prefix -->, "
+            "<!-- asql:diagnostics error -->, <!-- asql:diagnostics warning --> "
+            "and <!-- asql:skill NAME -->"
+        )
+    return markdown_content
+
+
 def on_pre_page_macros(env) -> None:
     """
     Hook called by mkdocs-macros-plugin before macro rendering.
@@ -493,7 +577,7 @@ def on_pre_page_macros(env) -> None:
         # Make markdown links environment-aware (so mkdocs serve can point at localhost).
         env.markdown = env.markdown.replace(DEFAULT_PLAYGROUND_URL, playground_url)
 
-        env.markdown = insert_diagnostics_reference(env.markdown)
+        env.markdown = expand_markers(env.markdown)
 
         # Provide runtime config for docs/static/docs.js
         env.markdown = _runtime_config_script_tag() + env.markdown

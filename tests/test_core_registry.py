@@ -135,9 +135,14 @@ class TestDescribe:
         described = REGISTRY.describe()
         names = {f["name"] for f in described["functions"]}
         assert {"days_since", "month", "running_sum", "bucket"} <= names
-        assert {"where", "group by", "extend", "deduplicate"} <= set(described["steps"])
-        assert "contains" in described["operators"]["infix"]
-        assert "day of week" in described["operators"]["prefix"]
+        steps = {step["keyword"] for step in described["steps"]}
+        assert {"where", "group by", "extend", "deduplicate"} <= steps
+        spellings = {
+            position: {op["spelling"] for op in operators}
+            for position, operators in described["operators"].items()
+        }
+        assert "contains" in spellings["infix"]
+        assert "day of week" in spellings["prefix"]
         assert described["passes"]["compile"][-1] == "strip_comments"
         assert described["settings"]["week_start"]["choices"] == ["monday", "sunday"]
 

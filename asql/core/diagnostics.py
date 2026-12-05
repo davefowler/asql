@@ -46,6 +46,8 @@ from dataclasses import dataclass, field
 
 from sqlglot import exp
 
+from asql.core.settings import SettingError
+
 if t.TYPE_CHECKING:
     from sqlglot.tokens import Token
 
@@ -249,11 +251,11 @@ def ignored_codes(
     codes = frozenset(str(name).strip().upper() for name in names if str(name).strip())
     for code in sorted(codes):
         if code not in declared:
-            raise ValueError(
+            raise SettingError(
                 f"ignore_diagnostics names {code}, which no loaded plugin declares"
             )
         if declared[code].level == "error":
-            raise ValueError(
+            raise SettingError(
                 f"ignore_diagnostics names {code}, an error: only warnings can be "
                 "ignored"
             )

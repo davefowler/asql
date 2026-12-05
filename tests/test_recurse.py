@@ -1,5 +1,10 @@
 """Tests for recursive query syntax."""
 
+import pytest
+
+import asql
+from asql.errors import ASQLError
+
 from .fixtures import transpile
 
 
@@ -198,3 +203,17 @@ class TestRecurseEdgeCases:
         assert "WITH RECURSIVE" in result
         # == should be converted to =
         assert "id = 1" in result
+
+
+@pytest.mark.parametrize("depth", ["2.5", "1e3", "'3'", "depth", ""])
+def test_a_depth_that_is_not_a_whole_number_is_a_coded_error(depth):
+    with pytest.raises(ASQLError) as raised:
+        asql.compile(f"from employees where id = 1 recurse(manager_id, {depth})")
+    assert raised.value.code == "ERR-MISSING-NUMBER"
+    assert "recurse(manager_id," in str(raised.value)
+
+
+def test_a_whole_depth_still_compiles():
+    assert "_level < 5" in transpile(
+        "from employees where id = 1 recurse(manager_id, 5)"
+    )

@@ -100,6 +100,11 @@ markdown_extensions:
       permalink: true
       toc_depth: 2  # Only show H1 and H2 headings in TOC
 
+# Publishes the pages as Markdown for AI agents: a .md twin beside every page
+# and llms-full.txt (docs/llms.txt is the hand-written index).
+hooks:
+  - scripts/mkdocs_agent_markdown.py
+
 # Plugins
 plugins:
   - search
@@ -145,6 +150,7 @@ nav:
     - Metrics and Relationships: concepts/semantic-layer.md
   - Reference:
     - Reference: reference/index.md
+    - Cheat Sheet: reference/cheatsheet.md
     - Functions: reference/functions.md
     - Operators: reference/operators.md
     - Keywords: reference/keywords.md

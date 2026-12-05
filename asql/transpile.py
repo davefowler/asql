@@ -23,7 +23,7 @@ from asql.core import Context, Diagnostic, Plugin, Registry
 from asql.core.diagnostics import ignored_codes
 from asql.core.macros import nested_too_deeply
 from asql.core.passes import run_passes
-from asql.errors import ASQLDialectError
+from asql.errors import ASQLDialectError, ASQLSyntaxError
 
 if t.TYPE_CHECKING:
     from asql.schema import Schema
@@ -191,6 +191,13 @@ def _compile(
 
     # Refuse a bad ignore_diagnostics whether or not anything is compiled.
     ignored_codes(asql_dialect.settings.get("ignore_diagnostics"), registry.diagnostics)
+
+    # Raises for text with no statement at all; SET or def lines alone still
+    # return [].
+    if asts and all(ast is None for ast in asts):
+        from asql.stdlib.diagnostics.syntax import EMPTY_QUERY
+
+        raise ASQLSyntaxError.from_code(EMPTY_QUERY)
 
     results = []
     for ast in asts:
