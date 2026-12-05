@@ -20,12 +20,40 @@ A warning can be silenced for one query with
 
 ## Errors
 
+### ERR-AGGREGATE-IN-GROUP-BY
+
+An aggregate inside GROUP BY. After a query that starts with SELECT, `group by region ( sum(amount) as rev )` is read by SQL's rules, as a call to a function named `region`. No database accepts an aggregate as a grouping key, and the aggregate block was almost certainly meant.
+
+- Message: {aggregate} is an aggregate inside GROUP BY: this looks like an ASQL aggregate block after a SELECT query
+- Fix: Start the query with `from` to use an aggregate block (`from orders group by region ( sum(amount) as rev )`), or write standard SQL with {aggregate} in the SELECT list and plain keys in GROUP BY.
+
 ### ERR-ALIAS-NOT-REUSABLE
 
 An alias is reused where its expression cannot be repeated. ASQL lets a select refer to an alias defined earlier in the same select, and compiles the reference by repeating the aliased expression. That is not possible when repeating it changes the result, as for `random()`, or is not valid SQL, as for a window function inside another window function or an aggregate.
 
 - Message: Cannot reuse the alias '{alias}' in `{expression}`: {reason}
 - Fix: Move the expressions that use '{alias}' into a following stage, for example `select *, <expression> as <name>`.
+
+### ERR-ARGUMENT-COUNT
+
+A call with the wrong number of arguments. A function, or a `def`, was called with more or fewer arguments than it declares. The message lists its parameters in order.
+
+- Message: {name}() takes {wanted} ({parameters}), got {count}
+- Fix: Call {name}() with {wanted}: {name}({parameters}).
+
+### ERR-ARGUMENT-EMPTY
+
+An argument with nothing in it. A step made with `def` was called with an empty argument, as in `recent(, 5)`. Each argument is put into the step's body in place of its parameter, and an empty one would leave a hole there.
+
+- Message: {name}(): no value given for `{parameter}`
+- Fix: Write a value for `{parameter}` in the call to {name}().
+
+### ERR-ARGUMENTS-REFUSED
+
+A function that cannot take these arguments. The function exists and has no reading for the arguments it was given: `running_sum()` with no column to sum, or a column where a literal unit or number is required.
+
+- Message: {name}() cannot be called with these arguments
+- Fix: Check what {name}() takes in the function reference: an argument is missing, or is of a kind the function does not accept.
 
 ### ERR-ATTRIBUTE-AMBIGUOUS
 
@@ -62,6 +90,13 @@ A relationship has no attribute of that name. `relationship.name` in a query ove
 - Message: bucket takes a value and its boundaries, and {problem}
 - Fix: Write bucket(amount, [0, 100, 1000]), optionally with one label per range, or bucket(amount, start=0, end=100, width=10).
 
+### ERR-CLOSED-STAGE-REFERENCE
+
+A name from before a stage boundary. A step that reads the result of the steps before it (a `where` after a `limit`, a second `group by`) makes ASQL close those steps into a CTE. After that point the original tables are out of reach: only the columns the stage outputs can be named.
+
+- Message: `{written}` cannot be read here: the steps before it were closed into a stage, {why}
+- Fix: {advice}
+
 ### ERR-COUNT-ENTITY-AMBIGUOUS
 
 `# table` could count more than one key. `# users` counts distinct users by the column of the query that identifies one. When `users` is in the query under two aliases, or two columns reference it (a buyer and a seller), each gives a different count.
@@ -90,6 +125,55 @@ A date truncation compared with a number. In ASQL `month(created_at)` is the fir
 - Message: {unit}({column}) truncates to the start of the {unit} (a date), so it cannot be compared with the number {number}
 - Fix: Use extract({unit} from {column}) for the {unit} number, or compare {column} against a date range.
 
+### ERR-DEF-KEYWORD-PARAMETER
+
+A keyword as a parameter name. A definition's body is ASQL text in which each parameter name is replaced by its argument. A parameter called `limit`, `left` or `date` would be read in the body as that keyword, not as the parameter.
+
+- Message: def {name}: `{parameter}` is a keyword and cannot name a parameter
+- Fix: Choose another name for the parameter, for example `{parameter}_value`.
+
+### ERR-DEF-NAME-TAKEN
+
+A definition whose name is in use. A `def` may stand in for a plain SQL function, but not for one of ASQL's own functions or steps, nor for an earlier definition: the meaning of a name does not change part-way through a file.
+
+- Message: def {name}: `{name}` is already {taken}
+- Fix: Choose another name for the definition.
+
+### ERR-DEF-PARAMETERS
+
+A definition's parameter list is not usable. The parameters of a definition are replaced by name in its body, so each needs a distinct, plain name: `def ratio(a, b) = a / b`.
+
+- Message: def {problem}
+- Fix: Give each parameter its own name, made of letters, digits and underscores.
+
+### ERR-DEF-RECURSION
+
+A definition that calls itself. A definition is expanded in place where it is used, so one that uses itself would expand without end. Recursion over rows (a parent/child table) is what the `recurse` step is for.
+
+- Message: `{name}` calls itself: a definition cannot call itself
+- Fix: Remove the call to `{name}` from its own body; use `recurse` to walk a hierarchy.
+
+### ERR-DEF-RESERVED-NAME
+
+A definition named after SQL syntax. Calls such as `trim(...)`, `cast(...)` and `extract(...)` are read with a grammar of their own (`cast(x as int)`), before any function by that name is looked up, so a definition with the name could never be called.
+
+- Message: def {name}: `{name}` has its own syntax in SQL and cannot be redefined
+- Fix: Choose another name for the definition.
+
+### ERR-DEF-STEP-CYCLE
+
+Step definitions that call each other in a circle. A step made with `def` is expanded in place where it is used. Two steps that use each other would expand without end.
+
+- Message: Step definitions call each other in a circle: {chain}
+- Fix: Remove one of the calls in {chain}: a step's body cannot lead back to itself.
+
+### ERR-EMPTY-AGGREGATE-BLOCK
+
+An aggregate block with nothing in it. `group by region ( sum(amount) as revenue )` computes the aggregates in the parentheses per group. With `()` there is nothing to compute. A bare `group by region`, without parentheses, is the way to list the distinct groups.
+
+- Message: Empty aggregate block after `{after}`
+- Fix: Add an aggregate, for example `{after} ... ( # as n )`, or remove the parentheses to group without aggregating.
+
 ### ERR-FANOUT-COLUMN-UNDECIDED
 
 An unqualified column decides whether a join inflates an aggregate. The schema says the join repeats one table's rows, and the query has a SUM, COUNT or AVG. Whether that aggregate is inflated depends on which table its columns come from, and so does the rewrite that protects it. An unqualified name that the schema places in neither table, or in both, leaves that open, and ASQL does not guess.
@@ -103,6 +187,20 @@ A join would inflate an aggregate. The schema says one row of a table matches ma
 
 - Message: Fanout: {aggregate} would count each {tables} row once per matching {many} row ({many}.{fk_column} references {one}), and the query cannot be rewritten to prevent it: {reason}
 - Fix: {advice} Write `SET fanout_protection = false;` before the query to keep the joined-row result.
+
+### ERR-HIVE-ORDERING
+
+A Hive ordering clause. `sort by`, `cluster by` and `distribute by` are Hive clauses. Every other database's SQL has no place for them, so they would vanish from the compiled query; ASQL refuses them instead.
+
+- Message: `{keyword}` is not ASQL
+- Fix: Use `order by` (`order by -col` for descending).
+
+### ERR-INVALID-DATE-LITERAL
+
+A date literal that is not a date. `@2025-01-10` is a date and `@2025-01-10T09:30` a timestamp. The month, day, hour, minute and second are checked when the query is read, so `@2025-02-30` is refused here and not by the database.
+
+- Message: @{literal} is not {kind}
+- Fix: Write a calendar date as @YYYY-MM-DD and a time after it as THH:MM:SS, for example @2025-01-31T09:30.
 
 ### ERR-JOIN-AMBIGUOUS-LEFT
 
@@ -153,6 +251,27 @@ A joined subquery has no condition. ASQL infers a join condition from the schema
 - Message: Cannot infer the join condition for a subquery: it has no `on`
 - Fix: Write the condition, e.g. `& (from users ...) as u on u.id = orders.user_id`.
 
+### ERR-JSON-NO-PIPELINE
+
+Visual JSON with no pipeline. Visual ASQL JSON is a pipeline object, or a list of pipeline objects for a query of several statements. An empty list or an empty object holds nothing to compile.
+
+- Message: The visual JSON has no pipeline: it is {found}
+- Fix: Pass one pipeline object, with a `from` and a list of `transforms`, or a list of such objects, one per statement.
+
+### ERR-JSON-NO-SOURCE
+
+A pipeline in the visual JSON without a source. Every pipeline starts from a table, a subquery or a stashed CTE. The `from` object of this one names none.
+
+- Message: A pipeline in the visual JSON has no source: its `from` is {found}
+- Fix: Set `from.table` to the table's name; a source the form cannot model goes in `from.raw` as ASQL text.
+
+### ERR-JSON-UNKNOWN-TYPE
+
+An unknown node type in the visual JSON. Each transform and each expression in the visual JSON has a `type` that says how to print it as ASQL. A type this version does not know is refused: skipping the node would drop part of the query. A `raw` node carries ASQL text as it is.
+
+- Message: Unknown {kind} type {type} in visual JSON
+- Fix: Use a {kind} type the visual schema lists, or carry text the form cannot model in a node of type "raw", with the text under "asql".
+
 ### ERR-METRIC-IN-WHERE
 
 A metric is used in a `where` before the grouping. A `where` before `group by` filters rows one at a time, and a metric has a value only for a group of rows. A `where` written after the group by block filters the groups.
@@ -181,6 +300,48 @@ A metric is queried from a model that does not define it. A metric's expression 
 - Message: Metric "{metric}" is defined on model "{metric_model}", not "{model}"
 - Fix: Query it from {metric_model}: `from {metric_model} ...`.
 
+### ERR-MISSING-EXPRESSION
+
+An expression is missing. A step or an operator that takes a value was written without one: `where` with no condition, `select` with no columns, `a ??` with nothing to fall back to, `on` followed directly by the next step. The position is where the value should have started.
+
+- Message: Expected {what} after `{after}`
+- Fix: Write {what} after `{after}`, or remove `{after}`.
+
+### ERR-MISSING-KEYWORD
+
+A word the step needs is missing. Several steps are written with a fixed word between their parts: `explode tags as tag`, `per user_id first by created_at`, `rename a as b`, `replace a with upper(a)`, `unpivot a, b into name, value`, `deduplicate by id order by updated_at`. The step was started and that word did not follow.
+
+- Message: Expected `{keyword}` after {after}
+- Fix: Write `{keyword}` after {after}.
+
+### ERR-MISSING-NAME
+
+A name is missing. A place that takes a name has none, or has something that cannot be one: `total as` at the end of a step, `stash as` with no name for the CTE, `rename` with no column, a `def` whose parameter list holds something other than names.
+
+- Message: Expected {what} after `{after}`
+- Fix: Write {what} after `{after}`; a name that is also a keyword goes in double quotes.
+
+### ERR-MISSING-NUMBER
+
+A number is missing. `limit`, `offset` and `sample` take a literal number. They were followed by something else, or by nothing.
+
+- Message: Expected a number after `{after}`
+- Fix: Write a number after `{after}`, for example `{after} 10`.
+
+### ERR-MISSING-OPEN-PAREN
+
+An opening parenthesis is missing. `recurse` and a step made with `def` are called with their arguments in parentheses, like a function. The name was not followed by `(`.
+
+- Message: Expected `(` after `{after}`
+- Fix: Write the arguments in parentheses: `{after}(...)`.
+
+### ERR-NO-ASQL-SPELLING
+
+SQL that ASQL cannot spell. Converting SQL to ASQL met a clause ASQL has no syntax for: a locking clause, `ORDER SIBLINGS BY`, `ORDER BY ... WITH FILL`, the SEARCH or CYCLE clause of a recursive CTE, a join option. Dropping it would change what the query returns, so the conversion stops. Where ASQL has another way to get the same rows the fix names it; otherwise the query stays in SQL, which ASQL also reads.
+
+- Message: Cannot write this SQL as ASQL: there is no ASQL spelling for {clause}
+- Fix: {advice}
+
 ### ERR-NOW-ARGUMENTS
 
 `now()` called with arguments. `now()` is the current timestamp. Some databases accept a precision or a time zone as an argument; ASQL has one spelling that compiles the same way for every target.
@@ -194,6 +355,20 @@ A metric is queried from a model that does not define it. A metric's expression 
 
 - Message: `order by {position}`: the query has no column {position}; it selects {count}
 - Fix: Order by a position from 1 to {count}, or by the column's name.
+
+### ERR-ORDERED-PICK-KEYS
+
+first/last in an aggregate block with several ordering keys. Inside an aggregate block `first(x order by d)` compiles to ARG_MIN(x, d) and `last` to ARG_MAX, which compare one value. Ordering by several keys needs a row-per-group step, which `per ... first by` is.
+
+- Message: {function}(x order by ...) in an aggregate block takes one ordering key, and this one has {count}
+- Fix: Order by a single key, or deduplicate before grouping: `per <keys> first by <key>`.
+
+### ERR-PER-OPERATION
+
+`per` without an operation. `per <columns>` names the groups and must be followed by what happens inside each one: `first by` / `last by` keep a single row, `number by`, `rank by` and `dense rank by` add a column.
+
+- Message: Expected `first`, `last`, `number`, `rank` or `dense rank` after the columns of `per`, found {found}
+- Fix: Say what to do within each group: `per user_id first by -created_at` keeps one row, `per user_id number by created_at` numbers them.
 
 ### ERR-PIVOT-GROUP-KEY-NOT-COLUMN
 
@@ -244,6 +419,13 @@ A rolling function's window size is not a positive whole number. `rolling_avg(am
 - Message: a rolling function takes the window size as a whole number of rows, and was given {size}
 - Fix: Write the number of rows, e.g. rolling_sum(amount, 7); for a total over all earlier rows use the running_ form.
 
+### ERR-SCHEMA-SET-INLINE
+
+The schema set with SET. The schema is an object (tables, columns, relationships), not a value a `SET` statement can spell. It is given to `asql.compile()` or `asql.transpile()` as the `schema` argument.
+
+- Message: The schema cannot be set inline with `SET {setting}`
+- Fix: Pass the schema to the call: `asql.transpile(query, schema=...)`.
+
 ### ERR-SPINE-NO-SOURCE
 
 `spine` in a query that reads no table. The values a spine fills in come from the query's own source: the first and last date in it, or the distinct values of a column. A query without a FROM has nothing to read them from.
@@ -272,12 +454,89 @@ Two spine keys truncate one column to units that do not nest. Two spine keys ove
 - Message: spine cannot be combined with ROLLUP or CUBE in one `group by`
 - Fix: Fill the gaps in one stage (`spine by ...`) and add the subtotals in the next.
 
+### ERR-SQL-ALL-SHORTHAND
+
+GROUP BY ALL or ORDER BY ALL that cannot be spelled out. `GROUP BY ALL` and `ORDER BY ALL` stand for the columns of the SELECT list, and ASQL writes those columns out. It cannot when the list has `*`, a window function or an unnamed column: the columns are not known from the query text.
+
+- Message: Cannot write this SQL as ASQL: there is no ASQL spelling for {clause}
+- Fix: {advice}
+
+### ERR-SQL-DISTINCT-ON
+
+A DISTINCT ON that is not one row-per-key step. `SELECT DISTINCT ON (keys) ... ORDER BY keys, tie_break` becomes `per keys first by tie_break` when its keys and ordering all read the source rows, or all read the projection. One that mixes the two, names a column by position, or is combined with QUALIFY has no single place in a pipeline.
+
+- Message: Cannot write this SQL as ASQL: there is no ASQL spelling for {clause}
+- Fix: {advice}
+
+### ERR-SQL-GROUPING-SETS
+
+ROLLUP, CUBE or GROUPING SETS. `group by` in ASQL groups at one level. ROLLUP, CUBE, GROUPING SETS and WITH TOTALS return several levels of grouping in one result, which an aggregate block cannot express.
+
+- Message: Cannot write this SQL as ASQL: there is no ASQL spelling for {clause}
+- Fix: {advice}
+
+### ERR-SQL-JOIN-KIND
+
+A kind of join ASQL does not have. ASQL has inner, left, right, full and cross joins. SEMI and ANTI joins, and joins with a method (ASOF, NATURAL, POSITIONAL), have no ASQL word. A semi or anti join is a filter on a subquery; the others need their matching rule written as an ON condition.
+
+- Message: Cannot write this SQL as ASQL: there is no ASQL spelling for {clause}
+- Fix: {advice}
+
+### ERR-SQL-JOIN-USING
+
+JOIN ... USING that ASQL cannot write as ON. ASQL joins are written with ON. `a JOIN b USING (id)` is rewritten to `on a.id = b.id` when it is the first join of a SELECT. After another join, USING does not say which earlier table the column comes from, and under FULL JOIN the merged column is neither side's, so the rewrite would be a guess.
+
+- Message: Cannot write this SQL as ASQL: there is no ASQL spelling for {clause}
+- Fix: {advice}
+
+### ERR-SQL-LIMIT-VARIANT
+
+A LIMIT that is not a row count. `limit` in ASQL takes a number of rows. `LIMIT 10 PERCENT`, `FETCH FIRST 5 ROWS WITH TIES` and ClickHouse's `LIMIT n BY key` keep a set of rows that depends on the data; ASQL says those with `sample`, a rank filter, or `per ... number by`.
+
+- Message: Cannot write this SQL as ASQL: there is no ASQL spelling for {clause}
+- Fix: {advice}
+
+### ERR-SQL-SAFE-FUNCTION
+
+A TRY_ or SAFE function. `TRY_TO_NUMBER(x)` and BigQuery's `SAFE.` prefix return NULL where the plain function raises. ASQL would print the plain function, and the converted query would fail on the rows the original tolerated. `TRY_CAST` is the one such form ASQL writes.
+
+- Message: Cannot write this SQL as ASQL: there is no ASQL spelling for {clause}
+- Fix: {advice}
+
 ### ERR-STAR-COLUMN-NEEDS-TABLE
 
 `except` names a column without its table in a query with joins. In a query with joins `*` expands to one `table.*` per table, and each excluded column has to move to the star of the table that owns it. An unqualified name, or one qualified with a table that is not in the query, has no star to go to.
 
 - Message: `{column}` in except/rename/replace does not say which of the joined tables ({tables}) it belongs to
 - Fix: With a join, say which table the column belongs to, e.g. `{example}`.
+
+### ERR-STAR-MODIFIER
+
+`* REPLACE` or `* RENAME` in SQL read into the visual form. SQL's `SELECT * REPLACE (expr AS a)` changes column `a` in place. ASQL reads `replace` and `rename` after a star as steps of their own, which without a schema put the column last, so the text would not mean what the SQL did.
+
+- Message: `* {modifier} (...)` has no ASQL spelling that keeps the column where it was
+- Fix: List the columns in the select, or use the `{step}` step.
+
+### ERR-STEP-AFTER-BARE-GROUP
+
+A step that reads the output of a bare `group by`. `group by region` without an aggregate block does not yet say which columns the grouped query has. A step that works on those columns has to come after something that names them.
+
+- Message: `{step}` after a bare `group by` has nothing to read
+- Fix: Add an aggregate block or a select before `{step}`.
+
+### ERR-STEP-AFTER-LIMIT
+
+A step after the limit of a set operation. In `from a union all from b limit 2 where x`, SQL gives the limit to the whole union, while the `where` reads as part of the last query: the two readings disagree about which rows are filtered. ASQL does not choose one. Parentheses say which is meant.
+
+- Message: `{clause}` comes after the limit of a set operation
+- Fix: Put the set operation in parentheses and continue after it (`from (... union all ...) limit 2 {clause} ...`), or move `{clause}` before the limit if it belongs to the last query.
+
+### ERR-SYNTAX
+
+The query cannot be read. The parser stopped at a token it could not fit into the query, and no more specific code describes the mistake. The message is the parser's own; the position is the token it stopped at, and `error.context` shows the query text around it.
+
+- Message: {message}
+- Fix: Correct the query at the position given. The usual causes are a missing comma or operator, an unclosed parenthesis or quote, and a misspelled step name.
 
 ### ERR-TARGET-CALENDAR-INTERVAL-TYPE-UNKNOWN
 
@@ -320,6 +579,34 @@ The target dialect cannot express part of the query. The query parsed and every 
 
 - Message: {target} cannot express part of this query: {feature}
 - Fix: Rewrite that part with constructs {target} has, or compile for a dialect that supports it.
+
+### ERR-TRAILING-COMMA
+
+A list ends with a comma. A list of columns or expressions ends in a comma with nothing after it, as in `select a, b,` or `group by region, ( # )`. A trailing comma is usually what is left of a deleted item, or a sign that one is missing, so ASQL asks instead of ignoring it.
+
+- Message: Trailing comma: expected another expression after the `,` before {before}
+- Fix: Remove the comma, or write the expression that should follow it.
+
+### ERR-UNCLOSED
+
+A parenthesis or bracket is not closed. An aggregate block, a call or a list comprehension was opened and the parser reached something that cannot be inside it before the closing `)` or `]`. The position is the first token that does not belong; the missing closer goes before it.
+
+- Message: Expected `{closer}` to close {opened}
+- Fix: Add `{closer}` where {opened} ends.
+
+### ERR-UNEXPECTED-TOKEN
+
+A token that does not belong where it is. A step's expressions were read and something was left before the next step: `where x = 1 foo`, `select a b c`, `select a, , b`. ASQL does not skip what it cannot place, since that would turn a typo into a different query.
+
+- Message: Unexpected {found}: expected {expected}
+- Fix: Remove {found}, or write {expected} before it.
+
+### ERR-UNKNOWN-SETTING
+
+SET names a setting ASQL does not have. `SET name = value;` before a query sets a compiler option for the statements that follow. It is not passed to the database, so a name ASQL does not declare would do nothing; it is reported instead.
+
+- Message: Unknown setting '{setting}'
+- Fix: Use the name of an ASQL setting (see the settings reference). `SET` changes how ASQL compiles the statements after it; a database session setting belongs in the session, not in the query.
 
 ### ERR-WINDOW-NEEDS-ORDER
 

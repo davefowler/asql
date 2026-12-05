@@ -78,7 +78,7 @@ class TestCompile:
         assert main(["compile", _query(tmp_path, "from orders where")]) == 1
         out, err = capsys.readouterr()
         assert out == ""
-        assert "Missing WHERE condition" in err
+        assert "error[ERR-MISSING-EXPRESSION]" in err
         assert "\x1b[" not in err, (
             "no terminal underlining for a reader that is not one"
         )
@@ -160,11 +160,19 @@ class TestJson:
         assert result["diagnostic"]["code"] == "ERR-FANOUT-UNPROTECTED"
         assert result["error"] == result["diagnostic"]["message"]
 
-    def test_uncoded_error(self, tmp_path, capsys):
+    def test_syntax_error_has_a_code_and_a_position(self, tmp_path, capsys):
         path = _query(tmp_path, "from orders where")
         assert main(["compile", path, "--json"]) == 1
         result = json.loads(capsys.readouterr().out)
-        assert "Missing WHERE condition" in result["error"]
+        assert result["diagnostic"]["code"] == "ERR-MISSING-EXPRESSION"
+        assert result["diagnostic"]["span"]["line"] == 1
+        assert result["error"] == result["diagnostic"]["message"]
+
+    def test_uncoded_error(self, tmp_path, capsys):
+        path = _query(tmp_path, "SET week_start = someday; from users")
+        assert main(["compile", path, "--json"]) == 1
+        result = json.loads(capsys.readouterr().out)
+        assert "week_start" in result["error"]
         assert "diagnostic" not in result
 
 
@@ -179,7 +187,7 @@ class TestCheck:
         assert main(["check", _query(tmp_path, "from orders where")]) == 1
         out, err = capsys.readouterr()
         assert out == ""
-        assert "Missing WHERE condition" in err
+        assert "error[ERR-MISSING-EXPRESSION]" in err
 
     def test_json_has_no_sql(self, tmp_path, schema_file, capsys):
         path = _query(tmp_path, FANOUT_WARNING)
