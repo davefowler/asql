@@ -20,6 +20,7 @@ from asql.dialect import ASQL
 from asql.errors import ASQLCompilationError, ASQLError, ASQLSyntaxError
 from asql.json_schema import json_to_asql
 from asql.schema import Schema
+from asql.stdlib.diagnostics.syntax import coded
 from asql.visual_dialect import VisualASQLGenerator
 
 from .examples import (
@@ -235,11 +236,27 @@ def labelled_error(error: Exception, syntax: str = "Syntax Error") -> str:
     return f"Error: {error_text(error)}"
 
 
-def error_response(error: Exception) -> dict[str, t.Any]:
+def error_response(
+    error: Exception,
+    label: str | None = None,
+    limit: int | None = None,
+    **also: t.Any,
+) -> dict[str, t.Any]:
     """`error` as the text every client shows, with the coded form beside it
-    when the error has a code."""
-    response: dict[str, t.Any] = {"error": labelled_error(error)}
+    when the error has a code.
+
+    `label` replaces the default prefix (`Syntax Error`, `Compilation Error`,
+    `Error`) and `limit` cuts the text short; `also` is what the endpoint's
+    responses carry besides (`success=False`). A parse error from an endpoint that parses without
+    `asql.compile()` gets the code `compile()` would have given it.
+    """
+    text = (
+        f"{label}: {error_text(error, limit=limit)}" if label else labelled_error(error)
+    )
+    response: dict[str, t.Any] = {**also, "error": text}
     diagnostic = getattr(error, "diagnostic", None)
+    if diagnostic is None and isinstance(error, sqlglot.errors.ParseError):
+        diagnostic = coded(error).diagnostic
     if diagnostic is not None:
         response["diagnostic"] = diagnostic.to_dict()
     return response
@@ -424,9 +441,9 @@ async def api_reverse_compile(request: ReverseCompileRequest) -> dict[str, t.Any
             write=ASQL(**checked_settings(request.settings)),
         )
     except sqlglot.errors.ParseError as e:
-        return {"error": f"Parse Error: {error_text(e, limit=500)}"}
+        return error_response(e, "Parse Error", limit=500)
     except QUERY_ERRORS as e:
-        return {"error": f"Error: {error_text(e, limit=500)}"}
+        return error_response(e, "Error", limit=500)
 
     converted = join_statements(results)
     if not converted:
@@ -461,7 +478,7 @@ async def api_normalize(request: NormalizeRequest) -> dict[str, t.Any]:
             if statement is not None
         ]
     except QUERY_ERRORS as e:
-        return {"error": labelled_error(e)}
+        return error_response(e)
 
     statements = [statement for statement in statements if statement.strip()]
     if not statements:
@@ -636,9 +653,9 @@ async def parse_to_visual(request: VisualParseRequest) -> dict[str, t.Any]:
         generator = VisualASQLGenerator(schema=MappingSchema(schema=dict(tables)))
         query_json = json.loads(generator.generate(ast))
     except ASQLSyntaxError as e:
-        return {"success": False, "error": f"Syntax error: {error_text(e)}"}
+        return error_response(e, "Syntax error", success=False)
     except QUERY_ERRORS as e:
-        return {"success": False, "error": f"Parse error: {error_text(e)}"}
+        return error_response(e, "Parse error", success=False)
     return {"success": True, "query": query_json}
 
 
@@ -668,9 +685,9 @@ async def parse_sql_to_visual(request: VisualParseSQLRequest) -> dict[str, t.Any
         generator = VisualASQLGenerator(schema=MappingSchema(schema=dict(tables)))
         query_json = json.loads(generator.generate(ast))
     except sqlglot.errors.ParseError as e:
-        return {"success": False, "error": f"SQL Parse error: {error_text(e)}"}
+        return error_response(e, "SQL Parse error", success=False)
     except QUERY_ERRORS as e:
-        return {"success": False, "error": f"Error: {error_text(e)}"}
+        return error_response(e, "Error", success=False)
     return {"success": True, "query": query_json}
 
 
@@ -690,7 +707,7 @@ async def compile_from_visual(request: VisualCompileRequest) -> dict[str, t.Any]
     try:
         asql_text = json_to_asql(request.query)
     except QUERY_ERRORS as e:
-        return {"success": False, "error": f"Compilation error: {error_text(e)}"}
+        return error_response(e, "Compilation error", success=False)
     return {"success": True, "asql": asql_text}
 
 
@@ -727,7 +744,7 @@ async def transpile_from_visual(request: VisualTranspileRequest) -> dict[str, t.
     try:
         schema, tables = schemas_for(request.tables)
         asql_text = json_to_asql(query_json)
-        results = asql.transpile(
+        result = asql.compile(
             asql_text,
             read="asql",
             write=request.target_dialect,
@@ -735,16 +752,19 @@ async def transpile_from_visual(request: VisualTranspileRequest) -> dict[str, t.
             **checked_settings(request.settings),
         )
     except ASQLSyntaxError as e:
-        return {"success": False, "error": f"Syntax error: {error_text(e)}"}
+        return error_response(e, "Syntax error", success=False)
     except QUERY_ERRORS as e:
-        return {"success": False, "error": f"Transpile error: {error_text(e)}"}
+        return error_response(e, "Transpile error", success=False)
 
-    return {
+    response: dict[str, t.Any] = {
         "success": True,
         "asql": asql_text,
-        "sql": join_statements(results),
+        "sql": join_statements(result.sql),
         "enriched_query": enrich_query_with_columns(query_json, asql_text, tables),
     }
+    if result.diagnostics:
+        response["diagnostics"] = [d.to_dict() for d in result.diagnostics]
+    return response
 
 
 def enrich_query_with_columns(

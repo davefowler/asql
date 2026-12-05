@@ -1176,8 +1176,15 @@ async function translateQuery() {
         return cleaned.trim();
     };
 
-    const showError = (raw) => {
-        const simplified = simplifyErrorMessage(raw);
+    // `diagnostic` is the coded form of the error, when the server sent one:
+    // its message leads, with the code and where in the query it points.
+    const showError = (raw, diagnostic) => {
+        let simplified = simplifyErrorMessage(raw);
+        if (diagnostic) {
+            const span = diagnostic.span;
+            const where = span ? ` (line ${span.line}, column ${span.column})` : '';
+            simplified = `${diagnostic.code}${where}: ${diagnostic.message}`;
+        }
         errorDiv.className = 'error error-banner';
         errorDiv.style.display = 'block';
         errorDiv.textContent = '';
@@ -1191,6 +1198,13 @@ async function translateQuery() {
         message.className = 'error-message';
         message.textContent = simplified || 'Unknown error';
         errorDiv.appendChild(message);
+
+        if (diagnostic && diagnostic.fix) {
+            const fix = document.createElement('div');
+            fix.className = 'error-fix';
+            fix.textContent = diagnostic.fix;
+            errorDiv.appendChild(fix);
+        }
 
         if (raw && simplified && String(raw).trim() !== simplified) {
             const details = document.createElement('details');
@@ -1258,7 +1272,7 @@ async function translateQuery() {
 
                 const data = await response.json();
                 if (!data.success) {
-                    showError(data.error || 'Failed to parse ASQL');
+                    showError(data.error || 'Failed to parse ASQL', data.diagnostic);
                 } else {
                     // Show JSON in text editor
                     outputEditor.setValue(JSON.stringify(data.query, null, 2));
@@ -1284,7 +1298,7 @@ async function translateQuery() {
                             });
                             const compileData = await compileResponse.json();
                             if (!compileData.success) {
-                                showError(compileData.error || 'Failed to convert visual query');
+                                showError(compileData.error || 'Failed to convert visual query', compileData.diagnostic);
                                 return;
                             }
                             asqlInput = compileData.asql;
@@ -1312,7 +1326,7 @@ async function translateQuery() {
 
                 const data = await response.json();
                 if (data.error) {
-                    showError(data.error);
+                    showError(data.error, data.diagnostic);
                 } else if (data.sql) {
                     outputEditor.setValue(data.sql);
                     if (data.diagnostics && data.diagnostics.length) {
@@ -1335,7 +1349,7 @@ async function translateQuery() {
 
                 const parseData = await parseResponse.json();
                 if (!parseData.success) {
-                    showError(parseData.error || 'Failed to convert SQL to visual format');
+                    showError(parseData.error || 'Failed to convert SQL to visual format', parseData.diagnostic);
                 } else {
                     // Show JSON in text editor
                     outputEditor.setValue(JSON.stringify(parseData.query, null, 2));
@@ -1355,7 +1369,7 @@ async function translateQuery() {
 
                 const data = await response.json();
                 if (data.error) {
-                    showError(data.error);
+                    showError(data.error, data.diagnostic);
                 } else {
                     outputEditor.setValue(data.asql);
                     updateURL();
@@ -1382,7 +1396,7 @@ async function translateQuery() {
 
                 const parseData = await parseResponse.json();
                 if (!parseData.success) {
-                    showError(parseData.error || 'Failed to convert SQL to visual format');
+                    showError(parseData.error || 'Failed to convert SQL to visual format', parseData.diagnostic);
                 } else {
                     // Show JSON in text editor
                     outputEditor.setValue(JSON.stringify(parseData.query, null, 2));
@@ -1396,7 +1410,7 @@ async function translateQuery() {
 
             const reverseData = await reverseResponse.json();
             if (reverseData.error) {
-                showError(reverseData.error);
+                showError(reverseData.error, reverseData.diagnostic);
                 return;
             }
 
@@ -1410,7 +1424,7 @@ async function translateQuery() {
 
             const compileData = await compileResponse.json();
             if (compileData.error) {
-                showError(compileData.error);
+                showError(compileData.error, compileData.diagnostic);
             } else {
                 outputEditor.setValue(compileData.sql);
                 updateURL();
@@ -1441,7 +1455,7 @@ async function translateQuery() {
 
                     const data = await response.json();
                     if (!data.success) {
-                        showError(data.error || 'Failed to parse ASQL');
+                        showError(data.error || 'Failed to parse ASQL', data.diagnostic);
                     } else {
                         outputEditor.setValue(JSON.stringify(data.query, null, 2));
                         outputEditor.setOption('mode', 'application/json');
@@ -1465,7 +1479,7 @@ async function translateQuery() {
                             outputEditor.setOption('mode', 'text/x-asql');
                             updateURL();
                         } else {
-                            showError(data.error || 'Failed to convert to ASQL');
+                            showError(data.error || 'Failed to convert to ASQL', data.diagnostic);
                         }
                     } catch (e) {
                         showError('Invalid JSON: ' + e.message);

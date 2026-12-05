@@ -495,3 +495,92 @@ class TestDiagnostics:
         data = post("/api/compile", {"asql": "from users limit", "dialect": "duckdb"})
         assert data["diagnostic"]["code"] == "ERR-MISSING-NUMBER"
         assert data["diagnostic"]["span"] == {"line": 1, "column": 12}
+
+
+class TestEveryEndpointSendsTheDiagnostic:
+    """An error with a code has its `diagnostic` beside `error` from every
+    endpoint that answers a query, not from `/api/compile` alone."""
+
+    @pytest.mark.parametrize(
+        ("path", "body", "code"),
+        [
+            ("/api/normalize", {"asql": "from users limit"}, "ERR-MISSING-NUMBER"),
+            # No site of ours saw this one: the generic code, with a position.
+            ("/api/normalize", {"asql": "from users select ("}, "ERR-SYNTAX"),
+            (
+                "/api/reverse-compile",
+                {"sql": "SELECT * FROM a SEMI JOIN b ON a.id = b.id"},
+                "ERR-SQL-JOIN-KIND",
+            ),
+            ("/api/reverse-compile", {"sql": "SELECT ((("}, "ERR-SYNTAX"),
+            (
+                "/api/visual/parse",
+                {"asql": "from users where"},
+                "ERR-MISSING-EXPRESSION",
+            ),
+            (
+                "/api/visual/parse-sql",
+                {"sql": "SELECT * REPLACE (a + 1 AS a) FROM t", "dialect": "duckdb"},
+                "ERR-STAR-MODIFIER",
+            ),
+            (
+                "/api/visual/parse-sql",
+                {"sql": "SELECT (((", "dialect": "duckdb"},
+                "ERR-SYNTAX",
+            ),
+            (
+                "/api/visual/compile",
+                {
+                    "query": {
+                        "from": {"table": "users"},
+                        "transforms": [{"type": "cohort"}],
+                    }
+                },
+                "ERR-JSON-UNKNOWN-TYPE",
+            ),
+            (
+                "/api/visual/transpile",
+                {
+                    "query": {
+                        "from": {"table": "users"},
+                        "transforms": [{"type": "raw", "asql": "limit"}],
+                    }
+                },
+                "ERR-MISSING-NUMBER",
+            ),
+        ],
+    )
+    def test_error_has_its_diagnostic(self, path: str, body: t.Any, code: str) -> None:
+        data = post(path, body)
+        assert data["error"]
+        assert data["diagnostic"]["code"] == code
+        assert data["diagnostic"]["fix"]
+        if path.startswith("/api/visual"):
+            assert data["success"] is False
+
+    def test_visual_transpile_returns_warnings(self) -> None:
+        data = post(
+            "/api/visual/transpile",
+            {
+                "query": {
+                    "from": {"table": "mystery"},
+                    "transforms": [
+                        {"type": "raw", "asql": "where seen_at >= 7 days ago"}
+                    ],
+                },
+                "target_dialect": "bigquery",
+            },
+        )
+        assert data["success"] is True
+        (warning,) = data["diagnostics"]
+        assert warning["code"] == "WARN-RELATIVE-DATE-TYPE-UNKNOWN"
+
+    def test_visual_transpile_has_no_diagnostics_key_without_warnings(self) -> None:
+        data = post("/api/visual/transpile", {"query": {"from": {"table": "users"}}})
+        assert data["success"] is True
+        assert "diagnostics" not in data
+
+    def test_the_banner_shows_the_position(self) -> None:
+        script = (STATIC / "playground.js").read_text()
+        assert "showError(data.error, data.diagnostic)" in script
+        assert "line ${span.line}, column ${span.column}" in script
