@@ -138,8 +138,10 @@ A step body runs to the start of the query (`from` or `with`) or to the next
 - A step definition cannot take the name of an existing step (`where`,
   `sample`, ...).
 - A parameter is replaced wherever its name appears as a bare word in the
-  body, so do not name a parameter after a word the body needs: with a
-  parameter called `days`, `days days ago` loses its unit.
+  body, so do not name a parameter after a column or a word the body needs.
+- A parameter cannot be the count of a relative date: `7 days ago` takes a
+  number as written, so `def recent(n) = d > n days ago` does not parse
+  (whatever the parameter is called). Write `def recent(n) = days_since(d) < n`.
 - A name that ASQL already defines (`month`, `days_since`, ...) or that the
   file already defined cannot be defined again. A plain SQL function name can:
   the definition is used in place of the warehouse's function.
