@@ -43,3 +43,78 @@ def test_natural_function_still_takes_a_column_argument() -> None:
     assert transpile("from t select max rank as top") == (
         "SELECT MAX(rank) AS top FROM t"
     )
+
+
+# A window after `group by ... order by` ---------------------------------------
+GROUPED = "from orders group by month(created_at) as m (sum(amount) as revenue) "
+STAGE = "WITH __tmp1 AS (SELECT DATE_TRUNC('MONTH', created_at) AS m, SUM(amount) AS revenue FROM orders GROUP BY m ORDER BY m NULLS FIRST) "
+RUNNING = (
+    "COALESCE(SUM(revenue) OVER (ORDER BY m NULLS FIRST "
+    "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS total"
+)
+
+
+def test_window_takes_the_order_of_the_grouped_rows_it_reads() -> None:
+    """`group by ... order by k` and then a running total in the next step:
+    the ordering is on the stage below the one holding the function."""
+    assert transpile(
+        GROUPED + "order by m select m, running_sum(revenue) as total"
+    ) == (STAGE + f"SELECT m, {RUNNING} FROM __tmp1 ORDER BY m NULLS FIRST")
+    assert "LAG(revenue, 1) OVER (ORDER BY m NULLS FIRST)" in transpile(
+        GROUPED + "order by m extend revenue - prior(revenue) as change"
+    )
+    assert RUNNING in transpile(
+        GROUPED + "order by m extend running_sum(revenue) as total"
+    )
+    # By position, and under an explicit partition.
+    assert RUNNING in transpile(
+        GROUPED + "order by 1 extend running_sum(revenue) as total"
+    )
+    assert "OVER (PARTITION BY region ORDER BY m NULLS FIRST ROWS" in transpile(
+        "from orders group by region, month(created_at) as m (sum(amount) as revenue) "
+        "order by m extend running_sum(revenue) over (partition by region) as total"
+    )
+
+
+def test_window_order_follows_a_renamed_or_expression_key() -> None:
+    # The ordering key is an expression of the stage below: it is read by the
+    # name that stage gives it.
+    assert "OVER (ORDER BY revenue DESC" in transpile(
+        GROUPED + "order by -revenue limit 3 extend running_sum(revenue) as total"
+    )
+    assert "OVER (ORDER BY created_at NULLS FIRST ROWS" in transpile(
+        "from orders select id, amount, created_at order by created_at "
+        "select id, running_sum(amount) as total"
+    )
+
+
+def test_window_order_is_not_guessed_when_its_column_is_gone() -> None:
+    from asql.errors import ASQLCompilationError
+
+    with pytest.raises(
+        ASQLCompilationError, match="ERR-WINDOW-ORDER-COLUMN-DROPPED"
+    ) as raised:
+        transpile(
+            "from orders order by created_at select id, amount "
+            "select id, running_sum(amount) as total"
+        )
+    assert "created_at" in str(raised.value)
+
+
+def test_grouped_running_total_runs_in_order() -> None:
+    import duckdb
+
+    connection = duckdb.connect()
+    connection.execute(
+        "create table orders as select * from (values "
+        "(date '2024-03-05', 5), (date '2024-01-05', 1), (date '2024-02-05', 2), "
+        "(date '2024-01-20', 10)) as t(created_at, amount)"
+    )
+    sql = transpile(
+        GROUPED + "order by m extend running_sum(revenue) as total", dialect="duckdb"
+    )
+    assert [row[1:] for row in connection.execute(sql).fetchall()] == [
+        (11, 11),
+        (2, 13),
+        (5, 18),
+    ]

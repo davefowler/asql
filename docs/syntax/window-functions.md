@@ -315,7 +315,17 @@ from orders
 ```
 
 The `order by` belongs to the `select` that holds the running function: it is
-the order the total accumulates in, and the order of the result.
+the order the total accumulates in, and the order of the result. It may also
+come first, on the grouped rows the function reads:
+
+```asql-play
+from orders
+  group by day(created_at) as date (
+    sum(amount) as daily_revenue
+  )
+  order by date
+  extend running_sum(daily_revenue) as cumulative_revenue
+```
 
 ## Next Steps
 

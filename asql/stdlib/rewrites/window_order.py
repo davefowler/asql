@@ -6,6 +6,8 @@ each one a concrete ORDER BY, from an explicit `over (...)` or from the query.
 
 from __future__ import annotations
 
+import typing as t
+
 from sqlglot import exp
 
 from asql.core.provenance import origin_of
@@ -49,11 +51,6 @@ def resolve_running_window_order(ast: exp.Expr) -> exp.Expr:
       running total is undefined, so raise instead of emitting a wrong-but-plausible
       number.
     """
-    from asql.errors import ASQLCompilationError
-    from asql.stdlib.diagnostics.windows import (
-        WINDOW_NEEDS_ORDER,
-    )
-
     # Pass 1: collapse `<frame window> OVER (partition/order)` into one window.
     for outer in list(ast.find_all(exp.Window)):
         if outer.args.get("spec") is not None:
@@ -74,12 +71,9 @@ def resolve_running_window_order(ast: exp.Expr) -> exp.Expr:
         if isinstance(shift.parent, exp.Window):
             continue
         select = shift.find_ancestor(exp.Select)
-        order = select.args.get("order") if select else None
-        if order is None or select is None:
-            name = "prior" if isinstance(shift, exp.Lag) else "next"
-            raise ASQLCompilationError.from_code(
-                WINDOW_NEEDS_ORDER, node=shift, function=f"{name}()"
-            )
+        name = "prior" if isinstance(shift, exp.Lag) else "next"
+        order = _query_order(select, shift, f"`{name}()`")
+        assert select is not None
         window = exp.Window(this=shift.copy())
         window.set("order", _order_without_aliases(order, select, window))
         shift.replace(window)
@@ -91,16 +85,135 @@ def resolve_running_window_order(ast: exp.Expr) -> exp.Expr:
         if not _frame_needs_order(win):
             continue
         select = win.find_ancestor(exp.Select)
-        order = select.args.get("order") if select else None
-        if order is None or select is None:
-            raise ASQLCompilationError.from_code(
-                WINDOW_NEEDS_ORDER,
-                node=win,
-                function="a framed window (e.g. running_avg / rolling_avg)",
-            )
+        order = _query_order(select, win, f"`{_written(win)}`")
+        assert select is not None
         win.set("order", _order_without_aliases(order, select, win))
 
     return ast
+
+
+def _query_order(select: exp.Select | None, node: exp.Expr, function: str) -> exp.Order:
+    """The ordering a window in `select` takes from the query.
+
+    It is the `order by` of the select itself, or of the step before it:
+    `group by ... order by k` and then `extend running_sum(x)` puts the
+    ordering on the stage the `extend` reads. That ordering is then also the
+    select's own, so the rows come back in the order the window ran in.
+    """
+    from asql.errors import ASQLCompilationError
+    from asql.stdlib.diagnostics.windows import (
+        WINDOW_NEEDS_ORDER,
+        WINDOW_ORDER_COLUMN_DROPPED,
+    )
+
+    if select is None:
+        raise ASQLCompilationError.from_code(
+            WINDOW_NEEDS_ORDER, node=node, function=function
+        )
+    order = select.args.get("order")
+    if order is not None:
+        return t.cast(exp.Order, order)
+    inherited, lost = _order_of_source(select)
+    if inherited is None:
+        if lost is not None:
+            raise ASQLCompilationError.from_code(
+                WINDOW_ORDER_COLUMN_DROPPED,
+                node=node,
+                function=function,
+                order=lost,
+            )
+        raise ASQLCompilationError.from_code(
+            WINDOW_NEEDS_ORDER, node=node, function=function
+        )
+    select.set("order", inherited)
+    return inherited
+
+
+def _source_select(select: exp.Select) -> exp.Select | None:
+    """The one query `select` reads its rows from (a stage of the pipeline or
+    a subquery), when it reads nothing else."""
+    source = select.args.get("from_")
+    if source is None or select.args.get("joins"):
+        return None
+    relation = source.this
+    if isinstance(relation, exp.Subquery):
+        inner = relation.this
+        return inner if isinstance(inner, exp.Select) else None
+    if not isinstance(relation, exp.Table) or relation.db:
+        return None
+    scope: exp.Expr | None = select
+    while scope is not None:
+        with_ = scope.args.get("with_")
+        for cte in with_.expressions if with_ is not None else ():
+            if cte.alias == relation.name:
+                inner = cte.this
+                if inner is select or not isinstance(inner, exp.Select):
+                    return None
+                return inner
+        scope = scope.parent
+    return None
+
+
+def _order_of_source(select: exp.Select) -> tuple[exp.Order | None, str | None]:
+    """The ordering of the rows `select` reads, in the names it reads them
+    by; or None with the ordering expression that has no such name."""
+    source = _source_select(select)
+    if source is None:
+        return None, None
+    order = source.args.get("order")
+    own = order is not None
+    if order is None:
+        order, lost = _order_of_source(source)
+        if order is None:
+            return None, lost
+    else:
+        order = order.copy()
+    has_star = any(e.is_star for e in source.expressions)
+    for ordered in order.expressions:
+        key = ordered.this
+        name = _output_name(key, source, own)
+        if name is not None:
+            key.replace(exp.column(name, quoted=_quoted(key)))
+        elif has_star and not (isinstance(key, exp.Literal) and key.is_int):
+            for column in key.find_all(exp.Column):
+                column.set("table", None)
+        else:
+            return None, key.sql(dialect="asql")
+    return order, None
+
+
+def _quoted(key: exp.Expr) -> bool:
+    return isinstance(key, exp.Column) and bool(key.this.args.get("quoted"))
+
+
+def _output_name(key: exp.Expr, source: exp.Select, own: bool) -> str | None:
+    """The output column of `source` that holds `key`, an ordering
+    expression of `source` itself (`own`) or of the rows it reads."""
+    projections = source.expressions
+    if isinstance(key, exp.Literal) and key.is_int:
+        index = int(key.name) - 1
+        if any(e.is_star for e in projections[: index + 1]):
+            return None
+        if not 0 <= index < len(projections):
+            return None
+        return projections[index].alias_or_name or None
+    if own and isinstance(key, exp.Column) and not key.table:
+        # A select's own `order by` may name one of its output columns.
+        for projection in projections:
+            if isinstance(projection, exp.Alias) and projection.alias == key.name:
+                return key.name
+    for projection in projections:
+        if projection.is_star or not projection.alias_or_name:
+            continue
+        written = projection.unalias()
+        if written == key or (
+            isinstance(key, exp.Column)
+            and isinstance(written, exp.Column)
+            and written.name == key.name
+            and (not key.table or not written.table or key.table == written.table)
+        ):
+            return projection.alias_or_name
+    return None
 
 
 def _written(window: exp.Window) -> str:

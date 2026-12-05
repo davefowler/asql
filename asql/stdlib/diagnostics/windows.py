@@ -20,15 +20,37 @@ WINDOW_NEEDS_ORDER = plugin.diagnostic(
     title="A running, rolling or prior/next window has no ordering",
     message="{function} needs an ordering, and the query has no `order by`",
     fix=(
-        "Add `order by` to the query, or write an explicit `over (order by ...)` "
-        "on the function."
+        "Add an `order by` step before or after the step that holds the "
+        "function, or write an explicit `over (order by ...)` on the function."
     ),
     doc=(
         "A running total, a rolling average and `prior()` / `next()` depend on "
-        "the order of the rows. ASQL takes it from the query's `order by` "
-        "unless the function has its own `over (order by ...)`. Without either "
-        "the database may read the rows in any order, and the result would "
-        "look plausible and change from run to run."
+        "the order of the rows. ASQL takes it from the `order by` of the step "
+        "the function is in, or of the rows that step reads (`group by ... "
+        "order by month` and then `extend running_sum(revenue)`), unless the "
+        "function has its own `over (order by ...)`. Without any of these the "
+        "database may read the rows in any order, and the result would look "
+        "plausible and change from run to run."
+    ),
+)
+
+WINDOW_ORDER_COLUMN_DROPPED = plugin.diagnostic(
+    "ERR-WINDOW-ORDER-COLUMN-DROPPED",
+    title="The ordering a window needs is by a column a later step dropped",
+    message=(
+        "{function} needs an ordering, and the `order by {order}` before it "
+        "is by something the step in between does not keep"
+    ),
+    fix=(
+        "Keep `{order}` as a column up to the step that holds the function, "
+        "move the `order by` to just before that step, or write an explicit "
+        "`over (order by ...)` on the function."
+    ),
+    doc=(
+        "A running or rolling window and `prior()` / `next()` take the "
+        "ordering of the rows they read. When an `order by` is followed by a "
+        "`select` or `group by` that leaves the ordering column out, the next "
+        "step can no longer order by it."
     ),
 )
 
