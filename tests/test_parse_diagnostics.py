@@ -6,9 +6,12 @@ file checks the mechanism they share.
 
 from __future__ import annotations
 
+import typing as t
+
 import pytest
 import sqlglot
-from sqlglot.errors import ParseError
+from sqlglot import exp
+from sqlglot.errors import ParseError, TokenError
 
 import asql
 from asql.dialect import ASQL
@@ -71,11 +74,47 @@ def test_parsing_without_compile_raises_the_same_error() -> None:
     assert raised.value.code == "ERR-MISSING-NUMBER"
 
 
-def test_a_speculative_parse_still_backtracks() -> None:
-    # sqlglot tries `(` as a subquery first and backtracks by catching
-    # ParseError; a coded error inside that attempt must not escape it.
-    sql = asql.transpile("from t select (a + b) * 2 as c, [x * 2 for x in xs] as d")[0]
-    assert "(a + b) * 2" in sql
+def test_a_speculative_parse_backtracks_over_a_coded_error() -> None:
+    # sqlglot abandons an attempt by catching ParseError (`_try_parse`); a
+    # coded error raised inside one has to be caught the same way.
+    from asql.core import Plugin
+    from asql.stdlib.diagnostics.syntax import MISSING_NUMBER
+
+    plugin = Plugin("acme")
+    attempts: list[object] = []
+
+    @plugin.step("probe")
+    def probe(p: t.Any, query: exp.Query) -> exp.Query:
+        index = p._index
+        attempts.append(
+            p._try_parse(lambda: p.raise_coded(MISSING_NUMBER, after="probe"))
+        )
+        assert p._index == index
+        return query
+
+    assert asql.transpile("from t probe limit 3", plugins=[plugin]) == [
+        "SELECT * FROM t LIMIT 3"
+    ]
+    assert attempts == [None]
+
+
+def test_a_refusal_is_not_backtracked_over() -> None:
+    # `error=ASQLCompilationError` is not a ParseError: the text read fine.
+    from asql.core import Plugin
+    from asql.stdlib.diagnostics.syntax import DEF_NAME_TAKEN
+
+    plugin = Plugin("acme")
+
+    @plugin.step("probe")
+    def probe(p: t.Any, query: exp.Query) -> exp.Query:
+        p._try_parse(
+            lambda: p.raise_coded(
+                DEF_NAME_TAKEN, error=ASQLCompilationError, name="x", taken="taken"
+            )
+        )
+        return query
+
+    assert _error("from t probe", plugins=[plugin]).code == "ERR-DEF-NAME-TAKEN"
 
 
 def test_text_form_has_the_code_the_fix_and_the_place() -> None:
@@ -100,7 +139,7 @@ def test_a_sqlglot_parse_error_leaves_compile_as_err_syntax() -> None:
     # The original is kept, with its message as the diagnostic's.
     cause = error.__cause__
     assert isinstance(cause, ParseError) and not isinstance(cause, ASQLSyntaxError)
-    assert error.diagnostic.message == cause.errors[0]["description"]
+    assert cause.errors[0]["description"].startswith(error.diagnostic.message[:30])
     assert error.errors == cause.errors
     assert "\x1b[4m" in error.context
 
@@ -146,3 +185,177 @@ def test_a_wrong_argument_count_names_the_parameters() -> None:
     assert error.diagnostic is not None
     assert error.diagnostic.message == "ratio() takes 2 arguments (a, b), got 1"
     assert "ratio(a, b)" in error.diagnostic.fix
+
+
+# --- positions --------------------------------------------------------------------
+
+
+def _span(query: str, **settings: object) -> tuple[int, int]:
+    error = _error(query, **settings)
+    assert error.diagnostic is not None and error.diagnostic.span is not None
+    return error.diagnostic.span.line, error.diagnostic.span.column
+
+
+def test_a_hive_ordering_clause_is_placed_at_its_keyword() -> None:
+    error = _error("select *\nfrom orders\nsort by a")
+    assert error.code == "ERR-HIVE-ORDERING"
+    assert _span("select *\nfrom orders\nsort by a") == (3, 1)
+    assert isinstance(error, ASQLSyntaxError)
+    assert error.errors[0]["highlight"].lower().startswith("sort")
+
+
+def test_a_token_over_several_lines_is_placed_where_it_starts() -> None:
+    # sqlglot records the line a token ends on; the string starts on line 2.
+    query = "from t\nwhere x = 1 'a\nbc'"
+    error = _error(query)
+    assert error.code == "ERR-UNEXPECTED-TOKEN"
+    assert _span(query) == (2, 13)
+
+
+def test_a_node_over_several_lines_is_placed_where_it_starts() -> None:
+    from asql.core.diagnostics import span_of
+
+    tree = sqlglot.parse_one("from t\nselect  `a\nb` as c, 'x\ny' as d", dialect=ASQL)
+    name = next(i for i in tree.find_all(exp.Identifier) if "\n" in i.name)
+    text = next(s for s in tree.find_all(exp.Literal) if "\n" in s.name)
+    assert span_of(name) == span_of(name.parent) == _at(2, 9)
+    assert span_of(text) == _at(3, 10)
+    # One line: the width of the token gives its start, as before.
+    assert span_of(tree.find(exp.Table)) == _at(1, 6)
+
+
+def _at(line: int, column: int) -> object:
+    from asql.core.diagnostics import Span
+
+    return Span(line=line, column=column)
+
+
+@pytest.mark.parametrize(
+    ("definition", "code", "span"),
+    [
+        ("def limit() = limit 1", "ERR-DEF-NAME-TAKEN", (2, 1)),
+        ("def top() = limit 1 top()", "ERR-DEF-RECURSION", (2, 1)),
+        ("def month(a) = a", "ERR-DEF-NAME-TAKEN", (2, 1)),
+    ],
+)
+def test_a_refused_definition_points_at_def(
+    definition: str, code: str, span: tuple[int, int]
+) -> None:
+    query = f"from t;\n{definition}\nfrom t"
+    assert _error(query).code == code
+    assert _span(query) == span
+
+
+def test_too_many_ordering_keys_points_at_the_first_extra_one() -> None:
+    query = "from t group by a ( last(x order by b, c) as s )"
+    error = _error(query)
+    assert error.code == "ERR-ORDERED-PICK-KEYS"
+    assert _span(query) == (1, query.index("c)") + 1)
+    assert error.diagnostic is not None
+    assert "`per <keys> last by <key>`" in error.diagnostic.fix
+    first = _error("from t group by a ( first(x order by b, c) as s )")
+    assert first.diagnostic is not None
+    assert "`per <keys> first by <key>`" in first.diagnostic.fix
+
+
+def test_an_aggregate_in_group_by_has_the_sqlglot_shape_too() -> None:
+    error = _error("select *\nfrom orders group by region ( sum(amount) as rev )")
+    assert isinstance(error, ASQLSyntaxError)
+    assert error.code == "ERR-AGGREGATE-IN-GROUP-BY"
+    (entry,) = error.errors
+    assert (entry["line"], entry["highlight"]) == (2, "sum")
+    assert "\x1b[4msum\x1b[0m" in error.context
+    assert _span("select *\nfrom orders group by region ( sum(amount) as rev )") == (
+        2,
+        31,
+    )
+
+
+# --- wording ----------------------------------------------------------------------
+
+
+def test_per_without_by_names_the_word_written() -> None:
+    assert "after `per ... number`" in _error("from t per user_id number").message
+    assert "`per ... dense rank`" in _error("from t per user_id dense rank").message
+
+
+def test_a_missing_name_fix_suggests_only_what_works() -> None:
+    # Quoting a keyword works for an alias and not for `stash as` or a `def`
+    # parameter, so the shared fix does not offer it.
+    for query in ("from t select a as", "from t select a stash as", "def f(1) = 1"):
+        fix = _error(query).diagnostic.fix  # type: ignore[union-attr]
+        assert "quote" not in fix
+
+
+def test_an_unclosed_aggregate_block_is_err_unclosed() -> None:
+    query = "from t\ngroup by a ( sum(x) as s\nlimit 5"
+    error = _error(query)
+    assert error.code == "ERR-UNCLOSED"
+    assert "opened after `group by`" in error.message
+    assert _error("from t group by month(d").code == "ERR-UNCLOSED"
+    # Closed: nothing to report.
+    assert asql.transpile("from t group by a ( sum(x) as s ) limit 5")
+
+
+@pytest.mark.parametrize(
+    "query", ["from users select (", "from t select case when", "from t select 1 +"]
+)
+def test_err_syntax_has_no_python_reprs(query: str) -> None:
+    error = _error(query)
+    assert error.code == "ERR-SYNTAX"
+    assert "<class" not in str(error) and "<Token" not in str(error)
+    assert "sqlglot" not in error.message
+
+
+# --- a coded error inside other text ------------------------------------------------
+
+
+def test_a_coded_error_in_a_macro_body_keeps_its_code() -> None:
+    from asql.core import Plugin
+
+    plugin = Plugin("acme")
+    plugin.macro("fallback(a)", "a ??")
+    error = _error("from t\nselect fallback(x)", plugins=[plugin])
+    assert error.code == "ERR-MISSING-EXPRESSION"
+    assert "after `??`" in error.message
+    # The position was in the macro's body, not in the query.
+    assert error.diagnostic is not None and error.diagnostic.span is None
+    assert isinstance(error, ParseError)
+
+
+# --- the tokenizer ------------------------------------------------------------------
+
+
+def test_an_unclosed_quote_has_a_code_and_the_place_of_the_quote() -> None:
+    query = "from orders\nwhere status = 'paid"
+    with pytest.raises(TokenError) as raised:  # what older code catches
+        asql.compile(query)
+    error = raised.value
+    assert isinstance(error, ASQLSyntaxError)
+    assert error.code == "ERR-UNCLOSED-QUOTE"
+    assert _span(query) == (2, 16)
+    assert isinstance(error.__cause__, TokenError)
+    assert "\x1b[4m'\x1b[0m" in error.context
+
+
+def test_an_unclosed_quote_in_sql_input_has_the_code_too() -> None:
+    with pytest.raises(ASQLSyntaxError) as raised:
+        asql.compile('SELECT "a FROM t', read="duckdb", write="asql")
+    assert raised.value.code == "ERR-UNCLOSED-QUOTE"
+    assert raised.value.diagnostic.fields["quote"] == '"'  # type: ignore[union-attr]
+
+
+def test_another_tokenizer_error_is_err_syntax() -> None:
+    error = _error("from t /* never closed")
+    assert error.code == "ERR-SYNTAX"
+    assert isinstance(error, TokenError)
+
+
+def test_core_texts_name_no_standard_library_feature() -> None:
+    # asql.core knows no ASQL syntax: its own diagnostics are worded for any
+    # plugin set.
+    from asql.core.diagnostics import FRAMEWORK_DIAGNOSTICS
+
+    for declared in FRAMEWORK_DIAGNOSTICS:
+        text = " ".join((declared.message, declared.fix, declared.doc))
+        assert "recurse" not in text and "running_sum" not in text

@@ -584,3 +584,54 @@ class TestEveryEndpointSendsTheDiagnostic:
         script = (STATIC / "playground.js").read_text()
         assert "showError(data.error, data.diagnostic)" in script
         assert "line ${span.line}, column ${span.column}" in script
+
+
+class TestUnclosedQuoteAndVisualBanner:
+    @pytest.mark.parametrize(
+        ("path", "body"),
+        [
+            (
+                "/api/compile",
+                {"asql": "from users\nwhere name = 'x", "dialect": "duckdb"},
+            ),
+            ("/api/normalize", {"asql": "from users\nwhere name = 'x"}),
+            ("/api/reverse-compile", {"sql": "SELECT *\nFROM t WHERE a = 'x"}),
+            ("/api/visual/parse", {"asql": "from users\nwhere name = 'x"}),
+            (
+                "/api/visual/parse-sql",
+                {"sql": "SELECT *\nFROM t WHERE a = 'x", "dialect": "duckdb"},
+            ),
+        ],
+    )
+    def test_an_unclosed_quote_has_its_diagnostic(self, path: str, body: t.Any) -> None:
+        data = post(path, body)
+        assert data["diagnostic"]["code"] == "ERR-UNCLOSED-QUOTE"
+        assert data["diagnostic"]["span"]["line"] == 2
+
+    def test_the_visual_editor_shows_what_transpile_returns(self) -> None:
+        script = (STATIC / "playground.js").read_text()
+        call = script.index("fetch('/api/visual/transpile'")
+        handler = script[call : call + 4000]
+        assert "showWarnings(data.diagnostics)" in handler
+        assert (
+            "showGlobalError(data.error || 'Transpile failed', data.diagnostic)"
+            in handler
+        )
+        # One banner helper for both editors, defined where both can reach it.
+        assert script.count("function showWarnings(") == 1
+        assert "const showWarnings" not in script
+
+
+class TestJsonSourceMessage:
+    @pytest.mark.parametrize(
+        ("pipeline", "says"),
+        [
+            ({"transforms": []}, "it has no `from`"),
+            ({"from": "orders"}, 'its `from` is "orders", which names no table'),
+            ({"from": {}}, "its `from` is {}, which names no table"),
+        ],
+    )
+    def test_no_source_says_what_from_is(self, pipeline: t.Any, says: str) -> None:
+        data = post("/api/visual/compile", {"query": {**pipeline, "x": 1}})
+        assert data["diagnostic"]["code"] == "ERR-JSON-NO-SOURCE"
+        assert says in data["diagnostic"]["message"]

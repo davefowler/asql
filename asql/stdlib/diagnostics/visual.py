@@ -13,15 +13,16 @@ JSON_NO_PIPELINE = plugin.diagnostic(
     ),
     doc=(
         "Visual ASQL JSON is a pipeline object, or a list of pipeline "
-        "objects for a query of several statements. An empty list or an "
-        "empty object holds nothing to compile."
+        "objects for a query of several statements. An empty list holds "
+        "nothing to compile. (An empty object is a pipeline without a "
+        "source: `ERR-JSON-NO-SOURCE`.)"
     ),
 )
 
 JSON_NO_SOURCE = plugin.diagnostic(
     "ERR-JSON-NO-SOURCE",
     title="A pipeline in the visual JSON without a source",
-    message="A pipeline in the visual JSON has no source: its `from` is {found}",
+    message="A pipeline in the visual JSON has no source: {found}",
     fix=(
         "Set `from.table` to the table's name; a source the form cannot "
         "model goes in `from.raw` as ASQL text."
@@ -54,7 +55,7 @@ STAR_MODIFIER = plugin.diagnostic(
     message=(
         "`* {modifier} (...)` has no ASQL spelling that keeps the column where it was"
     ),
-    fix="List the columns in the select, or use the `{step}` step.",
+    fix="List the columns in the select, or use the `replace` or `rename` step.",
     doc=(
         "SQL's `SELECT * REPLACE (expr AS a)` changes column `a` in place. "
         "ASQL reads `replace` and `rename` after a star as steps of their "

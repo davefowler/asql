@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from sqlglot import exp
 
+from asql.core.provenance import origin_of
+
 
 def _is_bare_frame_helper(node: exp.Expr) -> bool:
     """The exact window a running_*/rolling_* helper emits: a ROWS/RANGE frame with
@@ -101,6 +103,20 @@ def resolve_running_window_order(ast: exp.Expr) -> exp.Expr:
     return ast
 
 
+def _written(window: exp.Window) -> str:
+    """The window function as the query has it: `running_sum(amount)`, not
+    the `SUM(amount)` it expanded to."""
+    # The origin is on the outermost node of the expansion, which may wrap
+    # the window (`running_sum` is a COALESCE around it).
+    node: exp.Expr | None = window
+    while node is not None and not isinstance(node, (exp.Alias, exp.Select)):
+        origin = origin_of(node, "call")
+        if origin is not None:
+            return origin.spell(lambda arg: arg.sql(dialect="asql"))
+        node = node.parent
+    return str(window.this.sql(dialect="asql"))
+
+
 def _order_without_aliases(
     order: exp.Order, select: exp.Select, window: exp.Window
 ) -> exp.Order:
@@ -129,7 +145,7 @@ def _order_without_aliases(
                     ORDER_POSITION_AFTER_STAR,
                     node=position,
                     position=position.name,
-                    function=f"`{window.this.sql()}`",
+                    function=f"`{_written(window)}`",
                 )
             if not 0 <= index < len(select.expressions):
                 raise ASQLCompilationError.from_code(

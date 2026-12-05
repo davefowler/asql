@@ -6,7 +6,7 @@ import re
 import typing as t
 from dataclasses import replace
 
-from sqlglot.errors import ParseError
+from sqlglot.errors import ParseError, TokenError
 
 if t.TYPE_CHECKING:
     from sqlglot import exp
@@ -16,6 +16,15 @@ if t.TYPE_CHECKING:
 
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
+# How sqlglot's messages print its own objects.
+_CLASS = re.compile(r"<class '(?:[\w.]+\.)?(\w+)'>")
+_TOKEN = re.compile(r"<Token token_type: [\w.]+, text: (.*?), line: \d+.*?>")
+
+
+def _plain(message: str) -> str:
+    """A sqlglot message without Python reprs: `<class '...Paren'>` reads
+    `Paren`, a `<Token ...>` reads as its text."""
+    return _TOKEN.sub(r"`\1`", _CLASS.sub(r"\1", message))
 
 
 class ASQLError(Exception):
@@ -70,8 +79,30 @@ class ASQLError(Exception):
 
         error = cls.from_code(definition, **fields)
         assert error.diagnostic is not None
-        error.diagnostic = replace(error.diagnostic, span=span_of_token(token))
+        error.diagnostic = replace(error.diagnostic, span=span_of_token(token, sql))
         return error
+
+    @classmethod
+    def at_node(
+        cls, definition: DiagnosticDef, node: exp.Expr, sql: str = "", **fields: t.Any
+    ) -> t.Self:
+        """As `at_token`, at the first token the parser recorded under `node`:
+        for an error found on the tree while the query text is at hand."""
+        from sqlglot.tokens import Token, TokenType
+
+        for part in node.walk():
+            meta = part.meta
+            if all(key in meta for key in ("line", "col", "start", "end")):
+                token = Token(
+                    TokenType.VAR,
+                    sql[meta["start"] : meta["end"] + 1],
+                    line=meta["line"],
+                    col=meta["col"],
+                    start=meta["start"],
+                    end=meta["end"],
+                )
+                return cls.at_token(definition, token, sql, **fields)
+        return cls.from_code(definition, node=node, **fields)
 
     @property
     def code(self) -> str | None:
@@ -122,7 +153,7 @@ class ASQLSyntaxError(ASQLError, ParseError):
     ) -> t.Self:
         from sqlglot.errors import highlight_sql
 
-        error = super().at_token(definition, token, **fields)
+        error = super().at_token(definition, token, sql, **fields)
         context, before, highlight, after = highlight_sql(
             sql=sql,
             positions=[(token.start, token.end)],
@@ -156,7 +187,7 @@ class ASQLSyntaxError(ASQLError, ParseError):
 
         first: dict[str, t.Any] = error.errors[0] if error.errors else {}
         highlight = first.get("highlight") or ""
-        message = first.get("description") or _ANSI.sub("", str(error))
+        message = _plain(first.get("description") or _ANSI.sub("", str(error)))
         coded = cls.from_code(definition, message=message, near=highlight, **fields)
         line, col = first.get("line"), first.get("col")
         if line and col:
@@ -171,6 +202,14 @@ class ASQLSyntaxError(ASQLError, ParseError):
                 f"{first.get('end_context') or ''}"
             )
         return coded
+
+
+class ASQLTokenError(ASQLSyntaxError, TokenError):
+    """The query text cannot be split into tokens (an unclosed quote).
+
+    A syntax error like any other, and also a `sqlglot.errors.TokenError`,
+    which is what the tokenizer raised and what older code catches.
+    """
 
 
 class ASQLCompilationError(ASQLError):

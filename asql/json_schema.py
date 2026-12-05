@@ -452,9 +452,8 @@ def _pipeline_to_asql(pipeline: dict[str, Any]) -> str:
         return "\n".join([*lines, str(raw).strip()])
 
     # FROM clause
-    from_clause = pipeline.get("from", {})
-    if not isinstance(from_clause, dict):
-        from_clause = {}
+    written = pipeline.get("from")
+    from_clause = written if isinstance(written, dict) else {}
     table = from_clause.get("table", "")
     source = from_clause.get("raw")
     first_line = len(lines)
@@ -464,7 +463,12 @@ def _pipeline_to_asql(pipeline: dict[str, Any]) -> str:
         lines.append(f"from {_table_sql(table, from_clause.get('alias'))}")
     else:
         raise ASQLCompilationError.from_code(
-            dx.JSON_NO_SOURCE, found=json.dumps(from_clause)
+            dx.JSON_NO_SOURCE,
+            found=(
+                "it has no `from`"
+                if written is None
+                else f"its `from` is {json.dumps(written)}, which names no table"
+            ),
         )
     if from_clause.get("comments"):
         _add_comments(lines, first_line, from_clause["comments"])

@@ -137,12 +137,11 @@ STAR_COLUMN_NEEDS_TABLE = plugin.diagnostic(
     "ERR-STAR-COLUMN-NEEDS-TABLE",
     title="`except` names a column without its table in a query with joins",
     message=(
-        "`{column}` in except/rename/replace does not say which of the joined "
-        "tables ({tables}) the column {name} belongs to"
+        "`{column}` in except/rename/replace {problem}: the joined tables are {tables}"
     ),
     fix=(
-        "With a join, say which table the column belongs to: `<table>.{name}`, "
-        "with one of {tables}."
+        "With a join, say which table the column belongs to: "
+        "`<table>.{column}`, with one of {tables}."
     ),
     doc=(
         "In a query with joins `*` expands to one `table.*` per table, and each "

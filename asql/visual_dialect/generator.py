@@ -179,7 +179,7 @@ class _TextGenerator(ASQLGenerator):
                 # ASQL reads `replace` / `rename` after a star as its own
                 # steps, which move the column to the end without a schema.
                 raise ASQLCompilationError.from_code(
-                    STAR_MODIFIER, node=expression, modifier=key.upper(), step=key
+                    STAR_MODIFIER, node=expression, modifier=key.upper()
                 )
         return super().star_sql(expression)
 

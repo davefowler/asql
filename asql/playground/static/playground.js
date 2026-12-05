@@ -40,13 +40,18 @@ const waitForVisualEditor = async (requireInitialized = false) => {
 };
 
 // ========== Global Error Handling ==========
-function showGlobalError(raw) {
+// `diagnostic` is the coded form of the error, when the server sent one.
+function showGlobalError(raw, diagnostic) {
     const errorDiv = document.getElementById('error');
     if (!errorDiv) return;
 
     // Simple error message extraction
     let simplified = raw;
-    if (typeof raw === 'string') {
+    if (diagnostic) {
+        const span = diagnostic.span;
+        const where = span ? ` (line ${span.line}, column ${span.column})` : '';
+        simplified = `${diagnostic.code}${where}: ${diagnostic.message}`;
+    } else if (typeof raw === 'string') {
         // Extract main error message, ignoring stack traces
         const match = raw.match(/^([^\n]+)/);
         simplified = match ? match[1] : raw;
@@ -66,6 +71,13 @@ function showGlobalError(raw) {
     message.textContent = simplified || 'Unknown error';
     errorDiv.appendChild(message);
 
+    if (diagnostic && diagnostic.fix) {
+        const fix = document.createElement('div');
+        fix.className = 'error-fix';
+        fix.textContent = diagnostic.fix;
+        errorDiv.appendChild(fix);
+    }
+
     if (raw && simplified && String(raw).trim() !== simplified) {
         const details = document.createElement('details');
         const summary = document.createElement('summary');
@@ -75,6 +87,39 @@ function showGlobalError(raw) {
         details.appendChild(summary);
         details.appendChild(pre);
         errorDiv.appendChild(details);
+    }
+}
+
+// Warnings the compiler returned with the SQL: code, message, fix, docs.
+function showWarnings(diagnostics) {
+    const errorDiv = document.getElementById('error');
+    if (!errorDiv) return;
+    errorDiv.className = 'warning warning-banner';
+    errorDiv.style.display = 'block';
+    errorDiv.textContent = '';
+    for (const diagnostic of diagnostics) {
+        const item = document.createElement('div');
+        item.className = 'warning-item';
+        const title = document.createElement('div');
+        title.className = 'warning-title';
+        const where = diagnostic.span ? ` (line ${diagnostic.span.line})` : '';
+        title.textContent = `${diagnostic.code}${where}: ${diagnostic.message}`;
+        item.appendChild(title);
+        if (diagnostic.fix) {
+            const fix = document.createElement('div');
+            fix.className = 'warning-fix';
+            fix.textContent = diagnostic.fix;
+            item.appendChild(fix);
+        }
+        if (diagnostic.docs_url) {
+            const link = document.createElement('a');
+            link.href = diagnostic.docs_url;
+            link.target = '_blank';
+            link.rel = 'noopener';
+            link.textContent = 'What this means';
+            item.appendChild(link);
+        }
+        errorDiv.appendChild(item);
     }
 }
 
@@ -1215,37 +1260,6 @@ async function translateQuery() {
             details.appendChild(summary);
             details.appendChild(pre);
             errorDiv.appendChild(details);
-        }
-    };
-
-    // Warnings the compiler returned with the SQL: code, message, fix, docs.
-    const showWarnings = (diagnostics) => {
-        errorDiv.className = 'warning warning-banner';
-        errorDiv.style.display = 'block';
-        errorDiv.textContent = '';
-        for (const diagnostic of diagnostics) {
-            const item = document.createElement('div');
-            item.className = 'warning-item';
-            const title = document.createElement('div');
-            title.className = 'warning-title';
-            const where = diagnostic.span ? ` (line ${diagnostic.span.line})` : '';
-            title.textContent = `${diagnostic.code}${where}: ${diagnostic.message}`;
-            item.appendChild(title);
-            if (diagnostic.fix) {
-                const fix = document.createElement('div');
-                fix.className = 'warning-fix';
-                fix.textContent = diagnostic.fix;
-                item.appendChild(fix);
-            }
-            if (diagnostic.docs_url) {
-                const link = document.createElement('a');
-                link.href = diagnostic.docs_url;
-                link.target = '_blank';
-                link.rel = 'noopener';
-                link.textContent = 'What this means';
-                item.appendChild(link);
-            }
-            errorDiv.appendChild(item);
         }
     };
 
@@ -2928,10 +2942,14 @@ const onVisualEditorChange = debounce(async () => {
                     });
                 }
 
-                hideGlobalError();
+                if (data.diagnostics && data.diagnostics.length) {
+                    showWarnings(data.diagnostics);
+                } else {
+                    hideGlobalError();
+                }
                 updateURL();
             } else {
-                showGlobalError(data.error || 'Transpile failed');
+                showGlobalError(data.error || 'Transpile failed', data.diagnostic);
             }
         } catch (error) {
             console.error('Visual editor transpile error:', error);

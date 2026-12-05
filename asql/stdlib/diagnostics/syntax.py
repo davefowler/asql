@@ -8,9 +8,14 @@ re-raises those under it (`coded`).
 
 from __future__ import annotations
 
-from sqlglot.errors import ParseError
+import re
+from dataclasses import replace
 
-from asql.errors import ASQLSyntaxError
+from sqlglot.errors import ParseError, TokenError
+from sqlglot.tokens import Token, TokenType
+
+from asql.core.diagnostics import span_at
+from asql.errors import ASQLError, ASQLSyntaxError, ASQLTokenError
 from asql.stdlib.diagnostics import plugin
 
 SYNTAX = plugin.diagnostic(
@@ -33,10 +38,44 @@ SYNTAX = plugin.diagnostic(
 
 def coded(error: ParseError) -> ASQLSyntaxError:
     """`error` as an error with a code: itself when it has one, otherwise
-    `ERR-SYNTAX` with its message and position. Raise the result `from error`."""
+    `ERR-SYNTAX` with its message and position. Raise the result `from error`.
+
+    A coded error raised while other text was being parsed (the body of a
+    `plugin.macro`, which sqlglot's `parse_into` wraps in a plain
+    `ParseError`) keeps its code. Its position was in that other text, not in
+    the query, so it is dropped.
+    """
     if isinstance(error, ASQLSyntaxError) and error.diagnostic is not None:
         return error
+    cause = error.__cause__
+    while cause is not None:
+        if isinstance(cause, ASQLError) and cause.diagnostic is not None:
+            return ASQLSyntaxError(
+                cause.message, diagnostic=replace(cause.diagnostic, span=None)
+            )
+        cause = cause.__cause__
     return ASQLSyntaxError.from_parse_error(SYNTAX, error)
+
+
+_MISSING_DELIMITER = re.compile(r"Missing (\S+) from \d+:(\d+)")
+
+
+def coded_token_error(error: TokenError, sql: str) -> ASQLTokenError:
+    """A tokenizer error as an error with a code. An unclosed quote is
+    `ERR-UNCLOSED-QUOTE`, at the quote that opens it; anything else is
+    `ERR-SYNTAX` with the tokenizer's message and no position (sqlglot
+    records none)."""
+    if isinstance(error, ASQLTokenError):
+        return error
+    found = _MISSING_DELIMITER.search(str(error.__cause__ or error))
+    if found is None or int(found[2]) >= len(sql):
+        return ASQLTokenError.from_code(SYNTAX, message=str(error), near="")
+    quote, offset = found[1], int(found[2])
+    start = span_at(sql, offset)
+    token = Token(
+        TokenType.STRING, quote, start.line, start.column, start=offset, end=offset
+    )
+    return ASQLTokenError.at_token(UNCLOSED_QUOTE, token, sql, quote=quote)
 
 
 # --- something is missing -------------------------------------------------------
@@ -58,7 +97,7 @@ MISSING_NAME = plugin.diagnostic(
     "ERR-MISSING-NAME",
     title="A name is missing",
     message="Expected {what} after `{after}`",
-    fix="Write {what} after `{after}`; a name that is also a keyword goes in double quotes.",
+    fix="Write {what} after `{after}`.",
     doc=(
         "A place that takes a name has none, or has something that cannot be "
         "one: `total as` at the end of a step, `stash as` with no name for "
@@ -101,6 +140,22 @@ MISSING_OPEN_PAREN = plugin.diagnostic(
         "`recurse` and a step made with `def` are called with their "
         "arguments in parentheses, like a function. The name was not "
         "followed by `(`."
+    ),
+)
+
+UNCLOSED_QUOTE = plugin.diagnostic(
+    "ERR-UNCLOSED-QUOTE",
+    title="A quote that is never closed",
+    message="The {quote} opened here has no closing {quote}",
+    fix=(
+        "Add the closing {quote}. Inside a string, a single quote is written "
+        "twice (`'it''s'`)."
+    ),
+    doc=(
+        "A string, or a quoted name, runs to the end of the query: its "
+        "closing quote is missing, or a quote inside it ended it early and "
+        "the next one opened another. The position is the quote that was "
+        "left open."
     ),
 )
 
@@ -240,7 +295,7 @@ ORDERED_PICK_KEYS = plugin.diagnostic(
     ),
     fix=(
         "Order by a single key, or deduplicate before grouping: `per <keys> "
-        "first by <key>`."
+        "{function} by <key>`."
     ),
     doc=(
         "Inside an aggregate block `first(x order by d)` compiles to "
@@ -378,6 +433,7 @@ CLOSED_STAGE_REFERENCE = plugin.diagnostic(
         "`{written}` cannot be read here: the steps before it were closed "
         "into a stage, {why}"
     ),
+    # The advice depends on what the stage outputs; see `staging._refuse`.
     fix="{advice}",
     doc=(
         "A step that reads the result of the steps before it (a `where` "
