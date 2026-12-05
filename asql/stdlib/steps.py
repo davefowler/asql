@@ -564,9 +564,8 @@ def _recursion_source(query: exp.Query) -> exp.Table:
         else "`select`, `except`, `rename` or `replace`",
     )
     if problem or not isinstance(query, exp.Select):
-        move = "join after recurse" if problem == "a join" else "put it after recurse"
         raise ASQLCompilationError.from_code(
-            RECURSE_AFTER_STEP, problem=problem or "a set operation", move=move
+            RECURSE_AFTER_STEP, problem=problem or "a set operation"
         )
     from_ = query.args.get("from_")
     source = from_.this if from_ else None

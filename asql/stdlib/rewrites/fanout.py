@@ -35,11 +35,6 @@ if t.TYPE_CHECKING:
 # Owner of a column whose table cannot be decided from the schema.
 _UNDECIDED = "?"
 
-_SWITCH_OFF = (
-    "Write `SET fanout_protection = false;` before the query to keep the "
-    "joined-row result."
-)
-
 # Aggregates whose result does not change when input rows repeat.
 _DUPLICATE_SAFE = (
     exp.Min,
