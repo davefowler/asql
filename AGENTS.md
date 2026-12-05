@@ -15,7 +15,8 @@ points here; keep this file the single source of truth.
 | `just fix` | ruff autofix + format |
 | `just check` | `lint` then `test`: everything CI's `test` and `lint` jobs run, minus `smoke` |
 | `just review [base]` | `check`, then the diff summary against `base` (default `main`) for a reviewer |
-| `just smoke` | build the wheel, install it in a clean venv, transpile a query |
+| `just skills` | regenerate the committed skill pages (`asql/skills/asql/`) from the registry |
+| `just smoke` | build the wheel, install it in a clean venv, compile a query as a library and with the `asql` command, check the skill is packaged |
 | `just serve` | playground on :8011 and docs on :8012 with reload |
 
 CI (`.github/workflows/ci.yml`) runs `just coverage`, `just smoke`, `just lint`,
@@ -64,6 +65,8 @@ recipes pin the locked environment (`uv run --all-extras --locked`).
   (`asql/core/provenance.py`) for every function call and word operator;
   `ALIAS_FUNC_META`, `SAMPLE_META` and the other keys in `asql/functions.py`
   carry feature-specific details for particular passes.
+- `asql/cli.py` is the `asql` command (`compile`, `check`, `skill`,
+  `init skills`); `asql/skills/` renders the skill pages an AI agent reads.
 - `asql/playground/` is the FastAPI playground; its examples
   (`examples/asql/*.json`) double as test corpora.
 - `docs/` is the mkdocs site; `docs/spec.md` is the language reference and
@@ -93,6 +96,38 @@ recipes pin the locked environment (`uv run --all-extras --locked`).
 7. Add a line under `## [Unreleased]` in `CHANGELOG.md` (Added / Changed / Fixed).
 8. Docs: ` ```asql-play ` blocks must compile (the docs build runs them);
    use ` ```asql ` for snippets. Follow `docs/style_guide.md` in examples.
+
+## Docs for agents
+
+What an AI agent reads about ASQL is generated from the registry, so it
+cannot drift from the compiler:
+
+- Every stdlib function, step and operator carries `doc=` (one line) and
+  `example=` (one runnable query) on its registration in `asql/stdlib/`.
+  `tests/test_registry_docs.py` fails on an empty one and compiles each
+  example.
+- `asql/skills/templates/*.j2` hold the hand-written prose of the skill; the
+  names, descriptions and examples in them come from the registry, and a name
+  the registry no longer has fails the render. `just skills` writes the
+  result to `asql/skills/asql/` (`SKILL.md`, `functions.md`,
+  `diagnostics.md`); commit it. `tests/test_skills.py` fails when the
+  committed pages are stale, and when the core page leaves 1-2k tokens.
+- `asql skill` prints the same pages for the live registry (`--plugin` adds a
+  user's own functions); `asql init skills` installs `asql/skills/stub/SKILL.md`,
+  a pointer that says to run `asql skill`. Install nothing larger: an agent
+  reads everything installed into a project, and copies go stale.
+- The docs site fills `<!-- asql:... -->` markers at build time
+  (`docs/macros.py`): `asql:skill asql` (the cheat sheet), `asql:functions`,
+  `asql:operators infix|prefix`, `asql:diagnostics error|warning`.
+  `scripts/mkdocs_agent_markdown.py` publishes a `.md` twin of every page and
+  `llms-full.txt`; `docs/llms.txt` is hand-written and its links are tested
+  (`tests/test_llms_txt.py`).
+
+When an agent gets ASQL wrong, the skill is the place to fix: a wrong or
+missing fact about one function, step or operator is its `doc=` or
+`example=`; a misunderstanding of the language is the template
+(`asql/skills/templates/SKILL.md.j2`). Then `just skills`. Keep the core page
+short: move detail to a second page before adding to it.
 
 ## Pull requests
 
