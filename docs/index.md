@@ -419,6 +419,8 @@ Understanding ASQL's design:
 - [PRQL](https://prql-lang.org/) — Pipeline approach to SQL
 - [dbt](https://www.getdbt.com/) — Many ASQL features are built-in versions of dbt macro patterns
 - [Kusto/KQL](https://docs.microsoft.com/en-us/azure/data-explorer/kusto/query/) — Pipe syntax at scale
+- [Python](https://www.python.org/) — A small, readable language whose design choices other languages went on to adopt
+- [CoffeeScript](https://coffeescript.org/) — A simpler syntax compiled to the language underneath; much of it later became standard JavaScript
 
 ---
 
