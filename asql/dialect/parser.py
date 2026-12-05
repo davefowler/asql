@@ -1558,6 +1558,7 @@ class ASQLParser(Parser):
                     (
                         self._is_transform_boundary_token(tok.token_type, tok.text)
                         and self._ranking_keyword_starts_step(i)
+                        and not self._is_natural_function_column(i)
                     )
                     or (stop_at_join and self._starts_join_step(i))
                 )
@@ -1966,7 +1967,6 @@ class ASQLParser(Parser):
         "DENSE": ("RANK", "BY"),
         "NUMBER": ("BY",),
         "RANK": ("BY",),
-        "RECURSE": ("(",),
         "SPINE": ("BY",),
         "STASH": ("AS",),
     }
@@ -1996,8 +1996,19 @@ class ASQLParser(Parser):
         after = tokens[i + 1]
         if word == "SAMPLE":
             return after.token_type == TokenType.NUMBER
+        if word == "RECURSE":
+            # `recurse(parent_id)`; `group by month recurse (sum(x) as s)`,
+            # with a space, is a key and its aggregate block.
+            return after.token_type == TokenType.L_PAREN and (
+                tokens[i].end + 1 == after.start
+                or not self._parenthesis_ends_the_step(i + 1)
+            )
         if after.token_type not in self._OPERAND_START:
             return False
+        if after.token_type == TokenType.L_PAREN:
+            # `group by month extend (sum(x) as s)`: a parenthesis that ends
+            # the step is its aggregate block; `extend (a + b) as c` goes on.
+            return not self._parenthesis_ends_the_step(i + 1)
         if after.token_type != TokenType.VAR:
             return True
         text = after.text.upper()
@@ -2007,6 +2018,40 @@ class ASQLParser(Parser):
             return False
         # `max extend rename a as b`: the word after is itself a step.
         return not (text in self.WORD_STEPS and self._word_starts_step(i + 1))
+
+    def _parenthesis_ends_the_step(self, opening: int) -> bool:
+        """After the `)` that closes the `(` at `opening` comes the next step,
+        a closing parenthesis or the end of the query."""
+        tokens, depth = self._tokens, 0
+        for i in range(opening, len(tokens)):
+            kind = tokens[i].token_type
+            depth += (kind == TokenType.L_PAREN) - (kind == TokenType.R_PAREN)
+            if depth == 0:
+                if i + 1 >= len(tokens):
+                    return True
+                following = tokens[i + 1]
+                return (
+                    following.token_type == TokenType.R_PAREN
+                    or self._is_transform_boundary_token(
+                        following.token_type, following.text
+                    )
+                )
+        return False
+
+    def _is_natural_function_column(self, i: int) -> bool:
+        """The step word at `i` follows a paren-free function's name and no
+        step starts there, so it is that function's column (`max sample`)."""
+        tokens = self._tokens
+        name = i - 1
+        if name > self._index and tokens[name].text.lower() == "of":
+            name -= 1
+        return (
+            name >= self._index
+            and tokens[name].token_type == TokenType.VAR
+            and tokens[name].text.upper() in self.NATURAL_FUNCTIONS
+            and tokens[i].text.upper() in self.WORD_STEPS
+            and not self._word_starts_step(i)
+        )
 
     def _call_builder(
         self, build: t.Callable[..., exp.Expr], args: list[exp.Expr]

@@ -21,6 +21,8 @@ def _tree(sql: str) -> sqlglot.exp.Expr:
     [
         "extend revenue * 2 as doubled",
         "extend (revenue + 1) * 2 as doubled",
+        "extend (revenue + 1) as more",
+        "per (month) first by -revenue",
         "extend `revenue` as same",
         "extend sum(revenue) over () as total",
         "explode tags as tag",
@@ -123,6 +125,27 @@ def test_a_step_word_is_a_column_after_a_paren_free_function(
             continue
         plain = transpile(around.format(form.format("zzz")))
         assert _tree(transpile(query)) == _tree(plain.replace("zzz", word)), query
+
+
+@pytest.mark.parametrize("word", _word_steps())
+@pytest.mark.parametrize("form", ["month {}", "year of {}"])
+@pytest.mark.parametrize(
+    "around",
+    [
+        "from t group by {} (sum(b) as c)",
+        "from t group by {} (sum(b) as c) limit 3",
+        "from t group by a, {} (sum(b) as c, # as n) where c > 1",
+    ],
+)
+def test_a_step_word_is_a_group_key_column_before_the_aggregate_block(
+    around: str, form: str, word: str
+) -> None:
+    """`group by month extend (...)`: the parenthesis is the aggregate block,
+    not the start of `extend (a + b) as c`."""
+    plain = transpile(around.format(form.format("zzz")))
+    assert _tree(transpile(around.format(form.format(word)))) == _tree(
+        plain.replace("zzz", word)
+    )
 
 
 def test_a_word_that_reads_two_ways_says_how_to_write_each() -> None:
