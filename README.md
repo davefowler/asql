@@ -20,6 +20,7 @@ This compiles to standard SQL (PostgreSQL, BigQuery, Snowflake, etc.). Steps tha
 - **Readable** - Queries flow top-to-bottom like natural thought
 - **Multi-dialect** - One query compiles to PostgreSQL, BigQuery, Snowflake, Redshift, MySQL, and more
 - **Debuggable** - `stash as name` names any point of the pipeline as a CTE you can inspect or reuse
+- **Extensible** - `def` and Python plugins add your own functions, pipeline steps and operators; like macros, but on the parsed query instead of text ([docs](docs/learn-more/plugins.md))
 - **Interactive** - Built-in playground to experiment in your browser
 
 ## Getting Started

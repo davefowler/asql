@@ -19,6 +19,7 @@ Think of it as SQL with analytics superpowers. Write ASQL, get standard SQL for 
 - [Convention-based joins](syntax/joins.md) — ASQL infers join conditions from naming (`user_id` → `users.id`), so you stop typing the obvious `ON` clauses.
 - [Count shorthand](concepts/shorthand.md) — `#` is `COUNT(*)`, `##col` is `COUNT(DISTINCT col)`, and `order by -x` sorts descending. Less punctuation for the patterns you write constantly.
 - [Multi-dialect output](reference/index.md) — compiles to standard SQL for PostgreSQL, BigQuery, Snowflake, DuckDB, and more, so you can always read and run the generated query.
+- [Extensible](learn-more/plugins.md) — name your own functions and pipeline steps with `def`, or add functions, steps, operators and whole-query rewrites from Python. Like macros, but they work on the parsed query, not on text.
 
 ---
 
@@ -290,6 +291,56 @@ from posts
 
 ---
 
+## Extend the Language
+
+Every team has logic it repeats: a margin formula, the filter that means
+"paid", a fiscal calendar. In SQL that becomes a templating layer over the
+query text. In ASQL it is part of the language.
+
+`def` names an expression or a pipeline step, in the query file:
+
+```asql-play
+def margin(revenue, cost) = (revenue - cost) / nullif(revenue, 0)
+def paid() = where status = "paid"
+
+from orders
+  paid()
+  group by region ( sum(amount) as revenue, sum(discount) as discounts )
+  extend margin(revenue, discounts) as net_share
+```
+
+A definition is expanded when the query compiles, so it needs no permission
+to create functions and works on every warehouse.
+
+When definitions should apply to every query, or need logic, put them in a
+**plugin**:
+
+```python
+import asql
+
+acme = asql.Plugin("acme")
+acme.macro("safe_divide(a, b)", "a / nullif(b, 0)")
+
+asql.transpile("from t select safe_divide(x, y) as r", plugins=[acme])
+# ['SELECT (x / NULLIF(y, 0)) AS r FROM t']
+```
+
+A plugin can add functions, pipeline steps (`top 5 by revenue`), word
+operators (`x within range [1, 9]`), settings, and rewrites or checks that
+run over the whole query. ASQL's own features are registered through the same
+hooks.
+
+| | ASQL `def` and plugins | Text macros (Jinja) |
+|---|---|---|
+| Operates on | The parsed query | The query text |
+| An argument like `a + 1` | Stays one operand | Needs parentheses you remember to add |
+| Output per warehouse | Compiled for each target | Whatever the template wrote |
+| The visual editor | Keeps the call by name | Sees only the expanded SQL |
+
+[Definitions](syntax/definitions.md) · [Extending ASQL](learn-more/plugins.md)
+
+---
+
 ## Multi-Dialect Output
 
 ASQL uses [SQLGlot](https://github.com/tobymao/sqlglot) for transpilation:
@@ -303,6 +354,7 @@ PostgreSQL, MySQL, SQLite, BigQuery, Snowflake, Redshift, DuckDB, Trino, Spark S
 - **Pipe syntax** — Queries flow top-to-bottom in execution order, like dbt and pandas
 - **Built-in helpers** — Common analytics patterns (dedup, window functions, date math) built into the language
 - **Dialect-portable** — Write once, run on PostgreSQL, BigQuery, Snowflake, DuckDB, and more
+- **Extensible** — `def` and plugins add your own functions, steps and operators; the built-in features use the same hooks
 - **SQL-compatible** — Familiar vocabulary, compiles to standard SQL you can inspect
 
 ## What ASQL Is Not
@@ -341,6 +393,7 @@ Understanding ASQL's design:
 - [Dates & Time](syntax/dates.md) — Date functions, arithmetic
 - [Window Functions](syntax/window-functions.md) — Ranking, running totals
 - [CTEs & Variables](syntax/ctes.md) — stash as, set
+- [Definitions](syntax/definitions.md) — `def`: your own functions and steps
 - [Sampling](syntax/sampling.md) — Random, percentage, stratified sampling
 - [Pivot, Unpivot & Explode](syntax/pivot-unpivot.md) — Data reshaping
 
@@ -353,6 +406,7 @@ Understanding ASQL's design:
 
 ### Development
 
+- [Extending ASQL](learn-more/plugins.md) — Plugins: functions, steps, operators, passes
 - [Testing](testing.md) — How ASQL is tested, database coverage
 - [Dialect Limitations](dialect-limitations.md) — Known dialect-specific limitations
 
