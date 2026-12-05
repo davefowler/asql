@@ -32,6 +32,7 @@ Writing a message:
 
 from __future__ import annotations
 
+import html
 import re
 import string
 import typing as t
@@ -41,7 +42,6 @@ from sqlglot import exp
 
 Level = t.Literal["error", "warning"]
 
-DOCS_URL = "https://analyticsql.com/reference"
 _CODE = re.compile(r"(ERR|WARN)-[A-Z0-9]+(-[A-Z0-9]+)*")
 _LEVELS: dict[str, Level] = {"ERR": "error", "WARN": "warning"}
 
@@ -89,6 +89,9 @@ class DiagnosticDef:
     message: str
     fix: str = ""
     doc: str = ""
+    # Where this code is explained. `plugin.diagnostic` fills it from the
+    # plugin's `docs_url` template; empty when the plugin publishes no page.
+    docs_url: str = ""
 
     def __post_init__(self) -> None:
         if not _CODE.fullmatch(self.code):
@@ -104,10 +107,6 @@ class DiagnosticDef:
     @property
     def level(self) -> Level:
         return _LEVELS[self.code.split("-", 1)[0]]
-
-    @property
-    def docs_url(self) -> str:
-        return f"{DOCS_URL}/{self.level}s.html#{self.code.lower()}"
 
     def format(self, node: exp.Expr | None = None, **fields: t.Any) -> Diagnostic:
         """One occurrence: the templates filled in, at `node`'s position."""
@@ -143,7 +142,9 @@ class Diagnostic:
     message: str
     fix: str = ""
     span: Span | None = None
-    fields: dict[str, t.Any] = field(default_factory=dict)
+    # Not part of a diagnostic's identity: two reports that read the same
+    # are the same report, and a dict would make this unhashable.
+    fields: dict[str, t.Any] = field(default_factory=dict, compare=False)
     docs_url: str = ""
 
     def render(self) -> str:
@@ -199,6 +200,15 @@ def ignored_codes(
     return codes
 
 
+def _markdown_text(text: str) -> str:
+    """`text` for a Markdown page: `<table>` in a message is text, not a tag.
+    Code spans are left alone; Markdown shows their contents as written."""
+    parts = text.split("`")
+    for index in range(0, len(parts), 2):
+        parts[index] = html.escape(parts[index], quote=False)
+    return "`".join(parts)
+
+
 def render_reference(declared: t.Iterable[DiagnosticDef], level: Level) -> str:
     """The Markdown reference for every code of `level`, in code order."""
     blocks = []
@@ -210,11 +220,11 @@ def render_reference(declared: t.Iterable[DiagnosticDef], level: Level) -> str:
             "",
             f"`{definition.code}`",
             "",
-            definition.doc,
+            _markdown_text(definition.doc),
             "",
-            f"**Message:** {definition.message}",
+            f"**Message:** {_markdown_text(definition.message)}",
         ]
         if definition.fix:
-            block += ["", f"**Fix:** {definition.fix}"]
+            block += ["", f"**Fix:** {_markdown_text(definition.fix)}"]
         blocks.append("\n".join(block))
     return "\n\n".join(blocks)

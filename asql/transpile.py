@@ -20,6 +20,7 @@ from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import ErrorLevel, UnsupportedError
 
 from asql.core import Context, Diagnostic, Plugin, Registry
+from asql.core.diagnostics import ignored_codes
 from asql.core.passes import run_passes
 from asql.errors import ASQLDialectError
 
@@ -170,6 +171,9 @@ def compile(
     ctx_target = _get_dialect_name(write) or "duckdb"
     registry: Registry = asql_dialect.REGISTRY  # type: ignore[attr-defined]
 
+    # Refuse a bad ignore_diagnostics whether or not anything is compiled.
+    ignored_codes(asql_dialect.settings.get("ignore_diagnostics"), registry.diagnostics)
+
     results = []
     for ast in asts:
         if ast is None:
@@ -177,7 +181,6 @@ def compile(
         # Each statement gets its own context: settings as left by any inline
         # SET, the target dialect, and scratch state for the passes.
         ctx = Context.from_dialect(asql_dialect, target=ctx_target)
-        ctx.ignored  # noqa: B018 - refuse a bad ignore_diagnostics up front
         ast = run_passes(ast, registry.passes, "compile", ctx)
         try:
             results.append(

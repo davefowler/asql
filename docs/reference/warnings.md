@@ -31,7 +31,8 @@ from orders where created_at >= 7 days ago
 ```
 
 or `asql.compile(query, ignore_diagnostics="WARN-A, WARN-B")`. Only warnings
-can be ignored; naming an error, or a code nothing declares, is refused.
+can be ignored; naming an error, or a code nothing declares, is refused. An
+ignored warning is also left out of the comments ASQL adds to the SQL.
 
 This page is generated from the declarations in `asql/stdlib/diagnostics/`.
 A [plugin](../learn-more/plugins.md#errors-and-warnings) declares its own

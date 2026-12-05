@@ -33,6 +33,7 @@ class Context:
     registry: Registry | None = None
     state: dict[str, t.Any] = field(default_factory=dict)
     diagnostics: list[Diagnostic] = field(default_factory=list)
+    _reported: list[Diagnostic] = field(default_factory=list, repr=False)
 
     @classmethod
     def from_dialect(cls, dialect: t.Any, target: str | None = None) -> Context:
@@ -70,7 +71,10 @@ class Context:
         if definition.code in self.ignored:
             return
         diagnostic = definition.format(node, **fields)
-        if diagnostic not in self.diagnostics:
+        # A pass that visits a node twice reports once; two statements that
+        # each earn the warning report it twice (each has its own context).
+        if diagnostic not in self._reported:
+            self._reported.append(diagnostic)
             self.diagnostics.append(diagnostic)
 
     @cached_property

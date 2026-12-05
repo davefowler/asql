@@ -196,8 +196,8 @@ def house_rules(ast, ctx):
     for table in ast.find_all(exp.Table):
         if table.name == "events":
             raise ASQLCompilationError.from_code(banned, node=table, table=table.name)
-    if isinstance(ast, exp.Select) and not ast.args.get("limit"):
-        table = ast.find(exp.Table)
+    table = ast.find(exp.Table)
+    if isinstance(ast, exp.Select) and table and not ast.args.get("limit"):
         ctx.warn(no_limit, node=table, table=table.name)
 ```
 
@@ -210,6 +210,8 @@ def house_rules(ast, ctx):
   that was not declared.
 - A user silences a warning with `SET ignore_diagnostics = 'WARN-ACME-NO-LIMIT'`.
   Errors cannot be silenced.
+- `Plugin("acme", docs_url="https://acme.example/asql/{level}s#{code}")` gives
+  every code a "Docs" link to your own page; without it there is no link.
 - `asql.core.diagnostics.render_reference(registry.diagnostics.values(),
   "warning")` gives the Markdown reference for a registry's codes, which is
   how ASQL's own [errors](../reference/errors.md) and

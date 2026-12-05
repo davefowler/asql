@@ -249,7 +249,7 @@ def test_registry_describes_its_diagnostics() -> None:
 
 
 def _limit_plugin() -> tuple[Plugin, DiagnosticDef]:
-    plugin = Plugin("acme")
+    plugin = Plugin("acme", docs_url="https://acme.example/asql/{level}s#{code}")
     no_limit = plugin.diagnostic(
         "WARN-ACME-NO-LIMIT",
         title="Query has no limit",
@@ -274,6 +274,7 @@ def test_a_plugin_declares_and_emits_its_own_warning() -> None:
     assert warning.code == "WARN-ACME-NO-LIMIT"
     assert warning.message == "The query reads all of orders"
     assert warning.fix == "Add `limit 1000` as the last step."
+    assert warning.docs_url == "https://acme.example/asql/warnings#warn-acme-no-limit"
     assert asql.compile("from orders limit 5", plugins=[plugin]).diagnostics == []
 
 
@@ -419,15 +420,15 @@ def test_dict_form_is_json_ready() -> None:
 
 @pytest.mark.parametrize("level", ["error", "warning"])
 def test_reference_lists_every_code_of_its_level(level: str) -> None:
-    from asql.core.diagnostics import render_reference
+    from asql.core.diagnostics import _markdown_text, render_reference
 
     text = render_reference(REGISTRY.diagnostics.values(), level)  # type: ignore[arg-type]
     for code, declared in REGISTRY.diagnostics.items():
         listed = f"{{ #{code.lower()} }}" in text
         assert listed == (declared.level == level)
         if listed:
-            assert declared.doc in text
-            assert declared.fix in text
+            assert _markdown_text(declared.doc) in text
+            assert _markdown_text(declared.fix) in text
 
 
 @pytest.mark.parametrize("level", ["error", "warning"])
@@ -446,3 +447,127 @@ def test_docs_url_points_at_the_generated_anchor() -> None:
     assert declared.docs_url == (
         "https://analyticsql.com/reference/warnings.html#" + _UNKNOWN_TYPE.lower()
     )
+
+
+# --- from the independent review of the first version ---------------------------
+
+
+def test_a_plugin_without_a_docs_page_gives_no_link() -> None:
+    plugin = Plugin("acme")
+    declared = plugin.diagnostic(
+        "WARN-ACME-X", title="t", message="m", fix="f", doc="d d"
+    )
+    assert declared.docs_url == ""
+    assert "Docs:" not in declared.format().render()
+
+
+def test_from_code_refuses_a_warning() -> None:
+    with pytest.raises(ValueError, match="WARN-FANOUT-COUNT-STAR.*ctx.warn"):
+        ASQLCompilationError.from_code(REGISTRY.diagnostics["WARN-FANOUT-COUNT-STAR"])
+
+
+@pytest.mark.parametrize(
+    ("code", "says"),
+    [("ERR-FANOUT-UNPROTECTED", "error"), ("WARN-NO-SUCH", "declares")],
+)
+def test_inline_ignore_is_checked_like_the_keyword(code: str, says: str) -> None:
+    with pytest.raises(ValueError, match=f"{code}.*{says}"):
+        asql.compile(f"SET ignore_diagnostics = '{code}'; from t")
+
+
+def test_ignore_is_checked_when_nothing_compiles() -> None:
+    with pytest.raises(ValueError, match="WARN-NO-SUCH"):
+        asql.compile("", ignore_diagnostics="WARN-NO-SUCH")
+
+
+_COUNT_STAR = (
+    "from orders & order_items on orders.order_id = order_items.order_id "
+    "group by orders.customer_id (sum(orders.shipping_cost) as s, count(*) as n)"
+)
+
+
+def test_each_statement_reports_its_own_warning() -> None:
+    result = asql.compile(f"{_COUNT_STAR}; {_COUNT_STAR}", schema=_fanout_schema())
+    assert _codes(result) == ["WARN-FANOUT-COUNT-STAR"] * 2
+
+
+def test_an_ignored_warning_leaves_no_comment_either() -> None:
+    said = asql.compile(_COUNT_STAR, schema=_fanout_schema())
+    assert "fanout warning" in said.sql[0]
+    quiet = asql.compile(
+        _COUNT_STAR,
+        schema=_fanout_schema(),
+        ignore_diagnostics="WARN-FANOUT-COUNT-STAR",
+    )
+    assert quiet.diagnostics == []
+    assert "fanout warning" not in quiet.sql[0]
+
+
+def test_count_star_warning_points_at_the_count_star() -> None:
+    query = (
+        "from orders & order_items on orders.order_id = order_items.order_id\n"
+        "group by orders.customer_id (\n"
+        "  count(orders.order_id) as orders_counted,\n"
+        "  sum(orders.shipping_cost) as s,\n"
+        "  count(*) as n\n)"
+    )
+    (warning,) = asql.compile(query, schema=_fanout_schema()).warnings
+    assert warning.span is not None
+    assert warning.span.line == 5
+
+
+def test_relative_date_warning_names_the_whole_operand() -> None:
+    result = asql.compile(
+        "from t where orders.created_at >= 7 days ago and a + b >= 1 day ago",
+        write="bigquery",
+    )
+    assert [w.fields["column"] for w in result.warnings] == [
+        "orders.created_at",
+        "(a + b)",
+    ]
+    assert "(a + b)::date" in result.warnings[1].fix
+
+
+def test_a_diagnostic_can_be_put_in_a_set() -> None:
+    (warning,) = asql.compile(_DATE_FILTER, write="bigquery").warnings
+    assert len({warning, warning}) == 1
+
+
+def test_reference_text_survives_markdown() -> None:
+    """`COUNT(<table>.<column>)` in a fix must reach the page as text: as raw
+    Markdown it opens a <table> element and the sentence ends there."""
+    import markdown
+
+    from asql.core.diagnostics import render_reference
+
+    page = markdown.markdown(
+        render_reference(REGISTRY.diagnostics.values(), "warning"),
+        extensions=["attr_list"],
+    )
+    assert "<table>" not in page
+    assert "COUNT(&lt;table&gt;.&lt;column&gt;)" in page
+    assert "<code>SET relative_date_type = date;</code>" in page
+    assert 'id="warn-fanout-count-star"' in page
+
+
+@pytest.mark.parametrize("level", ["error", "warning"])
+def test_docs_build_fills_the_reference_page(level: str) -> None:
+    """The docs hook, not only the marker: without it the page lists nothing."""
+    import importlib.util
+    from pathlib import Path
+
+    docs = Path(__file__).parent.parent / "docs"
+    spec = importlib.util.spec_from_file_location("docs_macros", docs / "macros.py")
+    assert spec is not None
+    assert spec.loader is not None
+    macros = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(macros)
+
+    class Env:
+        markdown = (docs / "reference" / f"{level}s.md").read_text()
+        variables: dict[str, object] = {}
+        page = None
+
+    macros.on_pre_page_macros(Env)
+    for code, declared in REGISTRY.diagnostics.items():
+        assert (f"{{ #{code.lower()} }}" in Env.markdown) == (declared.level == level)

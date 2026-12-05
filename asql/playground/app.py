@@ -226,6 +226,8 @@ def error_text(error: Exception, limit: int | None = None) -> str:
 
 
 def labelled_error(error: Exception, syntax: str = "Syntax Error") -> str:
+    if getattr(error, "diagnostic", None) is not None:
+        return error_text(error)  # already `error[CODE]: ...`
     if isinstance(error, _SYNTAX_ERRORS):
         return f"{syntax}: {error_text(error)}"
     if isinstance(error, ASQLCompilationError):

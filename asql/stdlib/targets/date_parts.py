@@ -155,9 +155,12 @@ def transform_bigquery_relative_date_comparisons(
     for relative, other in pairs:
         dtype = types[id(other)]
         if dtype is None:
-            column = other.find(exp.Column)
-            if ctx is not None and column is not None:
-                ctx.warn(RELATIVE_DATE_TYPE_UNKNOWN, node=column, column=column.name)
+            if ctx is not None and other.find(exp.Column) is not None:
+                # What to cast is the whole operand: `a + b`, not `a`.
+                written = other.sql(dialect="bigquery")
+                if not isinstance(other, (exp.Column, exp.Paren)):
+                    written = f"({written})"
+                ctx.warn(RELATIVE_DATE_TYPE_UNKNOWN, node=other, column=written)
             continue
         today: type[exp.Expr]
         if dtype.this == exp.DType.DATE:

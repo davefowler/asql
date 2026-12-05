@@ -277,12 +277,14 @@ def _protect_select(
     # warns: the rewrite changed what COUNT(*) counts.
     if forward and _has_bare_count_star(query):
         if ctx is not None:
-            ctx.warn(FANOUT_COUNT_STAR, node=query.find(exp.Count))
-        diagnostics.append(
-            "ASQL fanout warning: COUNT(*) counts joined rows at the current "
-            "grain and this join can multiply rows; use COUNT(<table>.<column>) "
-            "or COUNT(DISTINCT ...) to count entities."
-        )
+            ctx.warn(FANOUT_COUNT_STAR, node=_bare_count_star(query))
+        # An ignored warning is not said in a comment either.
+        if ctx is None or FANOUT_COUNT_STAR.code not in ctx.ignored:
+            diagnostics.append(
+                "ASQL fanout warning: COUNT(*) counts joined rows at the current "
+                "grain and this join can multiply rows; use COUNT(<table>.<column>) "
+                "or COUNT(DISTINCT ...) to count entities."
+            )
 
     if diagnostics and settings.include_transpilation_comments:
         query.add_comments(diagnostics)
@@ -426,14 +428,20 @@ def _duplicate_sensitive(aggregate: exp.AggFunc) -> bool:
     )
 
 
+def _bare_count_star(query: exp.Select) -> exp.Count | None:
+    for agg in _own_aggregates(query):
+        if (
+            isinstance(agg, exp.Count)
+            and isinstance(agg.this, exp.Star)
+            # A metric's COUNT(*) declares its intent: rows of its home model.
+            and not agg.meta.get("semantic_metric")
+        ):
+            return agg
+    return None
+
+
 def _has_bare_count_star(query: exp.Select) -> bool:
-    return any(
-        isinstance(agg, exp.Count)
-        and isinstance(agg.this, exp.Star)
-        # A metric's COUNT(*) declares its intent: rows of its home model.
-        and not agg.meta.get("semantic_metric")
-        for agg in _own_aggregates(query)
-    )
+    return _bare_count_star(query) is not None
 
 
 def _depends_on_many_side_shape(query: exp.Select, scope: _Scope, edge: _Edge) -> bool:

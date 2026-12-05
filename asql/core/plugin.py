@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import inspect
 import typing as t
+from dataclasses import replace
 from pathlib import Path
 
 from sqlglot import exp
@@ -42,8 +43,13 @@ F = t.TypeVar("F", bound=t.Callable[..., t.Any])
 class Plugin:
     """A named bundle of functions, steps, operators, passes and settings."""
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, docs_url: str = "") -> None:
+        """`docs_url` is where this plugin's errors and warnings are
+        explained, as a template over `{level}` ("error" or "warning") and
+        `{code}` (lower case): "https://acme.example/asql/{level}s#{code}".
+        """
         self.name = name
+        self.docs_url = docs_url
         self.functions: list[FunctionDef] = []
         self.steps: list[StepDef] = []
         self.operators: list[OperatorDef] = []
@@ -129,7 +135,14 @@ class Plugin:
     # -- errors and warnings ----------------------------------------------
 
     def diagnostic(
-        self, code: str, *, title: str, message: str, fix: str = "", doc: str = ""
+        self,
+        code: str,
+        *,
+        title: str,
+        message: str,
+        fix: str = "",
+        doc: str = "",
+        docs_url: str | None = None,
     ) -> DiagnosticDef:
         """Declare an error (`ERR-...`) or a warning (`WARN-...`).
 
@@ -141,6 +154,9 @@ class Plugin:
                 doc="Unbounded queries are slow on the Acme warehouse.",
             )
 
+        The link shown with it comes from the plugin's `docs_url` template
+        (`Plugin(name, docs_url=...)`), or `docs_url=` here for one code.
+
         Report a warning from a hook with `ctx.warn(no_limit, node=...,
         table=...)`; raise an error with
         `ASQLCompilationError.from_code(definition, node=..., ...)`.
@@ -148,6 +164,11 @@ class Plugin:
         declared = DiagnosticDef(
             code=code, title=title, message=message, fix=fix, doc=doc
         )
+        if docs_url is None:
+            docs_url = self.docs_url.format(
+                level=declared.level, code=declared.code.lower()
+            )
+        declared = replace(declared, docs_url=docs_url)
         self.diagnostics.append(declared)
         return declared
 

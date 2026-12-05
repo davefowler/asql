@@ -458,25 +458,25 @@ class TestDiagnostics:
         )
         assert "diagnostics" not in data
 
-    def test_a_coded_error_has_its_diagnostic_beside_the_text(self) -> None:
-        from asql.errors import ASQLCompilationError
-        from asql.playground.app import error_response
-        from asql.stdlib.diagnostics.fanout import FANOUT_UNPROTECTED
+    def test_a_coded_error_has_its_diagnostic_beside_the_text(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import importlib
 
-        error = ASQLCompilationError.from_code(
-            FANOUT_UNPROTECTED,
-            aggregate="SUM(orders.amount)",
-            tables="orders",
-            many="order_items",
-            one="orders",
-            fk_column="order_id",
-            reason="a filter on order_items",
-            advice="Aggregate order_items first.",
+        from .diagnostic_cases.fanout_and_dates import CASES, fanout_schema
+
+        module = importlib.import_module("asql.playground.app")
+        monkeypatch.setattr(module, "playground_schema", fanout_schema)
+        data = post(
+            "/api/compile",
+            {"asql": CASES["ERR-FANOUT-UNPROTECTED"]["sql"], "dialect": "duckdb"},
         )
-        response = error_response(error)
-        assert response["error"].startswith("Compilation Error: error[ERR-FANOUT")
-        assert response["diagnostic"]["code"] == "ERR-FANOUT-UNPROTECTED"
-        assert response["diagnostic"]["fields"]["many"] == "order_items"
+        assert set(data) == {"error", "diagnostic"}
+        # Labelled once: the rendered form already says `error[CODE]`.
+        assert data["error"].startswith("error[ERR-FANOUT-UNPROTECTED]: ")
+        assert "Fix: " in data["error"]
+        assert data["diagnostic"]["code"] == "ERR-FANOUT-UNPROTECTED"
+        assert data["diagnostic"]["fields"]["many"] == "order_items"
 
     def test_an_uncoded_error_is_text_only(self) -> None:
         data = post(
