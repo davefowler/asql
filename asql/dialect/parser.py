@@ -1691,8 +1691,11 @@ class ASQLParser(Parser):
                 built = operator.build(left, right)
                 return remember(built, "infix", operator.spelling, (left, right))
 
-        self._retreat(index)
-        return super()._parse_comparison(this)
+        # The operand already read is handed on, not parsed again: read twice
+        # here, an expression nested n calls deep would be parsed 2**n times.
+        if left is None:
+            self._retreat(index)
+        return super()._parse_comparison(left)
 
     def _parse_unary(self) -> exp.Expr | None:
         """Unary level, with what the registry adds there: prefix word

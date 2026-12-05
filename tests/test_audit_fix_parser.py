@@ -709,3 +709,34 @@ class TestDottedGroupKeyBeforeTheBlock:
             "SELECT t.region, DATE_TRUNC('MONTH', t.d) AS month_d FROM t "
             "GROUP BY t.region, DATE_TRUNC('MONTH', t.d)",
         )
+
+
+class TestANestedCallIsParsedOnce:
+    """The comparison level parsed its left operand, then rewound and had
+    sqlglot parse it again: every level of nesting doubled the work, and a
+    function sixteen calls deep was built 65,000 times (25 s)."""
+
+    def test_each_call_is_built_once(self):
+        built = []
+        plugin = Plugin("counting")
+
+        @plugin.function
+        def wrapped(value):
+            built.append(1)
+            return sqlglot.exp.Upper(this=value)
+
+        depth = 12
+        query = "from t select " + "wrapped(" * depth + "a" + ")" * depth + " as y"
+        sql = compile_(query, plugins=[plugin])
+        assert sql.count("UPPER(") == depth
+        assert len(built) == depth
+
+    def test_word_operators_and_comparisons_still_parse(self):
+        assert same_sql(
+            compile_(
+                "from t where upper(lower(name)) contains 'x' "
+                "and len(trim(name)) >= 2 and not (a = b)"
+            ),
+            "SELECT * FROM t WHERE UPPER(LOWER(name)) LIKE '%x%' "
+            "AND LENGTH(TRIM(name)) >= 2 AND NOT (a = b)",
+        )
