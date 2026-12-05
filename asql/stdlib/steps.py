@@ -19,6 +19,7 @@ from asql.dialect.staging import (
     except_columns,
     expression_list,
     is_plain_star_projection,
+    passthrough_cte_name,
 )
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
@@ -350,6 +351,26 @@ def spine_by(p: ASQLParser, query: exp.Select) -> exp.Select:
     ]
     query.set("group", exp.Group(expressions=marked))
     return grouping._project(query, marked, aggregates)
+
+
+def pivot(p: ASQLParser, query: exp.Query) -> exp.Query:
+    """`pivot agg by col values (...)` and `unpivot a, b into name, value`
+    after other steps.
+
+    Straight after `from table` the pivot is read with the table, as SQL
+    has it. Here the rows so far become a stage and the pivot reads that:
+
+        WITH __tmp1 AS (... joins, filters ...) SELECT * FROM __tmp1 PIVOT(...)
+    """
+    p._retreat(p._index - 1)  # `_parse_pivot` starts at the keyword
+    keyword = p._curr.text.lower() if p._curr else "pivot"
+    node = p._parse_pivot()
+    if node is None:
+        p.raise_coded(dx.MISSING_EXPRESSION, what="what to pivot", after=keyword)
+    if passthrough_cte_name(query) is None:
+        query = p._build_pipe_cte(query=query, expressions=[exp.Star()])
+    query.args["from_"].this.set("pivots", [node])
+    return query
 
 
 def _except_is_set_operation(p: ASQLParser) -> bool:
@@ -732,6 +753,23 @@ plugin.step(
     example="from posts explode tags as tag",
 )(explode)
 
+plugin.step(
+    "PIVOT",
+    token=TokenType.PIVOT,
+    doc="Rows to columns, one per listed value: `pivot aggregate by col values "
+    "('a', 'b')`, then `group by` the columns that stay as rows.",
+    example=(
+        "from sales pivot sum(amount) by channel values ('web', 'store') "
+        "group by region"
+    ),
+)(pivot)
+plugin.step(
+    "UNPIVOT",
+    token=TokenType.UNPIVOT,
+    doc="Columns to rows: `unpivot jan, feb into month, amount`.",
+    example="from quarterly_metrics unpivot q1, q2, q3, q4 into quarter, value",
+)(pivot)
+
 # Column operators adjust the projection in place, so they may follow a limit
 # and may trail a SELECT-first query.
 plugin.step(
@@ -767,8 +805,9 @@ plugin.step(
 
 plugin.step(
     "PER",
-    doc="Within each group of rows: `per keys first by -col` keeps one row per "
-    "group; `per keys number by col` (or `rank by`) numbers them.",
+    doc="Within each group of rows: `per keys first by -col, -id` keeps one row "
+    "per group (the second column breaks ties); `per keys number by col` (or "
+    "`rank by`) numbers them.",
     example="from orders per customer_id first by -created_at",
 )(per)
 plugin.step(

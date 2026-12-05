@@ -1218,7 +1218,11 @@ class ASQLParser(Parser):
         step = self.STEPS[transform_name]
         if query.args.get("group") and step.reads_output:
             stage = query.meta.get(GROUP_STAGE)
-            if stage == "bare" and transform_name == "SELECT":
+            if stage == "bare" and _reads_a_pivot(query):
+                # `pivot ... group by k`: the pivot makes the columns, so
+                # the grouped rows are complete without a `select`.
+                query = self._build_pipe_cte(query, [exp.Star()])
+            elif stage == "bare" and transform_name == "SELECT":
                 query.meta[GROUP_STAGE] = "selected"
             elif stage == "bare":
                 self.raise_coded(
@@ -1913,6 +1917,11 @@ class ASQLParser(Parser):
         if takes_dialect(build):
             return build(args, dialect=self.dialect)
         return build(args)
+
+
+def _reads_a_pivot(query: exp.Query) -> bool:
+    source = query.args.get("from_")
+    return source is not None and bool(source.this.args.get("pivots"))
 
 
 def _layer(fn: t.Callable[..., t.Any], inner: t.Callable[..., t.Any]) -> t.Any:

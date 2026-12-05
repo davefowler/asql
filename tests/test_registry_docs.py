@@ -106,6 +106,8 @@ def test_examples_that_a_target_refuses_are_the_known_ones():
     assert refused == {
         "FILL_FORWARD": nulls,
         "FILL_BACKWARD": nulls,
+        "PIVOT": nulls,
+        "UNPIVOT": nulls,
         "EXCEPT": star,
         "RENAME": star,
         "REPLACE": star,

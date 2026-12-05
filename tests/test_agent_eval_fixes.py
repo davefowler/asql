@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import typing as t
 
 import pytest
 
@@ -257,3 +258,82 @@ def test_except_with_parenthesized_columns_drops_them() -> None:
     )
     with pytest.raises(ASQLSyntaxError, match="ERR-MISSING-NAME"):
         transpile("from users except upper(name)")
+
+
+# `pivot` after other steps ----------------------------------------------------
+def _shop() -> object:
+    import duckdb
+
+    connection = duckdb.connect()
+    connection.execute(
+        "create table customers as select * from (values (1, 'north'), (2, 'south'), "
+        "(3, 'north')) as t(id, region)"
+    )
+    connection.execute(
+        "create table orders as select * from (values (10, 1, 'paid', 5.0), "
+        "(11, 1, 'pending', 2.0), (12, 2, 'paid', 7.0), (13, 3, 'paid', 1.0), "
+        "(14, 3, 'refunded', 9.0)) as t(id, customer_id, status, shipping_cost)"
+    )
+    return connection
+
+
+def _rows(query: str) -> list[tuple[object, ...]]:
+    connection = t.cast(t.Any, _shop())
+    return sorted(connection.execute(transpile(query, dialect="duckdb")).fetchall())
+
+
+PIVOT = "pivot # by status values ('paid', 'pending') "
+
+
+def test_pivot_after_a_join_with_on() -> None:
+    """`pivot` was only read straight after `from table`."""
+    by_region = [("north", 2, 1), ("south", 1, 0)]
+    joined = "from orders & customers on orders.customer_id = customers.id "
+    assert _rows(joined + PIVOT + "group by region") == by_region
+    assert transpile(
+        joined + "select customers.region, orders.status " + PIVOT + "group by region"
+    ) == (
+        "WITH __tmp1 AS (SELECT customers.region, orders.status FROM orders "
+        "INNER JOIN customers ON orders.customer_id = customers.id) "
+        "SELECT * FROM (SELECT region, status FROM __tmp1) "
+        "PIVOT(COUNT(*) AS num FOR status IN ('paid', 'pending'))"
+    )
+    # The joined rows are a stage by then: a table-qualified name says so.
+    with pytest.raises(Exception, match="ERR-CLOSED-STAGE-REFERENCE"):
+        transpile(joined + PIVOT + "group by customers.region")
+
+
+def test_pivot_after_where_and_select() -> None:
+    assert _rows(
+        "from orders where shipping_cost > 1.5 " + PIVOT + "group by customer_id"
+    ) == [(1, 1, 1), (2, 1, 0), (3, 0, 0)]
+    assert _rows(
+        "from orders select customer_id, status, shipping_cost "
+        "pivot sum(shipping_cost) by status values ('paid', 'pending') "
+        "group by customer_id"
+    ) == [(1, 5.0, 2.0), (2, 7.0, None), (3, 1.0, None)]
+
+
+def test_pivot_of_a_parenthesized_source_groups_by_its_keys() -> None:
+    """It compiled to `... PIVOT(...) GROUP BY region`, which no engine takes."""
+    assert _rows(
+        "from (from orders & customers on orders.customer_id = customers.id "
+        "select customers.region, orders.status) " + PIVOT + "group by region"
+    ) == [("north", 2, 1), ("south", 1, 0)]
+
+
+def test_steps_after_a_grouped_pivot_read_its_columns() -> None:
+    assert _rows(
+        "from orders " + PIVOT + "group by customer_id where paid_num > 0 "
+        "select customer_id, paid_num + pending_num as open_or_paid"
+    ) == [(1, 2), (2, 1), (3, 1)]
+
+
+def test_pivot_straight_after_from_is_unchanged() -> None:
+    assert transpile("from orders " + PIVOT + "group by customer_id") == (
+        "SELECT * FROM (SELECT customer_id, status FROM orders) "
+        "PIVOT(COUNT(*) AS num FOR status IN ('paid', 'pending'))"
+    )
+    assert transpile("from sales unpivot jan, feb into month, amount") == (
+        "SELECT * FROM sales UNPIVOT(amount FOR month IN (jan, feb))"
+    )
