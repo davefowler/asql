@@ -15,6 +15,12 @@ the names from the query filled in and the place it happened.
     ctx.warn(no_limit, node=table, table=table.name)            # a warning
     raise ASQLCompilationError.from_code(banned, table="events")  # an error
 
+A parser method has no node yet; it raises at the token it stands on:
+
+    p.raise_coded(missing_number, after="limit")   # an ASQLSyntaxError
+
+which is also a sqlglot `ParseError` (see `asql.errors.ASQLSyntaxError`).
+
 Warnings are collected on the `Context` and come back from `asql.compile()`
 with the SQL; a warning can be silenced by code (`ignore_diagnostics`). Errors
 are raised, carry their `Diagnostic`, and cannot be silenced.
