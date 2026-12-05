@@ -54,9 +54,9 @@ from events
 - MySQL: ❌ **Not supported** - raises `ASQLDialectError`
 - SQLite: ❌ **Not supported** - raises `ASQLDialectError`
 
-These databases have no cast that returns NULL on failure. ASQL raises instead of compiling to `CAST`, which would fail on the rows `try_cast` is there for.
+These databases have no cast that returns NULL on failure. ASQL raises instead of compiling to `CAST`, which on PostgreSQL and MySQL would fail on the rows `try_cast` is there for, and on SQLite would turn them into 0 (`CAST('abc' AS INTEGER)` is 0 there, `CAST('12abc' AS INTEGER)` is 12).
 
-**Workaround for unsupported dialects**: Use a plain cast (`value::int`) where the input is known to be clean, or test the value first (`value matches '^-?[0-9]+$' ? value::int : null`). The error message says the same, with the cast as it was written.
+**Workaround for unsupported dialects**: Use a plain cast (`value::int`) where the input is known to be clean, or test the value first (`value matches '^-?[0-9]+$' ? value::int : null`). On SQLite, whose stock build has no regular expressions, test an integer with `value::int::text = value ? value::int : null`, which keeps text that is exactly an integer. The error message says the same, with the cast as it was written.
 
 ---
 
