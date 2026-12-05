@@ -13,6 +13,10 @@ from __future__ import annotations
 from sqlglot import exp
 
 from asql.errors import ASQLCompilationError
+from asql.stdlib.diagnostics.grouping import (
+    PIVOT_GROUP_KEY_NOT_COLUMN,
+    PIVOT_GROUP_WITH_AGGREGATES,
+)
 
 
 def apply_pivot_group_by(stmt: exp.Expr) -> exp.Expr:
@@ -29,14 +33,14 @@ def apply_pivot_group_by(stmt: exp.Expr) -> exp.Expr:
 
         keys = group.expressions
         if not all(isinstance(k, exp.Column) for k in keys):
-            raise ASQLCompilationError(
-                "pivot ... group by only accepts plain key columns; got "
-                f"{', '.join(k.sql() for k in keys)}"
+            raise ASQLCompilationError.from_code(
+                PIVOT_GROUP_KEY_NOT_COLUMN,
+                node=group,
+                keys=", ".join(k.sql() for k in keys),
             )
         if [type(e) for e in select.expressions] != [exp.Star]:
-            raise ASQLCompilationError(
-                "pivot ... group by cannot be combined with an aggregate block or "
-                "select list; the pivot's aggregate already defines the values"
+            raise ASQLCompilationError.from_code(
+                PIVOT_GROUP_WITH_AGGREGATES, node=group
             )
 
         needed: dict[str, exp.Column] = {}
