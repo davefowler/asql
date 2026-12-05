@@ -23,6 +23,27 @@ Think of it as SQL with analytics superpowers. Write ASQL, get standard SQL for 
 
 ---
 
+## Why Now
+
+AI writes most SQL now, so a nicer syntax for *writing* queries matters less
+than it used to. Three other things matter more.
+
+- **You still have to read it.** Someone reviews and approves what the AI
+  wrote, and reviewing a pile of nested, inside-out SQL is slow and easy to
+  get wrong. A query that reads top to bottom, one step per line, is quicker
+  to check.
+- **You keep control of what things mean.** [Definitions and plugins](learn-more/plugins.md)
+  and [metrics and relationships](concepts/semantic-layer.md) put your team's
+  knowledge into the language: what "revenue" is, how tables join, which join
+  would inflate a total. The AI writes against those, and the compiler
+  [warns or refuses](concepts/fanout.md) when a query goes outside them.
+- **It makes a visual editor possible.** A pipeline of steps maps onto a UI of
+  steps; nested SQL does not. Visual ASQL in the [playground](playground.md)
+  is built on that: the same query as text or as blocks, converted both ways
+  without loss.
+
+---
+
 ## Start From the SQL You Know
 
 Any SQL query is already an ASQL query:
