@@ -36,6 +36,7 @@ from typing import Any
 from sqlglot.parser import Parser
 from sqlglot.tokens import TokenType
 
+from asql.core.macros import nested_too_deeply
 from asql.dialect.tokenizer import ASQLTokenizer
 from asql.errors import ASQLCompilationError
 
@@ -161,6 +162,14 @@ def json_to_asql(query_json: dict[str, Any] | list[dict[str, Any]]) -> str:
     Returns:
         ASQL query as string
     """
+    try:
+        return _json_to_asql(query_json)
+    except RecursionError:
+        # The JSON is walked on the Python stack.
+        raise nested_too_deeply() from None
+
+
+def _json_to_asql(query_json: dict[str, Any] | list[dict[str, Any]]) -> str:
     # Handle legacy single-pipeline format
     pipelines = [query_json] if isinstance(query_json, dict) else query_json
 

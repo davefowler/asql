@@ -42,6 +42,7 @@ from sqlglot.optimizer.annotate_types import annotate_types
 from sqlglot.schema import MappingSchema
 
 from asql.core import Registry
+from asql.core.macros import nested_too_deeply
 from asql.core.provenance import DEFINITIONS_META, SETTINGS_META, origin_of
 from asql.dialect import ASQL
 from asql.dialect.generator import ASQLGenerator, trunc_sql
@@ -289,6 +290,13 @@ class VisualASQLGenerator(Generator):
 
     def generate(self, expression: exp.Expr, copy: bool = True) -> str:
         """Generate JSON string from AST - always outputs array format."""
+        try:
+            return self._generate(expression, copy)
+        except RecursionError:
+            # The tree is walked, and its text printed, on the Python stack.
+            raise nested_too_deeply() from None
+
+    def _generate(self, expression: exp.Expr, copy: bool) -> str:
         definitions = expression.meta.get(DEFINITIONS_META)
         settings = expression.meta.get(SETTINGS_META)
         if copy:

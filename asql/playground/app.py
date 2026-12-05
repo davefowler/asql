@@ -16,7 +16,7 @@ from sqlglot.dialects import Dialects
 from sqlglot.schema import MappingSchema
 
 import asql
-from asql.core.macros import EXPANSION_LIMIT_SETTING
+from asql.core.macros import EXPANSION_LIMIT_SETTING, nested_too_deeply
 from asql.dialect import ASQL
 from asql.errors import ASQLCompilationError, ASQLError, ASQLSyntaxError
 from asql.json_schema import json_to_asql
@@ -416,6 +416,9 @@ def api_reverse_compile(request: ReverseCompileRequest) -> dict[str, t.Any]:
             read=request.source_dialect or None,
             write=ASQL(**checked_settings(request.settings)),
         )
+    except RecursionError:
+        # sqlglot's own parsers, too, work on the Python stack.
+        return {"error": f"Error: {error_text(nested_too_deeply())}"}
     except sqlglot.errors.ParseError as e:
         return {"error": f"Parse Error: {error_text(e, limit=500)}"}
     except QUERY_ERRORS as e:
@@ -660,6 +663,8 @@ def parse_sql_to_visual(request: VisualParseSQLRequest) -> dict[str, t.Any]:
         )
         generator = VisualASQLGenerator(schema=MappingSchema(schema=dict(tables)))
         query_json = json.loads(generator.generate(ast))
+    except RecursionError:
+        return {"success": False, "error": f"Error: {error_text(nested_too_deeply())}"}
     except sqlglot.errors.ParseError as e:
         return {"success": False, "error": f"SQL Parse error: {error_text(e)}"}
     except QUERY_ERRORS as e:
