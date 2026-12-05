@@ -302,17 +302,20 @@ from monthly_metrics
 
 ### Running Total with Daily Revenue
 
-```asql
+```asql-play
 from orders
   group by day(created_at) as date (
     sum(amount) as daily_revenue
   )
-  order by date
   select
     date,
     daily_revenue,
     running_sum(daily_revenue) as cumulative_revenue
+  order by date
 ```
+
+The `order by` belongs to the `select` that holds the running function: it is
+the order the total accumulates in, and the order of the result.
 
 ## Next Steps
 

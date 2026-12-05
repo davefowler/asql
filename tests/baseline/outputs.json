@@ -2723,6 +2723,106 @@
    "from t\ngroup by month(d)\nselect month(d) AS month_d, # AS n"
   ]
  },
+ "def_source": {
+  "duckdb": [
+   "SELECT id, amount FROM (SELECT * FROM orders WHERE amount > 100) AS big_orders"
+  ],
+  "postgres": [
+   "SELECT id, amount FROM (SELECT * FROM orders WHERE amount > 100) AS big_orders"
+  ],
+  "snowflake": [
+   "SELECT id, amount FROM (SELECT * FROM orders WHERE amount > 100) AS big_orders"
+  ],
+  "bigquery": [
+   "SELECT id, amount FROM (SELECT * FROM orders WHERE amount > 100) AS big_orders"
+  ],
+  "mysql": [
+   "SELECT id, amount FROM (SELECT * FROM orders WHERE amount > 100) AS big_orders"
+  ],
+  "asql<-duckdb": [
+   "from (from orders\nwhere amount > 100) AS big_orders\nselect id, amount"
+  ]
+ },
+ "def_source_aliased_and_grouped": {
+  "duckdb": [
+   "SELECT b.region, SUM(b.amount) AS total FROM (SELECT * FROM orders WHERE amount > 100) AS b GROUP BY b.region"
+  ],
+  "postgres": [
+   "SELECT b.region, SUM(b.amount) AS total FROM (SELECT * FROM orders WHERE amount > 100) AS b GROUP BY b.region"
+  ],
+  "snowflake": [
+   "SELECT b.region, SUM(b.amount) AS total FROM (SELECT * FROM orders WHERE amount > 100) AS b GROUP BY b.region"
+  ],
+  "bigquery": [
+   "SELECT b.region, SUM(b.amount) AS total FROM (SELECT * FROM orders WHERE amount > 100) AS b GROUP BY b.region"
+  ],
+  "mysql": [
+   "SELECT b.region, SUM(b.amount) AS total FROM (SELECT * FROM orders WHERE amount > 100) AS b GROUP BY b.region"
+  ],
+  "asql<-duckdb": [
+   "from (from orders\nwhere amount > 100) AS b\ngroup by b.region\nselect b.region, SUM(b.amount) AS total"
+  ]
+ },
+ "def_source_joined": {
+  "duckdb": [
+   "SELECT users.id, b.amount FROM users INNER JOIN (SELECT * FROM orders WHERE amount > 100) AS b ON users.id = b.user_id"
+  ],
+  "postgres": [
+   "SELECT users.id, b.amount FROM users INNER JOIN (SELECT * FROM orders WHERE amount > 100) AS b ON users.id = b.user_id"
+  ],
+  "snowflake": [
+   "SELECT users.id, b.amount FROM users INNER JOIN (SELECT * FROM orders WHERE amount > 100) AS b ON users.id = b.user_id"
+  ],
+  "bigquery": [
+   "SELECT users.id, b.amount FROM users INNER JOIN (SELECT * FROM orders WHERE amount > 100) AS b ON users.id = b.user_id"
+  ],
+  "mysql": [
+   "SELECT users.id, b.amount FROM users INNER JOIN (SELECT * FROM orders WHERE amount > 100) AS b ON users.id = b.user_id"
+  ],
+  "asql<-duckdb": [
+   "from users\n& (from orders\nwhere amount > 100) AS b on users.id = b.user_id\nselect users.id, b.amount"
+  ]
+ },
+ "def_source_in_condition": {
+  "duckdb": [
+   "SELECT id FROM users WHERE id IN (SELECT user_id FROM orders WHERE amount > 100)"
+  ],
+  "postgres": [
+   "SELECT id FROM users WHERE id IN (SELECT user_id FROM orders WHERE amount > 100)"
+  ],
+  "snowflake": [
+   "SELECT id FROM users WHERE id IN (SELECT user_id FROM orders WHERE amount > 100)"
+  ],
+  "bigquery": [
+   "SELECT id FROM users WHERE id IN (SELECT user_id FROM orders WHERE amount > 100)"
+  ],
+  "mysql": [
+   "SELECT id FROM users WHERE id IN (SELECT user_id FROM orders WHERE amount > 100)"
+  ],
+  "asql<-duckdb": [
+   "from users\nwhere id IN (from orders\nwhere amount > 100\nselect user_id)\nselect id"
+  ]
+ },
+ "def_source_and_expression": {
+  "duckdb": [
+   "SELECT (amount - cost) AS n FROM (SELECT * FROM orders WHERE amount > 100) AS big_orders"
+  ],
+  "postgres": [
+   "SELECT (amount - cost) AS n FROM (SELECT * FROM orders WHERE amount > 100) AS big_orders"
+  ],
+  "snowflake": [
+   "SELECT (amount - cost) AS n FROM (SELECT * FROM orders WHERE amount > 100) AS big_orders"
+  ],
+  "bigquery": [
+   "SELECT (amount - cost) AS n FROM (SELECT * FROM orders WHERE amount > 100) AS big_orders"
+  ],
+  "mysql": [
+   "SELECT (amount - cost) AS n FROM (SELECT * FROM orders WHERE amount > 100) AS big_orders"
+  ],
+  "asql<-duckdb": [
+   "from (from orders\nwhere amount > 100) AS big_orders\nselect (amount - cost) AS n"
+  ]
+ },
  "def_body_nested_calls": {
   "duckdb": [
    "SELECT TRIM(REGEXP_REPLACE(LOWER(DATE_TRUNC('MONTH', d)), '[^a-z0-9]+', '-', 'g'), '-') AS m, DATE_DIFF('DAY', d, CURRENT_TIMESTAMP) AS s FROM t"
@@ -8563,6 +8663,26 @@
   ],
   "asql<-duckdb": [
    "from orders\nqualify ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY -order_date) = 1 stash as __tmp1\n\nfrom __tmp1\nselect customer_id,\n    order_id,\n    amount,\n    order_date"
+  ]
+ },
+ "docs:syntax/window-functions.md#7": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT DATE_TRUNC('DAY', created_at) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date) SELECT date, daily_revenue, COALESCE(SUM(daily_revenue) OVER (ORDER BY date NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY date NULLS FIRST"
+  ],
+  "postgres": [
+   "WITH __tmp1 AS (SELECT DATE_TRUNC('DAY', created_at) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date) SELECT date, daily_revenue, COALESCE(SUM(daily_revenue) OVER (ORDER BY date NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY date NULLS FIRST"
+  ],
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT DATE_TRUNC('DAY', created_at) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date) SELECT date, daily_revenue, COALESCE(SUM(daily_revenue) OVER (ORDER BY date NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY date NULLS FIRST"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT DATE_TRUNC(created_at, DAY) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date) SELECT date, daily_revenue, COALESCE(SUM(daily_revenue) OVER (ORDER BY date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY date"
+  ],
+  "mysql": [
+   "WITH __tmp1 AS (SELECT DATE(created_at) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date) SELECT date, daily_revenue, COALESCE(SUM(daily_revenue) OVER (ORDER BY date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY date"
+  ],
+  "asql<-duckdb": [
+   "from orders\ngroup by date\nselect day(created_at) AS date, SUM(amount) AS daily_revenue stash as __tmp1\n\nfrom __tmp1\nselect date, daily_revenue, SUM(daily_revenue) OVER (ORDER BY date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) ?? 0 AS cumulative_revenue\norder by date"
   ]
  },
  "docs:tutorial.md#1": {
