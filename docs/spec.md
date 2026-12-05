@@ -190,14 +190,14 @@ from users where email iends with ".com"
 
 #### Pattern Matching
 
-The `matches` operator supports SQL `LIKE` syntax with `%` and `_` wildcards:
+The `matches` operator takes a regular expression. For a `LIKE` pattern with `%` and `_` wildcards, use `like`:
 
 ```asql
-from users where email matches "%@gmail.com"
-from users where phone matches "555-___-____"
+from users where email matches "@gmail\\.com$"
+from users where phone like "555-___-____"
 ```
 
-**Note**: `matches` uses LIKE syntax (with `%` and `_` wildcards), not regex. Regex support may be added in the future, but most SQL dialects don't support it well anyway.
+**Note**: the regular expression is passed to the target database, so its flavor is the target's (`REGEXP_MATCHES` on DuckDB, `~` on PostgreSQL, `REGEXP_CONTAINS` on BigQuery).
 
 #### SQL Equivalents
 
@@ -209,7 +209,7 @@ from users where phone matches "555-___-____"
 | `istarts with "pattern"` | `ILIKE 'pattern%'` or `LOWER(column) LIKE LOWER('pattern%')` | Case-insensitive |
 | `ends with "pattern"` | `LIKE '%pattern'` | Clearer intent than LIKE |
 | `iends with "pattern"` | `ILIKE '%pattern'` or `LOWER(column) LIKE LOWER('%pattern')` | Case-insensitive |
-| `matches "%pattern%"` | `LIKE '%pattern%'` | LIKE syntax, not regex |
+| `matches "^pat"` | `REGEXP_MATCHES(column, '^pat')` (DuckDB), `column ~ '^pat'` (PostgreSQL) | A regular expression, not LIKE |
 
 #### Usage Examples
 
