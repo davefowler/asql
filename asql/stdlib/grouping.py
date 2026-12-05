@@ -26,7 +26,7 @@ def group_by(p: ASQLParser, query: exp.Select) -> exp.Select:
     GROUP BY is one token, so BY is already consumed. Without a block the
     stage is "bare": the next `select` is its projection.
     """
-    keys, aggregates = keys_and_block(p, "group by")
+    keys, aggregates = keys_and_block(p, "group by", query)
     query.group_by(*keys, copy=False)
     return _project(query, keys, aggregates)
 
@@ -46,7 +46,7 @@ def _project(
 
 
 def keys_and_block(
-    p: ASQLParser, after: str
+    p: ASQLParser, after: str, query: exp.Select
 ) -> tuple[list[exp.Expr], list[exp.Expr] | None]:
     """The keys of a grouping step and its aggregate block, if it has one.
 
@@ -54,7 +54,7 @@ def keys_and_block(
     ordinary expressions read by the ordinary parser: `left(name, 2)`,
     `created_at::date`, `month(d) as cohort`, `bucket(total, [0, 50, 100])`.
     """
-    block = _block_start(p)
+    block = _block_start(p, query)
     if block is None:
         keys = expression_list(p, after)
         return keys, None
@@ -87,13 +87,36 @@ def keys_and_block(
 _WORD = (TokenType.VAR, TokenType.IDENTIFIER)
 
 
-def _block_start(p: ASQLParser) -> int | None:
+def _source_names(query: exp.Select) -> set[str]:
+    """What a column of `query` can be qualified with: the names and aliases
+    of the tables it reads, those of its earlier steps included."""
+    names: set[str] = set()
+    for table in query.find_all(exp.Table):
+        names.update(part.name.lower() for part in table.parts)
+        names.add(table.alias_or_name.lower())
+    for aliased in query.find_all(exp.Subquery, exp.CTE):
+        names.add(aliased.alias_or_name.lower())
+    return names
+
+
+def _qualifier(p: ASQLParser, name: int) -> list[str]:
+    """The names before the dotted name at token `name`: `s`, `t` for `s.t.region`."""
+    tokens, parts = p._tokens, []
+    while name - 2 >= p._index and tokens[name - 1].token_type == TokenType.DOT:
+        name -= 2
+        parts.append(tokens[name].text.lower())
+    return parts
+
+
+def _block_start(p: ASQLParser, query: exp.Select) -> int | None:
     """Index of the `(` that opens the step's aggregate block, or None.
 
     The block is the parenthesized group that ends the step. `name (...)` at
     the end is ambiguous: `month(created_at)` is a key, `region (sum(x) as
-    s)` a key and a block. A quoted name, a qualified one (`t.region`) or an
-    alias is never a function; otherwise the contents decide (`_looks_like_aggregate_block_at`).
+    s)` a key and a block. A quoted name, an alias or a column of a source
+    of the query (`t.region`) is never a function; otherwise the contents
+    decide (`_looks_like_aggregate_block_at`), so `util.clean(region)` is a
+    call to a qualified function and `x.region (sum(v))` a key and a block.
     """
     tokens = p._tokens
     end = p._find_transform_boundary_index()
@@ -119,13 +142,16 @@ def _block_start(p: ASQLParser) -> int | None:
     )
     if not word or before.token_type == TokenType.IDENTIFIER:
         return start
-    if start - 2 >= p._index and tokens[start - 2].token_type in (
-        TokenType.ALIAS,
-        TokenType.DOT,
-    ):
-        return start  # `... as cohort (`, `t.region (`: a name, not a function
+    if start - 2 >= p._index and tokens[start - 2].token_type == TokenType.ALIAS:
+        return start  # `... as cohort (`: a name, not a function
+    qualifier = _qualifier(p, start - 1)
+    if qualifier and not _source_names(query).isdisjoint(qualifier):
+        return start  # `t.region (`: a column of `t`, not a function
     name = before.text.upper()
-    known_function = name in p.FUNCTION_PARSERS or name in p.FUNCTIONS
+    # A qualified function is the user's own: none of ours has a dot.
+    known_function = not qualifier and (
+        name in p.FUNCTION_PARSERS or name in p.FUNCTIONS
+    )
     if tokens[start + 1].token_type == TokenType.R_PAREN:
         return None if known_function else start  # `now()` / `region ()`
     if _looks_like_aggregate_block_at(p, start, allow_unaliased=not known_function):

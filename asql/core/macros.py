@@ -15,7 +15,7 @@ import typing as t
 from sqlglot import exp
 from sqlglot.tokens import Token, TokenType
 
-from asql.core.provenance import ORIGIN_META, Origin, origin_of
+from asql.core.provenance import ORIGIN_META
 from asql.errors import ASQLCompilationError
 
 _SIGNATURE = re.compile(r"\s*([A-Za-z_]\w*)\s*\(([^()]*)\)\s*$")
@@ -74,12 +74,9 @@ def expand(
             f"{name}() takes {wanted} ({', '.join(params) or 'none'}), got {len(args)}"
         )
     bound = {param.lower(): arg for param, arg in zip(params, args, strict=True)}
-    try:
-        if dialect is not None:
-            charge(dialect, name, _expanded_size(body, bound), "syntax nodes")
-        return _expand(name, body, bound)
-    except RecursionError:
-        raise too_deep(name) from None
+    if dialect is not None:
+        charge(dialect, name, _expanded_size(body, bound), "syntax nodes")
+    return _expand(name, body, bound)
 
 
 def _is_parameter(node: exp.Expr, bound: t.Mapping[str, t.Any]) -> bool:
@@ -113,21 +110,14 @@ def _expand(name: str, body: exp.Expr, bound: t.Mapping[str, t.Any]) -> exp.Expr
             return copy if isinstance(copy, _ATOMS) else exp.Paren(this=copy)
         return node
 
-    def bind(tree: exp.Expr) -> exp.Expr:
-        tree = tree.copy()
-        for node in tree.walk():
-            # What the body wrote (`month(x)`) is kept on the node it expanded
-            # to (see provenance); the call writes it with the arguments.
-            # Done before substituting, so the arguments' own origins, which
-            # may use the same names, are left alone.
-            origin = origin_of(node)
-            if origin is not None:
-                node.meta[ORIGIN_META] = Origin(
-                    origin.kind, origin.name, tuple(bind(arg) for arg in origin.args)
-                )
-        return tree.transform(substitute, copy=False)
-
-    expanded = as_operand(bind(body))
+    tree = body.copy()
+    for node in tree.walk():
+        # How the body spelled its own parts (`month(x)`) is not what the
+        # query wrote: the query wrote the call, which the caller records on
+        # the result. Done before substituting, so that the arguments, which
+        # the query did write, keep theirs.
+        node.meta.pop(ORIGIN_META, None)
+    expanded = as_operand(tree.transform(substitute, copy=False))
     if isinstance(expanded, exp.Subquery):
         expanded.meta[SOURCE_META] = name
     return expanded
@@ -142,7 +132,10 @@ def _expand(name: str, body: exp.Expr, bound: t.Mapping[str, t.Any]) -> exp.Expr
 # capped by the `max_def_expansion` setting.
 
 EXPANSION_LIMIT_SETTING = "max_def_expansion"
-DEFAULT_EXPANSION_LIMIT = 20_000
+# The default lets a six-way ternary definition be used in a thousand columns
+# of one select; a chain of definitions that doubles is refused in about
+# half a second (tests/test_def.py::TestExpansionIsBounded).
+DEFAULT_EXPANSION_LIMIT = 50_000
 
 # On the Subquery a definition expanded to: the definition's name, which
 # names the source when it is used as one without an alias (`name_sources`).
@@ -234,13 +227,6 @@ def note_levels(dialect: t.Any, levels: int) -> None:
     """A definition standing on `levels` levels was called."""
     budget = _budget(dialect)
     budget.levels = max(budget.levels, levels)
-
-
-def too_deep(name: str) -> ASQLCompilationError:
-    return ASQLCompilationError(
-        f"{name}(): the definitions it uses are nested too deeply to expand. "
-        "Use fewer levels of definitions calling definitions."
-    )
 
 
 def nested_too_deeply() -> ASQLCompilationError:

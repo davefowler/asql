@@ -37,6 +37,17 @@ class Origin:
     name: str
     args: tuple[exp.Expr, ...]
 
+    def __deepcopy__(self, memo: dict[int, t.Any]) -> Origin:
+        """A copied node shares its origin: an origin is never changed.
+
+        The arguments kept here are copies of nodes that carry origins of
+        their own, as the live nodes do. Were copying a node to copy its
+        origin too, each level of `f(f(f(x)))` would hold the levels below
+        twice over (once live, once in the arguments), and again inside each
+        of those: the tree would double with every level of nesting.
+        """
+        return self
+
     def spell(self, sql: t.Callable[[exp.Expr], str]) -> str:
         """The ASQL text, given a printer for the arguments."""
         written = [sql(arg) for arg in self.args]
@@ -58,14 +69,9 @@ def remember(
     `month(d)`, and was written `f(d)`).
     """
     if all(isinstance(arg, exp.Expr) for arg in args):
-        origin = Origin(kind, name.lower(), tuple(a.copy() for a in args))
-        # The origin's arguments say how everything below `node` was written,
-        # and a printer that spells the origin never looks below it. Left on
-        # both, each level of nesting would carry its arguments' origins
-        # twice, and `f(f(f(...)))` would double in size with every level.
-        for below in node.walk():
-            below.meta.pop(ORIGIN_META, None)
-        node.meta[ORIGIN_META] = origin
+        node.meta[ORIGIN_META] = Origin(
+            kind, name.lower(), tuple(a.copy() for a in args)
+        )
     return node
 
 

@@ -280,7 +280,7 @@ from orders
 | `week_start` | string | `"monday"` | Week start day: `"monday"` or `"sunday"` |
 | `relative_date_type` | string | `"timestamp"` | Type for relative dates: `"timestamp"` or `"date"` |
 | `fanout_protection` | bool | `true` | Protect aggregates over joins from additive fanout (pre-aggregate, collapse, or stage-2 rewrite; error when an aggregate would be inflated and no rewrite applies). Disable per query for intentional fanout |
-| `max_def_expansion` | number | `20000` | Most syntax nodes the `def`s used by one statement (or one `def` body) may expand to; `0` for no limit. Set by the caller (`asql.transpile(..., max_def_expansion=...)`), not with `SET` |
+| `max_def_expansion` | number | `50000` | Most syntax nodes the `def`s used by one statement (or one `def` body) may expand to; `0` for no limit. Set by the caller (`asql.transpile(..., max_def_expansion=...)`), not with `SET` |
 | `include_transpilation_comments` | bool | `false` | Add explanatory comments about ASQL transformations |
 | `passthrough_comments` | bool | `true` | Preserve source comments in output |
 

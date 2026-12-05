@@ -522,6 +522,61 @@ class TestACompileCannotStallTheServer:
         _, answer = call("POST", path, body)
         assert "set by the server" in answer["error"]
 
+    # sqlglot reads settings out of a dialect string ("asql, name=value"), so
+    # every parameter that names a dialect, read or written, takes a bare name
+    # (PR #34 re-review).
+    DIALECT_PARAMETERS = (
+        ("/api/compile", {"asql": "from users"}, "dialect"),
+        ("/api/reverse-compile", {"sql": "from users"}, "source_dialect"),
+        ("/api/visual/parse-sql", {"sql": "from users"}, "dialect"),
+        (
+            "/api/visual/transpile",
+            {"query": [{"from": {"table": "users"}, "transforms": []}]},
+            "target_dialect",
+        ),
+    )
+
+    @pytest.mark.parametrize(("path", "body", "parameter"), DIALECT_PARAMETERS)
+    @pytest.mark.parametrize(
+        "dialect",
+        [
+            "asql, max_def_expansion=0",
+            "asql,max_def_expansion=1000000000",
+            "duckdb, normalization_strategy=case_sensitive",
+            "asql, auto_spine=false",
+            "asql ",
+        ],
+    )
+    def test_a_dialect_name_carries_no_settings(
+        self, path: str, body: dict[str, t.Any], parameter: str, dialect: str
+    ) -> None:
+        status, answer = call("POST", path, {**body, parameter: dialect})
+        assert status == 200
+        assert "is not a dialect name" in answer["error"]
+
+    @pytest.mark.parametrize(("path", "body", "parameter"), DIALECT_PARAMETERS)
+    @pytest.mark.parametrize("dialect", ["asql", "duckdb", "tsql", ""])
+    def test_a_bare_dialect_name_is_taken(
+        self, path: str, body: dict[str, t.Any], parameter: str, dialect: str
+    ) -> None:
+        status, answer = call("POST", path, {**body, parameter: dialect})
+        assert status == 200
+        assert "error" not in answer, answer
+
+    @pytest.mark.parametrize(
+        ("path", "body"),
+        [
+            ("/api/reverse-compile", {"sql": BOMB, "source_dialect": "asql"}),
+            ("/api/visual/parse-sql", {"sql": BOMB, "dialect": "asql"}),
+        ],
+    )
+    def test_asql_read_as_sql_has_the_limit_too(self, path: str, body: t.Any) -> None:
+        start = time.perf_counter()
+        status, answer = call("POST", path, body)
+        assert time.perf_counter() - start < 2
+        assert status == 200
+        assert "max_def_expansion" in answer["error"]
+
     def test_the_limit_is_not_in_the_settings_form(self) -> None:
         _, schema = call("GET", "/api/settings-schema")
         assert "max_def_expansion" not in json.dumps(schema)

@@ -16,7 +16,7 @@ from sqlglot.dialects import Dialects
 from sqlglot.schema import MappingSchema
 
 import asql
-from asql.core.macros import EXPANSION_LIMIT_SETTING
+from asql.core.macros import EXPANSION_LIMIT_SETTING, nested_too_deeply
 from asql.dialect import ASQL
 from asql.errors import ASQLCompilationError, ASQLError, ASQLSyntaxError
 from asql.json_schema import json_to_asql
@@ -289,6 +289,24 @@ def checked_settings(settings: dict[str, t.Any]) -> dict[str, t.Any]:
     return dict(settings)
 
 
+_DIALECT_NAME = re.compile(r"[A-Za-z0-9_]*")
+
+
+def checked_dialect(name: str) -> str:
+    """A request's dialect, refused unless it is a bare name (or none).
+
+    sqlglot reads settings out of a dialect string (`"asql, name=value"`),
+    which would pass `checked_settings` by: the limits the server sets
+    (`_SERVER_SETTINGS`) included.
+    """
+    if not _DIALECT_NAME.fullmatch(name):
+        raise ValueError(
+            f"'{name}' is not a dialect name; settings go in `settings`, "
+            "not after the name"
+        )
+    return name
+
+
 def schemas_for(tables: Tables | None) -> tuple[Schema, Tables]:
     """The schema to compile against, and its tables as column tracking reads
     them: the request's, or the playground's."""
@@ -405,7 +423,7 @@ def api_compile(request: CompileRequest) -> dict[str, t.Any]:
     try:
         result = asql.compile(
             request.asql,
-            write=request.dialect,
+            write=checked_dialect(request.dialect),
             pretty=True,
             schema=playground_schema(),
             **checked_settings(request.settings),
@@ -430,9 +448,12 @@ def api_reverse_compile(request: ReverseCompileRequest) -> dict[str, t.Any]:
     try:
         results = sqlglot.transpile(
             request.sql,
-            read=request.source_dialect or None,
+            read=checked_dialect(request.source_dialect) or None,
             write=ASQL(**checked_settings(request.settings)),
         )
+    except RecursionError:
+        # sqlglot's own parsers, too, work on the Python stack.
+        return {"error": f"Error: {error_text(nested_too_deeply())}"}
     except sqlglot.errors.ParseError as e:
         return {"error": f"Parse Error: {error_text(e, limit=500)}"}
     except QUERY_ERRORS as e:
@@ -673,10 +694,13 @@ def parse_sql_to_visual(request: VisualParseSQLRequest) -> dict[str, t.Any]:
     try:
         _, tables = schemas_for(request.tables)
         ast = single_statement(
-            sqlglot.parse(sql_text, read=request.dialect or None), "SQL"
+            sqlglot.parse(sql_text, read=checked_dialect(request.dialect) or None),
+            "SQL",
         )
         generator = VisualASQLGenerator(schema=MappingSchema(schema=dict(tables)))
         query_json = json.loads(generator.generate(ast))
+    except RecursionError:
+        return {"success": False, "error": f"Error: {error_text(nested_too_deeply())}"}
     except sqlglot.errors.ParseError as e:
         return {"success": False, "error": f"SQL Parse error: {error_text(e)}"}
     except QUERY_ERRORS as e:
@@ -740,7 +764,7 @@ def transpile_from_visual(request: VisualTranspileRequest) -> dict[str, t.Any]:
         results = asql.transpile(
             asql_text,
             read="asql",
-            write=request.target_dialect,
+            write=checked_dialect(request.target_dialect),
             schema=schema,
             **checked_settings(request.settings),
         )

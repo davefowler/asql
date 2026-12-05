@@ -105,9 +105,15 @@ class ASQLParser(Parser):
         """
         self._shared_definitions = self._load_shared_definitions()
         try:
-            statements = super().parse(raw_tokens, sql)
+            return self._parse_and_transform(raw_tokens, sql)
         except RecursionError:
+            # sqlglot parses, and the passes walk, on the Python stack.
             raise macros.nested_too_deeply() from None
+
+    def _parse_and_transform(
+        self, raw_tokens: list[Token], sql: str
+    ) -> list[exp.Expr | None]:
+        statements = super().parse(raw_tokens, sql)
 
         # Process statements: extract SETs, apply transforms
         result: list[exp.Expr | None] = []

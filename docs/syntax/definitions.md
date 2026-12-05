@@ -130,7 +130,7 @@ A step body runs to the start of the query (`from` or `with`) or to the next
 - A definition cannot call itself.
 - A call is replaced by the definition's body, so a definition that uses
   another one twice is twice its size, and ten such levels a thousand times.
-  What the definitions of one statement expand to is limited (20,000 syntax
+  What the definitions of one statement expand to is limited (50,000 syntax
   nodes by default, the `max_def_expansion` setting), and definitions may
   stand on each other 50 levels deep; past either, the query is an error that
   names the definition. Compute a value that is needed several times once,
