@@ -24,8 +24,8 @@ from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 from asql.functions import SAMPLE_META
 from asql.stdlib import grouping
-from asql.stdlib.diagnostics.steps import RECURSE_AFTER_STEP, RECURSE_NEEDS_TABLE
 from asql.stdlib.diagnostics import syntax as dx
+from asql.stdlib.diagnostics.steps import RECURSE_AFTER_STEP, RECURSE_NEEDS_TABLE
 
 if t.TYPE_CHECKING:
     from asql.dialect.parser import ASQLParser

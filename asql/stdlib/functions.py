@@ -20,8 +20,8 @@ from asql.core.provenance import remember_call
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 from asql.stdlib import grouping
-from asql.stdlib.diagnostics.functions import NOW_ARGUMENTS
 from asql.stdlib.diagnostics import syntax as dx
+from asql.stdlib.diagnostics.functions import NOW_ARGUMENTS
 
 plugin = Plugin("asql.functions")
 

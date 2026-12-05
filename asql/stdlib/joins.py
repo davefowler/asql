@@ -14,8 +14,8 @@ from sqlglot import exp
 from sqlglot.tokens import TokenType
 
 from asql.errors import ASQLCompilationError
-from asql.stdlib.diagnostics.joins import JOIN_OUTER_AFTER_WHERE
 from asql.stdlib.diagnostics import syntax as dx
+from asql.stdlib.diagnostics.joins import JOIN_OUTER_AFTER_WHERE
 
 if t.TYPE_CHECKING:
     from asql.dialect.parser import ASQLParser
