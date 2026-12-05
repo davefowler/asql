@@ -2,6 +2,8 @@
 
     asql compile [FILE|-] --to DIALECT   print the SQL for an ASQL query
     asql check   [FILE|-] --to DIALECT   say whether it compiles, print no SQL
+    asql skill   [NAME] [--list]         print the language guide for an AI agent
+    asql init skills [--dir DIR]         install the pointer to that guide
 
 Warnings and errors go to stderr in their text form (`error[CODE]: ...` with
 `Fix:`, `At:` and `Docs:` lines when the diagnostic has a code). With `--json`
@@ -66,6 +68,42 @@ def _parser() -> argparse.ArgumentParser:
     )
     _query_arguments(check)
     check.set_defaults(run=_compile, sql=False, pretty=False)
+
+    skill = commands.add_parser(
+        "skill",
+        help="print the ASQL guide for an AI agent (start here)",
+        description="Print a page of the ASQL skill, rendered for the installed "
+        "version and the plugins given. Without NAME: the language on one page.",
+    )
+    skill.add_argument("name", nargs="?", default="asql", metavar="NAME")
+    skill.add_argument("--list", action="store_true", help="list the pages")
+    _plugin_argument(skill)
+    skill.set_defaults(run=_skill)
+
+    init = commands.add_parser(
+        "init",
+        help="set a project up: `asql init skills`",
+        description="Set a project up to use ASQL.",
+    )
+    things = init.add_subparsers(metavar="WHAT", required=True)
+    init_skills = things.add_parser(
+        "skills",
+        help="install the ASQL skill pointer for AI agents",
+        description="Write one short skill file that tells an agent to run "
+        "`asql skill` before writing ASQL. Nothing else is copied, so nothing "
+        "installed goes out of date.",
+    )
+    init_skills.add_argument(
+        "--dir",
+        default=".claude/skills",
+        metavar="DIR",
+        help="the agent's skills directory (default: .claude/skills); the file "
+        "is DIR/asql/SKILL.md",
+    )
+    init_skills.add_argument(
+        "--force", action="store_true", help="replace a file that was edited"
+    )
+    init_skills.set_defaults(run=_init_skills)
     return parser
 
 
@@ -153,6 +191,38 @@ def _failed(error: Exception, args: argparse.Namespace) -> int:
         report["diagnostic"] = diagnostic.to_dict()
     print(json.dumps(report, indent=2))
     return 1
+
+
+def _skill(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    from asql import skills
+    from asql.plugins import load_all
+    from asql.stdlib import REGISTRY
+
+    if args.list:
+        for name, (_, holds) in skills.PAGES.items():
+            print(f"{name:<12} {holds}")
+        return 0
+    try:
+        registry = REGISTRY.extended(load_all(args.plugin))
+        print(skills.render(args.name, registry), end="")
+    except (skills.SkillError, ValueError) as error:
+        parser.error(str(error))
+    return 0
+
+
+def _init_skills(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    from asql import skills
+
+    try:
+        path = skills.install_stub(args.dir, force=args.force)
+    except FileExistsError as error:
+        print(
+            f"{error} exists and was edited; pass --force to replace it",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"wrote {path}: it tells an agent to run `asql skill` first")
+    return 0
 
 
 def _plain(text: str) -> str:

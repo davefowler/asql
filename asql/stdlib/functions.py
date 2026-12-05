@@ -43,8 +43,7 @@ for _name, _build in f.DATE_TRUNC_FUNCS.items():
         remember=True,
         doc=_WEEK_DOCS.get(
             _name,
-            f"Truncate a date or timestamp to the start of its {_name.lower()} "
-            "(a date, not a number).",
+            f"Truncate a date or timestamp to the start of its {_name.lower()}.",
         ),
         example=f"from orders group by {_name.lower()}(created_at) "
         "(sum(amount) as revenue)",

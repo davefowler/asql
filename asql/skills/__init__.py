@@ -1,0 +1,328 @@
+"""The ASQL skill: what an AI agent reads before it writes a query.
+
+Three pages, rendered from `templates/` against a registry:
+
+- `asql`: the core page (pipeline shape, steps, operators, the shorthand
+  rule, `def`, the CLI, how to read a diagnostic). Kept to 1-2k tokens.
+- `functions`: every function with its forms and an example.
+- `diagnostics`: every error and warning code with its fix.
+
+The prose is hand-written in the templates; names, one-line descriptions and
+examples come from the registry (`doc=` / `example=` on each registration). A
+template names what it places (`steps("where", ...)`), and a name the registry
+no longer has fails the render.
+
+`asql skill` renders against the live registry, so the functions, steps and
+definitions of plugins given with `--plugin` are on the page. The copies under
+`asql/skills/asql/` are the standard language's, committed so they can be read
+without running anything; `just skills` rewrites them and a test fails when
+they are stale. `stub/SKILL.md` is the short pointer `asql init skills`
+installs into a project: it says to run `asql skill`, so nothing installed
+goes out of date.
+"""
+
+from __future__ import annotations
+
+import re
+import textwrap
+import typing as t
+from pathlib import Path
+
+from jinja2 import Environment, FileSystemLoader, StrictUndefined
+
+if t.TYPE_CHECKING:
+    from asql.core import Registry
+
+SKILLS_DIR = Path(__file__).parent
+TEMPLATES_DIR = SKILLS_DIR / "templates"
+# The committed render of the standard language.
+GENERATED_DIR = SKILLS_DIR / "asql"
+STUB = SKILLS_DIR / "stub" / "SKILL.md"
+
+# page name → (file under GENERATED_DIR, what it holds)
+PAGES: dict[str, tuple[str, str]] = {
+    "asql": (
+        "SKILL.md",
+        "the language on one page: steps, operators, shorthand, def, the CLI",
+    ),
+    "functions": ("functions.md", "every function, with its forms and an example"),
+    "diagnostics": ("diagnostics.md", "every error and warning code, with its fix"),
+}
+
+
+class SkillError(LookupError):
+    """A template names something the registry does not have."""
+
+
+def render(name: str = "asql", registry: Registry | None = None) -> str:
+    """The page `name` as Markdown, for `registry` (default: the standard
+    language)."""
+    from asql.stdlib import REGISTRY
+
+    if name not in PAGES:
+        raise SkillError(f"no skill page named {name!r}; there are: {', '.join(PAGES)}")
+    page = _Page(registry or REGISTRY, REGISTRY)
+    environment = Environment(  # noqa: S701 - Markdown for a reader, not HTML
+        loader=FileSystemLoader(TEMPLATES_DIR),
+        undefined=StrictUndefined,
+        keep_trailing_newline=True,
+        trim_blocks=True,
+        lstrip_blocks=True,
+    )
+    environment.globals.update(page.helpers())
+    text = environment.get_template(f"{PAGES[name][0]}.j2").render()
+    # A helper that had nothing to add leaves a run of blank lines.
+    return re.sub(r"\n{3,}", "\n\n", text).rstrip() + "\n"
+
+
+def body(name: str = "asql", registry: Registry | None = None) -> str:
+    """`render` without the YAML front matter, for a page of a site."""
+    text = render(name, registry)
+    if text.startswith("---\n"):
+        text = text.split("\n---\n", 1)[1]
+    return text.lstrip("\n")
+
+
+def write_skill_files() -> list[Path]:
+    """Rewrite the committed pages (`just skills`)."""
+    written = []
+    for name, (filename, _) in PAGES.items():
+        path = GENERATED_DIR / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(render(name), encoding="utf-8")
+        written.append(path)
+    return written
+
+
+def install_stub(directory: str | Path = ".claude/skills", force: bool = False) -> Path:
+    """Write the pointer skill to `<directory>/asql/SKILL.md`.
+
+    A file already there with other content is left alone unless `force`.
+    """
+    stub = STUB.read_text(encoding="utf-8")
+    path = Path(directory) / "asql" / "SKILL.md"
+    if path.exists() and path.read_text(encoding="utf-8") != stub and not force:
+        raise FileExistsError(str(path))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(stub, encoding="utf-8")
+    return path
+
+
+def approximate_tokens(text: str) -> int:
+    """About four characters a token: close enough to keep a page in budget."""
+    return len(text) // 4
+
+
+# -- what the templates call ------------------------------------------------------
+
+
+def _cell(text: str) -> str:
+    return " ".join(text.split()).replace("|", "\\|")
+
+
+def _code(text: str) -> str:
+    return f"`{_cell(text)}`" if text else ""
+
+
+def _table(header: tuple[str, ...], rows: t.Iterable[tuple[str, ...]]) -> str:
+    lines = [
+        "| " + " | ".join(header) + " |",
+        "|" + "|".join("---" for _ in header) + "|",
+        *("| " + " | ".join(row) + " |" for row in rows),
+    ]
+    return "\n".join(lines)
+
+
+class _Page:
+    """One render: the registry's entries, and which of them the template
+    has placed so far (so `other_...()` can list the rest)."""
+
+    def __init__(self, registry: Registry, standard: Registry) -> None:
+        self.registry = registry
+        described = registry.describe()
+        self.functions: dict[str, dict[str, t.Any]] = {
+            f["name"]: f for f in described["functions"]
+        }
+        self.names = {
+            alias: f["name"] for f in described["functions"] for alias in f["aliases"]
+        } | {name: name for name in self.functions}
+        self.steps: dict[str, dict[str, str]] = {
+            s["keyword"]: s for s in described["steps"]
+        }
+        self.operators: list[dict[str, str]] = [
+            {**operator, "position": position}
+            for position in ("infix", "prefix")
+            for operator in described["operators"][position]
+        ]
+        self.placed_functions: set[str] = set()
+        self.placed_steps: set[str] = set()
+
+        from asql.core import Registry as _Registry
+
+        extra = [p for p in registry.plugins if p not in standard.plugins]
+        self.extra = _Registry(extra) if extra else None
+
+    def helpers(self) -> dict[str, t.Any]:
+        return {
+            "steps": self.steps_table,
+            "other_steps": self.other_steps,
+            "operators": self.operators_table,
+            "names": self.function_names,
+            "functions": self.functions_table,
+            "other_functions": self.other_functions,
+            "diagnostics": self.diagnostics,
+            "plugins": self.plugins,
+        }
+
+    # steps
+
+    def steps_table(self, *keywords: str) -> str:
+        """`| step | what it does |` for the named steps, in that order."""
+        for keyword in keywords:
+            if keyword not in self.steps:
+                raise SkillError(
+                    f"the template names step {keyword!r}; none is registered"
+                )
+        self.placed_steps.update(keywords)
+        return _table(("Step", "What it does"), self._step_rows(keywords))
+
+    def other_steps(self) -> str:
+        """The steps no `steps(...)` call has placed, or nothing."""
+        rest = [k for k in self.steps if k not in self.placed_steps]
+        self.placed_steps.update(rest)
+        return _table(("Step", "What it does"), self._step_rows(rest)) if rest else ""
+
+    def _step_rows(self, keywords: t.Iterable[str]) -> list[tuple[str, str]]:
+        return [(_code(k), _cell(self.steps[k]["doc"])) for k in keywords]
+
+    # operators
+
+    def operators_table(self) -> str:
+        """Every word operator, as it is written."""
+        rows = [
+            (
+                _code(
+                    f"a {op['spelling']} b"
+                    if op["position"] == "infix"
+                    else f"{op['spelling']} a"
+                ),
+                _cell(op["doc"]),
+            )
+            for op in self.operators
+        ]
+        return _table(("Operator", "What it does"), rows)
+
+    # functions
+
+    def _function(self, name: str) -> dict[str, t.Any]:
+        canonical = self.names.get(name)
+        if canonical is None:
+            raise SkillError(
+                f"the template names function {name!r}; none is registered"
+            )
+        return self.functions[canonical]
+
+    def function_names(self, *names: str) -> str:
+        """The names as inline code, checked against the registry."""
+        for name in names:
+            self._function(name)
+        return ", ".join(f"`{name}`" for name in names)
+
+    def functions_table(self, *names: str) -> str:
+        """Name, other spellings, description and example for the named
+        functions, in that order."""
+        functions = [self._function(name) for name in names]
+        self.placed_functions.update(f["name"] for f in functions)
+        return self._functions_table(functions)
+
+    def other_functions(self) -> str:
+        """The functions no `functions(...)` call has placed, or nothing."""
+        rest = [f for n, f in self.functions.items() if n not in self.placed_functions]
+        self.placed_functions.update(f["name"] for f in rest)
+        return self._functions_table(rest) if rest else ""
+
+    @staticmethod
+    def _functions_table(functions: t.Iterable[dict[str, t.Any]]) -> str:
+        rows = []
+        for function in functions:
+            name = function["name"]
+            spellings = [f"`{alias}`" for alias in function["aliases"]]
+            if function["natural"]:
+                spellings.append(f"`{name} x`")
+            if function["spoken"]:
+                spellings.append(f"`{name.replace('_', ' ')} x`")
+            if function["natural"] or function["spoken"]:
+                spellings.append(f"`{name}_x`")
+            rows.append(
+                (
+                    _code(name),
+                    ", ".join(spellings),
+                    _cell(function["doc"]),
+                    _code(function["example"]),
+                )
+            )
+        return _table(("Function", "Also written", "What it does", "Example"), rows)
+
+    # diagnostics
+
+    def diagnostics(self, level: str) -> str:
+        """Every declared code of `level`: what it means and the fix."""
+        blocks = []
+        for code, declared in sorted(self.registry.diagnostics.items()):
+            if declared.level != level:
+                continue
+            block = [f"### {code}", "", f"{declared.title}. {declared.doc}".strip()]
+            block += ["", f"- Message: {declared.message}"]
+            if declared.fix:
+                block.append(f"- Fix: {declared.fix}")
+            blocks.append("\n".join(block))
+        return "\n\n".join(blocks) if blocks else f"No {level} has a code yet."
+
+    # plugins
+
+    def plugins(self) -> str:
+        """What the plugins beyond the standard language add, or nothing."""
+        if self.extra is None:
+            return ""
+        described = self.extra.describe()
+        parts = [
+            "## From the plugins loaded here",
+            "",
+            "Added by "
+            + ", ".join(f"`{name}`" for name in described["plugins"])
+            + ". These exist only when the same plugins are given to "
+            "`asql compile` and `asql check` with `--plugin`.",
+        ]
+        if described["functions"]:
+            parts += ["", self._functions_table(described["functions"])]
+        if described["steps"]:
+            rows = [
+                (_code(s["keyword"]), _cell(s["doc"]), _code(s["example"]))
+                for s in described["steps"]
+            ]
+            parts += ["", _table(("Step", "What it does", "Example"), rows)]
+        operators = [
+            (
+                _code(
+                    f"a {o['spelling']} b"
+                    if position == "infix"
+                    else f"{o['spelling']} a"
+                ),
+                _cell(o["doc"]),
+                _code(o["example"]),
+            )
+            for position in ("infix", "prefix")
+            for o in described["operators"][position]
+        ]
+        if operators:
+            parts += ["", _table(("Operator", "What it does", "Example"), operators)]
+        for _, source in self.extra.definitions():
+            parts += ["", "```asql", textwrap.dedent(source).strip(), "```"]
+        if described["diagnostics"]:
+            parts += [
+                "",
+                "Codes: "
+                + ", ".join(f"`{code}`" for code in described["diagnostics"])
+                + " (see `asql skill diagnostics`).",
+            ]
+        return "\n".join(parts)

@@ -737,7 +737,7 @@ plugin.step(
 plugin.step(
     "PER",
     doc="Within each group of rows: `per keys first by -col` keeps one row per "
-    "group; `per keys number by col` (or `rank`, `dense rank`) numbers them.",
+    "group; `per keys number by col` (or `rank by`) numbers them.",
     example="from orders per customer_id first by -created_at",
 )(per)
 plugin.step(
@@ -765,8 +765,8 @@ plugin.step(
 plugin.step(
     "RECURSE",
     reads_output=False,
-    doc="Walk a hierarchy down from the rows so far along a self-referencing "
-    "key: `recurse(parent_id [, max_depth])`; adds a `_level` column.",
+    doc="Walk a hierarchy down from the rows so far: "
+    "`recurse(parent_key [, max_depth])`; adds a `_level` column.",
     example="from employees where id = 1 recurse(manager_id)",
 )(recurse)
 # spine by month(date) ( aggregates ): group by, with gaps filled

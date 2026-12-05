@@ -131,8 +131,8 @@ _JOIN = "orders.customer_id = customers.id"
 # skill. The symbol spellings (ASQL_...) are described with their word form.
 _DOCS: dict[str, tuple[str, str]] = {
     "WHERE": (
-        "Keep the rows where a condition holds; several `where` steps combine "
-        "with AND, and after `group by` it filters the grouped rows.",
+        "Keep the rows where a condition holds; after `group by` it filters "
+        "the grouped rows.",
         "from users where status = 'active' where age >= 18",
     ),
     "DISTINCT": (
@@ -169,26 +169,26 @@ _DOCS: dict[str, tuple[str, str]] = {
         "from orders order by id limit 10 offset 20",
     ),
     "JOIN": (
-        "Inner join: `join t on condition`, also written `& t on condition`.",
+        "Inner join: `join t on condition`, or `& t on condition`; with a "
+        "schema that relates the tables, `on` can be left out.",
         f"from orders join customers on {_JOIN}",
     ),
     "LEFT": (
-        "Left join, keeping unmatched rows of the left side: `left join t on "
-        "condition`, also written `&? t on condition`.",
+        "Left join, `left join t on ...` or `&? t on ...`: keeps unmatched left rows.",
         f"from orders left join customers on {_JOIN}",
     ),
     "RIGHT": (
-        "Right join, keeping unmatched rows of the right side: `right join t on "
-        "condition`, also written `?& t on condition`.",
+        "Right join, `right join t on ...` or `?& t on ...`: keeps unmatched "
+        "right rows.",
         f"from orders right join customers on {_JOIN}",
     ),
     "FULL": (
-        "Full outer join, keeping unmatched rows of both sides: `full join t on "
-        "condition`, also written `?&? t on condition`.",
+        "Full outer join, `full join t on ...` or `?&? t on ...`: keeps "
+        "unmatched rows of both sides.",
         f"from orders full join customers on {_JOIN}",
     ),
     "CROSS": (
-        "Cross join, every pairing of rows: `cross join t`, also written `* t`.",
+        "Cross join, every pairing of rows: `cross join t`, or `* t`.",
         "from sizes cross join colors",
     ),
 }

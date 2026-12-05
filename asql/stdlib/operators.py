@@ -23,11 +23,15 @@ def _like(spelling: str, before: str, after: str, insensitive: bool) -> None:
     what = {"%%": "contains", "%": "starts with", "%-": "ends with"}[
         before + (after or "-")
     ]
-    doc = f"True when the text {what} the value (`LIKE '{before}value{after}'`)"
+    doc = (
+        f"`{what}`, ignoring case."
+        if insensitive
+        else f"The text {what} the value (`LIKE '{before}value{after}'`)."
+    )
 
     @plugin.operator(
         spelling,
-        doc=f"{doc}, ignoring case." if insensitive else f"{doc}.",
+        doc=doc,
         example=f"from users where email {spelling} 'example'",
     )
     def build(left: exp.Expr, right: exp.Expr) -> exp.Expr:
@@ -54,7 +58,7 @@ _like("iends with", "%", "", insensitive=True)
 
 @plugin.operator(
     "matches",
-    doc="True when the text matches a regular expression (not a LIKE pattern).",
+    doc="The text matches a regular expression (not a LIKE pattern).",
     example="from users where name matches '^J.*'",
 )
 def _matches(left: exp.Expr, right: exp.Expr) -> exp.Expr:
@@ -73,7 +77,7 @@ def _part_example(spelling: str) -> str:
 
 @plugin.operator("day of week", position="prefix", example=_part_example("day of week"))
 def _day_of_week(operand: exp.Expr) -> exp.Expr:
-    """The day of the week of a date, as a number."""
+    """Day of week of a date, as a number."""
     return exp.DayOfWeek(this=operand)
 
 
@@ -81,7 +85,7 @@ def _extract(spelling: str, part: str) -> None:
     @plugin.operator(
         spelling,
         position="prefix",
-        doc=f"The {spelling} of a date, as a number.",
+        doc=f"{spelling.capitalize()} of a date, as a number.",
         example=_part_example(spelling),
     )
     def build(operand: exp.Expr) -> exp.Expr:
