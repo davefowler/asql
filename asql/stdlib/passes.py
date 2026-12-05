@@ -162,6 +162,12 @@ _compile(
     lambda ast, ctx: date_parts.transform_timestamp_literals(ast),
     targets=["postgres", "redshift"],
 )
+# `day of week` is 0 (Sunday) to 6 on every target; SQLite has no function for it.
+_compile(
+    "sqlite_day_of_week",
+    lambda ast, ctx: date_parts.transform_sqlite_day_of_week(ast),
+    targets=["sqlite"],
+)
 # Relative dates move to CURRENT_DATE first, so their intervals type as DATE.
 _compile(
     "relative_date_comparisons",
