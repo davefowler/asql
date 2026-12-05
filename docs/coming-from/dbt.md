@@ -162,7 +162,7 @@ Converts to lowercase, replaces non-alphanumeric characters with hyphens, and tr
 
 ### `safe_cast()` → (future) `::type?` (and defaults with `??`)
 
-Safe casts are **not implemented yet**. For now, use dialect-specific SQL (`TRY_CAST`, `SAFE_CAST`) directly.
+The `::type?` shorthand is **not implemented yet**. Use `try_cast(value as integer)`: ASQL compiles it to the target's own form (`TRY_CAST`, BigQuery's `SAFE_CAST`), so there is no need to write the dialect's function yourself. PostgreSQL, MySQL and SQLite have no such cast and raise `ASQLDialectError`; see [Dialect Limitations](../dialect-limitations.md).
 
 ### `coalesce()` → `??`
 
@@ -337,9 +337,9 @@ first_name ?? nickname ?? 'Unknown'
 
 === "ASQL"
     ```asql
-    -- Not implemented yet; use dialect-specific SQL for now
-    -- TRY_CAST(value AS INTEGER)  -- Snowflake
-    -- SAFE_CAST(value AS INT64)   -- BigQuery
+    -- One spelling; NULL where the cast fails
+    try_cast(value as integer)
+    try_cast(value as integer) ?? 0
     ```
 
 ---

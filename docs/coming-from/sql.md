@@ -351,11 +351,12 @@ If you can write:
     ```asql
     value::integer
 
-    -- Safe casting (returns NULL on failure)
-    value::integer?
+    -- Safe casting (returns NULL on failure); compiles to TRY_CAST or
+    -- SAFE_CAST, and raises on PostgreSQL, MySQL and SQLite, which have neither
+    try_cast(value as integer)
 
     -- With default
-    value::integer? ?? 0
+    try_cast(value as integer) ?? 0
     ```
 
 ---
