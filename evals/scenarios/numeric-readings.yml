@@ -6,6 +6,7 @@ task: >
   not a number is ignored, not an error. A sensor with no numeric reading
   has a null average and a count of 0.
   Columns: sensor, average, numeric readings.
+requires: ['\btry_cast\s*\(|::\s*\w+\s*\?']
 reference:
   sql: |
     SELECT sensor,

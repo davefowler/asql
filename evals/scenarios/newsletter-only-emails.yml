@@ -3,6 +3,7 @@ tags: [set-operations, except]
 task: >
   The newsletter addresses that do not belong to any customer.
   Columns: email.
+requires: ['\bexcept\b']
 reference:
   sql: SELECT email FROM newsletter EXCEPT SELECT email FROM customers
 solution: |

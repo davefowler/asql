@@ -4,6 +4,7 @@ task: >
   One row per customer who has orders, with the number of their orders in
   each status as a column of its own (0 when they have none in that status).
   Columns: customer id, paid orders, pending orders, refunded orders.
+requires: ['\bpivot\b']
 reference:
   sql: |
     SELECT customer_id,

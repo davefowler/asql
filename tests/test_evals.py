@@ -12,9 +12,9 @@ import pytest
 pytest.importorskip("duckdb")
 
 from evals import shim
-from evals.agents import ClaudeAgent, CommandAgent, FakeAgent
+from evals.agents import AgentRun, ClaudeAgent, CommandAgent, FakeAgent
 from evals.dataset import DatasetError, load_dataset
-from evals.grader import Result, compare, compile_asql, grade
+from evals.grader import Limits, Result, compare, compile_asql, grade
 from evals.report import summarize
 from evals.run import REPO_ROOT, build_prompt, main, run
 from evals.scenarios import (
@@ -109,7 +109,38 @@ def test_given_query_raises_the_expected_diagnostic(scenario):
         compile_asql(scenario.given, scenario.dataset)
     diagnostic = getattr(raised.value, "diagnostic", None)
     assert diagnostic is not None, raised.value
-    assert diagnostic.code in scenario.expect_diagnostics
+    # Compiling stops at the first error, so `given` raises exactly one code.
+    assert [diagnostic.code] == list(scenario.expect_diagnostics)
+
+
+@pytest.mark.parametrize(
+    "scenario", [s for s in SCENARIOS if s.requires], ids=lambda s: s.id
+)
+def test_scenario_solution_uses_what_the_scenario_requires(scenario, connection):
+    assert grade(scenario, scenario.solution, connection).used_feature is True
+
+
+def test_requires_is_reported_beside_the_outcome_not_in_it(connection):
+    scenario = BY_ID["orders-by-status-pivot"]
+    assert scenario.requires
+    without = (
+        "from orders group by customer_id ("
+        "sum(status = 'paid' ? 1 : 0), sum(status = 'pending' ? 1 : 0), "
+        "sum(status = 'refunded' ? 1 : 0))"
+    )
+    result = grade(scenario, without, connection)
+    assert result.outcome == "correct"
+    assert result.used_feature is False
+    # A comment or a string that names the feature is not a use of it.
+    named = "-- no pivot here\n" + without + " where 'pivot' = 'pivot'"
+    assert grade(scenario, named, connection).used_feature is False
+    # Nothing required: nothing to report.
+    plain = BY_ID["filter-paid-shipping"]
+    assert not plain.requires
+    assert grade(plain, plain.solution, connection).used_feature is None
+    # A wrong answer still says whether it used the feature.
+    wrong = grade(scenario, "from orders pivot # by status values ('paid')", connection)
+    assert wrong.outcome != "correct" and wrong.used_feature is True
 
 
 def test_scenario_files_hold_no_local_paths_or_addresses():
@@ -155,6 +186,8 @@ def test_parse_scenario_defaults():
         ({"expect_diagnostics": ["syntax"], "given": "from"}, "codes such as"),
         ({"dataset": "nope"}, "no dataset named"),
         ({"answer": "from t"}, "unknown key answer"),
+        ({"requires": "pivot"}, "`requires` must be a list"),
+        ({"requires": ["("]}, "not a regular expression"),
     ],
 )
 def test_parse_scenario_rejects(change, message):
@@ -220,7 +253,7 @@ def test_grade_wrong_value_names_the_row(connection):
         connection,
     )
     assert result.outcome == "wrong_result"
-    assert result.detail.startswith("row 1 (rows sorted): expected (101.0, 10.0)")
+    assert result.detail.startswith("expected a row (101.0, 10.0); the result has")
 
 
 def test_grade_extra_column_is_wrong(connection):
@@ -246,7 +279,8 @@ def test_grade_the_fanout_trap_shows_in_the_rows(connection):
     # ... and with the protection off the rows are the double-counted ones.
     unprotected = grade(scenario, "SET fanout_protection = false; " + naive, connection)
     assert unprotected.outcome == "wrong_result"
-    assert "expected (1.0, 30.0, 13.0), got (1.0, 60.0, 13.0)" in unprotected.detail
+    assert "expected a row (1.0, 30.0, 13.0)" in unprotected.detail
+    assert "(1.0, 60.0, 13.0) instead" in unprotected.detail
 
 
 def test_grade_order_matters_only_when_the_scenario_says(connection):
@@ -282,6 +316,87 @@ def test_grade_execution_error(connection):
     )
     assert result.outcome == "execution_error"
     assert "no_such_column" in result.detail
+
+
+def test_grade_compiler_crash_is_a_compile_error_marked_as_a_bug(
+    connection, monkeypatch
+):
+    """An exception that is not a query error is a bug in ASQL, and a result."""
+    import evals.grader
+
+    def crash(text, dataset):
+        raise TypeError("unhashable type: 'Column'")
+
+    monkeypatch.setattr(evals.grader, "compile_asql", crash)
+    scenario = BY_ID["filter-paid-shipping"]
+    # The reference is SQL, so only the candidate goes through the compiler.
+    result = grade(scenario, "from orders", connection)
+    assert result.outcome == "compile_error"
+    assert result.code is None
+    assert result.compiler_bug
+    assert "the compiler crashed: TypeError: unhashable type" in result.detail
+
+
+def test_grade_deep_nesting_does_not_raise(connection):
+    """Whatever the compiler does with 5000 terms, the grader returns a grade."""
+    candidate = "from orders select " + " + ".join(["1"] * 5000)
+    result = grade(BY_ID["filter-paid-shipping"], candidate, connection)
+    assert result.outcome in ("compile_error", "wrong_result", "execution_error")
+
+
+def test_grade_a_python_bug_in_the_grader_is_not_the_agents_execution_error(
+    connection, monkeypatch
+):
+    import evals.grader
+
+    real = evals.grader.run_sql
+
+    def buggy(conn, statements, limits=None):
+        if limits is not None:  # the candidate's run, not the reference's
+            raise AttributeError("a bug in run_sql")
+        return real(conn, statements)
+
+    monkeypatch.setattr(evals.grader, "run_sql", buggy)
+    scenario = BY_ID["filter-paid-shipping"]
+    with pytest.raises(AttributeError):
+        grade(scenario, scenario.solution, connection, Limits())
+
+
+BIG = "from orders a * orders b * orders c * orders d * orders e * orders f"
+
+
+def test_grade_time_limit(connection):
+    slow = BIG + " * orders g * orders h * orders i select sum(a.id + i.id), 1"
+    result = grade(BY_ID["filter-paid-shipping"], slow, connection, Limits(seconds=0.3))
+    assert result.outcome == "execution_error"
+    assert result.detail == "the query ran longer than the 0.3s limit"
+    # The connection is usable afterwards.
+    scenario = BY_ID["filter-paid-shipping"]
+    assert grade(scenario, scenario.solution, connection).passed
+
+
+def test_grade_row_limit(connection):
+    result = grade(
+        BY_ID["filter-paid-shipping"],
+        "from orders a * orders b select a.id, b.id",
+        connection,
+        Limits(rows=100),
+    )
+    assert result.outcome == "execution_error"
+    assert result.detail == "the query returned more than the 100 row limit"
+
+
+def test_grade_memory_limit():
+    scenario = BY_ID["filter-paid-shipping"]
+    hungry = BIG + " select a.id, b.id order by f.id, e.id, d.id, c.id, b.id, a.id"
+    connection = scenario.dataset.connect()
+    try:
+        connection.execute("SET temp_directory = ''")
+        result = grade(scenario, hungry, connection, Limits(memory="20MB"))
+    finally:
+        connection.close()
+    assert result.outcome == "execution_error"
+    assert result.detail == "the query needed more than the 20MB memory limit"
 
 
 def test_grade_no_answer(connection):
@@ -326,6 +441,54 @@ def test_compare_numbers_of_different_types_and_dates():
         ["n", "d"], (decimal.Decimal("3.0"), datetime.datetime(2024, 1, 1, 0, 0))
     )
     assert compare(expected, actual, Compare()) == ""
+
+
+def test_compare_text_that_looks_like_a_date_is_not_a_date():
+    import datetime
+
+    expected = _result(["d"], (datetime.date(2026, 1, 1),))
+    assert compare(expected, _result(["d"], ("2026-01-01",)), Compare()) != ""
+    ordered = Compare(ordered=True)
+    assert compare(expected, _result(["d"], ("2026-01-01",)), ordered) != ""
+    stamp = _result(["d"], (datetime.datetime(2026, 1, 1, 12, 30),))
+    assert compare(stamp, _result(["d"], ("2026-01-01 12:30:00",)), Compare()) != ""
+    assert compare(stamp, stamp, Compare()) == ""
+
+
+def test_grade_month_as_text_is_a_wrong_result(connection):
+    scenario = BY_ID["monthly-paid-orders-spine"]
+    as_text = scenario.solution + "\nselect strftime(month, '%Y-%m-%d'), paid_orders"
+    result = grade(scenario, as_text, connection)
+    assert result.outcome == "wrong_result", result
+
+
+def test_compare_unordered_pairs_floats_across_a_rounding_boundary():
+    # 0.4999995 +- 1e-10 round to different sixth decimals; the second column
+    # then sorts the rows differently on each side.
+    expected = _result(["x", "y"], (0.4999995 - 1e-10, 2.0), (0.4999995 + 1e-10, 1.0))
+    actual = _result(["x", "y"], (0.4999995 + 1e-10, 2.0), (0.4999995 - 1e-10, 1.0))
+    assert compare(expected, actual, Compare()) == ""
+    # Beyond the tolerance it is still a difference.
+    far = _result(["x", "y"], (0.6, 2.0), (0.4999995, 1.0))
+    assert compare(expected, far, Compare()) != ""
+    # And the tolerance asked for is the one used.
+    loose = _result(["x", "y"], (0.52, 2.0), (0.48, 1.0))
+    assert compare(expected, loose, Compare()) != ""
+    assert compare(expected, loose, Compare(float_tolerance=0.05)) == ""
+
+
+def test_compare_unordered_reports_extra_and_missing_rows():
+    expected = _result(["a", "x"], ("n", 1.0), ("s", 2.0))
+    actual = _result(["a", "x"], ("n", 1.0), ("w", 2.0))
+    assert compare(expected, actual, Compare()) == (
+        "expected a row ('s', 2.0), which the result does not have"
+    )
+    doubled = _result(["a", "x"], ("n", 1.0), ("n", 1.0))
+    assert "not expected: ('n', 1.0)" in compare(
+        _result(["a", "x"], ("n", 1.0), ("n", 5.0)), doubled, Compare()
+    ) or "expected a row ('n', 5.0)" in compare(
+        _result(["a", "x"], ("n", 1.0), ("n", 5.0)), doubled, Compare()
+    )
 
 
 def test_compare_nulls_and_text_are_exact():
@@ -430,6 +593,27 @@ def test_shim_log_that_cannot_be_written_changes_nothing(tmp_path, monkeypatch, 
     captured = capsys.readouterr()
     assert "diagnostics" in captured.out
     assert captured.err == ""
+
+
+def test_shim_logs_a_call_that_crashes_with_an_internal_error(
+    tmp_path, monkeypatch, capsys
+):
+    """A crash of `asql` is what the evals are after: it must be in the log."""
+    import asql.cli
+
+    def crash(argv):
+        raise KeyError("from_table")
+
+    monkeypatch.setattr(asql.cli, "main", crash)
+    log = tmp_path / "log.jsonl"
+    monkeypatch.setenv(shim.LOG_VARIABLE, str(log))
+    assert shim.main(["check", "q.asql"]) == 1
+    assert "KeyError: 'from_table'" in capsys.readouterr().err
+    (entry,) = shim.read_log(log)
+    assert entry["command"] == "check"
+    assert entry["exit"] == 1
+    assert entry["crash"] == "KeyError: 'from_table'"
+    assert entry["uncoded_error"] == "internal error: KeyError: 'from_table'"
 
 
 def test_shim_without_a_log_file_just_runs(monkeypatch, capsys, tmp_path):
@@ -604,6 +788,175 @@ def test_summary_reports_rates_diagnostics_failures_and_survey(canned_run):
     )
     assert "> 1. nothing (canned answer)" in summary
     assert "What did you have to guess?" in summary
+
+
+def test_run_survives_an_answer_that_crashes_the_compiler(tmp_path, monkeypatch):
+    """One crashing answer is one result; the run still writes its report."""
+    import evals.grader
+
+    real = evals.grader.compile_asql
+
+    def crash_on_marker(text, dataset):
+        if "crash_me" in text:
+            raise RecursionError("maximum recursion depth exceeded")
+        return real(text, dataset)
+
+    monkeypatch.setattr(evals.grader, "compile_asql", crash_on_marker)
+    answers = tmp_path / "answers"
+    answers.mkdir()
+    (answers / "filter-paid-shipping.asql").write_text("from orders select crash_me")
+
+    class Agent(FakeAgent):
+        def solve(self, scenario, workdir, prompt, env):
+            if scenario.id == "text-match":
+                (workdir / "query.asql").write_bytes(b"from customers \xff\xfe (")
+                return AgentRun(output="done\n")
+            return super().solve(scenario, workdir, prompt, env)
+
+    out = tmp_path / "run"
+    ids = ["filter-paid-shipping", "all-emails", "text-match"]
+    report = run(select(SCENARIOS, ids=ids), Agent(answers), out)
+    by_id = {r["id"]: r for r in report["results"]}
+    crashed = by_id["filter-paid-shipping"]
+    assert crashed["outcome"] == "compile_error"
+    assert crashed["code"] is None
+    assert crashed["compiler_bug"] is True
+    assert "RecursionError" in crashed["detail"]
+    assert by_id["all-emails"]["outcome"] == "correct"
+    # Bytes that are not text are an answer like any other, not a crash.
+    assert by_id["text-match"]["outcome"] == "compile_error"
+    assert by_id["text-match"]["compiler_bug"] is False
+    assert json.loads((out / "results.json").read_text()) == report
+    summary = (out / "summary.md").read_text()
+    assert "## Compiler bugs" in summary
+    assert "- filter-paid-shipping, final query: `the compiler crashed: Recursion" in (
+        summary
+    )
+
+
+def test_run_survives_a_grader_failure_and_a_harness_failure(tmp_path, monkeypatch):
+    import evals.run
+
+    def broken_grade(scenario, candidate):
+        raise RuntimeError(f"{scenario.id}: the reference query failed")
+
+    monkeypatch.setattr(evals.run, "grade", broken_grade)
+    out = tmp_path / "run"
+    report = run(select(SCENARIOS, ids=["all-emails"]), FakeAgent(), out, survey=False)
+    (result,) = report["results"]
+    assert result["outcome"] == "grader_error"
+    assert "RuntimeError: all-emails: the reference query failed" in result["detail"]
+    assert result["asql_invocations"] == 1
+    assert "| grader_error | 1 |" in (out / "summary.md").read_text()
+
+    def broken_prepare(scenario, workdir):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(evals.run, "prepare_workdir", broken_prepare)
+    out = tmp_path / "run-2"
+    report = run(select(SCENARIOS, ids=["all-emails"]), FakeAgent(), out)
+    (result,) = report["results"]
+    assert result["outcome"] == "grader_error"
+    assert result["detail"] == "the harness failed: OSError: disk full"
+    assert "### all-emails: grader_error" in (out / "summary.md").read_text()
+
+
+def test_run_records_a_survey_that_crashes(tmp_path):
+    class Moody(FakeAgent):
+        def survey(self, scenario, workdir, prompt, env, solved):
+            raise ConnectionError("lost the session")
+
+    report = run(select(SCENARIOS, ids=["all-emails"]), Moody(), tmp_path / "run")
+    (result,) = report["results"]
+    assert result["outcome"] == "correct"
+    assert result["survey"] == "(no answer: ConnectionError: lost the session)"
+
+
+def test_summary_does_not_call_a_run_without_asql_calls_clean(canned_run):
+    """recent-logins wrote nothing and never ran asql: that is not a clean run."""
+    _, report = canned_run
+    by_id = {r["id"]: r for r in report["results"]}
+    assert by_id["recent-logins"]["asql_compiles"] == 0
+    summary = summarize(report)
+    # Of the three that compiled, fix-running-total and all-emails met an error.
+    assert "compiled a query and met no error or warning: 1/3" in summary
+    assert "never ran `asql compile` or `asql check`: 1" in summary
+
+
+def test_summary_reports_feature_use_by_tag(tmp_path):
+    answers = tmp_path / "answers"
+    answers.mkdir()
+    (answers / "orders-by-status-pivot.asql").write_text(
+        "from orders group by customer_id ("
+        "sum(status = 'paid' ? 1 : 0), sum(status = 'pending' ? 1 : 0), "
+        "sum(status = 'refunded' ? 1 : 0))"
+    )
+    ids = ["orders-by-status-pivot", "all-emails", "filter-paid-shipping"]
+    out = tmp_path / "run"
+    report = run(
+        select(SCENARIOS, ids=ids), FakeAgent(answers), out, survey=False, jobs=3
+    )
+    used = {r["id"]: r["used_feature"] for r in report["results"]}
+    assert used == {
+        "orders-by-status-pivot": False,
+        "all-emails": True,
+        "filter-paid-shipping": None,
+    }
+    assert all(r["outcome"] == "correct" for r in report["results"])
+    summary = (out / "summary.md").read_text()
+    assert "**Correct: 3/3 (100%)**" in summary
+    assert "Correct and used the feature the scenario is about: 1/2 (50%)" in summary
+    assert "| pivot | 1/1 (100%) | 0/1 (0%) |" in summary
+    assert "| union | 1/1 (100%) | 1/1 (100%) |" in summary
+    assert "| filter | 1/1 (100%) | - |" in summary
+    assert "## Correct without the feature" in summary
+    assert "### orders-by-status-pivot" in summary
+
+
+def test_report_main_prints_the_summary_again(canned_run, capsys):
+    from evals import report as report_module
+
+    out, report = canned_run
+    assert report_module.main([str(out / "results.json")]) == 0
+    assert capsys.readouterr().out == summarize(report)
+    assert report_module.main([]) == 2
+    assert "usage:" in capsys.readouterr().err
+
+
+def test_agent_command_timeout_and_failure_are_reported(tmp_path):
+    from evals.agents import _run
+
+    env = {"PATH": "/usr/bin:/bin"}
+    slow = [
+        sys.executable,
+        "-c",
+        "import time; print('hi', flush=True); time.sleep(30)",
+    ]
+    output, error = _run(slow, tmp_path, env, timeout=1)
+    assert error == "timed out after 1s"
+    assert output == "hi\n"
+    failing = [
+        sys.executable,
+        "-c",
+        "import sys; print('partial'); print('boom', file=sys.stderr); sys.exit(3)",
+    ]
+    output, error = _run(failing, tmp_path, env, timeout=30)
+    assert output == "partial\n"
+    assert error == "exit status 3: boom"
+    assert _run([sys.executable, "-c", "print('ok')"], tmp_path, env, 30) == (
+        "ok\n",
+        None,
+    )
+
+
+def test_main_without_claude_on_path_says_what_to_do(monkeypatch, capsys, tmp_path):
+    import evals.run
+
+    monkeypatch.setattr(evals.run.shutil, "which", lambda name: None)
+    out = tmp_path / "out"
+    assert main(["--only", "all-emails", "--out", str(out)]) == 2
+    assert "`claude` is not on PATH" in capsys.readouterr().err
+    assert not out.exists()
 
 
 def test_run_refuses_to_overwrite_a_run(canned_run):

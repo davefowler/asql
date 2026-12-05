@@ -9,8 +9,9 @@ status) and appends one JSON line per call to the file named by the
      "codes": ["ERR-WINDOW-NEEDS-ORDER"], "uncoded_error": null}
 
 `codes` are the diagnostic codes the call showed, errors and warnings alike.
-`uncoded_error` is the first line of an error that has no code. Nothing is
-added to the shipped CLI for this.
+`uncoded_error` is the first line of an error that has no code. A call that
+dies with an internal error is logged too, with `crash` holding the exception.
+Nothing is added to the shipped CLI for this.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ import os
 import re
 import shlex
 import sys
+import traceback
 import typing as t
 from pathlib import Path
 
@@ -51,16 +53,26 @@ def main(argv: t.Sequence[str] | None = None) -> int:
     out, err = _Tee(sys.stdout), _Tee(sys.stderr)
     real_out, real_err = sys.stdout, sys.stderr
     sys.stdout, sys.stderr = out, err
+    crash: str | None = None
     try:
         status = asql_main(arguments)
     except SystemExit as exit_:  # argparse reports usage errors this way
         code = exit_.code
         status = code if isinstance(code, int) else (0 if code is None else 2)
+    except Exception as error:  # noqa: BLE001 - an internal error of asql
+        # What the agent sees is what the real command shows: the traceback
+        # and status 1. The call is logged all the same.
+        traceback.print_exc()
+        status = 1
+        crash = f"{type(error).__name__}: {error}"[:300]
     finally:
         sys.stdout, sys.stderr = real_out, real_err
     log = os.environ.get(LOG_VARIABLE)
     if log:
         entry = describe(arguments, status, out.copy.getvalue(), err.copy.getvalue())
+        if crash:
+            entry["crash"] = crash
+            entry["uncoded_error"] = f"internal error: {crash}"
         # Logging must never change what the agent sees: a log that cannot be
         # written is a hole in the record, not an error of the command.
         try:

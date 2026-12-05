@@ -4,6 +4,7 @@ task: >
   For each customer who logged in during the last 7 days (events of type
   login), the number of logins in that period.
   Columns: customer id, logins.
+requires: ['\bdays? ago\b']
 reference:
   sql: |
     SELECT customer_id, COUNT(*) AS logins

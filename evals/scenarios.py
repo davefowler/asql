@@ -16,8 +16,13 @@
       float_tolerance: 1.0e-6
     given: |                         # optional: a query the agent starts from,
       from orders ...                # put in its directory as given.asql
-    expect_diagnostics: [ERR-...]    # optional: codes `given` must raise, and
-                                     # that the agent is expected to meet
+    expect_diagnostics: [ERR-...]    # optional: the code `given` raises, which
+                                     # the agent is expected to meet
+    requires: ['\bspine\b']          # optional: regular expressions that must all
+                                     # match the answer's code (comments and
+                                     # strings removed, case ignored) for it to
+                                     # count as using the feature; reported as
+                                     # `used_feature`, never part of the outcome
 
 A reference in SQL is independent of the ASQL compiler, so a compiler bug
 shows up as a wrong result instead of hiding in both sides; prefer it.
@@ -47,6 +52,7 @@ _KEYS = {
     "compare",
     "given",
     "expect_diagnostics",
+    "requires",
 }
 _COMPARE_KEYS = {"ordered", "columns", "float_tolerance"}
 
@@ -74,6 +80,7 @@ class Scenario:
     compare: Compare = field(default_factory=Compare)
     given: str | None = None
     expect_diagnostics: tuple[str, ...] = ()
+    requires: tuple[str, ...] = ()
 
 
 def parse_scenario(data: t.Any, source: str = "scenario") -> Scenario:
@@ -145,6 +152,17 @@ def parse_scenario(data: t.Any, source: str = "scenario") -> Scenario:
     if codes and given is None:
         fail("`expect_diagnostics` describes `given`, which is missing")
 
+    requires = data.get("requires", [])
+    if not isinstance(requires, list) or not all(
+        isinstance(pattern, str) and pattern for pattern in requires
+    ):
+        fail("`requires` must be a list of regular expressions")
+    for pattern in requires:
+        try:
+            re.compile(pattern)
+        except re.error as error:
+            fail(f"`requires` has a pattern that is not a regular expression: {error}")
+
     try:
         dataset = load_dataset(data.get("dataset", "shop"))
     except DatasetError as error:
@@ -165,6 +183,7 @@ def parse_scenario(data: t.Any, source: str = "scenario") -> Scenario:
         compare=Compare(ordered, columns, float(tolerance)),
         given=given,
         expect_diagnostics=tuple(codes),
+        requires=tuple(requires),
     )
 
 

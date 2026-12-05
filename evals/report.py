@@ -34,6 +34,25 @@ def _quote(text: str) -> list[str]:
     return [f"> {line}".rstrip() for line in text.strip().splitlines()]
 
 
+def _requires(result: Result) -> bool:
+    return result.get("used_feature") is not None
+
+
+def _used(result: Result) -> bool:
+    return result.get("used_feature") is True
+
+
+def _feature_line(results: list[Result]) -> list[str]:
+    checked = [r for r in results if _requires(r)]
+    if not checked:
+        return []
+    used = sum(r["outcome"] == "correct" and _used(r) for r in checked)
+    return [
+        f"- Correct and used the feature the scenario is about: "
+        f"{_rate(used, len(checked))} of the scenarios that require one"
+    ]
+
+
 def summarize(report: dict[str, t.Any]) -> str:
     run, results = report["run"], t.cast("list[Result]", report["results"])
     passed = [r for r in results if r["outcome"] == "correct"]
@@ -47,6 +66,7 @@ def summarize(report: dict[str, t.Any]) -> str:
         f"- ASQL: {run['asql_version']}",
         f"- Started: {run['started']}",
         f"- **Correct: {_rate(len(passed), len(results))}**",
+        *_feature_line(results),
         "",
     ]
 
@@ -58,15 +78,21 @@ def summarize(report: dict[str, t.Any]) -> str:
     if results:
         calls = [r["asql_invocations"] for r in results]
         seconds = [r["wall_seconds"] for r in results]
+        # Only a scenario that compiled something can have met nothing: an
+        # agent that crashed before its first call is not a clean run.
+        compiled = [r for r in results if r["asql_compiles"]]
         clean = sum(
-            not r["diagnostics_hit"] and not r["uncoded_errors"] for r in results
+            not r["diagnostics_hit"] and not r["uncoded_errors"] for r in compiled
         )
         lines += [
             "## Effort",
             "",
             f"- `asql` calls per scenario: {sum(calls) / len(calls):.1f} "
             f"on average, {max(calls)} at most",
-            f"- Scenarios that met no error or warning: {clean}/{len(results)}",
+            f"- Scenarios that compiled a query and met no error or warning: "
+            f"{clean}/{len(compiled)}",
+            f"- Scenarios that never ran `asql compile` or `asql check`: "
+            f"{len(results) - len(compiled)}",
             f"- Wall time per scenario: {sum(seconds) / len(seconds):.0f}s "
             f"on average, {max(seconds):.0f}s at most",
         ]
@@ -83,7 +109,16 @@ def summarize(report: dict[str, t.Any]) -> str:
                 )
         lines.append("")
 
-    lines += ["## By tag", "", "| Tag | Correct |", "|---|---|"]
+    lines += [
+        "## By tag",
+        "",
+        '"Used the feature" counts the correct answers that match the '
+        "scenario's `requires` patterns, out of the scenarios that have any: "
+        "an answer can be right without the ASQL feature the tag names.",
+        "",
+        "| Tag | Correct | Correct and used the feature |",
+        "|---|---|---|",
+    ]
     by_tag: dict[str, list[Result]] = collections.defaultdict(list)
     for result in results:
         for tag in result["tags"]:
@@ -91,8 +126,29 @@ def summarize(report: dict[str, t.Any]) -> str:
     for tag in sorted(by_tag):
         group = by_tag[tag]
         ok = sum(r["outcome"] == "correct" for r in group)
-        lines.append(f"| {tag} | {_rate(ok, len(group))} |")
+        checked = [r for r in group if _requires(r)]
+        used = sum(r["outcome"] == "correct" and _used(r) for r in checked)
+        feature = _rate(used, len(checked)) if checked else "-"
+        lines.append(f"| {tag} | {_rate(ok, len(group))} | {feature} |")
     lines.append("")
+
+    bugs = [r for r in results if r.get("compiler_bug") or r.get("asql_crashes")]
+    if bugs:
+        lines += [
+            "## Compiler bugs",
+            "",
+            "ASQL raised an internal error instead of a diagnostic. Each is a "
+            "bug in the compiler, whatever the query was.",
+            "",
+        ]
+        for result in bugs:
+            if result.get("compiler_bug"):
+                lines.append(f"- {result['id']}, final query: `{result['detail']}`")
+            lines += [
+                f"- {result['id']}, along the way: `{crash}`"
+                for crash in result.get("asql_crashes", [])
+            ]
+        lines.append("")
 
     lines += ["## Diagnostics met along the way", ""]
     hits: collections.Counter[str] = collections.Counter()
@@ -145,11 +201,26 @@ def summarize(report: dict[str, t.Any]) -> str:
         if result["final_query"]:
             lines += ["The agent's final query:", ""]
             lines += _fence(result["final_query"], "asql") + [""]
+        if result.get("transcript"):
+            lines += [
+                f"{result['asql_invocations']} `asql` calls; "
+                f"transcript: `{result['transcript']}`",
+                "",
+            ]
+
+    around = [r for r in results if r["outcome"] == "correct" and _requires(r)]
+    around = [r for r in around if not _used(r)]
+    if around:
         lines += [
-            f"{result['asql_invocations']} `asql` calls; "
-            f"transcript: `{result['transcript']}`",
+            "## Correct without the feature",
+            "",
+            "Right rows, but the query does not match the scenario's "
+            "`requires` patterns (`used_feature: false`).",
             "",
         ]
+        for result in around:
+            lines += [f"### {result['id']}", ""]
+            lines += _fence(result["final_query"] or "", "asql") + [""]
 
     answered = [r for r in results if r.get("survey")]
     if answered:

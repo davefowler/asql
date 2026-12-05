@@ -12,6 +12,7 @@ given: |
     where status = 'paid'
     select id, order_date, running_sum(shipping_cost) as shipped_so_far
 expect_diagnostics: [ERR-WINDOW-NEEDS-ORDER]
+requires: ['\brunning_sum\s*\(']
 reference:
   sql: |
     SELECT id, order_date, SUM(shipping_cost) OVER (ORDER BY order_date) AS shipped_so_far

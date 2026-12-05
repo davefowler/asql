@@ -7,6 +7,7 @@ task: >
   Columns: month, shipping, change. The row order matters.
 compare:
   ordered: true
+requires: ['\bprior\s*\(']
 reference:
   sql: |
     WITH monthly AS (

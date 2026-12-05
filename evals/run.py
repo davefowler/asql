@@ -39,7 +39,7 @@ from evals.agents import (
     CommandAgent,
     FakeAgent,
 )
-from evals.grader import grade
+from evals.grader import Grade, grade
 from evals.report import summarize
 from evals.scenarios import Scenario, ScenarioError, load_scenarios, select
 
@@ -154,9 +154,16 @@ def run_scenario(
             solved = AgentRun(error=f"{type(error).__name__}: {error}")
         seconds = time.monotonic() - started
 
-        answer = workdir / ANSWER_FILE
-        candidate = answer.read_text() if answer.is_file() else None
-        graded = grade(scenario, candidate)
+        # Whatever the answer does to the reader, the compiler or the
+        # grader, it is one result and the run goes on.
+        candidate: str | None = None
+        try:
+            answer = workdir / ANSWER_FILE
+            if answer.is_file():
+                candidate = answer.read_text(errors="replace")
+            graded = grade(scenario, candidate)
+        except Exception as error:  # noqa: BLE001
+            graded = Grade("grader_error", detail=f"{type(error).__name__}: {error}")
 
         answers = ""
         if survey:
@@ -181,11 +188,12 @@ def run_scenario(
     calls = shim.read_log(log)
     hit = [code for call in calls for code in call["codes"]]
     return {
-        "id": scenario.id,
-        "tags": list(scenario.tags),
+        **_blank(scenario),
         "outcome": graded.outcome,
         "code": graded.code,
         "detail": graded.detail,
+        "compiler_bug": graded.compiler_bug,
+        "used_feature": graded.used_feature,
         "final_warnings": list(graded.warnings),
         "final_query": candidate,
         "asql_invocations": len(calls),
@@ -195,7 +203,7 @@ def run_scenario(
         "uncoded_errors": [
             call["uncoded_error"] for call in calls if call["uncoded_error"]
         ],
-        "expected_diagnostics": list(scenario.expect_diagnostics),
+        "asql_crashes": [call["crash"] for call in calls if call.get("crash")],
         "expected_diagnostics_met": [
             code for code in scenario.expect_diagnostics if code in hit
         ],
@@ -204,6 +212,34 @@ def run_scenario(
         "usage": solved.usage,
         "transcript": str(transcript.relative_to(out_dir)),
         "survey": answers,
+    }
+
+
+def _blank(scenario: Scenario) -> dict[str, t.Any]:
+    """A result record with nothing in it: every key the report reads."""
+    return {
+        "id": scenario.id,
+        "tags": list(scenario.tags),
+        "outcome": "grader_error",
+        "code": None,
+        "detail": "",
+        "compiler_bug": False,
+        "used_feature": None,
+        "final_warnings": [],
+        "final_query": None,
+        "asql_invocations": 0,
+        "asql_compiles": 0,
+        "asql_commands": [],
+        "diagnostics_hit": [],
+        "uncoded_errors": [],
+        "asql_crashes": [],
+        "expected_diagnostics": list(scenario.expect_diagnostics),
+        "expected_diagnostics_met": [],
+        "wall_seconds": 0.0,
+        "agent_error": None,
+        "usage": {},
+        "transcript": None,
+        "survey": "",
     }
 
 
@@ -225,7 +261,13 @@ def run(
     started = datetime.datetime.now(datetime.UTC)
 
     def one(scenario: Scenario) -> dict[str, t.Any]:
-        result = run_scenario(scenario, agent, out_dir, survey, keep_workdirs)
+        try:
+            result = run_scenario(scenario, agent, out_dir, survey, keep_workdirs)
+        except Exception as error:  # noqa: BLE001 - the other results still count
+            result = {
+                **_blank(scenario),
+                "detail": f"the harness failed: {type(error).__name__}: {error}",
+            }
         if progress:
             progress(result)
         return result
@@ -339,6 +381,10 @@ def main(argv: t.Sequence[str] | None = None) -> int:
 
     def progress(result: dict[str, t.Any]) -> None:
         note = f" [{result['code']}]" if result["code"] else ""
+        if result["compiler_bug"]:
+            note += " [compiler bug]"
+        if result["outcome"] == "correct" and result["used_feature"] is False:
+            note += " [without the feature]"
         print(
             f"{result['outcome']:<16}{result['id']}{note}  "
             f"({result['asql_invocations']} asql calls, {result['wall_seconds']}s)",

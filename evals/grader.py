@@ -10,9 +10,14 @@ Outcomes:
 
     correct          the rows match the reference
     wrong_result     it ran, the rows differ (`detail` says how)
-    compile_error    ASQL refused it (`code` is the diagnostic code, if any)
-    execution_error  it compiled, DuckDB refused the SQL
+    compile_error    ASQL refused it (`code` is the diagnostic code, if any),
+                     or the compiler crashed on it (`compiler_bug` is set)
+    execution_error  it compiled, DuckDB refused the SQL or a limit was hit
     no_answer        there was no query to grade (the agent wrote no file)
+    grader_error     the harness or the scenario failed, not the answer
+
+A scenario's `requires` patterns are checked on the candidate's source and
+reported as `used_feature`, beside the outcome and not part of it.
 """
 
 from __future__ import annotations
@@ -20,6 +25,8 @@ from __future__ import annotations
 import datetime
 import decimal
 import math
+import re
+import threading
 import typing as t
 from dataclasses import asdict, dataclass
 
@@ -35,13 +42,31 @@ if t.TYPE_CHECKING:
     from evals.scenarios import Compare, Scenario
 
 Outcome = t.Literal[
-    "correct", "wrong_result", "compile_error", "execution_error", "no_answer"
+    "correct",
+    "wrong_result",
+    "compile_error",
+    "execution_error",
+    "no_answer",
+    "grader_error",
 ]
 OUTCOMES: tuple[Outcome, ...] = t.get_args(Outcome)
 
-# What a query can get wrong; the same set the `asql` command reports.
+# What a query can get wrong; the same set the `asql` command reports. Any
+# other exception from the compiler is a bug in ASQL.
 COMPILE_ERRORS = (ASQLError, sqlglot.errors.SqlglotError, ValueError)
 _MAX_MESSAGE = 2000
+# Above this many rows that differ only in their floats, the unordered
+# comparison pairs them in sorted order instead of searching for a pairing.
+_MAX_SEARCH = 2000
+
+
+@dataclass(frozen=True)
+class Limits:
+    """What a candidate's SQL may use; a hit is an `execution_error`."""
+
+    seconds: float = 30.0
+    rows: int = 100_000
+    memory: str = "1GB"
 
 
 @dataclass(frozen=True)
@@ -53,6 +78,11 @@ class Grade:
     detail: str = ""
     # Codes of the warnings the final query compiled with.
     warnings: tuple[str, ...] = ()
+    # The compiler raised something that is not a query error: a bug in ASQL.
+    compiler_bug: bool = False
+    # Whether the candidate uses what the scenario `requires`; None when the
+    # scenario requires nothing or there is no candidate.
+    used_feature: bool | None = None
 
     @property
     def passed(self) -> bool:
@@ -74,22 +104,60 @@ class ReferenceError_(RuntimeError):
     """A scenario's own reference query failed: a bug in the scenario."""
 
 
+class LimitExceeded(RuntimeError):
+    """A query ran past one of the `Limits`."""
+
+
 def compile_asql(text: str, dataset: Dataset) -> asql.CompileResult:
     """Compile the way the agent was told its query will be compiled."""
     return asql.compile(text, write="duckdb", schema=dataset.schema())
 
 
 def run_sql(
-    connection: duckdb.DuckDBPyConnection, statements: t.Sequence[str]
+    connection: duckdb.DuckDBPyConnection,
+    statements: t.Sequence[str],
+    limits: Limits | None = None,
 ) -> Result:
-    """Run the statements; the result is the last one's."""
-    cursor = None
-    for statement in statements:
-        cursor = connection.execute(statement)
-    if cursor is None or cursor.description is None:
-        return Result((), ())
-    columns = tuple(column[0] for column in cursor.description)
-    return Result(columns, tuple(tuple(row) for row in cursor.fetchall()))
+    """Run the statements; the result is the last one's.
+
+    Raises `duckdb.Error` for SQL DuckDB refuses and `LimitExceeded` when the
+    query runs too long, returns too many rows or needs too much memory.
+    """
+    import duckdb
+
+    limits = limits or Limits()
+    connection.execute(f"SET memory_limit = '{limits.memory}'")
+    timed_out = threading.Event()
+
+    def stop() -> None:
+        timed_out.set()
+        connection.interrupt()
+
+    timer = threading.Timer(limits.seconds, stop)
+    timer.start()
+    try:
+        cursor = None
+        for statement in statements:
+            cursor = connection.execute(statement)
+        if cursor is None or cursor.description is None:
+            return Result((), ())
+        columns = tuple(column[0] for column in cursor.description)
+        rows = cursor.fetchmany(limits.rows + 1)
+    except duckdb.InterruptException as error:
+        if timed_out.is_set():
+            raise LimitExceeded(
+                f"the query ran longer than the {limits.seconds:g}s limit"
+            ) from error
+        raise
+    except duckdb.OutOfMemoryException as error:
+        raise LimitExceeded(
+            f"the query needed more than the {limits.memory} memory limit"
+        ) from error
+    finally:
+        timer.cancel()
+    if len(rows) > limits.rows:
+        raise LimitExceeded(f"the query returned more than the {limits.rows} row limit")
+    return Result(columns, tuple(tuple(row) for row in rows))
 
 
 def reference_result(
@@ -109,26 +177,50 @@ def reference_result(
         ) from error
 
 
+_NOT_CODE = re.compile(r"--[^\n]*|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"")
+
+
+def uses_required(scenario: Scenario, candidate: str) -> bool | None:
+    """Whether every `requires` pattern is in the candidate's code.
+
+    Comments and string literals are not code. None when nothing is required.
+    """
+    if not scenario.requires:
+        return None
+    code = _NOT_CODE.sub(" ", candidate)
+    return all(
+        re.search(pattern, code, re.IGNORECASE | re.MULTILINE)
+        for pattern in scenario.requires
+    )
+
+
 def grade(
     scenario: Scenario,
     candidate: str | None,
     connection: duckdb.DuckDBPyConnection | None = None,
+    limits: Limits | None = None,
 ) -> Grade:
     """Grade one candidate ASQL query for a scenario."""
     if candidate is None or not candidate.strip():
         return Grade("no_answer", detail="no query was written")
     if connection is not None:
-        return _grade(scenario, candidate, connection)
+        return _grade(scenario, candidate, connection, limits)
     connection = scenario.dataset.connect()
     try:
-        return _grade(scenario, candidate, connection)
+        return _grade(scenario, candidate, connection, limits)
     finally:
         connection.close()
 
 
 def _grade(
-    scenario: Scenario, candidate: str, connection: duckdb.DuckDBPyConnection
+    scenario: Scenario,
+    candidate: str,
+    connection: duckdb.DuckDBPyConnection,
+    limits: Limits | None,
 ) -> Grade:
+    import duckdb
+
+    used = uses_required(scenario, candidate)
     expected = reference_result(scenario, connection)
     try:
         compiled = compile_asql(candidate, scenario.dataset)
@@ -138,16 +230,31 @@ def _grade(
             "compile_error",
             code=diagnostic.code if diagnostic is not None else None,
             detail=_clip(str(error)),
+            used_feature=used,
+        )
+    except Exception as error:  # noqa: BLE001 - a compiler crash is a result
+        return Grade(
+            "compile_error",
+            detail=_clip(f"the compiler crashed: {type(error).__name__}: {error}"),
+            compiler_bug=True,
+            used_feature=used,
         )
     warnings = tuple(d.code for d in compiled.diagnostics)
     try:
-        actual = run_sql(connection, compiled.sql)
-    except Exception as error:  # noqa: BLE001 - whatever DuckDB raises
-        return Grade("execution_error", detail=_clip(str(error)), warnings=warnings)
+        actual = run_sql(connection, compiled.sql, limits)
+    except (duckdb.Error, LimitExceeded) as error:
+        return Grade(
+            "execution_error",
+            detail=_clip(str(error)),
+            warnings=warnings,
+            used_feature=used,
+        )
     difference = compare(expected, actual, scenario.compare)
     if difference:
-        return Grade("wrong_result", detail=difference, warnings=warnings)
-    return Grade("correct", warnings=warnings)
+        return Grade(
+            "wrong_result", detail=difference, warnings=warnings, used_feature=used
+        )
+    return Grade("correct", warnings=warnings, used_feature=used)
 
 
 def compare(expected: Result, actual: Result, how: Compare) -> str:
@@ -173,14 +280,23 @@ def compare(expected: Result, actual: Result, how: Compare) -> str:
         return f"expected {len(expected.rows)} rows, got {len(actual_rows)}"
     left = [_normal_row(row) for row in expected.rows]
     right = [_normal_row(row) for row in actual_rows]
-    if not how.ordered:
-        left.sort(key=_sort_key)
-        right.sort(key=_sort_key)
-    for index, (want, got_row) in enumerate(zip(left, right, strict=True)):
-        if not _rows_equal(want, got_row, how.float_tolerance):
-            where = f"row {index + 1}" + ("" if how.ordered else " (rows sorted)")
-            return f"{where}: expected {_show(want)}, got {_show(got_row)}"
-    return ""
+    if how.ordered:
+        for index, (want, got_row) in enumerate(zip(left, right, strict=True)):
+            if not _rows_equal(want, got_row, how.float_tolerance):
+                return f"row {index + 1}: expected {_show(want)}, got {_show(got_row)}"
+        return ""
+    return _compare_unordered(left, right, how.float_tolerance)
+
+
+@dataclass(frozen=True)
+class _Temporal:
+    """A date or time, kept apart from text that happens to look like one."""
+
+    kind: str
+    iso: str
+
+    def __repr__(self) -> str:
+        return f"{self.kind} {self.iso}"
 
 
 def _normal_value(value: t.Any) -> t.Any:
@@ -190,11 +306,14 @@ def _normal_value(value: t.Any) -> t.Any:
     if isinstance(value, (int, decimal.Decimal)):
         return float(value)
     if isinstance(value, datetime.datetime):
+        # A month truncated to a timestamp is the same answer as the date.
         if value.time() == datetime.time(0):
-            return value.date().isoformat()
-        return value.replace(tzinfo=None).isoformat(sep=" ")
-    if isinstance(value, (datetime.date, datetime.time)):
-        return value.isoformat()
+            return _Temporal("date", value.date().isoformat())
+        return _Temporal("timestamp", value.replace(tzinfo=None).isoformat(sep=" "))
+    if isinstance(value, datetime.date):
+        return _Temporal("date", value.isoformat())
+    if isinstance(value, datetime.time):
+        return _Temporal("time", value.isoformat())
     if isinstance(value, (list, tuple)):
         return tuple(_normal_value(item) for item in value)
     return value
@@ -204,21 +323,98 @@ def _normal_row(row: tuple[t.Any, ...]) -> tuple[t.Any, ...]:
     return tuple(_normal_value(value) for value in row)
 
 
-def _sort_key(row: tuple[t.Any, ...]) -> tuple[t.Any, ...]:
-    # Type name first so unlike types never meet in a comparison; floats are
-    # rounded so two values within the tolerance sort to the same place.
-    def key(value: t.Any) -> tuple[str, t.Any]:
+def _has_float(value: t.Any) -> bool:
+    if isinstance(value, tuple):
+        return any(_has_float(item) for item in value)
+    return isinstance(value, float)
+
+
+def _exact_key(row: tuple[t.Any, ...]) -> tuple[t.Any, ...]:
+    """The row without its floats: what must match exactly, as a sort key."""
+
+    def key(value: t.Any) -> tuple[str, str]:
         if value is None:
             return ("", "")
-        if isinstance(value, float):
-            return ("float", 0.0 if math.isnan(value) else round(value, 6))
-        return (type(value).__name__, str(value))
+        if _has_float(value):
+            return ("float", "")
+        return (type(value).__name__, repr(value))
 
     return tuple(key(value) for value in row)
 
 
+def _float_key(row: tuple[t.Any, ...]) -> tuple[float, ...]:
+    out: list[float] = []
+
+    def walk(value: t.Any) -> None:
+        if isinstance(value, tuple):
+            for item in value:
+                walk(item)
+        elif isinstance(value, float):
+            out.append(-math.inf if math.isnan(value) else value)
+
+    walk(row)
+    return tuple(out)
+
+
+def _compare_unordered(
+    left: list[tuple[t.Any, ...]], right: list[tuple[t.Any, ...]], tolerance: float
+) -> str:
+    """Pair every expected row with a row of the result, whatever their order.
+
+    Rows are grouped by their values that are not floats, which must be equal;
+    within a group the floats are paired within the tolerance. No rounding:
+    two values a hair apart on either side of a rounding step still pair.
+    """
+    groups: dict[tuple[t.Any, ...], tuple[list[t.Any], list[t.Any]]] = {}
+    for side, rows in enumerate((left, right)):
+        for row in rows:
+            groups.setdefault(_exact_key(row), ([], []))[side].append(row)
+    for key in sorted(groups):
+        wanted, got = groups[key]
+        wanted.sort(key=_float_key)
+        got.sort(key=_float_key)
+        if len(wanted) == len(got) and all(
+            _rows_equal(a, b, tolerance) for a, b in zip(wanted, got, strict=True)
+        ):
+            continue
+        unmatched = list(got)
+        missing: tuple[t.Any, ...] | None = None
+        if len(wanted) <= _MAX_SEARCH and len(got) <= _MAX_SEARCH:
+            for row in wanted:
+                index = next(
+                    (
+                        i
+                        for i, other in enumerate(unmatched)
+                        if _rows_equal(row, other, tolerance)
+                    ),
+                    None,
+                )
+                if index is None:
+                    missing = missing or row
+                else:
+                    del unmatched[index]
+            if missing is None and not unmatched:
+                continue
+        else:
+            pairs = zip(wanted, got, strict=False)
+            missing = next(
+                (a for a, b in pairs if not _rows_equal(a, b, tolerance)), None
+            )
+        if missing is None:
+            return f"the result has a row that is not expected: {_show(unmatched[0])}"
+        if unmatched:
+            return (
+                f"expected a row {_show(missing)}; "
+                f"the result has {_show(unmatched[0])} instead"
+            )
+        return f"expected a row {_show(missing)}, which the result does not have"
+    return ""
+
+
 def _rows_equal(a: tuple[t.Any, ...], b: tuple[t.Any, ...], tolerance: float) -> bool:
-    return all(_values_equal(x, y, tolerance) for x, y in zip(a, b, strict=True))
+    return len(a) == len(b) and all(
+        _values_equal(x, y, tolerance) for x, y in zip(a, b, strict=True)
+    )
 
 
 def _values_equal(a: t.Any, b: t.Any, tolerance: float) -> bool:
@@ -227,7 +423,7 @@ def _values_equal(a: t.Any, b: t.Any, tolerance: float) -> bool:
             return math.isnan(a) and math.isnan(b)
         return math.isclose(a, b, rel_tol=tolerance, abs_tol=tolerance)
     if isinstance(a, tuple) and isinstance(b, tuple):
-        return len(a) == len(b) and _rows_equal(a, b, tolerance)
+        return _rows_equal(a, b, tolerance)
     return bool(a == b) and type(a) is type(b)
 
 

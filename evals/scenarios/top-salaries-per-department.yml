@@ -5,6 +5,7 @@ task: >
   ranks, where equal salaries share a rank and the next rank is skipped
   (1, 2, 2, 4). More than two people can qualify.
   Columns: department, employee name, salary, rank.
+requires: ['\brank by\b']
 reference:
   sql: |
     SELECT department, name, salary, rnk

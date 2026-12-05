@@ -3,6 +3,7 @@ tags: [per-first, deduplicate, window]
 task: >
   The most recent order of each customer who has ordered.
   Columns: customer id, order id, order date.
+requires: ['\bper\b[^\n]*\bfirst by\b|\bdeduplicate by\b']
 reference:
   sql: |
     SELECT customer_id, id, order_date

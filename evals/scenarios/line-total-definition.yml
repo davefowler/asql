@@ -5,6 +5,7 @@ task: >
   quantity times unit price. Write the line total once, as a named
   definition at the top of the query, and use it.
   Columns: order id, order total.
+requires: ['^\s*def\s+\w+\s*\(']
 reference:
   sql: |
     SELECT order_id, SUM(quantity * unit_price) AS total

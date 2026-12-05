@@ -4,6 +4,7 @@ task: >
   The number of paid orders in every month from January 2024 to June 2024.
   A month without paid orders must still have a row, with 0. Give the month
   as its first day. Columns: month, paid orders.
+requires: ['\bspine\b']
 reference:
   sql: |
     SELECT CAST(m.month AS DATE) AS month, COUNT(o.id) AS paid_orders
