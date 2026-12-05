@@ -16,7 +16,7 @@ import pytest
 import sqlglot
 
 import asql
-from asql.errors import ASQLCompilationError
+from asql.errors import ASQLCompilationError, ASQLDialectError
 
 
 @pytest.fixture(scope="module")
@@ -510,6 +510,22 @@ class TestDayOfWeek:
     def test_duckdb_is_unchanged(self) -> None:
         sql = asql.transpile("from t select day of week d as dow", write="duckdb")[0]
         assert sql == "SELECT DAYOFWEEK(d) AS dow FROM t"
+
+
+class TestTryCastTargets:
+    """TRY_CAST returns NULL where CAST fails, so CAST is not a substitute."""
+
+    @pytest.mark.parametrize("write", ["postgres", "mysql"])
+    def test_a_target_without_it_raises(self, write: str) -> None:
+        with pytest.raises(ASQLDialectError, match="TRY_CAST"):
+            asql.transpile("from t select try_cast(a as int) as b", write=write)
+
+    def test_targets_that_have_it(self) -> None:
+        query = "from t select try_cast(a as int) as b"
+        assert asql.transpile(query, write="duckdb")[0] == (
+            "SELECT TRY_CAST(a AS INT) AS b FROM t"
+        )
+        assert "SAFE_CAST(a AS INT64)" in asql.transpile(query, write="bigquery")[0]
 
 
 class TestBigQueryExplode:

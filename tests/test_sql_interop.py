@@ -178,6 +178,22 @@ class TestKnownLimitations:
         # Both should have SELECT
         assert result.count("SELECT") >= 2
 
+    def test_intersect_binds_tighter_than_union(self) -> None:
+        """As in SQL; the printed query says so with parentheses."""
+        import sqlglot
+        from sqlglot import exp
+
+        result = transpile(
+            "from a select x union from b select x intersect from c select x"
+        )
+        tree = sqlglot.parse_one(result, read="duckdb")
+        assert isinstance(tree, exp.Union)
+        assert isinstance(tree.expression.unnest(), exp.Intersect)
+        assert tree == sqlglot.parse_one(
+            "SELECT x FROM a UNION (SELECT x FROM b INTERSECT SELECT x FROM c)",
+            read="duckdb",
+        )
+
     def test_multiple_stash_as(self) -> None:
         """`stash as x` followed by a fresh `from x` pipeline."""
         asql = """

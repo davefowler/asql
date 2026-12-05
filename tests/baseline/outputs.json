@@ -1879,6 +1879,26 @@
    "from a INTERSECT from b UNION from c"
   ]
  },
+ "union_then_intersect": {
+  "duckdb": [
+   "SELECT * FROM a UNION (SELECT * FROM b INTERSECT SELECT * FROM c)"
+  ],
+  "postgres": [
+   "SELECT * FROM a UNION (SELECT * FROM b INTERSECT SELECT * FROM c)"
+  ],
+  "snowflake": [
+   "SELECT * FROM a UNION (SELECT * FROM b INTERSECT SELECT * FROM c)"
+  ],
+  "bigquery": [
+   "SELECT * FROM a UNION DISTINCT (SELECT * FROM b INTERSECT DISTINCT SELECT * FROM c)"
+  ],
+  "mysql": [
+   "SELECT * FROM a UNION (SELECT * FROM b INTERSECT SELECT * FROM c)"
+  ],
+  "asql<-duckdb": [
+   "from a UNION (from b INTERSECT from c)"
+  ]
+ },
  "union_order_limit": {
   "duckdb": [
    "SELECT * FROM a UNION SELECT * FROM b ORDER BY x NULLS FIRST LIMIT 2"
@@ -3049,18 +3069,14 @@
   "duckdb": [
    "WITH __tmp1 AS (SELECT TRY_CAST(a AS INT) AS b FROM t) SELECT * FROM __tmp1 WHERE TRY_CAST(c AS DATE) > d"
   ],
-  "postgres": [
-   "WITH __tmp1 AS (SELECT CAST(a AS INT) AS b FROM t) SELECT * FROM __tmp1 WHERE CAST(c AS DATE) > d"
-  ],
+  "postgres": "ERROR ASQLDialectError",
   "snowflake": [
    "WITH __tmp1 AS (SELECT CAST(a AS INT) AS b FROM t) SELECT * FROM __tmp1 WHERE CAST(c AS DATE) > d"
   ],
   "bigquery": [
    "WITH __tmp1 AS (SELECT SAFE_CAST(a AS INT64) AS b FROM t) SELECT * FROM __tmp1 WHERE SAFE_CAST(c AS DATE) > d"
   ],
-  "mysql": [
-   "WITH __tmp1 AS (SELECT CAST(a AS SIGNED) AS b FROM t) SELECT * FROM __tmp1 WHERE CAST(c AS DATE) > d"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from t\nselect TRY_CAST(a AS INT) AS b stash as __tmp1\n\nfrom __tmp1\nwhere TRY_CAST(c AS DATE) > d"
   ]
