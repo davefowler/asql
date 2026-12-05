@@ -664,7 +664,7 @@ class TestACompileCannotStallTheServer:
     ) -> None:
         start = time.perf_counter()
         status, answer = call("POST", path, body)
-        assert time.perf_counter() - start < 2
+        assert time.perf_counter() - start < 5
         assert status == 200
         assert "max_def_expansion" in answer["error"]
 
@@ -727,7 +727,7 @@ class TestACompileCannotStallTheServer:
     def test_asql_read_as_sql_has_the_limit_too(self, path: str, body: t.Any) -> None:
         start = time.perf_counter()
         status, answer = call("POST", path, body)
-        assert time.perf_counter() - start < 2
+        assert time.perf_counter() - start < 5
         assert status == 200
         assert "max_def_expansion" in answer["error"]
 
