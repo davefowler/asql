@@ -587,6 +587,13 @@ A step after the limit of a set operation. In `from a union all from b limit 2 w
 - Message: `{clause}` comes after the limit of a set operation
 - Fix: Put the set operation in parentheses and continue after it (`from (... union all ...) limit 2 {clause} ...`), or move `{clause}` before the limit if it belongs to the last query.
 
+### ERR-STEP-WORD-OR-COLUMN
+
+A word reads as a function's column or as the next step. A function may be written without parentheses (`max amount`), and a column may have the name of a step. A step word after such a function is its column wherever a step does not start: `max sample` is `max(sample)`, and `order by month` followed by `sample 10` is the column `month` and a step. `stash as name` is the one step that starts the way an aliased column ends, so ASQL asks which was meant.
+
+- Message: `{function} {word} as ...` reads two ways: `{function}({word})` under an alias, or the column `{function}` and then a `{word}` step
+- Fix: Write `{function}({word})` to call the function on the column `{word}`, or `{function} | {word} as ...` to start the step.
+
 ### ERR-SYNTAX
 
 The query cannot be read. The parser stopped at a token it could not fit into the query, and no more specific code describes the mistake. The message is the parser's own; the position is the token it stopped at, and `error.context` shows the query text around it.

@@ -1629,6 +1629,10 @@ class ASQLParser(Parser):
             if not expression:
                 break
             expressions.append(expression)
+            if self._index > end_index:
+                # The word the scan took for the next step was a column
+                # (`max sample, a`): the list ends at the step after it.
+                end_index = self._boundary_from_here()
 
             if not self._match(TokenType.COMMA):
                 break
@@ -1647,6 +1651,17 @@ class ASQLParser(Parser):
 
         self._reject_leftover_tokens(end_index)
         return expressions
+
+    def _boundary_from_here(self) -> int:
+        """The index of the next step, which may be the current token."""
+        if self._index >= self._tokens_size:
+            return self._index
+        current = self._tokens[self._index]
+        if self._is_transform_boundary_token(
+            current.token_type, current.text
+        ) and self._ranking_keyword_starts_step(self._index):
+            return self._index
+        return self._find_transform_boundary_index()
 
     def _reject_leftover_tokens(self, end_index: int) -> None:
         """Raise if a payload parse stopped before the next pipeline step.
@@ -1885,30 +1900,113 @@ class ASQLParser(Parser):
         build = self.NATURAL_FUNCTIONS.get(self._curr.text.upper())
         if not build:
             return None
+        function = self._curr
         self._advance()
 
-        if self._curr and self._curr.text.lower() == "of":
+        of = bool(self._curr and self._curr.text.lower() == "of")
+        if of:
             self._advance()
 
-        if self._is_natural_argument():
+        if self._is_natural_argument(function, of):
             column_expr = self._parse_column()
             if column_expr:
                 return self._call_builder(build, [column_expr])
         self._retreat(start_index)
         return None
 
-    def _is_natural_argument(self) -> bool:
+    def _is_natural_argument(self, function: Token, of: bool) -> bool:
+        """The word after a paren-free function's name is its argument.
+
+        A step word is one too (`max sample`, `month extend`: columns may be
+        named so) unless a step starts there: `order by month` and then
+        `extend revenue * 2 as doubled` is the column `month` and a step.
+        """
         token = self._curr
-        if not token or token.token_type != TokenType.VAR:
+        if not token or token.token_type in (TokenType.IDENTIFIER, TokenType.STRING):
             return False
-        if token.text.lower() in self._NOT_AN_ARGUMENT:
+        word = token.text.upper()
+        if word not in self.WORD_STEPS:
+            return (
+                token.token_type == TokenType.VAR
+                and token.text.lower() not in self._NOT_AN_ARGUMENT
+            )
+        if not self._word_starts_step(self._index):
+            return True
+        if (
+            word == "STASH"
+            and not of
+            and not self._in_aggregate_block
+            and not self._paren_depth_at(self._index)
+        ):
+            # `max stash as v`: `max(stash)` with an alias, or the column
+            # `max` and then `stash as v`. Both are queries.
+            raise self.coded_error(
+                dx.STEP_WORD_OR_COLUMN,
+                token=token,
+                function=function.text,
+                word=token.text,
+            )
+        # `sum of` has to have an argument, and no step starts inside a block.
+        return of or word == "STASH"
+
+    def _paren_depth_at(self, index: int) -> int:
+        """How many parentheses are open before the token at `index`."""
+        depth = 0
+        for token in self._tokens[:index]:
+            if token.token_type == TokenType.L_PAREN:
+                depth += 1
+            elif token.token_type == TokenType.R_PAREN:
+                depth -= 1
+        return depth
+
+    # What follows a step word when it starts its step; for the others, the
+    # start of an operand (`extend total * 2 as double`, `per customer_id ...`).
+    _STEP_STARTS_WITH: t.ClassVar[dict[str, tuple[str, ...]]] = {
+        "DEDUPLICATE": ("BY",),
+        "DENSE": ("RANK", "BY"),
+        "NUMBER": ("BY",),
+        "RANK": ("BY",),
+        "RECURSE": ("(",),
+        "SPINE": ("BY",),
+        "STASH": ("AS",),
+    }
+    _OPERAND_START = frozenset(
+        {
+            TokenType.VAR,
+            TokenType.IDENTIFIER,
+            TokenType.NUMBER,
+            TokenType.STRING,
+            TokenType.L_PAREN,
+        }
+    )
+
+    def _word_starts_step(self, i: int) -> bool:
+        """The step word at `i` is followed by what its step starts with, so
+        it is the step and not a column of that name."""
+        tokens = self._tokens
+        word = tokens[i].text.upper()
+        following = self._STEP_STARTS_WITH.get(word)
+        if following is not None:
+            texts = [
+                token.text.upper() for token in tokens[i + 1 : i + 1 + len(following)]
+            ]
+            return texts == list(following)
+        if i + 1 >= len(tokens):
             return False
-        # `order by month` and then `extend ...` on the next line: a word
-        # that starts a step is the next step, not `month(extend)`.
-        return not (
-            token.text.upper() in self.WORD_STEPS
-            and self._ranking_keyword_starts_step(self._index)
-        )
+        after = tokens[i + 1]
+        if word == "SAMPLE":
+            return after.token_type == TokenType.NUMBER
+        if after.token_type not in self._OPERAND_START:
+            return False
+        if after.token_type != TokenType.VAR:
+            return True
+        text = after.text.upper()
+        if text.lower() in self._NOT_AN_ARGUMENT or any(
+            text == operator.words[0] for operator in self.INFIX_OPERATORS
+        ):
+            return False
+        # `max extend rename a as b`: the word after is itself a step.
+        return not (text in self.WORD_STEPS and self._word_starts_step(i + 1))
 
     def _call_builder(
         self, build: t.Callable[..., exp.Expr], args: list[exp.Expr]
