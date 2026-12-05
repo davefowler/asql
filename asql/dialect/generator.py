@@ -12,9 +12,15 @@ from sqlglot.generator import Generator
 from sqlglot.optimizer.scope import find_all_in_scope
 from sqlglot.transforms import eliminate_window_clause
 
-from asql.core.diagnostics import DiagnosticDef
+from asql.core.diagnostics import Declared, DiagnosticDef
 from asql.errors import ASQLCompilationError
 from asql.functions import ALIAS_FUNC_META, unit_function_arg
+
+if t.TYPE_CHECKING:
+    from asql.stdlib.diagnostics import reverse as dx
+else:
+    # The standard library's modules import this one.
+    dx = Declared("asql.stdlib.diagnostics.reverse")
 
 if t.TYPE_CHECKING:
     from asql.core import Registry
@@ -140,20 +146,6 @@ _ONE_QUERY_PER_LEVEL = (
     "Write one query per grouping level and combine them with `union all`."
 )
 _WRITE_ON = "Write the join with ON, naming the table each column comes from."
-
-
-class _Declared:
-    """`asql/stdlib/diagnostics/reverse.py`, imported when first used: the
-    standard library's modules import this one."""
-
-    def __getattr__(self, name: str) -> DiagnosticDef:
-        from asql.stdlib.diagnostics import reverse
-
-        definition: DiagnosticDef = getattr(reverse, name)
-        return definition
-
-
-dx = _Declared()
 
 
 def no_spelling(

@@ -34,7 +34,12 @@ from sqlglot.parser import Parser
 from sqlglot.tokens import Token, TokenType
 
 from asql.core import REMOVE, Context, Registry, macros
-from asql.core.diagnostics import DEFINITION_RECURSION, DiagnosticDef
+from asql.core.diagnostics import (
+    DEFINITION_RECURSION,
+    SPAN_META,
+    DiagnosticDef,
+    span_at,
+)
 from asql.core.hooks import OperatorDef, StepDef, takes_dialect
 from asql.core.passes import run_passes
 from asql.core.provenance import (
@@ -78,6 +83,20 @@ class ASQLParser(Parser):
     # The plugin set this parser reads its tables from. A parser built for a
     # user's plugins is a subclass with another registry.
     REGISTRY: t.ClassVar[Registry]
+
+    @staticmethod
+    def _place_multiline_tokens(
+        statements: t.Sequence[exp.Expr | None], sql: str
+    ) -> None:
+        """Record where a token that spans lines starts: sqlglot keeps the
+        line and column it ends on, and the start cannot be worked out from
+        those without the text."""
+        for statement in statements:
+            for node in statement.walk() if statement is not None else ():
+                start, end = node.meta.get("start"), node.meta.get("end")
+                if start is not None and end is not None and "\n" in sql[start:end]:
+                    span = span_at(sql, start)
+                    node.meta[SPAN_META] = (span.line, span.column)
 
     def coded_error(
         self,
@@ -147,6 +166,8 @@ class ASQLParser(Parser):
         """
         self._shared_definitions = self._load_shared_definitions()
         statements = super().parse(raw_tokens, sql)
+        if any("\n" in token.text for token in raw_tokens):
+            self._place_multiline_tokens(statements, sql)
 
         # Process statements: extract SETs, apply transforms
         result: list[exp.Expr | None] = []
@@ -781,7 +802,7 @@ class ASQLParser(Parser):
             ) from error
 
         if self._starts_step_body():
-            self._define_step(name, params)
+            self._define_step(name, params, start)
             self._definitions.append(self.sql[start.start : self._prev.end + 1])
             return
 
@@ -881,7 +902,7 @@ class ASQLParser(Parser):
                 return index
         return self._tokens_size
 
-    def _define_step(self, name: str, params: list[str]) -> None:
+    def _define_step(self, name: str, params: list[str], start: Token) -> None:
         """Register `def name(params) = <steps>` as a pipeline step for this
         parse. A use, `name(args)`, is replaced in the token stream by the
         body with the arguments in place (see `asql.core.macros`), and the
@@ -890,7 +911,8 @@ class ASQLParser(Parser):
         if upper in self.STEPS:
             self.raise_coded(
                 dx.DEF_NAME_TAKEN,
-                error=ASQLCompilationError,
+                start,
+                ASQLCompilationError,
                 name=name,
                 taken="a pipeline step",
             )
@@ -901,7 +923,7 @@ class ASQLParser(Parser):
             for token in body
         ):
             self.raise_coded(
-                DEFINITION_RECURSION, error=ASQLCompilationError, name=name
+                DEFINITION_RECURSION, start, ASQLCompilationError, name=name
             )
         self._advance(end - self._index)
 
@@ -969,9 +991,10 @@ class ASQLParser(Parser):
                 key_expr: exp.Expr = group_expr
                 for node in key_expr.walk(prune=lambda n: isinstance(n, exp.Select)):
                     if isinstance(node, exp.AggFunc):
-                        raise ASQLSyntaxError.from_code(
+                        raise ASQLSyntaxError.at_node(
                             dx.AGGREGATE_IN_GROUP_BY,
-                            node=node,
+                            node,
+                            self.sql,
                             aggregate=node.sql(dialect="duckdb"),
                         )
 

@@ -133,7 +133,14 @@ def per(p: ASQLParser, query: exp.Query) -> exp.Query:
     # Check window operations (NUMBER, RANK, DENSE RANK)
     for tokens, (expr_class, default_alias) in _PER_WINDOW_OPS.items():
         if p._match_text_seq(*tokens):
-            return _per_window(p, query, partition_cols, expr_class, default_alias)
+            return _per_window(
+                p,
+                query,
+                partition_cols,
+                expr_class,
+                default_alias,
+                written=" ".join(tokens).lower(),
+            )
 
     p.raise_coded(
         dx.PER_OPERATION,
@@ -166,14 +173,14 @@ def _per_window(
     partition_cols: list[exp.Expr],
     expr_class: type[exp.Func],
     default_alias: str,
+    written: str,
 ) -> exp.Query:
-    """Handle PER ... NUMBER/RANK/DENSE RANK BY ... → add window function to SELECT."""
+    """Handle PER ... NUMBER/RANK/DENSE RANK BY ... → add window function to SELECT.
+
+    `written` is the operation word as the query has it (`number`, `dense rank`).
+    """
     if not p._match_text_seq("BY"):
-        p.raise_coded(
-            dx.MISSING_KEYWORD,
-            keyword="by",
-            after=f"`per ... {default_alias.replace('_', ' ')}`",
-        )
+        p.raise_coded(dx.MISSING_KEYWORD, keyword="by", after=f"`per ... {written}`")
     order_expr, order_desc = _order_column(p)
     alias = _alias_after_as(p)
     return _add_window(
@@ -575,9 +582,10 @@ def _recursion_source(query: exp.Query) -> exp.Table:
         else "`select`, `except`, `rename` or `replace`",
     )
     if problem or not isinstance(query, exp.Select):
-        move = "join after recurse" if problem == "a join" else "put it after recurse"
         raise ASQLCompilationError.from_code(
-            RECURSE_AFTER_STEP, problem=problem or "a set operation", move=move
+            RECURSE_AFTER_STEP,
+            # A set operation: name it, so the fix says what to move.
+            problem=problem or f"the `{query.key.lower()}` and the queries it combines",
         )
     from_ = query.args.get("from_")
     source = from_.this if from_ else None

@@ -76,6 +76,11 @@ def span_of(node: exp.Expr | None) -> Span | None:
         return None
     for part in node.walk():
         meta = part.meta
+        if SPAN_META in meta:
+            # A token over several lines, placed by the parser, which has the
+            # query text.
+            line, column = meta[SPAN_META]
+            return Span(line=line, column=column)
         if "line" in meta and "col" in meta:
             # sqlglot records the column a token ends on.
             width = meta.get("end", 0) - meta.get("start", 0)
@@ -83,9 +88,49 @@ def span_of(node: exp.Expr | None) -> Span | None:
     return None
 
 
-def span_of_token(token: Token) -> Span:
-    """The position a token starts at."""
-    # As in `span_of`: `col` is the column the token ends on.
+class Declared:
+    """A module of declarations, imported when first used.
+
+    For a module the declaring package itself imports, which so cannot import
+    it at the top. Under `TYPE_CHECKING` import the real module under the same
+    name, so a misspelled definition is a type error:
+
+        if t.TYPE_CHECKING:
+            from acme.diagnostics import parsing as dx
+        else:
+            dx = Declared("acme.diagnostics.parsing")
+    """
+
+    def __init__(self, module: str) -> None:
+        self._module = module
+
+    def __getattr__(self, name: str) -> t.Any:
+        import importlib
+
+        return getattr(importlib.import_module(self._module), name)
+
+
+# On a node whose token spans lines: (line, column) of the token's start.
+SPAN_META = "asql_span"
+
+
+def span_at(sql: str, offset: int) -> Span:
+    """The line and column of the character at `offset` in `sql`."""
+    return Span(
+        line=sql.count("\n", 0, offset) + 1,
+        column=offset - sql.rfind("\n", 0, offset),
+    )
+
+
+def span_of_token(token: Token, sql: str = "") -> Span:
+    """The position a token starts at.
+
+    sqlglot records the line and column a token *ends* on. For a token on one
+    line the start follows from its width; one that spans lines (a string or
+    a quoted name with a line break in it) needs the text, `sql`.
+    """
+    if sql and 0 <= token.start < len(sql) and "\n" in sql[token.start : token.end]:
+        return span_at(sql, token.start)
     return Span(line=token.line, column=max(1, token.col - (token.end - token.start)))
 
 
@@ -286,8 +331,8 @@ ARGUMENTS_REFUSED = DiagnosticDef(
     ),
     doc=(
         "The function exists and has no reading for the arguments it was "
-        "given: `running_sum()` with no column to sum, or a column where a "
-        "literal unit or number is required."
+        "given: a call with no arguments to a function that needs one, or "
+        "a column where a literal is required."
     ),
 )
 
@@ -295,14 +340,10 @@ DEFINITION_RECURSION = DiagnosticDef(
     code="ERR-DEF-RECURSION",
     title="A definition that calls itself",
     message="`{name}` calls itself: a definition cannot call itself",
-    fix=(
-        "Remove the call to `{name}` from its own body; use `recurse` to walk "
-        "a hierarchy."
-    ),
+    fix="Remove the call to `{name}` from its own body.",
     doc=(
         "A definition is expanded in place where it is used, so one that "
-        "uses itself would expand without end. Recursion over rows (a "
-        "parent/child table) is what the `recurse` step is for."
+        "uses itself would expand without end."
     ),
 )
 

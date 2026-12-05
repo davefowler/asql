@@ -51,6 +51,28 @@ WINDOW_ORDERED_BY_ITSELF = plugin.diagnostic(
     ),
 )
 
+ORDER_POSITION_AFTER_STAR = plugin.diagnostic(
+    "ERR-ORDER-POSITION-AFTER-STAR",
+    title="`order by <number>` counts across `*` where a window needs the ordering",
+    message=(
+        "`order by {position}` counts columns at or after `*` in the select "
+        "list, and the columns `*` stands for are not known where {function} "
+        "takes its ordering from the query"
+    ),
+    fix=(
+        "Order by the column's name in place of {position}, or write an "
+        "explicit `over (order by ...)` on the function."
+    ),
+    doc=(
+        "A running or rolling window, `prior()` and `next()` without their "
+        "own `over (order by ...)` are ordered by the expression the query's "
+        "`order by` names. A position is looked up in the select list as "
+        "written, and `*` there stands for however many columns the table "
+        "has, so a position at or after it could be any of them, or the "
+        "window itself."
+    ),
+)
+
 ORDER_POSITION_OUT_OF_RANGE = plugin.diagnostic(
     "ERR-ORDER-POSITION-OUT-OF-RANGE",
     title="`order by <number>` names a column the query does not have",

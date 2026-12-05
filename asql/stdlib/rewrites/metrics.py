@@ -24,6 +24,7 @@ from asql.stdlib.diagnostics.metrics import (
     ATTRIBUTE_GRAIN_NOT_UNIQUE,
     ATTRIBUTE_NOT_FOUND,
     METRIC_IN_WHERE,
+    METRIC_JOIN_NEEDS_FANOUT_PROTECTION,
     METRIC_JOIN_NEEDS_GROUP_BY,
     METRIC_UNSAFE_JOIN,
     METRIC_WRONG_MODEL,
@@ -71,8 +72,13 @@ def check_metric_fanout(ast: exp.Expr) -> None:
             if outer or (not proven and alias not in rewritten)
         ]
         if unsafe:
+            joined = {
+                join.this.alias_or_name.lower(): join.this
+                for join in select.args.get("joins") or []
+            }
             raise ASQLResolutionError.from_code(
                 METRIC_UNSAFE_JOIN,
+                node=joined.get(unsafe[0]),
                 metrics=", ".join(select.meta["semantic_metrics"]),
                 joins=", ".join(unsafe),
             )
@@ -128,7 +134,9 @@ def _resolve_select(
     if metric_refs and user_joins:
         if not select.args.get("group") or not settings.fanout_protection:
             raise ASQLResolutionError.from_code(
-                METRIC_JOIN_NEEDS_GROUP_BY,
+                METRIC_JOIN_NEEDS_FANOUT_PROTECTION
+                if select.args.get("group")
+                else METRIC_JOIN_NEEDS_GROUP_BY,
                 node=metric_refs[0],
                 metrics=", ".join(sorted({c.name.lower() for c in metric_refs})),
             )
@@ -146,7 +154,7 @@ def _resolve_select(
 
     for column in metric_refs:
         name = column.name.lower()
-        expansion = _expand_metric(name, graph, model, from_alias)
+        expansion = _expand_metric(name, graph, model, from_alias, column)
         if column.parent is select:
             column.replace(exp.alias_(expansion, name))
         else:
@@ -224,8 +232,9 @@ def _replace(node: exp.Expr, expansion: exp.Expr) -> None:
 
 
 def _expand_metric(
-    name: str, graph: SemanticGraph, model: Model, from_alias: str
+    name: str, graph: SemanticGraph, model: Model, from_alias: str, written: exp.Expr
 ) -> exp.Expr:
+    """The expression of metric `name`, for the reference `written` in the query."""
     metric = graph.metrics[name]
     expression = metric.expression.copy()
     references = metric_references(metric, graph)
@@ -234,6 +243,7 @@ def _expand_metric(
     if metric.model != model.name and (own_columns or expression.find(exp.AggFunc)):
         raise ASQLResolutionError.from_code(
             METRIC_WRONG_MODEL,
+            node=written,
             metric=metric.name,
             metric_model=metric.model,
             model=model.name,
@@ -245,7 +255,8 @@ def _expand_metric(
     for column in unqualified:
         if column.name.lower() in references:
             _replace(
-                column, _expand_metric(column.name.lower(), graph, model, from_alias)
+                column,
+                _expand_metric(column.name.lower(), graph, model, from_alias, written),
             )
     return expression
 
@@ -270,9 +281,7 @@ def _resolve_attributes(
                 relationship=rel_name,
                 model=model.name,
             )
-        refs.append(
-            (column, _attribute_target(relationship, column.name.lower(), graph, model))
-        )
+        refs.append((column, _attribute_target(relationship, column, graph, model)))
 
     targets_by_rel: dict[str, set[str]] = {}
     for _, target in refs:
@@ -312,11 +321,17 @@ def _resolve_attributes(
 
 
 def _attribute_target(
-    relationship: GraphRelationship, attribute: str, graph: SemanticGraph, model: Model
+    relationship: GraphRelationship,
+    written: exp.Column,
+    graph: SemanticGraph,
+    model: Model,
 ) -> _AttributeTarget:
+    """Where the attribute that `written` (`relationship.attribute`) names lives."""
+    attribute = written.name.lower()
     if isinstance(relationship.key, str):
         raise ASQLResolutionError.from_code(
             RELATIONSHIP_PREDICATE_KEY,
+            node=written,
             relationship=relationship.name,
             model=model.name,
         )
@@ -354,6 +369,7 @@ def _attribute_target(
         owners = ", ".join(c.model for c in candidates)
         raise ASQLResolutionError.from_code(
             ATTRIBUTE_AMBIGUOUS,
+            node=written,
             attribute=attribute,
             entity=relationship.entity,
             owners=owners,
@@ -363,6 +379,7 @@ def _attribute_target(
         grain_text = ", ".join(", ".join(g) for g in owner.grains)
         raise ASQLResolutionError.from_code(
             ATTRIBUTE_GRAIN_NOT_UNIQUE,
+            node=written,
             attribute=attribute,
             entity=relationship.entity,
             owner=owner.name,
@@ -370,6 +387,7 @@ def _attribute_target(
         )
     raise ASQLResolutionError.from_code(
         ATTRIBUTE_NOT_FOUND,
+        node=written,
         relationship=relationship.name,
         entity=relationship.entity,
         attribute=attribute,
