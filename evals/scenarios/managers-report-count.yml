@@ -1,0 +1,15 @@
+id: managers-report-count
+tags: [join, self-join, table-alias, group-by]
+task: >
+  Each employee who manages someone, with the number of people who report
+  directly to them. Columns: manager name, direct reports.
+reference:
+  sql: |
+    SELECT m.name, COUNT(*) AS reports
+    FROM employees AS e
+    JOIN employees AS m ON m.id = e.manager_id
+    GROUP BY m.name
+solution: |
+  from employees e
+    & employees m on e.manager_id = m.id
+    group by m.name (# as reports)

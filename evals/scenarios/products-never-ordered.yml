@@ -1,0 +1,13 @@
+id: products-never-ordered
+tags: [join, left-join, anti-join]
+task: >
+  The products that appear on no order line. Columns: product name.
+reference:
+  sql: |
+    SELECT name FROM products
+    WHERE id NOT IN (SELECT product_id FROM order_items)
+solution: |
+  from products
+    &? order_items
+    where order_items.id is null
+    select products.name

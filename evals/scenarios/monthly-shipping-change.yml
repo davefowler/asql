@@ -1,0 +1,25 @@
+id: monthly-shipping-change
+tags: [window, prior, dates, date-truncation, group-by]
+task: >
+  Total shipping cost per month over all orders, for the months that have
+  orders, with the change from the previous such month (null for the first
+  month). Give the month as its first day, earliest month first.
+  Columns: month, shipping, change. The row order matters.
+compare:
+  ordered: true
+reference:
+  sql: |
+    WITH monthly AS (
+      SELECT CAST(DATE_TRUNC('month', order_date) AS DATE) AS month,
+             SUM(shipping_cost) AS shipping
+      FROM orders
+      GROUP BY 1
+    )
+    SELECT month, shipping, shipping - LAG(shipping) OVER (ORDER BY month) AS change
+    FROM monthly
+    ORDER BY month
+solution: |
+  from orders
+    group by month(order_date) as month (sum(shipping_cost) as shipping)
+    select month, shipping, shipping - prior(shipping) as change
+    order by month

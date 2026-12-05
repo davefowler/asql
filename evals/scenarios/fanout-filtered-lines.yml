@@ -1,0 +1,24 @@
+id: fanout-filtered-lines
+tags: [fanout, diagnostic, fix-query, subquery]
+task: >
+  The query in given.asql is rejected by the compiler. Write a query that
+  answers what it was meant to: for each customer, the total shipping cost
+  of their orders that have at least one line with a quantity above 2. An
+  order counts once however many such lines it has.
+  Columns: customer id, total shipping.
+given: |
+  from orders
+    & order_items
+    where order_items.quantity > 2
+    group by orders.customer_id (sum(orders.shipping_cost) as shipping)
+expect_diagnostics: [ERR-FANOUT-UNPROTECTED]
+reference:
+  sql: |
+    SELECT customer_id, SUM(shipping_cost) AS shipping
+    FROM orders
+    WHERE id IN (SELECT order_id FROM order_items WHERE quantity > 2)
+    GROUP BY customer_id
+solution: |
+  from orders
+    where id in (from order_items where quantity > 2 select order_id)
+    group by customer_id (sum(shipping_cost) as shipping)

@@ -1,0 +1,19 @@
+id: line-total-definition
+tags: [def, group-by, filter-after-group]
+task: >
+  The orders whose lines add up to more than 60, where a line's total is
+  quantity times unit price. Write the line total once, as a named
+  definition at the top of the query, and use it.
+  Columns: order id, order total.
+reference:
+  sql: |
+    SELECT order_id, SUM(quantity * unit_price) AS total
+    FROM order_items
+    GROUP BY order_id
+    HAVING SUM(quantity * unit_price) > 60
+solution: |
+  def line_total(quantity, price) = quantity * price
+
+  from order_items
+    group by order_id (sum(line_total(quantity, unit_price)) as total)
+    where total > 60

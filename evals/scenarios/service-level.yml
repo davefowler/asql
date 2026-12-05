@@ -1,0 +1,12 @@
+id: service-level
+tags: [conditional, select]
+task: >
+  Every customer with a service level: "priority" for the gold tier and
+  "standard" for everyone else. Columns: name, service level.
+reference:
+  sql: |
+    SELECT name, CASE WHEN tier = 'gold' THEN 'priority' ELSE 'standard' END AS service
+    FROM customers
+solution: |
+  from customers
+    select name, tier = 'gold' ? 'priority' : 'standard' as service

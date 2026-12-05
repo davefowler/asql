@@ -1,0 +1,17 @@
+id: recent-logins
+tags: [filter, dates, relative-date, group-by]
+task: >
+  For each customer who logged in during the last 7 days (events of type
+  login), the number of logins in that period.
+  Columns: customer id, logins.
+reference:
+  sql: |
+    SELECT customer_id, COUNT(*) AS logins
+    FROM events
+    WHERE event_type = 'login'
+      AND occurred_at > CAST(CURRENT_DATE AS TIMESTAMP) - INTERVAL 7 DAY
+    GROUP BY customer_id
+solution: |
+  from events
+    where event_type = 'login' and occurred_at > 7 days ago
+    group by customer_id (# as logins)

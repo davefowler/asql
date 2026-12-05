@@ -1,0 +1,14 @@
+id: latest-order-per-customer
+tags: [per-first, deduplicate, window]
+task: >
+  The most recent order of each customer who has ordered.
+  Columns: customer id, order id, order date.
+reference:
+  sql: |
+    SELECT customer_id, id, order_date
+    FROM orders
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC) = 1
+solution: |
+  from orders
+    per customer_id first by -order_date
+    select customer_id, id, order_date
