@@ -44,7 +44,15 @@ from events
   per user_id, event_type last by timestamp
 ```
 
-The `-` prefix means descending order.
+The `-` prefix means descending order (`order_date desc` is the same). More
+ordering columns follow after commas, in `first by`, `last by`, `number by`,
+`rank by` and `deduplicate ... order by` alike; the usual second one breaks
+ties:
+
+```asql
+from orders
+  per customer_id first by -order_date, -id
+```
 
 ## Row Numbering
 

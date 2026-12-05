@@ -161,10 +161,11 @@ def _per_qualify(
             keyword="by",
             after="`per ... last`" if reverse_order else "`per ... first`",
         )
-    order_expr, order_desc = _order_column(p)
+    ordering = _order_columns(p)
     if reverse_order:
-        order_desc = not order_desc
-    return _keep_first_row(p, query, partition_cols, order_expr, order_desc)
+        for ordered in ordering:
+            ordered.set("desc", not ordered.args.get("desc"))
+    return _keep_first_row(p, query, partition_cols, ordering)
 
 
 def _per_window(
@@ -181,28 +182,33 @@ def _per_window(
     """
     if not p._match_text_seq("BY"):
         p.raise_coded(dx.MISSING_KEYWORD, keyword="by", after=f"`per ... {written}`")
-    order_expr, order_desc = _order_column(p)
+    ordering = _order_columns(p)
     alias = _alias_after_as(p)
     return _add_window(
-        p,
-        query,
-        expr_class,
-        partition_cols,
-        order_expr,
-        order_desc,
-        alias or default_alias,
+        p, query, expr_class, partition_cols, ordering, alias or default_alias
     )
 
 
-def _order_column(p: ASQLParser) -> tuple[exp.Expr, bool]:
-    """Parse order column with optional - prefix for DESC."""
-    order_desc = False
-    if p._match(TokenType.DASH):
-        order_desc = True
-    order_expr = p._parse_column()
-    if order_expr is None:
-        p.raise_coded(dx.MISSING_EXPRESSION, what="a column to order by", after="by")
-    return t.cast(exp.Expr, order_expr), order_desc
+def _order_columns(p: ASQLParser) -> list[exp.Ordered]:
+    """The ordering of a ranking step: `-col`, `col desc`, and more of them
+    after commas (`first by -order_date, -id`)."""
+    ordering: list[exp.Ordered] = []
+    while True:
+        descending = bool(p._match(TokenType.DASH))
+        column = p._parse_column()
+        if column is None:
+            p.raise_coded(
+                dx.MISSING_EXPRESSION,
+                what="a column to order by",
+                after="`,`" if ordering else "by",
+            )
+        if p._match(TokenType.DESC):
+            descending = not descending
+        else:
+            p._match(TokenType.ASC)
+        ordering.append(exp.Ordered(this=column, desc=descending))
+        if not p._match(TokenType.COMMA):
+            return ordering
 
 
 def _alias_after_as(p: ASQLParser) -> str | None:
@@ -217,16 +223,14 @@ def _keep_first_row(
     p: ASQLParser,
     query: exp.Query,
     partition_cols: list[exp.Expr],
-    order_expr: exp.Expr,
-    order_desc: bool,
+    ordering: list[exp.Ordered],
 ) -> exp.Query:
     """Add QUALIFY ROW_NUMBER() OVER (...) = 1 to query."""
     # Build window: ROW_NUMBER() OVER (PARTITION BY ... ORDER BY ...)
-    order = exp.Ordered(this=order_expr, desc=order_desc)
     row_num = exp.Window(
         this=exp.RowNumber(),
         partition_by=partition_cols,
-        order=exp.Order(expressions=[order]),
+        order=exp.Order(expressions=ordering),
     )
 
     # QUALIFY ROW_NUMBER() = 1
@@ -241,17 +245,15 @@ def _add_window(
     query: exp.Query,
     window_func: type[exp.Func],
     partition_cols: list[exp.Expr],
-    order_expr: exp.Expr,
-    order_desc: bool,
+    ordering: list[exp.Ordered],
     alias: str,
 ) -> exp.Query:
     """Add a window function to the SELECT list."""
     # Build window: func() OVER (PARTITION BY ... ORDER BY ...)
-    order = exp.Ordered(this=order_expr, desc=order_desc)
     window = exp.Window(
         this=window_func(),
         partition_by=partition_cols,
-        order=exp.Order(expressions=[order]),
+        order=exp.Order(expressions=ordering),
     )
 
     # Add as aliased column to SELECT
@@ -271,12 +273,11 @@ def _rank_step(
     if not p._match_text_seq("BY"):
         return None
 
-    order_expr, order_desc = _order_column(p)
+    ordering = _order_columns(p)
     alias = _alias_after_as(p)
 
     # Build window: func() OVER (ORDER BY ...)
-    order = exp.Ordered(this=order_expr, desc=order_desc)
-    window = exp.Window(this=window_func(), order=exp.Order(expressions=[order]))
+    window = exp.Window(this=window_func(), order=exp.Order(expressions=ordering))
 
     # Add as aliased column to SELECT
     aliased = exp.Alias(this=window, alias=exp.to_identifier(alias or default_alias))
@@ -325,10 +326,8 @@ def deduplicate(p: ASQLParser, query: exp.Query) -> exp.Query:
         )
 
     # Parse order expression with optional - prefix
-    order_expr, order_desc = _order_column(p)
-
-    # Same as: per <cols> first by <order_col>
-    return _keep_first_row(p, query, partition_cols, order_expr, order_desc)
+    # Same as: per <cols> first by <order_cols>
+    return _keep_first_row(p, query, partition_cols, _order_columns(p))
 
 
 def spine_by(p: ASQLParser, query: exp.Select) -> exp.Select:

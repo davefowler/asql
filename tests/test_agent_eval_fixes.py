@@ -147,3 +147,38 @@ def test_group_key_alias_that_names_an_input_column_groups_by_the_expression() -
     assert transpile("from orders group by month(created_at) as m (# as n)").endswith(
         "GROUP BY m"
     )
+
+
+# Several ordering keys in `per`, `rank by`, `deduplicate` ---------------------
+def test_ranking_steps_take_several_ordering_keys() -> None:
+    """A tie-break is the usual second key: `first by -order_date, -id`."""
+    over = "OVER (PARTITION BY customer_id ORDER BY order_date DESC, id DESC)"
+    assert transpile("from orders per customer_id first by -order_date, -id") == (
+        f"SELECT * FROM orders QUALIFY ROW_NUMBER() {over} = 1"
+    )
+    assert transpile(
+        "from orders deduplicate by customer_id order by -order_date, -id"
+    ) == (f"SELECT * FROM orders QUALIFY ROW_NUMBER() {over} = 1")
+    assert transpile("from orders per customer_id last by order_date, id") == (
+        f"SELECT * FROM orders QUALIFY ROW_NUMBER() {over} = 1"
+    )
+    assert transpile("from orders per customer_id rank by -order_date, -id as r") == (
+        f"SELECT *, RANK() {over} AS r FROM orders"
+    )
+    assert transpile("from orders number by -order_date, id as n") == (
+        "SELECT *, ROW_NUMBER() OVER (ORDER BY order_date DESC, id ASC) AS n FROM orders"
+    )
+    # A step follows on the same line.
+    assert transpile(
+        "from orders per customer_id first by -order_date, -id select id"
+    ).endswith("SELECT id FROM __tmp1")
+
+
+def test_ranking_steps_take_desc_and_asc() -> None:
+    assert transpile("from orders per customer_id first by order_date desc, id") == (
+        "SELECT * FROM orders QUALIFY ROW_NUMBER() OVER "
+        "(PARTITION BY customer_id ORDER BY order_date DESC, id ASC) = 1"
+    )
+    assert transpile("from orders rank by amount asc as r") == (
+        "SELECT *, RANK() OVER (ORDER BY amount ASC) AS r FROM orders"
+    )
