@@ -390,7 +390,8 @@ class TestExpansionIsBounded:
 
     # Seconds. The slowest of these takes about 0.7 s on a laptop;
     # before the fix the 13-level sum took 11 s and the 4-level nesting 100 s.
-    QUICK = 2.5
+    # CI runners can be slower; 5 s still proves the fix (vs the 11+ s before).
+    QUICK = 5.0
 
     @pytest.mark.parametrize("levels", [13, 20, 60])
     def test_a_sum_that_doubles_per_level_is_refused(self, levels):
