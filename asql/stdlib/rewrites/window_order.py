@@ -135,15 +135,17 @@ def _query_order(
     inherited, lost = _order_of_source(select)
     if inherited is not None:
         # The select's own ORDER BY would read a name it defines itself as
-        # that column, and not as the one the rows are ordered by.
-        lost = next(
-            (
-                ordered.this.sql(dialect="asql")
-                for ordered in inherited.expressions
-                if _shadowed(ordered.this, select)
-            ),
-            None,
-        )
+        # that column, and not as the one the rows are ordered by: there the
+        # key is written with the name of the rows it comes from.
+        relation = select.args["from_"].this.alias_or_name
+        for ordered in inherited.expressions:
+            if not _shadowed(ordered.this, select):
+                continue
+            if not relation:
+                lost = ordered.this.sql(dialect="asql")
+                break
+            for column in ordered.this.find_all(exp.Column):
+                column.set("table", exp.to_identifier(relation))
     if inherited is None or lost is not None:
         if lost is not None:
             raise ASQLCompilationError.from_code(

@@ -392,11 +392,18 @@ def test_inherited_window_order_is_not_an_alias_of_the_same_name() -> None:
     window was ordered by amount and returned other rows."""
     from asql.errors import ASQLCompilationError
 
-    with pytest.raises(ASQLCompilationError, match="ERR-WINDOW-ORDER-COLUMN-DROPPED"):
-        transpile(ORDERED + "select id, amount as created_at, prior(id) as p")
-    with pytest.raises(ASQLCompilationError, match="ERR-WINDOW-ORDER-COLUMN-DROPPED"):
-        transpile(ORDERED + "extend running_sum(amount) as created_at")
-    # Shadowed in a step between the ordering and the window.
+    # The rows the review of PR #48 got were [(2, 10, None), (3, 20, 2), (1, 30, 3)].
+    assert _window_rows(
+        ORDERED + "select id, amount as created_at, prior(id) as p"
+    ) == [(1, 30, None), (2, 10, 1), (3, 20, 2)]
+    assert [
+        row[0::4]
+        for row in _window_rows(
+            ORDERED + "extend running_sum(amount) as total, id as created_at"
+        )
+    ] == [(1, 30), (2, 40), (3, 60)]
+    # Shadowed in a step between the ordering and the window: the column the
+    # rows were ordered by is gone from what the window reads.
     with pytest.raises(ASQLCompilationError, match="ERR-WINDOW-ORDER-COLUMN-DROPPED"):
         transpile(ORDERED + "select id, amount as created_at select id, prior(id) as p")
     with pytest.raises(ASQLCompilationError, match="ERR-WINDOW-ORDER-COLUMN-DROPPED"):
@@ -424,19 +431,17 @@ def test_inherited_window_order_runs_in_the_source_order(steps: str) -> None:
 
 
 def test_inherited_window_order_with_two_keys() -> None:
-    from asql.errors import ASQLCompilationError
 
     rows = _window_rows(
         "from orders select id, amount, region order by region, -amount "
         "select id, region as area, running_sum(amount) as total"
     )
     assert rows == [(3, "a", 20), (2, "a", 30), (1, "b", 60)]
-    # One of the two is shadowed.
-    with pytest.raises(ASQLCompilationError, match="order by amount"):
-        transpile(
-            "from orders select id, amount, region order by region, -amount "
-            "select id, id as amount, running_sum(amount) as total"
-        )
+    # One of the two is shadowed by the select that holds the window.
+    assert _window_rows(
+        "from orders select id, amount, region order by region, -amount "
+        "select id, id as amount, running_sum(amount) as total"
+    ) == [(3, 3, 20), (2, 2, 30), (1, 1, 60)]
 
 
 def test_inherited_window_order_key_taken_out_of_the_star() -> None:
