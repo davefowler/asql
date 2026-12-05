@@ -392,6 +392,7 @@ class TestErrors:
 
         if patched == "asql":
             monkeypatch.setattr(module.asql, "transpile", bug)
+            monkeypatch.setattr(module.asql, "compile", bug)
         else:
             monkeypatch.setattr(module, patched, bug)
         status, data = call("POST", path, body)
@@ -427,3 +428,58 @@ class TestRemovedEndpoints:
 
         labels = [option["label"] for option in get_dialect_options("from")]
         assert not any("detect" in label.lower() for label in labels)
+
+
+# =============================================================================
+# Diagnostics: warnings with the SQL, the coded form of an error beside its text
+# =============================================================================
+
+
+class TestDiagnostics:
+    def test_compile_returns_warnings_with_the_sql(self) -> None:
+        # `mystery` is not in the playground schema, so its column has no type.
+        data = post(
+            "/api/compile",
+            {"asql": "from mystery where seen_at >= 7 days ago", "dialect": "bigquery"},
+        )
+        assert "CURRENT_TIMESTAMP" in data["sql"]
+        (warning,) = data["diagnostics"]
+        assert warning["code"] == "WARN-RELATIVE-DATE-TYPE-UNKNOWN"
+        assert warning["span"] == {"line": 1, "column": 20}
+        assert "relative_date_type" in warning["fix"]
+
+    def test_no_diagnostics_key_without_warnings(self) -> None:
+        data = post(
+            "/api/compile",
+            {
+                "asql": "from users where created_at >= 7 days ago",
+                "dialect": "bigquery",
+            },
+        )
+        assert "diagnostics" not in data
+
+    def test_a_coded_error_has_its_diagnostic_beside_the_text(self) -> None:
+        from asql.errors import ASQLCompilationError
+        from asql.playground.app import error_response
+        from asql.stdlib.diagnostics import FANOUT_UNPROTECTED
+
+        error = ASQLCompilationError.from_code(
+            FANOUT_UNPROTECTED,
+            aggregate="SUM(orders.amount)",
+            tables="orders",
+            many="order_items",
+            one="orders",
+            fk_column="order_id",
+            reason="a filter on order_items",
+            advice="Aggregate order_items first.",
+        )
+        response = error_response(error)
+        assert response["error"].startswith("Compilation Error: error[ERR-FANOUT")
+        assert response["diagnostic"]["code"] == "ERR-FANOUT-UNPROTECTED"
+        assert response["diagnostic"]["fields"]["many"] == "order_items"
+
+    def test_an_uncoded_error_is_text_only(self) -> None:
+        data = post(
+            "/api/compile", {"asql": "from users select (", "dialect": "duckdb"}
+        )
+        assert set(data) == {"error"}

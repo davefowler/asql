@@ -1,0 +1,220 @@
+"""Errors and warnings as data.
+
+A `DiagnosticDef` declares one thing the compiler can say: a code, what went
+wrong and what to write instead. A `Diagnostic` is one occurrence of it, with
+the names from the query filled in and the place it happened.
+
+    no_limit = plugin.diagnostic(
+        "WARN-ACME-NO-LIMIT",
+        title="Query has no limit",
+        message="The query reads all of {table}",
+        fix="Add `limit 1000` as the last step.",
+        doc="Unbounded queries are slow on the Acme warehouse.",
+    )
+
+    ctx.warn(no_limit, node=table, table=table.name)            # a warning
+    raise ASQLCompilationError.from_code(banned, table="events")  # an error
+
+Warnings are collected on the `Context` and come back from `asql.compile()`
+with the SQL; a warning can be silenced by code (`ignore_diagnostics`). Errors
+are raised, carry their `Diagnostic`, and cannot be silenced.
+
+Writing a message:
+
+- Say what is wrong in the message and what to write in the fix. A reader who
+  sees only the message still knows the condition; one who sees only the fix
+  can act.
+- Use the names from the query (`{table}`, `{column}`), not placeholders.
+- Lead with what failed, not with the compiler's internals.
+- Never describe a silent workaround: if the compiler changed the query, the
+  message says so.
+"""
+
+from __future__ import annotations
+
+import re
+import string
+import typing as t
+from dataclasses import dataclass, field
+
+from sqlglot import exp
+
+Level = t.Literal["error", "warning"]
+
+DOCS_URL = "https://analyticsql.com/reference"
+_CODE = re.compile(r"(ERR|WARN)-[A-Z0-9]+(-[A-Z0-9]+)*")
+_LEVELS: dict[str, Level] = {"ERR": "error", "WARN": "warning"}
+
+
+@dataclass(frozen=True)
+class Span:
+    """Where in the query text, 1-based."""
+
+    line: int
+    column: int
+
+    def to_dict(self) -> dict[str, int]:
+        return {"line": self.line, "column": self.column}
+
+
+def span_of(node: exp.Expr | None) -> Span | None:
+    """The position of the first token under `node` the parser recorded.
+
+    Nodes a pass built have no position; a node moved by a pass keeps the one
+    it was written at.
+    """
+    if node is None:
+        return None
+    for part in node.walk():
+        meta = part.meta
+        if "line" in meta and "col" in meta:
+            # sqlglot records the column a token ends on.
+            width = meta.get("end", 0) - meta.get("start", 0)
+            return Span(line=meta["line"], column=max(1, meta["col"] - width))
+    return None
+
+
+@dataclass(frozen=True)
+class DiagnosticDef:
+    """One declared error or warning.
+
+    `code` is `ERR-...` or `WARN-...`; the prefix is the level. `message` and
+    `fix` are templates over the fields a site passes (`{table}`); the fix may
+    use only fields the message uses. `title` names the diagnostic in the
+    reference, where `doc` explains when it happens and why it matters.
+    """
+
+    code: str
+    title: str
+    message: str
+    fix: str = ""
+    doc: str = ""
+
+    def __post_init__(self) -> None:
+        if not _CODE.fullmatch(self.code):
+            raise ValueError(
+                f"diagnostic code {self.code!r} must be ERR-... or WARN-... in "
+                "capitals, digits and hyphens (ERR-ACME-BANNED-TABLE)"
+            )
+        if self.level == "warning" and not self.fix:
+            raise ValueError(
+                f"warning {self.code} needs a fix: what the reader should write"
+            )
+
+    @property
+    def level(self) -> Level:
+        return _LEVELS[self.code.split("-", 1)[0]]
+
+    @property
+    def docs_url(self) -> str:
+        return f"{DOCS_URL}/{self.level}s.html#{self.code.lower()}"
+
+    def format(self, node: exp.Expr | None = None, **fields: t.Any) -> Diagnostic:
+        """One occurrence: the templates filled in, at `node`'s position."""
+        return Diagnostic(
+            code=self.code,
+            level=self.level,
+            title=self.title,
+            message=self._fill(self.message, fields),
+            fix=self._fill(self.fix, fields),
+            span=span_of(node),
+            fields=dict(fields),
+            docs_url=self.docs_url,
+        )
+
+    def _fill(self, template: str, fields: dict[str, t.Any]) -> str:
+        wanted = {name for _, name, _, _ in string.Formatter().parse(template) if name}
+        missing = sorted(wanted - set(fields))
+        if missing:
+            raise ValueError(
+                f"{self.code} was reported without {', '.join(missing)}, which its "
+                "text uses"
+            )
+        return template.format(**fields)
+
+
+@dataclass(frozen=True)
+class Diagnostic:
+    """One error or warning about one query."""
+
+    code: str
+    level: Level
+    title: str
+    message: str
+    fix: str = ""
+    span: Span | None = None
+    fields: dict[str, t.Any] = field(default_factory=dict)
+    docs_url: str = ""
+
+    def render(self) -> str:
+        """The text form, one diagnostic per block:
+
+        warning[WARN-CODE]: what is wrong
+          Fix: what to write
+          At: line 3, column 9
+          Docs: https://...
+        """
+        lines = [f"{self.level}[{self.code}]: {self.message}"]
+        if self.fix:
+            lines.append(f"  Fix: {self.fix}")
+        if self.span:
+            lines.append(f"  At: line {self.span.line}, column {self.span.column}")
+        if self.docs_url:
+            lines.append(f"  Docs: {self.docs_url}")
+        return "\n".join(lines)
+
+    def to_dict(self) -> dict[str, t.Any]:
+        """JSON-ready; field values are given as text."""
+        return {
+            "code": self.code,
+            "level": self.level,
+            "title": self.title,
+            "message": self.message,
+            "fix": self.fix,
+            "span": self.span.to_dict() if self.span else None,
+            "fields": {name: str(value) for name, value in self.fields.items()},
+            "docs_url": self.docs_url,
+        }
+
+
+def ignored_codes(
+    value: t.Any, declared: t.Mapping[str, DiagnosticDef]
+) -> frozenset[str]:
+    """The codes an `ignore_diagnostics` value names, checked against the
+    registry: only a declared warning can be ignored."""
+    if not value:
+        return frozenset()
+    names = value.split(",") if isinstance(value, str) else list(value)
+    codes = frozenset(str(name).strip().upper() for name in names if str(name).strip())
+    for code in sorted(codes):
+        if code not in declared:
+            raise ValueError(
+                f"ignore_diagnostics names {code}, which no loaded plugin declares"
+            )
+        if declared[code].level == "error":
+            raise ValueError(
+                f"ignore_diagnostics names {code}, an error: only warnings can be "
+                "ignored"
+            )
+    return codes
+
+
+def render_reference(declared: t.Iterable[DiagnosticDef], level: Level) -> str:
+    """The Markdown reference for every code of `level`, in code order."""
+    blocks = []
+    for definition in sorted(declared, key=lambda d: d.code):
+        if definition.level != level:
+            continue
+        block = [
+            f"### {definition.title} {{ #{definition.code.lower()} }}",
+            "",
+            f"`{definition.code}`",
+            "",
+            definition.doc,
+            "",
+            f"**Message:** {definition.message}",
+        ]
+        if definition.fix:
+            block += ["", f"**Fix:** {definition.fix}"]
+        blocks.append("\n".join(block))
+    return "\n\n".join(blocks)

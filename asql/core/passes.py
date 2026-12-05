@@ -7,6 +7,7 @@ import typing as t
 from sqlglot import exp
 
 from asql.core.hooks import PassDef, Stage
+from asql.errors import ASQLError
 
 if t.TYPE_CHECKING:
     from asql.core.context import Context
@@ -59,7 +60,13 @@ def run_passes(
     for p in passes:
         if p.stage != stage or not p.applies_to(ctx.target):
             continue
-        result = p.fn(ast, ctx)
+        try:
+            result = p.fn(ast, ctx)
+        except ASQLError as error:
+            # The innermost pass: a pass that runs others keeps theirs.
+            if error.pass_name is None:
+                error.pass_name = p.name
+            raise
         if result is not None:
             ast = result
     return ast

@@ -25,9 +25,11 @@ from dataclasses import dataclass
 from sqlglot import exp
 
 from asql.errors import ASQLCompilationError
+from asql.stdlib.diagnostics import FANOUT_COUNT_STAR, FANOUT_UNPROTECTED
 
 if t.TYPE_CHECKING:
     from asql.config import CompileSettings
+    from asql.core import Context
 
 # Owner of a column whose table cannot be decided from the schema.
 _UNDECIDED = "?"
@@ -153,6 +155,7 @@ class _Scope:
 def protect_fanout_aggregates(
     ast: exp.Expr,
     settings: CompileSettings,
+    ctx: Context | None = None,
 ) -> exp.Expr:
     """Rewrite aggregating join queries so a one-to-many join cannot inflate them.
 
@@ -172,12 +175,14 @@ def protect_fanout_aggregates(
     # Materialize before rewriting: the stage-2 rewrite nests a new aggregating
     # SELECT that must not itself be visited by this pass.
     for select in list(ast.find_all(exp.Select)):
-        _protect_select(select, settings)
+        _protect_select(select, settings, ctx)
 
     return ast
 
 
-def _protect_select(query: exp.Select, settings: CompileSettings) -> None:
+def _protect_select(
+    query: exp.Select, settings: CompileSettings, ctx: Context | None = None
+) -> None:
     from_clause = _select_from(query)
     if not from_clause or not isinstance(from_clause.this, exp.Table):
         return
@@ -271,6 +276,8 @@ def _protect_select(query: exp.Select, settings: CompileSettings) -> None:
     # so bare COUNT(*) is already row-accurate there. A rewritten join still
     # warns: the rewrite changed what COUNT(*) counts.
     if forward and _has_bare_count_star(query):
+        if ctx is not None:
+            ctx.warn(FANOUT_COUNT_STAR, node=query.find(exp.Count))
         diagnostics.append(
             "ASQL fanout warning: COUNT(*) counts joined rows at the current "
             "grain and this join can multiply rows; use COUNT(<table>.<column>) "
@@ -540,11 +547,16 @@ def _raise_on_unprotected(
                     f"aggregate {many} by {edge.fk_column} in an earlier step "
                     f"and join that result."
                 )
-            raise ASQLCompilationError(
-                f"Fanout: {written} would count each {' / '.join(sorted(tables))} "
-                f"row once per matching {many} row ({many}.{edge.fk_column} "
-                f"references {one}), and the query cannot be rewritten to prevent "
-                f"it: {reason}. {advice} {_SWITCH_OFF}"
+            raise ASQLCompilationError.from_code(
+                FANOUT_UNPROTECTED,
+                node=aggregate,
+                aggregate=written,
+                tables=" / ".join(sorted(tables)),
+                many=many,
+                one=one,
+                fk_column=edge.fk_column,
+                reason=reason,
+                advice=advice,
             )
 
 

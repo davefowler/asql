@@ -148,6 +148,8 @@ nav:
     - Functions: reference/functions.md
     - Operators: reference/operators.md
     - Keywords: reference/keywords.md
+    - Errors: reference/errors.md
+    - Warnings: reference/warnings.md
     - Dialect Limitations: dialect-limitations.md
     - Full Specification: spec.md
   - Coming From:

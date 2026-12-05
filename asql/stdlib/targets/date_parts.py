@@ -12,7 +12,11 @@ from sqlglot.optimizer.qualify_columns import qualify_columns
 
 from asql.errors import ASQLDialectError
 from asql.functions import ALIAS_FUNC_META, week_trunc
+from asql.stdlib.diagnostics import RELATIVE_DATE_TYPE_UNKNOWN
 from asql.stdlib.targets.sqlglot_schema_adapter import to_sqlglot_schema
+
+if t.TYPE_CHECKING:
+    from asql.core import Context
 
 _CALENDAR_UNITS = frozenset({"MONTH", "QUARTER", "YEAR"})
 # sqlglot's BigQuery types: TIMESTAMP is TIMESTAMPTZ, DATETIME is the naive TIMESTAMP.
@@ -114,7 +118,7 @@ def _is_relative_date(node: exp.Expr) -> bool:
 
 
 def transform_bigquery_relative_date_comparisons(
-    stmt: exp.Expr, schema: t.Any
+    stmt: exp.Expr, schema: t.Any, ctx: Context | None = None
 ) -> exp.Expr:
     """Count a relative date from today when BigQuery compares it with a DATE.
 
@@ -122,6 +126,8 @@ def transform_bigquery_relative_date_comparisons(
     `DATETIME >= TIMESTAMP`, so against a DATE it counts from CURRENT_DATE and
     against a DATETIME from CURRENT_DATETIME(). Only relative dates move;
     comparing a DATE with another TIMESTAMP is left for BigQuery to reject.
+    A column whose type is not known is compared as written, with a warning:
+    that is right for a TIMESTAMP column only.
     """
     pairs: list[tuple[exp.Expr, exp.Expr]] = []
     for cmp in stmt.find_all(exp.GT, exp.GTE, exp.LT, exp.LTE, exp.EQ, exp.NEQ):
@@ -149,6 +155,9 @@ def transform_bigquery_relative_date_comparisons(
     for relative, other in pairs:
         dtype = types[id(other)]
         if dtype is None:
+            column = other.find(exp.Column)
+            if ctx is not None and column is not None:
+                ctx.warn(RELATIVE_DATE_TYPE_UNKNOWN, node=column, column=column.name)
             continue
         today: type[exp.Expr]
         if dtype.this == exp.DType.DATE:

@@ -5,6 +5,7 @@ registered through these same hooks in `asql.stdlib`.
 """
 
 from asql.core.context import Context
+from asql.core.diagnostics import Diagnostic, DiagnosticDef, Span
 from asql.core.hooks import (
     REMOVE,
     FunctionDef,
@@ -20,6 +21,8 @@ from asql.core.settings import Setting
 
 __all__ = [
     "Context",
+    "Diagnostic",
+    "DiagnosticDef",
     "FunctionDef",
     "OperatorDef",
     "PassDef",
@@ -27,6 +30,7 @@ __all__ = [
     "Plugin",
     "Registry",
     "Setting",
+    "Span",
     "SpellingDef",
     "StepDef",
     "SyntaxDef",

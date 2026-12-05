@@ -17,6 +17,7 @@ from sqlglot.tokens import Tokenizer, TokenType
 
 from asql.core import macros
 from asql.core.context import Context
+from asql.core.diagnostics import DiagnosticDef
 from asql.core.hooks import (
     Builder,
     FunctionDef,
@@ -52,6 +53,7 @@ class Plugin:
         self.spellings: list[SpellingDef] = []
         self.definitions: list[str] = []
         self.table_entries: list[TableDef] = []
+        self.diagnostics: list[DiagnosticDef] = []
 
     def __repr__(self) -> str:
         return f"Plugin({self.name!r})"
@@ -72,6 +74,7 @@ class Plugin:
                 self.spellings,
                 self.definitions,
                 self.table_entries,
+                self.diagnostics,
             )
         )
 
@@ -121,6 +124,31 @@ class Plugin:
             description=description,
         )
         self.settings.append(declared)
+        return declared
+
+    # -- errors and warnings ----------------------------------------------
+
+    def diagnostic(
+        self, code: str, *, title: str, message: str, fix: str = "", doc: str = ""
+    ) -> DiagnosticDef:
+        """Declare an error (`ERR-...`) or a warning (`WARN-...`).
+
+            no_limit = plugin.diagnostic(
+                "WARN-ACME-NO-LIMIT",
+                title="Query has no limit",
+                message="The query reads all of {table}",
+                fix="Add `limit 1000` as the last step.",
+                doc="Unbounded queries are slow on the Acme warehouse.",
+            )
+
+        Report a warning from a hook with `ctx.warn(no_limit, node=...,
+        table=...)`; raise an error with
+        `ASQLCompilationError.from_code(definition, node=..., ...)`.
+        """
+        declared = DiagnosticDef(
+            code=code, title=title, message=message, fix=fix, doc=doc
+        )
+        self.diagnostics.append(declared)
         return declared
 
     # -- functions --------------------------------------------------------
@@ -481,6 +509,7 @@ class Registry:
         self.functions: dict[str, FunctionDef] = {}  # by upper-case name or alias
         self.steps: dict[str, StepDef] = {}
         self.operators: list[OperatorDef] = []
+        self.diagnostics: dict[str, DiagnosticDef] = {}
         owners: dict[tuple[str, str], str] = {}
 
         def claim(kind: str, key: str, plugin: Plugin) -> None:
@@ -501,6 +530,9 @@ class Registry:
             for setting in plugin.settings:
                 claim("setting", setting.name, plugin)
                 self.settings[setting.name] = setting
+            for diagnostic in plugin.diagnostics:
+                claim("diagnostic", diagnostic.code, plugin)
+                self.diagnostics[diagnostic.code] = diagnostic
             for function in plugin.functions:
                 for written in function.names:
                     claim("function", written.upper(), plugin)
@@ -668,6 +700,16 @@ class Registry:
                 }
                 for name, setting in self.settings.items()
                 if name != "schema"
+            },
+            "diagnostics": {
+                code: {
+                    "level": declared.level,
+                    "title": declared.title,
+                    "message": declared.message,
+                    "fix": declared.fix,
+                    "doc": declared.doc,
+                }
+                for code, declared in sorted(self.diagnostics.items())
             },
         }
 

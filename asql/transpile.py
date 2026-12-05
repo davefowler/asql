@@ -13,17 +13,31 @@ For non-ASQL input dialects, this is a passthrough to sqlglot.transpile().
 from __future__ import annotations
 
 import typing as t
+from dataclasses import dataclass, field
 
 import sqlglot
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import ErrorLevel, UnsupportedError
 
-from asql.core import Context, Plugin, Registry
+from asql.core import Context, Diagnostic, Plugin, Registry
 from asql.core.passes import run_passes
 from asql.errors import ASQLDialectError
 
 if t.TYPE_CHECKING:
     from asql.schema import Schema
+
+
+@dataclass
+class CompileResult:
+    """What `asql.compile()` returns: the SQL, one string per statement, and
+    what the compiler had to say about the query without refusing it."""
+
+    sql: list[str]
+    diagnostics: list[Diagnostic] = field(default_factory=list)
+
+    @property
+    def warnings(self) -> list[Diagnostic]:
+        return [d for d in self.diagnostics if d.level == "warning"]
 
 
 def transpile(
@@ -35,7 +49,36 @@ def transpile(
     plugins: t.Sequence[Plugin | str] = (),
     **kwargs: t.Any,
 ) -> list[str]:
-    """Transpile SQL with full ASQL transform support.
+    """The SQL for `sql`, one string per statement: `compile(...).sql`.
+
+    Use `asql.compile()` to also receive the compiler's warnings.
+
+    Example:
+        >>> import asql
+        >>> asql.transpile("from users where active", write="postgres")[0]
+        'SELECT * FROM users WHERE active'
+    """
+    return compile(
+        sql,
+        read=read,
+        write=write,
+        pretty=pretty,
+        schema=schema,
+        plugins=plugins,
+        **kwargs,
+    ).sql
+
+
+def compile(
+    sql: str,
+    read: str | Dialect | type[Dialect] | None = "asql",
+    write: str | Dialect | None = "duckdb",
+    pretty: bool = False,
+    schema: dict[str, t.Any] | Schema | None = None,
+    plugins: t.Sequence[Plugin | str] = (),
+    **kwargs: t.Any,
+) -> CompileResult:
+    """Compile ASQL to SQL, returning the SQL with the compiler's warnings.
 
     For ASQL input (text, or Visual ASQL JSON with `read="visual_asql"`): the
     registry's compile-stage passes run between parse and generate.
@@ -54,7 +97,10 @@ def transpile(
             instance as `read`, they override that instance's settings.
 
     Returns:
-        List of SQL strings (usually one element)
+        A `CompileResult`: `.sql` is a list of SQL strings (usually one),
+        `.diagnostics` the warnings reported on the way (`.warnings` for
+        short). An error is raised; one with a code carries its `Diagnostic`
+        as `error.diagnostic`.
 
     Notes:
         - Inline SET statements (e.g., "SET week_start = monday;") only affect
@@ -85,7 +131,9 @@ def transpile(
                 f"{read!r}. To print SQL as ASQL with plugins, pass "
                 "write=ASQL.with_plugins(...)."
             )
-        return sqlglot.transpile(sql, read=read, write=write, pretty=pretty, **kwargs)
+        return CompileResult(
+            sqlglot.transpile(sql, read=read, write=write, pretty=pretty, **kwargs)
+        )
     if _reads_visual(read):
         # Visual ASQL is JSON for the same language: read it as its text.
         import json
@@ -129,6 +177,7 @@ def transpile(
         # Each statement gets its own context: settings as left by any inline
         # SET, the target dialect, and scratch state for the passes.
         ctx = Context.from_dialect(asql_dialect, target=ctx_target)
+        ctx.ignored  # noqa: B018 - refuse a bad ignore_diagnostics up front
         ast = run_passes(ast, registry.passes, "compile", ctx)
         try:
             results.append(
@@ -143,7 +192,7 @@ def transpile(
                 f"{ctx_target} cannot express part of this query: {error}"
             ) from error
 
-    return results
+    return CompileResult(results, list(getattr(asql_dialect, "diagnostics", ())))
 
 
 def transpile_one(
