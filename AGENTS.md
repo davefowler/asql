@@ -22,7 +22,8 @@ points here; keep this file the single source of truth.
 CI (`.github/workflows/ci.yml`) runs `just coverage`, `just smoke`, `just lint`,
 `just e2e`, the execution tests against PostgreSQL 16 (`postgres` job) and a
 Docker build on every PR; `.github/workflows/docs.yml` builds the docs. A PR
-is mergeable when all of them are green. Dependabot opens a grouped PR a week
+is mergeable when all of them are green and its independent review says
+APPROVED (see "Independent review"). Dependabot opens a grouped PR a week
 per ecosystem (uv, npm, GitHub Actions).
 
 `tests/execution/` runs compiled SQL on every database it can reach: DuckDB
@@ -116,7 +117,8 @@ that produced a mistake tends to read past it.
 - `just pr-review <number> --post` starts a fresh `claude -p` process in a
   clean checkout of the PR's head, with the rubric in
   `.claude/agents/reviewer.md` and the PR description as its only context. It
-  cannot edit, commit or push. The review is posted as a comment on the PR,
+  has no edit tools and is told to change nothing; it can run Python and a
+  named test, so it is not a sandbox for code you do not trust. The review is posted as a comment on the PR,
   with the head commit it read, and saved under `.tmp/review/`.
 - Inside a Claude Code session the same rubric is the `reviewer` agent. Spawn
   it as a new agent with only the PR number and base; never give it your
