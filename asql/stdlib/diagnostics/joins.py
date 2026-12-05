@@ -1,0 +1,153 @@
+"""Joins: finding the condition, and where a join may stand."""
+
+from asql.stdlib.diagnostics import plugin
+
+JOIN_SUBQUERY_NEEDS_ON = plugin.diagnostic(
+    "ERR-JOIN-SUBQUERY-NEEDS-ON",
+    title="A joined subquery has no condition",
+    message="Cannot infer the join condition for a subquery: it has no `on`",
+    fix=(
+        "Write the condition, e.g. `& (from users ...) as u on u.id = orders.user_id`."
+    ),
+    doc=(
+        "ASQL infers a join condition from the schema's relationships or from "
+        "column names, and both are known per table. A subquery is not a table "
+        "of the schema, so a join to one has to say how its rows match."
+    ),
+)
+
+JOIN_SOURCE_NEEDS_ALIAS = plugin.diagnostic(
+    "ERR-JOIN-SOURCE-NEEDS-ALIAS",
+    title="Join to a FROM subquery that has no alias",
+    message=(
+        "Cannot infer the join condition for '{table}': the FROM subquery has no alias"
+    ),
+    fix=(
+        "Alias it, e.g. `from (from orders ...) as o & {table} on ...`, or "
+        "write the full condition."
+    ),
+    doc=(
+        "A join without `on`, or with the `on <column>` shorthand, is completed "
+        "from the tables already in the query. When the only one is a subquery "
+        "without an alias there is no name to look up in the schema or to "
+        "qualify the key with."
+    ),
+)
+
+JOIN_AMBIGUOUS_LEFT = plugin.diagnostic(
+    "ERR-JOIN-AMBIGUOUS-LEFT",
+    title="A join could attach to more than one earlier table",
+    message=(
+        "Cannot tell which table '{table}' joins to: the schema relates it to "
+        "more than one table already in the query, which allows {options}"
+    ),
+    fix="Write the condition you mean after '{table}': {options}.",
+    doc=(
+        "In `from a & b & c` the new table is joined to the previous one when "
+        "the schema relates them. When it does not, the earlier tables are "
+        "tried; if two of them qualify, ASQL does not pick one, because the two "
+        "joins return different rows."
+    ),
+)
+
+JOIN_KEY_NOT_FOUND = plugin.diagnostic(
+    "ERR-JOIN-KEY-NOT-FOUND",
+    title="The `on <column>` shorthand names a key ASQL cannot place",
+    message=(
+        "Cannot expand `on {column}` to join '{left}' to '{right}': no schema "
+        "relationship or column metadata identifies the key, and the column "
+        "name does not match exactly one of the two tables"
+    ),
+    fix=(
+        "Write the full condition, e.g. `on {left}.{column} = {right}.id`, "
+        "provide a schema, or enable `infer_join_keys` "
+        "(`SET infer_join_keys = true`) to use the `<table>_id` naming "
+        "convention."
+    ),
+    doc=(
+        "`& users on user_id` is short for an equality between a foreign key "
+        "and the key it references. ASQL completes it from a relationship in "
+        "the schema, from the tables' column lists, or, when "
+        "`infer_join_keys` is on, from the `<table>_id` naming convention. "
+        "This error means none of them says which column of the other table "
+        "the key matches."
+    ),
+)
+
+JOIN_NO_RELATIONSHIP = plugin.diagnostic(
+    "ERR-JOIN-NO-RELATIONSHIP",
+    title="A join has no condition and the schema has no relationship",
+    message=(
+        "Cannot infer how to join '{left}' to '{right}': no `on` clause, and no "
+        "relationship between the tables in the schema (the naming convention "
+        "would give `{example}`, and `infer_join_keys` is off)"
+    ),
+    fix=(
+        "Add one, e.g. `join {right} on {example}`, or define the relationship "
+        "in your schema. To guess keys from the `<table>_id` naming convention "
+        "instead, enable `infer_join_keys` (`SET infer_join_keys = true`). For "
+        "a cartesian product use `* {right}`."
+    ),
+    doc=(
+        "A join written without `on` takes its condition from a relationship "
+        "declared in the schema. Guessing the key from column names is off by "
+        "default, because a wrong guess compiles to a query that runs and "
+        "returns the wrong rows."
+    ),
+)
+
+JOIN_AMBIGUOUS_RELATIONSHIP = plugin.diagnostic(
+    "ERR-JOIN-AMBIGUOUS-RELATIONSHIP",
+    title="Two tables are related in more than one way",
+    message=(
+        'Tables "{from_table}" and "{to_table}" are related several ways ({names})'
+    ),
+    fix=(
+        "Write the join condition with on, naming the key to follow: "
+        "`on {from_table}.<key> = {to_table}.<key>`."
+    ),
+    doc=(
+        "The schema declares several relationships between the same two "
+        "tables, such as a buyer and a seller that both reference users. Each "
+        "gives a different join, so ASQL asks which one is meant instead of "
+        "taking the first."
+    ),
+)
+
+JOIN_OUTER_AFTER_WHERE = plugin.diagnostic(
+    "ERR-JOIN-OUTER-AFTER-WHERE",
+    title="A right or full join follows a `where` that follows other joins",
+    message=(
+        "A {kind} join after a `where` that follows earlier joins is ambiguous: "
+        "the filter would apply after the earlier joins, but a right/full join "
+        "needs the filtered result first"
+    ),
+    fix=("Name the filtered result in its own stage with `stash as`, then join to it."),
+    doc=(
+        "A `where` before a right or full join filters the left side before "
+        "the join, so that the rows the join adds for unmatched right-side "
+        "rows are kept. With one table on the left ASQL moves the filter into "
+        "a subquery. With joins already on the left there is no single source "
+        "to move it into, and leaving it in the outer WHERE would drop the "
+        "unmatched rows."
+    ),
+)
+
+STAR_COLUMN_NEEDS_TABLE = plugin.diagnostic(
+    "ERR-STAR-COLUMN-NEEDS-TABLE",
+    title="`except` names a column without its table in a query with joins",
+    message=(
+        "`{column}` in except/rename/replace does not say which of the joined "
+        "tables ({tables}) the column {name} belongs to"
+    ),
+    fix=(
+        "With a join, say which table the column belongs to: `<table>.{name}`, "
+        "with one of {tables}."
+    ),
+    doc=(
+        "In a query with joins `*` expands to one `table.*` per table, and each "
+        "excluded column has to move to the star of the table that owns it. An "
+        "unqualified name, or one qualified with a table that is not in the "
+        "query, has no star to go to."
+    ),
+)

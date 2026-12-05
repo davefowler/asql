@@ -203,8 +203,10 @@ def _compile(
         except UnsupportedError as error:
             # sqlglot would log this and print the query without the part the
             # target cannot express.
-            raise ASQLDialectError(
-                f"{ctx_target} cannot express part of this query: {error}"
+            from asql.stdlib.diagnostics.targets import TARGET_UNSUPPORTED
+
+            raise ASQLDialectError.from_code(
+                TARGET_UNSUPPORTED, target=ctx_target, feature=str(error)
             ) from error
 
     return CompileResult(results, list(getattr(asql_dialect, "diagnostics", ())))

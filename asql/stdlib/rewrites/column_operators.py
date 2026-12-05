@@ -15,6 +15,7 @@ from sqlglot.optimizer.qualify_columns import qualify_columns
 from asql.config import CompileSettings
 from asql.dialect_features import supports_column_exclude
 from asql.errors import ASQLDialectError
+from asql.stdlib.diagnostics.targets import TARGET_STAR_NEEDS_SCHEMA
 from asql.stdlib.targets.sqlglot_schema_adapter import to_sqlglot_schema
 
 
@@ -40,11 +41,7 @@ def transform_column_operators_for_dialect(
 
     schema = settings.schema
     if not schema:
-        raise ASQLDialectError(
-            f"Column operators ('except', 'rename', 'replace') require a schema "
-            f"on {dialect}, which cannot exclude columns from `*`: pass "
-            "`schema=`, or list the columns in `select`."
-        )
+        raise ASQLDialectError.from_code(TARGET_STAR_NEEDS_SCHEMA, target=dialect)
 
     sqlglot_schema = to_sqlglot_schema(schema, dialect=dialect)
     if not sqlglot_schema:

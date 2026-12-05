@@ -13,6 +13,9 @@ from sqlglot.optimizer.qualify_columns import qualify_columns
 from asql.errors import ASQLDialectError
 from asql.functions import ALIAS_FUNC_META, week_trunc
 from asql.stdlib.diagnostics.dates import RELATIVE_DATE_TYPE_UNKNOWN
+from asql.stdlib.diagnostics.targets import (
+    TARGET_CALENDAR_INTERVAL_TYPE_UNKNOWN,
+)
 from asql.stdlib.targets.sqlglot_schema_adapter import to_sqlglot_schema
 
 if t.TYPE_CHECKING:
@@ -199,11 +202,10 @@ def transform_bigquery_calendar_intervals(stmt: exp.Expr, schema: t.Any) -> exp.
         if dtype is not None and dtype.this in _CALENDAR_SAFE_TYPES:
             continue
         if dtype is None or dtype.this not in _TIMESTAMP_TYPES:
-            raise ASQLDialectError(
-                f"Can't compile month/year arithmetic on BigQuery for "
-                f"`{node.this.sql('bigquery')}`: its type is unknown, and BigQuery "
-                "handles TIMESTAMP and DATE differently. Declare the column's type "
-                "in the schema, or cast it (`col::DATE`, `col::TIMESTAMP`)."
+            raise ASQLDialectError.from_code(
+                TARGET_CALENDAR_INTERVAL_TYPE_UNKNOWN,
+                node=node,
+                operand=node.this.sql("bigquery"),
             )
         shifted = node.__class__(
             this=exp.func("DATETIME", node.this.copy()),

@@ -1,0 +1,53 @@
+"""Pipeline steps: `recurse`, and the `# name` count."""
+
+from __future__ import annotations
+
+from asql.schema import Column, Relationship, Schema, Table
+
+
+def _tables(tables: dict[str, tuple[str, ...]]) -> Schema:
+    schema = Schema()
+    for name, columns in tables.items():
+        schema.add_table(Table(name=name, columns={c: Column(name=c) for c in columns}))
+    return schema
+
+
+def _two_user_keys() -> Schema:
+    """orders references users twice: as buyer and as seller."""
+    schema = _tables(
+        {"orders": ("id", "buyer_id", "seller_id"), "users": ("id", "name")}
+    )
+    for column in ("buyer_id", "seller_id"):
+        schema.add_relationship(
+            Relationship(
+                from_table="orders",
+                from_column=column,
+                to_table="users",
+                to_column="id",
+                source="explicit",
+            )
+        )
+    return schema
+
+
+CASES: dict[str, dict[str, object]] = {
+    "ERR-RECURSE-AFTER-STEP": {
+        "sql": "from employees order by name recurse(manager_id)",
+    },
+    "ERR-RECURSE-NEEDS-TABLE": {
+        "sql": "from (from employees) as e where id = 1 recurse(manager_id)",
+    },
+    "ERR-COUNT-ENTITY-UNKNOWN": {
+        "sql": "from orders group by id (# typo)",
+        "schema": _tables({"orders": ("id", "user_id")}),
+    },
+    "ERR-COUNT-ENTITY-AMBIGUOUS": {
+        "sql": "from orders group by id (# users)",
+        "schema": _two_user_keys(),
+    },
+    # products is a table of the schema that orders has no key for.
+    "ERR-COUNT-ENTITY-NO-KEY": {
+        "sql": "from orders group by id (# products)",
+        "schema": _tables({"orders": ("id", "user_id"), "products": ("id", "name")}),
+    },
+}

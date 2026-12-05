@@ -16,6 +16,12 @@ from asql.config import CompileSettings
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 from asql.functions import week_trunc
+from asql.stdlib.diagnostics.grouping import (
+    SPINE_NO_SOURCE,
+    SPINE_OUTSIDE_GROUP_BY,
+    SPINE_UNITS_DO_NOT_NEST,
+    SPINE_WITH_ROLLUP,
+)
 from asql.stdlib.rewrites.spine_helpers import (
     DATE_TRUNC_FUNCTIONS,
     TRUNC_TO_INTERVAL,
@@ -88,10 +94,11 @@ def _derived_date_keys(
                 continue
             unit = spine_columns[index][2] or ""
             if unit not in _NESTS_IN[fine_unit]:
-                raise ASQLCompilationError(
-                    f"spine by {unit} and {fine_unit} of the same column: "
-                    f"{fine_unit}s do not nest in {unit}s. Spine by one unit "
-                    "and derive the other in the projection."
+                raise ASQLCompilationError.from_code(
+                    SPINE_UNITS_DO_NOT_NEST,
+                    node=spine_columns[index][1],
+                    unit=unit,
+                    fine_unit=fine_unit,
                 )
             derived[index] = finest
     return derived
@@ -124,15 +131,11 @@ def transform_spine_expressions(
         if group is None or not any(_spine_of(g) for g in group.expressions):
             continue
         if select.find(exp.Rollup, exp.Cube):
-            raise ASQLCompilationError(
-                "spine cannot be combined with ROLLUP or CUBE; fill the gaps in "
-                "one stage (`spine by ...`) and add the subtotals in the next"
-            )
+            raise ASQLCompilationError.from_code(SPINE_WITH_ROLLUP, node=group)
         _apply_spine_transform(select, _find_spine_columns(select), dialect, settings)
     if stmt.find(Spine):
-        raise ASQLCompilationError(
-            "spine(...) marks a `group by` key to fill gaps for; it cannot be "
-            "used anywhere else"
+        raise ASQLCompilationError.from_code(
+            SPINE_OUTSIDE_GROUP_BY, node=stmt.find(Spine)
         )
     return stmt
 
@@ -261,9 +264,7 @@ def _apply_spine_transform(
     joined = bool(stmt.args.get("joins"))
     scope = spine_scope(stmt)
     if scope is None:
-        raise ASQLCompilationError(
-            "spine needs a source to read its values from; start the query with `from`"
-        )
+        raise ASQLCompilationError.from_code(SPINE_NO_SOURCE, node=stmt)
 
     def add_spine(alias: str, select: exp.Expr, comment: dict[str, object]) -> None:
         if settings.include_transpilation_comments:

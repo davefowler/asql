@@ -18,6 +18,7 @@ from sqlglot import exp
 
 from asql.errors import ASQLDialectError
 from asql.functions import COMPREHENSION_META
+from asql.stdlib.diagnostics.targets import TARGET_NO_COMPREHENSION
 
 # Targets with array functions that take a lambda.
 _LAMBDA_TARGETS = frozenset(
@@ -96,12 +97,11 @@ def compile_comprehensions(ast: exp.Expr, target: str) -> exp.Expr:
             unnest.set("offset", exp.to_identifier(_OFFSET))
             select.set("order", exp.Order(expressions=[exp.column(_OFFSET)]))
         elif target not in _SUBQUERY_TARGETS:
-            raise ASQLDialectError(
-                f"{target} cannot express the list comprehension "
-                f"`[{written.sql('duckdb')}]`: it has neither array functions "
-                "that take a lambda nor an array subquery over UNNEST. Unnest "
-                "the array into rows in a query of its own and aggregate them "
-                "back, or compute the list before loading."
+            raise ASQLDialectError.from_code(
+                TARGET_NO_COMPREHENSION,
+                node=written,
+                target=target,
+                written=written.sql("duckdb"),
             )
     return ast
 

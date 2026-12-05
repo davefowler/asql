@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from sqlglot import exp
 
 from asql.errors import ASQLCompilationError
+from asql.stdlib.diagnostics.functions import ALIAS_NOT_REUSABLE
 
 # Functions whose value differs on each evaluation: an alias of one cannot be
 # replaced by its expression.
@@ -241,11 +242,12 @@ def _inline(root: exp.Expr, definitions: dict[str, _Definition], strict: bool) -
             )
         if reason is not None:
             if strict:
-                raise ASQLCompilationError(
-                    f"Cannot reuse the alias '{column.name}' in "
-                    f"`{root.sql()}`: {reason}. Move the expressions that "
-                    f"use '{column.name}' into a following stage, for example "
-                    f"`select *, <expression> as <name>`."
+                raise ASQLCompilationError.from_code(
+                    ALIAS_NOT_REUSABLE,
+                    node=column,
+                    alias=column.name,
+                    expression=root.sql(),
+                    reason=reason,
                 )
             continue
         replacement = definition.expression.copy()

@@ -181,7 +181,7 @@ def test_another_fanout_that_cannot_be_rewritten_still_raises() -> None:
 
 
 def test_undecidable_column_is_not_guessed() -> None:
-    with pytest.raises(ASQLCompilationError, match=r"quantity.*qualif"):
+    with pytest.raises(ASQLCompilationError, match=r"(?s)quantity.*qualif"):
         _sql(
             _JOIN + "group by orders.customer_id (sum(quantity) as q)",
             _schema_without_columns(),

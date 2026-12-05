@@ -77,11 +77,14 @@ OVER_META = "asql_over"
 COMPREHENSION_META = "asql_comprehension"
 
 
-_BUCKET_USAGE = (
-    "bucket takes a value and its boundaries: bucket(amount, [0, 100, 1000]), "
-    "optionally with one label per range, or bucket(amount, start=0, end=100, "
-    "width=10)"
-)
+def _bucket_usage(problem: str, node: exp.Expr | None = None) -> ASQLCompilationError:
+    """`bucket` was called without boundaries it can compile; `problem` says how."""
+    from asql.stdlib.diagnostics.functions import BUCKET_USAGE
+
+    return ASQLCompilationError.from_code(BUCKET_USAGE, node=node, problem=problem)
+
+
+_TOO_FEW_BOUNDARIES = "fewer than two numeric boundaries were given ({count})"
 
 _TRUNC_UNITS = ("year", "quarter", "month", "day", "hour", "minute", "second")
 _TIMESTAMP_ONLY_UNITS = frozenset({"hour", "minute", "second"})
@@ -216,10 +219,12 @@ def build_rolling_agg(
             and window_size.is_int
             and int(window_size.this) > 0
         ):
-            raise ASQLCompilationError(
-                "a rolling function takes the window size as a whole number, "
-                "e.g. rolling_sum(amount, 7); for a total over all earlier rows "
-                "use the running_ form"
+            from asql.stdlib.diagnostics.windows import ROLLING_WINDOW_SIZE
+
+            raise ASQLCompilationError.from_code(
+                ROLLING_WINDOW_SIZE,
+                node=window_size,
+                size=window_size.sql() if window_size is not None else "none",
             )
         start = str(int(window_size.this) - 1)
 
@@ -357,14 +362,21 @@ def _build_bucket_case(
     Last bucket includes upper bound: [lower, upper]
     """
     if len(boundaries) < 2:
-        raise ASQLCompilationError(_BUCKET_USAGE)
+        raise _bucket_usage(
+            _TOO_FEW_BOUNDARIES.format(count=len(boundaries)), input_expr
+        )
 
     num_bins = len(boundaries) - 1
 
     if labels and len(labels) != num_bins:
-        raise ASQLCompilationError(
-            f"bucket: {len(boundaries)} boundaries make {num_bins} ranges, but "
-            f"{len(labels)} labels were given"
+        from asql.stdlib.diagnostics.functions import BUCKET_LABEL_COUNT
+
+        raise ASQLCompilationError.from_code(
+            BUCKET_LABEL_COUNT,
+            node=input_expr,
+            boundaries=len(boundaries),
+            ranges=num_bins,
+            labels=len(labels),
         )
     if not labels:
         labels = []
@@ -418,7 +430,7 @@ def build_bucket(args: list[exp.Expr]) -> exp.Expr:
     """
     if len(args) < 2:
         # Invalid: need at least expr and boundaries/kwargs
-        raise ASQLCompilationError(_BUCKET_USAGE)
+        raise _bucket_usage("no boundaries were given", seq_get(args, 0))
 
     input_expr = args[0]
 
@@ -430,8 +442,13 @@ def build_bucket(args: list[exp.Expr]) -> exp.Expr:
         if isinstance(arg, exp.EQ):
             # Keyword argument: start=0, end=100, width=10
             key = arg.this.name.lower() if hasattr(arg.this, "name") else str(arg.this)
-            val = _extract_literal_value(arg.expression)
-            if key in ("start", "end", "width") and val is not None:
+            if key in ("start", "end", "width"):
+                val = _extract_literal_value(arg.expression)
+                if isinstance(val, str) or val is None:
+                    raise _bucket_usage(
+                        f"{key} is `{arg.expression.sql()}`, which is not a number",
+                        arg.expression,
+                    )
                 kwargs[key] = float(val)
         else:
             positional_args.append(arg)
@@ -443,7 +460,13 @@ def build_bucket(args: list[exp.Expr]) -> exp.Expr:
         width_val = kwargs["width"]
 
         if width_val <= 0:
-            raise ASQLCompilationError(_BUCKET_USAGE)
+            raise _bucket_usage(
+                f"width is {width_val:g}, which is not greater than zero", input_expr
+            )
+        if end_val < start_val:
+            raise _bucket_usage(
+                f"end ({end_val:g}) is less than start ({start_val:g})", input_expr
+            )
 
         # Generate boundaries from start, end, width
         boundaries: list[float | int | str] = []
@@ -465,16 +488,24 @@ def build_bucket(args: list[exp.Expr]) -> exp.Expr:
 
     # Handle boundary-based forms
     if not positional_args:
-        raise ASQLCompilationError(_BUCKET_USAGE)
+        raise _bucket_usage(
+            "neither a list of boundaries nor all of start, end and width "
+            "were given as numbers",
+            input_expr,
+        )
 
     # First positional should be boundaries array
     boundaries_arg = positional_args[0]
     if not isinstance(boundaries_arg, exp.Array):
-        raise ASQLCompilationError(_BUCKET_USAGE)
+        raise _bucket_usage(
+            f"`{boundaries_arg.sql()}` is not a list of boundaries", boundaries_arg
+        )
 
     boundaries = _extract_array_values(boundaries_arg)
     if len(boundaries) < 2:
-        raise ASQLCompilationError(_BUCKET_USAGE)
+        raise _bucket_usage(
+            _TOO_FEW_BOUNDARIES.format(count=len(boundaries)), boundaries_arg
+        )
 
     # Check for labels array (second positional)
     labels: list[str] | None = None

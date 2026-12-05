@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 import inflect
 
 from asql.errors import ASQLResolutionError
+from asql.stdlib.diagnostics.joins import JOIN_AMBIGUOUS_RELATIONSHIP
 
 if TYPE_CHECKING:
     from asql.schema import Schema
@@ -109,9 +110,11 @@ def _resolve_from_relationships(
             names = ", ".join(
                 sorted({rel.alias or rel.from_column for rel in explicit})
             )
-            raise ASQLResolutionError(
-                f'Tables "{from_table}" and "{to_table}" are related several ways '
-                f"({names}); write the join condition with on."
+            raise ASQLResolutionError.from_code(
+                JOIN_AMBIGUOUS_RELATIONSHIP,
+                from_table=from_table,
+                to_table=to_table,
+                names=names,
             )
         rel = explicit[0] if explicit else (rels[0] if rels else None)
         if rel:

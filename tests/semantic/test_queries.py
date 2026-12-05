@@ -260,65 +260,84 @@ class TestRelationshipAttributes(ASQLValidator):
 
 class TestSemanticErrors:
     @pytest.mark.parametrize(
-        ("query", "message"),
+        ("query", "code", "message", "fix"),
         [
             pytest.param(
                 "from transactions & user_profiles as buyer "
                 "on transactions.buyer_id = buyer.user_id "
                 "group by buyer.country ( volume )",
+                "ERR-RELATIONSHIP-ALIAS-CLASH",
                 '"buyer" is both a relationship on model "transactions" and a '
-                "table alias in this query; rename the alias.",
+                "table alias in this query",
+                "Rename the alias: give the table another name after `as`.",
                 id="alias-collision",
             ),
             pytest.param(
                 "from transactions group by buyer.nickname ( volume )",
-                'Relationship "buyer" (entity "user") has no attribute "nickname". '
-                "Available: country, country_lower, email, theme.",
+                "ERR-ATTRIBUTE-NOT-FOUND",
+                'Relationship "buyer" (entity "user") has no attribute "nickname"; '
+                "the attributes of user are: country, country_lower, email, theme",
+                "Use one of the attributes the graph declares for user (country, country_lower, email, theme), or declare nickname on the model whose grain is user.",
                 id="unknown-attribute",
             ),
             pytest.param(
                 "from user_profiles group by country ( volume )",
+                "ERR-METRIC-WRONG-MODEL",
                 'Metric "volume" is defined on model "transactions", not '
-                '"user_profiles"; query it from transactions.',
+                '"user_profiles"',
+                "Query it from transactions: `from transactions ...`.",
                 id="metric-on-other-model",
             ),
             pytest.param(
                 "from line_items select transaction_count",
+                "ERR-METRIC-WRONG-MODEL",
                 'Metric "transaction_count" is defined on model "transactions", not '
-                '"line_items"; query it from transactions.',
+                '"line_items"',
+                "Query it from transactions: `from transactions ...`.",
                 id="column-free-metric-on-other-model",
             ),
             pytest.param(
                 "from transactions & user_profiles group by status ( volume )",
+                "ERR-JOIN-AMBIGUOUS-RELATIONSHIP",
                 'Tables "transactions" and "user_profiles" are related several ways '
-                "(buyer, seller); write the join condition with on.",
+                "(buyer, seller)",
+                "Write the join condition with on, naming the key to follow: `on transactions.<key> = user_profiles.<key>`.",
                 id="ambiguous-explicit-join",
             ),
             pytest.param(
                 "from transactions group by buyer.region ( volume )",
+                "ERR-ATTRIBUTE-GRAIN-NOT-UNIQUE",
                 'Attribute "region" of entity "user" is only declared on model '
                 '"user_addresses", whose grain (user, as_of) does not make the '
-                "join many-to-one; point-in-time joins are not supported yet.",
+                "join many-to-one",
+                "Declare the attribute on a model whose grain is user alone; point-in-time joins are not supported yet.",
                 id="compound-grain-attribute",
             ),
             pytest.param(
                 "from user_addresses group by as_of.ts ( # )",
+                "ERR-RELATIONSHIP-PREDICATE-KEY",
                 'Relationship "as_of" on model "user_addresses" uses a predicate '
-                "key; only equality-map keys can be traversed.",
+                "key; only equality-map keys can be traversed",
+                'Declare the key as a mapping of the entity\'s key fields to columns of "user_addresses", or join the model that has the attribute explicitly.',
                 id="predicate-key",
             ),
             pytest.param(
                 "from transactions where volume > 10 group by status ( volume )",
+                "ERR-METRIC-IN-WHERE",
                 'Metric "volume" is an aggregate and cannot be used in a where '
-                "before group by; filter after the group by block.",
+                "before group by",
+                "Filter after the group by block, where volume has a value.",
                 id="metric-in-pre-aggregation-where",
             ),
         ],
     )
-    def test_error(self, query: str, message: str) -> None:
+    def test_error(self, query: str, code: str, message: str, fix: str) -> None:
         with pytest.raises(ASQLResolutionError) as excinfo:
             _compile(query)
-        assert str(excinfo.value) == message
+        assert excinfo.value.code == code
+        assert excinfo.value.message == message
+        assert excinfo.value.diagnostic is not None
+        assert excinfo.value.diagnostic.fix == fix
 
 
 class TestFanoutFromGraph:
@@ -352,7 +371,7 @@ def test_attribute_declared_on_two_models_raises() -> None:
     with pytest.raises(
         ASQLResolutionError,
         match='Attribute "country" of entity "user" is declared on several models '
-        r"\(user_profiles, user_settings\); keep it on one.",
+        r"\(user_profiles, user_settings\)\n  Fix: Keep it on one model",
     ):
         transpile(
             "from transactions group by buyer.country ( volume )", settings=settings
@@ -498,7 +517,7 @@ class TestMetricsOverUserJoins:
         assert "SUM(" not in sql
 
     def test_joined_subquery_alias_collision_raises(self) -> None:
-        with pytest.raises(ASQLResolutionError, match="rename the alias"):
+        with pytest.raises(ASQLResolutionError, match="Rename the alias"):
             _compile(
                 "from transactions & (from user_profiles) as buyer "
                 "on transactions.buyer_id = buyer.user_id "

@@ -14,6 +14,7 @@ from sqlglot import exp
 from sqlglot.tokens import TokenType
 
 from asql.errors import ASQLCompilationError
+from asql.stdlib.diagnostics.joins import JOIN_OUTER_AFTER_WHERE
 
 if t.TYPE_CHECKING:
     from asql.dialect.parser import ASQLParser
@@ -41,12 +42,8 @@ def join(p: ASQLParser, query: exp.Select, kind: str = "INNER") -> exp.Select:
 
     if kind in ("RIGHT", "FULL OUTER") and query.args.get("where"):
         if query.args.get("joins"):
-            raise ASQLCompilationError(
-                f"A {kind.lower()} join after a `where` that follows earlier "
-                "joins is ambiguous: the filter would apply after the earlier "
-                "joins, but a right/full join needs the filtered result first. "
-                "Name the filtered result in its own stage with `stash as`, "
-                "then join to it."
+            raise ASQLCompilationError.from_code(
+                JOIN_OUTER_AFTER_WHERE, node=this, kind=kind.lower()
             )
         # A preceding `where` filters the left side before this join; leaving
         # it in the outer WHERE would also drop the null-extended rows.

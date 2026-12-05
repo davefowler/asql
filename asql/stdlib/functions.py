@@ -20,6 +20,7 @@ from asql.core.provenance import remember_call
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 from asql.stdlib import grouping
+from asql.stdlib.diagnostics.functions import NOW_ARGUMENTS
 
 plugin = Plugin("asql.functions")
 
@@ -110,7 +111,11 @@ plugin.builder("ARGMIN", exp.ArgMin.from_arg_list, remember=True, alias_of="ARG_
 
 def _now(args: list[exp.Expr]) -> exp.Expr:
     if args:
-        raise ASQLCompilationError("now() takes no arguments")
+        raise ASQLCompilationError.from_code(
+            NOW_ARGUMENTS,
+            node=args[0],
+            arguments=", ".join(f"`{arg.sql()}`" for arg in args),
+        )
     return exp.CurrentTimestamp()
 
 

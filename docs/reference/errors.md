@@ -16,8 +16,8 @@ content as data (`code`, `message`, `fix`, `span`, `fields`), and
 `error.code` is the code. An error cannot be silenced. Where a setting
 changes the behaviour, the fix names it.
 
-Most of ASQL's errors do not have a code yet; they are plain messages. This
-page grows as they are given one.
+Some errors do not have a code yet (those raised while loading a schema or a
+semantic model, for example); they are plain messages.
 
 This page is generated from the declarations in `asql/stdlib/diagnostics/`.
 
