@@ -193,7 +193,12 @@ _compile(
 _compile(
     "weeks_as_days",
     lambda ast, ctx: date_diff.transform_weeks_as_days(ast),
-    targets=["bigquery"],
+    targets=["bigquery", "sqlite"],
+)
+_compile(
+    "mysql_date_diff",
+    lambda ast, ctx: date_diff.transform_mysql_date_diff(ast),
+    targets=["mysql"],
 )
 # Snowflake's TRY_CAST takes text only; sqlglot would print a plain CAST.
 _compile(

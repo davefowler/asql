@@ -36,3 +36,21 @@ def transform_weeks_as_days(ast: exp.Expr) -> exp.Expr:
             ast, node, exp.IntDiv(this=days, expression=exp.Literal.number(7))
         )
     return ast
+
+
+def transform_mysql_date_diff(ast: exp.Expr) -> exp.Expr:
+    """MySQL's DATEDIFF(a, b) takes no unit and returns days, so every unit
+    but the day is TIMESTAMPDIFF(unit, b, a): the whole units elapsed."""
+    for node in list(ast.find_all(exp.DateDiff)):
+        unit = node.text("unit").upper()
+        if unit and unit != "DAY":
+            ast = _replace(
+                ast,
+                node,
+                exp.TimestampDiff(
+                    this=node.this.copy(),
+                    expression=node.expression.copy(),
+                    unit=exp.var(unit),
+                ),
+            )
+    return ast
