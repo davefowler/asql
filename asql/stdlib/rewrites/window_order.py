@@ -72,10 +72,15 @@ def resolve_running_window_order(ast: exp.Expr) -> exp.Expr:
             continue
         select = shift.find_ancestor(exp.Select)
         name = "prior" if isinstance(shift, exp.Lag) else "next"
-        order = _query_order(select, shift, f"`{name}()`")
+        order, inherited = _query_order(select, shift, f"`{name}()`")
         assert select is not None
         window = exp.Window(this=shift.copy())
-        window.set("order", _order_without_aliases(order, select, window))
+        window.set(
+            "order",
+            order.copy()
+            if inherited
+            else _order_without_aliases(order, select, window),
+        )
         shift.replace(window)
 
     # Pass 2: inherit the query ORDER BY into any framed window still missing one.
@@ -85,20 +90,32 @@ def resolve_running_window_order(ast: exp.Expr) -> exp.Expr:
         if not _frame_needs_order(win):
             continue
         select = win.find_ancestor(exp.Select)
-        order = _query_order(select, win, f"`{_written(win)}`")
+        order, inherited = _query_order(select, win, f"`{_written(win)}`")
         assert select is not None
-        win.set("order", _order_without_aliases(order, select, win))
+        win.set(
+            "order",
+            order.copy() if inherited else _order_without_aliases(order, select, win),
+        )
 
     return ast
 
 
-def _query_order(select: exp.Select | None, node: exp.Expr, function: str) -> exp.Order:
-    """The ordering a window in `select` takes from the query.
+INHERITED_ORDER = "asql_inherited_order"
+
+
+def _query_order(
+    select: exp.Select | None, node: exp.Expr, function: str
+) -> tuple[exp.Order, bool]:
+    """The ordering a window in `select` takes from the query, and whether
+    it is inherited.
 
     It is the `order by` of the select itself, or of the step before it:
     `group by ... order by k` and then `extend running_sum(x)` puts the
-    ordering on the stage the `extend` reads. That ordering is then also the
-    select's own, so the rows come back in the order the window ran in.
+    ordering on the stage the `extend` reads. An inherited ordering is in
+    the names of the rows the select reads, so it goes into `OVER (...)` as
+    it is: a name this select gives to one of its own columns is another
+    column. The select is ordered the same way, so the rows come back in the
+    order the window ran in.
     """
     from asql.errors import ASQLCompilationError
     from asql.stdlib.diagnostics.windows import (
@@ -112,9 +129,22 @@ def _query_order(select: exp.Select | None, node: exp.Expr, function: str) -> ex
         )
     order = select.args.get("order")
     if order is not None:
-        return t.cast(exp.Order, order)
+        # A second window of the same select finds the ordering the first
+        # one inherited.
+        return t.cast(exp.Order, order), bool(order.meta.get(INHERITED_ORDER))
     inherited, lost = _order_of_source(select)
-    if inherited is None:
+    if inherited is not None:
+        # The select's own ORDER BY would read a name it defines itself as
+        # that column, and not as the one the rows are ordered by.
+        lost = next(
+            (
+                ordered.this.sql(dialect="asql")
+                for ordered in inherited.expressions
+                if _shadowed(ordered.this, select)
+            ),
+            None,
+        )
+    if inherited is None or lost is not None:
         if lost is not None:
             raise ASQLCompilationError.from_code(
                 WINDOW_ORDER_COLUMN_DROPPED,
@@ -125,8 +155,37 @@ def _query_order(select: exp.Select | None, node: exp.Expr, function: str) -> ex
         raise ASQLCompilationError.from_code(
             WINDOW_NEEDS_ORDER, node=node, function=function
         )
-    select.set("order", inherited)
-    return inherited
+    inherited.meta[INHERITED_ORDER] = True
+    if not (select.args.get("distinct") or select.args.get("group")):
+        select.set("order", inherited)
+    return inherited, True
+
+
+def _shadowed(key: exp.Expr, select: exp.Select) -> bool:
+    """`select` gives the name of a column in `key` to something else
+    (`amount as created_at`), or takes it out of its `*`."""
+    names = {column.name for column in key.find_all(exp.Column)}
+    for projection in select.expressions:
+        if isinstance(projection, exp.Alias) and projection.alias in names:
+            written = projection.this
+            if not (
+                isinstance(written, exp.Column) and written.name == projection.alias
+            ):
+                return True
+    return False
+
+
+def _left_out_of_star(key: exp.Expr, select: exp.Select) -> bool:
+    """A `*` of `select` leaves a column of `key` out (`except`, `rename`
+    and `replace` all do)."""
+    names = {column.name for column in key.find_all(exp.Column)}
+    return any(
+        column.name in names
+        for projection in select.expressions
+        if projection.is_star
+        for column in (projection.find(exp.Star) or projection).args.get("except_")
+        or ()
+    )
 
 
 def _source_select(select: exp.Select) -> exp.Select | None:
@@ -174,7 +233,12 @@ def _order_of_source(select: exp.Select) -> tuple[exp.Order | None, str | None]:
         name = _output_name(key, source, own)
         if name is not None:
             key.replace(exp.column(name, quoted=_quoted(key)))
-        elif has_star and not (isinstance(key, exp.Literal) and key.is_int):
+        elif (
+            has_star
+            and not (isinstance(key, exp.Literal) and key.is_int)
+            and not _left_out_of_star(key, source)
+            and not _shadowed(key, source)
+        ):
             for column in key.find_all(exp.Column):
                 column.set("table", None)
         else:

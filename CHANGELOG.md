@@ -70,6 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/architecture.md` is rewritten to describe the code as it is (core, standard library, pipeline parser, passes)
 
 ### Fixed
+- An ordering a window inherits from the rows it reads stays the column of those rows: a select that gave the same name to another column (`order by created_at` then `select amount as created_at, prior(id)`) had its window ordered by the new column. That, and a key an `except` took out, is `ERR-WINDOW-ORDER-COLUMN-DROPPED`
 - `pivot` and `unpivot` are pipeline steps (in the step tables, the editor vocabulary and the skill): they may follow joins, `where` and `select`, where `pivot` was only read straight after `from table` and anything else was `ERR-UNEXPECTED-TOKEN`. `pivot ... group by k` over a parenthesized source folds the keys into the pivot source (it compiled to `PIVOT(...) GROUP BY k`, which no engine takes), and steps after a grouped pivot read its columns (`where` there was `ERR-STEP-AFTER-BARE-GROUP`)
 - `except (a, b)` drops the columns: with the parentheses SQL uses, the step compiled to `SELECT *` and kept them. Something after `except` that is not a column name is `ERR-MISSING-NAME`
 - `except` followed by a query is the set operation without parentheses, like `union` and `intersect`: `from newsletter select email except from customers select email` (also `except all ...`, `except select ...`) failed with `ERR-MISSING-NAME`, the keyword having been read as the column-dropping step

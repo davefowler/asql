@@ -36,21 +36,29 @@ WINDOW_NEEDS_ORDER = plugin.diagnostic(
 
 WINDOW_ORDER_COLUMN_DROPPED = plugin.diagnostic(
     "ERR-WINDOW-ORDER-COLUMN-DROPPED",
-    title="The ordering a window needs is by a column a later step dropped",
+    title=(
+        "The ordering a window needs is by a column a later step dropped or "
+        "renamed over"
+    ),
     message=(
         "{function} needs an ordering, and the `order by {order}` before it "
-        "is by something the step in between does not keep"
+        "is by a column that a step since then drops, or whose name a step "
+        "since then gives to another column"
     ),
     fix=(
-        "Keep `{order}` as a column up to the step that holds the function, "
-        "move the `order by` to just before that step, or write an explicit "
-        "`over (order by ...)` on the function."
+        "Keep `{order}` under its own name up to the step that holds the "
+        "function and give that name to nothing else, move the `order by` to "
+        "just before that step, or write an explicit `over (order by ...)` on "
+        "the function."
     ),
     doc=(
         "A running or rolling window and `prior()` / `next()` take the "
         "ordering of the rows they read. When an `order by` is followed by a "
-        "`select` or `group by` that leaves the ordering column out, the next "
-        "step can no longer order by it."
+        "`select`, `except` or `group by` that leaves the ordering column out, "
+        "the next step can no longer order by it. When a step names another "
+        "column like it (`select amount as created_at` after `order by "
+        "created_at`), the name no longer means the column the rows were "
+        "ordered by, and ASQL does not order the window by the new one."
     ),
 )
 
