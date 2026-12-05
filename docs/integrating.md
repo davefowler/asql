@@ -194,6 +194,49 @@ for query in queries:
         print(f"Error in query: {e}")
 ```
 
+## Command Line
+
+Installing the package installs the `asql` command (`python -m asql` is the
+same thing).
+
+```bash
+asql compile query.asql --to postgres        # prints the SQL
+echo "from users limit 5" | asql compile -   # reads standard input; DuckDB by default
+asql check query.asql --to bigquery          # prints ok, or the error; no SQL
+```
+
+`--schema FILE` gives the tables, columns and relationships (an
+`asql_schema.yml` file, or JSON in the form `asql.compile(schema=...)` takes),
+`--plugin NAME` loads a plugin (repeatable), and `--pretty` indents the SQL.
+Warnings and errors go to standard error in their [text form](reference/errors.md).
+With `--json` the command prints one object instead: `ok`, `sql`,
+`diagnostics`, and `error` (with `diagnostic`, when the error has a code) if
+the query does not compile. The exit status is 0 when the query compiles and 1
+when it does not.
+
+## AI Agents
+
+An agent writes better ASQL after reading one page about it than after reading
+the whole reference. That page is generated from the compiler:
+
+```bash
+asql skill                 # the language on one page (the cheat sheet)
+asql skill functions       # every function, with an example
+asql skill diagnostics     # every error and warning code, with its fix
+asql skill --plugin macros.asql   # the same, with your own definitions on the page
+asql init skills           # writes .claude/skills/asql/SKILL.md
+```
+
+`asql init skills` installs one short file that tells the agent to run
+`asql skill` before it writes a query (`--dir DIR` for another agent's skills
+directory). Nothing else is copied into the project, so nothing goes out of
+date when ASQL is upgraded.
+
+On the web, the same page is the [cheat sheet](reference/cheatsheet.md). Every
+page of this site is also served as Markdown (`.md` in place of `.html`),
+[`/llms.txt`](https://analyticsql.com/llms.txt) is the index for agents and
+`/llms-full.txt` is the whole site in one file.
+
 ## Integration Patterns
 
 ### Integration with dbt

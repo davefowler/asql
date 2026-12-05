@@ -479,6 +479,32 @@ def insert_diagnostics_reference(markdown_content: str) -> str:
     )
 
 
+_SKILL_MARKER = re.compile(r"<!-- asql:skill (\w+) -->")
+
+
+def insert_skill(markdown_content: str) -> str:
+    """Replace `<!-- asql:skill asql -->` with that page of the generated
+    skill (`asql/skills`), without its front matter and its title: the page
+    that holds the marker has its own."""
+    if "asql:skill" not in markdown_content:
+        return markdown_content
+    from asql import skills
+
+    def page(match: re.Match) -> str:
+        body = skills.body(match.group(1))
+        return re.sub(r"\A# .*\n+", "", body).rstrip()
+
+    return _SKILL_MARKER.sub(page, markdown_content)
+
+
+def expand_markers(markdown_content: str) -> str:
+    """Fill in every `<!-- asql:... -->` marker: the parts of a page that are
+    generated from the registry. Also used by the hook that publishes the
+    pages as Markdown (`scripts/mkdocs_agent_markdown.py`)."""
+    markdown_content = insert_diagnostics_reference(markdown_content)
+    return insert_skill(markdown_content)
+
+
 def on_pre_page_macros(env) -> None:
     """
     Hook called by mkdocs-macros-plugin before macro rendering.
@@ -493,7 +519,7 @@ def on_pre_page_macros(env) -> None:
         # Make markdown links environment-aware (so mkdocs serve can point at localhost).
         env.markdown = env.markdown.replace(DEFAULT_PLAYGROUND_URL, playground_url)
 
-        env.markdown = insert_diagnostics_reference(env.markdown)
+        env.markdown = expand_markers(env.markdown)
 
         # Provide runtime config for docs/static/docs.js
         env.markdown = _runtime_config_script_tag() + env.markdown
