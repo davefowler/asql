@@ -68,6 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/architecture.md` is rewritten to describe the code as it is (core, standard library, pipeline parser, passes)
 
 ### Fixed
+- A column named like a function, followed by a word step, is the column: `order by month` and then `extend ...` (or `rename`, `per`, `rank by`, `sample`, `stash`, ...) on the next line was read as `month(extend)` and failed with `ERR-SYNTAX`
 - A schema given as `{"columns": {"id": {"type": "int"}}}` kept the whole mapping as the column's type; the type is read from it
 - `uniq(id, name)` compiled to `COUNT(DISTINCT id)`, dropping `name` without a word; `uniq` takes one column and anything else is `ERR-ARGUMENT-COUNT`
 - `recurse(manager_id, 2.5)` raised a bare `ValueError`; a depth that is not a whole number is `ERR-MISSING-NUMBER`

@@ -1897,7 +1897,14 @@ class ASQLParser(Parser):
         token = self._curr
         if not token or token.token_type != TokenType.VAR:
             return False
-        return token.text.lower() not in self._NOT_AN_ARGUMENT
+        if token.text.lower() in self._NOT_AN_ARGUMENT:
+            return False
+        # `order by month` and then `extend ...` on the next line: a word
+        # that starts a step is the next step, not `month(extend)`.
+        return not (
+            token.text.upper() in self.WORD_STEPS
+            and self._ranking_keyword_starts_step(self._index)
+        )
 
     def _call_builder(
         self, build: t.Callable[..., exp.Expr], args: list[exp.Expr]
