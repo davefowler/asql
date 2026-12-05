@@ -1879,6 +1879,66 @@
    "from a INTERSECT from b UNION from c"
   ]
  },
+ "union_then_intersect": {
+  "duckdb": [
+   "SELECT * FROM a UNION (SELECT * FROM b INTERSECT SELECT * FROM c)"
+  ],
+  "postgres": [
+   "SELECT * FROM a UNION (SELECT * FROM b INTERSECT SELECT * FROM c)"
+  ],
+  "snowflake": [
+   "SELECT * FROM a UNION (SELECT * FROM b INTERSECT SELECT * FROM c)"
+  ],
+  "bigquery": [
+   "SELECT * FROM a UNION DISTINCT (SELECT * FROM b INTERSECT DISTINCT SELECT * FROM c)"
+  ],
+  "mysql": [
+   "SELECT * FROM a UNION (SELECT * FROM b INTERSECT SELECT * FROM c)"
+  ],
+  "asql<-duckdb": [
+   "from a UNION (from b INTERSECT from c)"
+  ]
+ },
+ "day_of_week": {
+  "duckdb": [
+   "SELECT DAYOFWEEK(d) AS dow FROM t"
+  ],
+  "postgres": [
+   "SELECT EXTRACT(DOW FROM d) AS dow FROM t"
+  ],
+  "snowflake": [
+   "SELECT DAYOFWEEK(d) AS dow FROM t"
+  ],
+  "bigquery": [
+   "SELECT (EXTRACT(DAYOFWEEK FROM d) - 1) AS dow FROM t"
+  ],
+  "mysql": [
+   "SELECT (DAYOFWEEK(d) - 1) AS dow FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect DAY_OF_WEEK(d) AS dow"
+  ]
+ },
+ "day_of_week_filter": {
+  "duckdb": [
+   "SELECT * FROM t WHERE DAYOFWEEK(d) IN (0, 6)"
+  ],
+  "postgres": [
+   "SELECT * FROM t WHERE EXTRACT(DOW FROM d) IN (0, 6)"
+  ],
+  "snowflake": [
+   "SELECT * FROM t WHERE DAYOFWEEK(d) IN (0, 6)"
+  ],
+  "bigquery": [
+   "SELECT * FROM t WHERE (EXTRACT(DAYOFWEEK FROM d) - 1) IN (0, 6)"
+  ],
+  "mysql": [
+   "SELECT * FROM t WHERE (DAYOFWEEK(d) - 1) IN (0, 6)"
+  ],
+  "asql<-duckdb": [
+   "from t\nwhere DAY_OF_WEEK(d) IN (0, 6)"
+  ]
+ },
  "union_order_limit": {
   "duckdb": [
    "SELECT * FROM a UNION SELECT * FROM b ORDER BY x NULLS FIRST LIMIT 2"
@@ -3049,18 +3109,14 @@
   "duckdb": [
    "WITH __tmp1 AS (SELECT TRY_CAST(a AS INT) AS b FROM t) SELECT * FROM __tmp1 WHERE TRY_CAST(c AS DATE) > d"
   ],
-  "postgres": [
-   "WITH __tmp1 AS (SELECT CAST(a AS INT) AS b FROM t) SELECT * FROM __tmp1 WHERE CAST(c AS DATE) > d"
-  ],
+  "postgres": "ERROR ASQLDialectError",
   "snowflake": [
    "WITH __tmp1 AS (SELECT CAST(a AS INT) AS b FROM t) SELECT * FROM __tmp1 WHERE CAST(c AS DATE) > d"
   ],
   "bigquery": [
    "WITH __tmp1 AS (SELECT SAFE_CAST(a AS INT64) AS b FROM t) SELECT * FROM __tmp1 WHERE SAFE_CAST(c AS DATE) > d"
   ],
-  "mysql": [
-   "WITH __tmp1 AS (SELECT CAST(a AS SIGNED) AS b FROM t) SELECT * FROM __tmp1 WHERE CAST(c AS DATE) > d"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from t\nselect TRY_CAST(a AS INT) AS b stash as __tmp1\n\nfrom __tmp1\nwhere TRY_CAST(c AS DATE) > d"
   ]
@@ -4786,10 +4842,10 @@
    "SELECT *, DATE_TRUNC('YEAR', order_date) AS year, DATE_TRUNC('MONTH', order_date) AS month, DAYOFWEEK(order_date) AS day_of_week, DATEDIFF(DAY, order_date, CURRENT_TIMESTAMP()) AS days_ago FROM orders"
   ],
   "bigquery": [
-   "SELECT *, DATE_TRUNC(order_date, YEAR) AS year, DATE_TRUNC(order_date, MONTH) AS month, EXTRACT(DAYOFWEEK FROM order_date) AS day_of_week, DATE_DIFF(CURRENT_TIMESTAMP(), order_date, DAY) AS days_ago FROM orders"
+   "SELECT *, DATE_TRUNC(order_date, YEAR) AS year, DATE_TRUNC(order_date, MONTH) AS month, (EXTRACT(DAYOFWEEK FROM order_date) - 1) AS day_of_week, DATE_DIFF(CURRENT_TIMESTAMP(), order_date, DAY) AS days_ago FROM orders"
   ],
   "mysql": [
-   "SELECT *, STR_TO_DATE(CONCAT(YEAR(order_date), ' 1 1'), '%Y %c %e') AS year, STR_TO_DATE(CONCAT(YEAR(order_date), ' ', MONTH(order_date), ' 1'), '%Y %c %e') AS month, DAYOFWEEK(order_date) AS day_of_week, DATEDIFF(CURRENT_TIMESTAMP(), order_date) AS days_ago FROM orders"
+   "SELECT *, STR_TO_DATE(CONCAT(YEAR(order_date), ' 1 1'), '%Y %c %e') AS year, STR_TO_DATE(CONCAT(YEAR(order_date), ' ', MONTH(order_date), ' 1'), '%Y %c %e') AS month, (DAYOFWEEK(order_date) - 1) AS day_of_week, DATEDIFF(CURRENT_TIMESTAMP(), order_date) AS days_ago FROM orders"
   ],
   "asql<-duckdb": [
    "from orders\nselect *,\n    year(order_date) AS year,\n    month(order_date) AS month,\n    DAY_OF_WEEK(order_date) AS day_of_week,\n    DATEDIFF(CURRENT_TIMESTAMP(), order_date, DAY) AS days_ago"

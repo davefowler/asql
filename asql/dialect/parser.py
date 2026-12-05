@@ -373,8 +373,11 @@ class ASQLParser(Parser):
         )
 
     def parse_set_operation(
-        self, this: exp.Expr | None, consume_pipe: bool = False
-    ) -> exp.Expr | None:
+        self,
+        this: exp.Expr | None,
+        consume_pipe: bool = False,
+        intersect_only: bool = False,
+    ) -> exp.SetOperation | None:
         """Override to support ASQL FROM-first queries on the RHS of set operations.
 
         SQLGlot's default implementation parses the RHS via `_parse_select`, which requires
@@ -398,6 +401,11 @@ class ASQLParser(Parser):
 
         assert self._prev is not None  # _match_set advanced past the matched token
         token_type = self._prev.token_type
+        if intersect_only and token_type != TokenType.INTERSECT:
+            # sqlglot's `_parse_set_operations` asks for the INTERSECTs that
+            # follow a UNION or EXCEPT first: they bind tighter.
+            self._retreat(start)
+            return None
 
         if token_type == TokenType.UNION:
             operation: type[exp.SetOperation] = exp.Union

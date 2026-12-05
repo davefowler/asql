@@ -36,9 +36,33 @@ from users
 
 ---
 
+### 2. `try_cast`
+
+**Feature**: `try_cast(x as type)` returns NULL where a plain cast would fail.
+
+```asql
+from events
+  select try_cast(value as int) as n
+```
+
+**Compiles to**:
+- DuckDB: `TRY_CAST(value AS INT)` ✅
+- BigQuery: `SAFE_CAST(value AS INT64)` ✅
+- Redshift: `TRY_CAST(value AS INTEGER)` ✅
+- Snowflake: ⚠️ `TRY_CAST` there takes text only, so it is kept when the argument is known to be text and otherwise compiles to a plain `CAST`
+- PostgreSQL: ❌ **Not supported** - raises `ASQLDialectError`
+- MySQL: ❌ **Not supported** - raises `ASQLDialectError`
+- SQLite: ❌ **Not supported** - raises `ASQLDialectError`
+
+These databases have no cast that returns NULL on failure. ASQL raises instead of compiling to `CAST`, which would fail on the rows `try_cast` is there for.
+
+**Workaround for unsupported dialects**: Use a plain cast (`value::int`) where the input is known to be clean, or test the value first (`value matches '^-?[0-9]+$' ? value::int : null`). The error message says the same, with the cast as it was written.
+
+---
+
 ## Features with Known Edge Cases
 
-### 2. Spine with GROUPING SETS / ROLLUP / CUBE
+### 3. Spine with GROUPING SETS / ROLLUP / CUBE
 
 **Feature**: ASQL's `spine by` adds gap-filling for date truncations in GROUP BY.
 
@@ -75,6 +99,7 @@ group by rollup(year(date), month(date)) (
 | Feature | BigQuery | Snowflake | DuckDB | PostgreSQL | MySQL | SQLite | Redshift |
 |---------|----------|-----------|--------|------------|-------|--------|----------|
 | Column operators (`except`, `rename`, `replace`) | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| `try_cast` | ✅ | ⚠️ | ✅ | ❌ | ❌ | ❌ | ✅ |
 | `spine by` (basic) | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ |
 | `spine by` with ROLLUP/CUBE | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ❌ | ⚠️ |
 | `generate_series` for spines | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ |
@@ -92,7 +117,7 @@ Legend:
 
 These features are documented in the spec but have broken implementations for certain dialects.
 
-### 3. Slice Syntax `[start:end]` 🐛
+### 4. Slice Syntax `[start:end]` 🐛
 
 **Tracking**: [Issue #77](https://github.com/davefowler/asql/issues/77)
 

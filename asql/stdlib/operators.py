@@ -57,8 +57,12 @@ def _matches(left: exp.Expr, right: exp.Expr) -> exp.Expr:
 
 @plugin.operator("day of week", position="prefix")
 def _day_of_week(operand: exp.Expr) -> exp.Expr:
-    """The day of the week of a date, as a number."""
-    return exp.DayOfWeek(this=operand)
+    """The day of the week of a date, as a number: 0 is Sunday, 6 Saturday.
+
+    sqlglot's DayOfWeek counts from 1 unless told otherwise, and adjusts the
+    target's own function to the node's convention.
+    """
+    return exp.DayOfWeek(this=operand, zero_based=True)
 
 
 def _extract(spelling: str, part: str) -> None:

@@ -405,8 +405,10 @@ class TestAutoJoin(ASQLValidator):
     def test_sql_first_plain_join_is_untouched(self) -> None:
         from ..fixtures import transpile
 
+        # sqlglot reads a join with no condition as the cross join it is.
         sql = transpile("select * from a join b")
-        assert "FROM a, b" in sql, sql
+        assert "FROM a CROSS JOIN b" in sql, sql
+        assert " ON " not in sql, sql
 
     def test_explicit_cross_join_keeps_working(self) -> None:
         from ..fixtures import transpile
@@ -423,9 +425,15 @@ class TestAutoJoin(ASQLValidator):
         """
         from ..fixtures import transpile
 
-        for table in ("date", "left", "view", "filter"):
+        # DuckDB reserves `left`, so sqlglot quotes it; the others print bare.
+        for table, printed in (
+            ("date", "date"),
+            ("left", '"left"'),
+            ("view", "view"),
+            ("filter", "filter"),
+        ):
             sql = transpile(f"from {table} * orders")
-            assert f"FROM {table} CROSS JOIN orders" in sql, sql
+            assert f"FROM {printed} CROSS JOIN orders" in sql, sql
 
     def test_cross_join_no_auto_condition(self) -> None:
         """CROSS JOIN should not get auto-inferred condition."""
