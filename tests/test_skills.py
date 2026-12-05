@@ -151,7 +151,7 @@ class TestStub:
     def test_install_keeps_a_file_someone_changed(self, tmp_path):
         path = skills.install_stub(tmp_path)
         path.write_text("mine")
-        with pytest.raises(FileExistsError):
+        with pytest.raises(skills.StubEdited):
             skills.install_stub(tmp_path)
         assert path.read_text() == "mine"
         skills.install_stub(tmp_path, force=True)
@@ -174,10 +174,12 @@ class TestCommand:
         assert [line.split()[0] for line in out.splitlines()] == list(skills.PAGES)
 
     def test_unknown_skill(self, capsys):
-        with pytest.raises(SystemExit) as raised:
-            main(["skill", "nope"])
-        assert raised.value.code == 2
+        assert main(["skill", "nope"]) == 2
         assert "functions" in capsys.readouterr().err
+
+    def test_unknown_plugin(self, capsys):
+        assert main(["skill", "--plugin", "no_such_plugin"]) == 2
+        assert "no_such_plugin" in capsys.readouterr().err
 
     def test_skill_with_a_plugin(self, tmp_path, capsys):
         definitions = tmp_path / "macros.asql"
@@ -202,6 +204,27 @@ class TestCommand:
     def test_init_skills_does_not_overwrite(self, tmp_path, capsys):
         assert main(["init", "skills", "--dir", str(tmp_path)]) == 0
         (tmp_path / "asql" / "SKILL.md").write_text("mine")
-        assert main(["init", "skills", "--dir", str(tmp_path)]) == 1
-        assert "--force" in capsys.readouterr().err
+        assert main(["init", "skills", "--dir", str(tmp_path)]) == 2
+        err = capsys.readouterr().err
+        assert "--force" in err
+        assert "was edited" in err
         assert main(["init", "skills", "--dir", str(tmp_path), "--force"]) == 0
+
+    @pytest.mark.parametrize("force", [[], ["--force"]])
+    def test_init_skills_dir_is_a_file(self, force, tmp_path, capsys):
+        target = tmp_path / "notes.txt"
+        target.write_text("a file")
+        assert main(["init", "skills", "--dir", str(target), *force]) == 2
+        err = capsys.readouterr().err
+        assert err.startswith("asql: error: cannot write ")
+        assert "edited" not in err
+        assert target.read_text() == "a file"
+
+    @pytest.mark.parametrize("force", [[], ["--force"]])
+    def test_init_skills_where_asql_is_a_file(self, force, tmp_path, capsys):
+        (tmp_path / "asql").write_text("a file, not the skill's directory")
+        assert main(["init", "skills", "--dir", str(tmp_path), *force]) == 2
+        err = capsys.readouterr().err
+        assert err.startswith("asql: error: cannot write ")
+        assert "edited" not in err, "nothing was edited: the path is not a directory"
+        assert (tmp_path / "asql").read_text().startswith("a file")

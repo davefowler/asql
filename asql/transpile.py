@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 
 import sqlglot
 from sqlglot.dialects.dialect import Dialect
-from sqlglot.errors import ErrorLevel, ParseError, UnsupportedError
+from sqlglot.errors import ErrorLevel, ParseError, TokenError, UnsupportedError
 
 from asql.core import Context, Diagnostic, Plugin, Registry
 from asql.core.diagnostics import ignored_codes
@@ -136,8 +136,8 @@ def compile(
             return CompileResult(
                 sqlglot.transpile(sql, read=read, write=write, pretty=pretty, **kwargs)
             )
-        except ParseError as error:
-            _reraise_coded(error)
+        except (ParseError, TokenError) as error:
+            _reraise_coded(error, sql)
     if _reads_visual(read):
         # Visual ASQL is JSON for the same language: read it as its text.
         import json
@@ -171,8 +171,8 @@ def compile(
     # Parse with ASQL (runs parser-stage transforms)
     try:
         asts = sqlglot.parse(sql, dialect=asql_dialect)
-    except ParseError as error:
-        _reraise_coded(error)
+    except (ParseError, TokenError) as error:
+        _reraise_coded(error, sql)
 
     ctx_target = _get_dialect_name(write) or "duckdb"
     registry: Registry = asql_dialect.REGISTRY  # type: ignore[attr-defined]
@@ -206,7 +206,7 @@ def compile(
     return CompileResult(results, list(getattr(asql_dialect, "diagnostics", ())))
 
 
-def _reraise_coded(error: ParseError) -> t.NoReturn:
+def _reraise_coded(error: ParseError | TokenError, sql: str) -> t.NoReturn:
     """A parse error as it leaves `compile()`: always one with a code.
 
     An error a parser method raised with `raise_coded` passes as it is. One
@@ -215,9 +215,11 @@ def _reraise_coded(error: ParseError) -> t.NoReturn:
     original message, its line and column as the span, and the original as
     `__cause__`.
     """
-    from asql.stdlib.diagnostics.syntax import coded
+    from asql.stdlib.diagnostics.syntax import coded, coded_token_error
 
-    with_code = coded(error)
+    with_code = (
+        coded_token_error(error, sql) if isinstance(error, TokenError) else coded(error)
+    )
     if with_code is error:
         raise error
     raise with_code from error

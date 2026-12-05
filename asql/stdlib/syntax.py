@@ -19,7 +19,7 @@ import typing as t
 
 from sqlglot import exp
 from sqlglot.parser import Parser
-from sqlglot.tokens import TokenType
+from sqlglot.tokens import Token, TokenType
 
 from asql.core import REMOVE, Plugin
 from asql.core.provenance import remember
@@ -90,7 +90,8 @@ TIME_UNITS = frozenset(
 
 
 def _reject_hive_only_modifier(p: ASQLParser, keyword: str) -> None:
-    p.raise_coded(dx.HIVE_ORDERING, token=p._prev, keyword=keyword)
+    # sqlglot calls a modifier parser standing on the keyword.
+    p.raise_coded(dx.HIVE_ORDERING, keyword=keyword)
 
 
 def timezone_cast(p: ASQLParser, parse_next: Next) -> exp.Expr | None:
@@ -282,7 +283,15 @@ def _first_ordered(p: ASQLParser) -> exp.Expr:
     return exp.Window(this=exp.FirstValue(this=value), order=order)
 
 
-def count_shorthand(p: ASQLParser) -> exp.Expr:
+def count_shorthand(p: ASQLParser, token: Token | None = None) -> exp.Expr:
+    """`#...` as a count, placed at the `#` so an error about it says where."""
+    count = _count_shorthand(p)
+    if token is not None and "line" not in count.meta:
+        count.update_positions(token)
+    return count
+
+
+def _count_shorthand(p: ASQLParser) -> exp.Expr:
     """Parse ASQL # count shorthand (called after # is consumed).
 
     Syntax:
@@ -1006,7 +1015,9 @@ plugin.syntax("_parse_dcolon")(timezone_cast)
 plugin.table("CONJUNCTION", TokenType.DAMP, exp.And)
 
 # `#` starts the count shorthand; `@` a date literal.
-plugin.table("PRIMARY_PARSERS", TokenType.HASH, lambda p, token: count_shorthand(p))
+plugin.table(
+    "PRIMARY_PARSERS", TokenType.HASH, lambda p, token: count_shorthand(p, token)
+)
 plugin.table("PLACEHOLDER_PARSERS", TokenType.PARAMETER, date_literal)
 
 # `?` is the ternary operator, so it is not a column operator; `::` casts, or

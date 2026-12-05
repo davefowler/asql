@@ -20,7 +20,7 @@ from asql.dialect import ASQL
 from asql.errors import ASQLCompilationError, ASQLError, ASQLSyntaxError
 from asql.json_schema import json_to_asql
 from asql.schema import Schema
-from asql.stdlib.diagnostics.syntax import coded
+from asql.stdlib.diagnostics.syntax import coded, coded_token_error
 from asql.visual_dialect import VisualASQLGenerator
 
 from .examples import (
@@ -240,6 +240,7 @@ def error_response(
     error: Exception,
     label: str | None = None,
     limit: int | None = None,
+    query: str = "",
     **also: t.Any,
 ) -> dict[str, t.Any]:
     """`error` as the text every client shows, with the coded form beside it
@@ -247,8 +248,10 @@ def error_response(
 
     `label` replaces the default prefix (`Syntax Error`, `Compilation Error`,
     `Error`) and `limit` cuts the text short; `also` is what the endpoint's
-    responses carry besides (`success=False`). A parse error from an endpoint that parses without
-    `asql.compile()` gets the code `compile()` would have given it.
+    responses carry besides (`success=False`). A parse error from an
+    endpoint that parses without `asql.compile()` gets the code `compile()`
+    would have given it; so does a tokenizer error, given the `query` text it
+    is about.
     """
     text = (
         f"{label}: {error_text(error, limit=limit)}" if label else labelled_error(error)
@@ -257,6 +260,8 @@ def error_response(
     diagnostic = getattr(error, "diagnostic", None)
     if diagnostic is None and isinstance(error, sqlglot.errors.ParseError):
         diagnostic = coded(error).diagnostic
+    elif diagnostic is None and isinstance(error, sqlglot.errors.TokenError):
+        diagnostic = coded_token_error(error, query).diagnostic
     if diagnostic is not None:
         response["diagnostic"] = diagnostic.to_dict()
     return response
@@ -443,7 +448,7 @@ async def api_reverse_compile(request: ReverseCompileRequest) -> dict[str, t.Any
     except sqlglot.errors.ParseError as e:
         return error_response(e, "Parse Error", limit=500)
     except QUERY_ERRORS as e:
-        return error_response(e, "Error", limit=500)
+        return error_response(e, "Error", limit=500, query=request.sql)
 
     converted = join_statements(results)
     if not converted:
@@ -478,7 +483,7 @@ async def api_normalize(request: NormalizeRequest) -> dict[str, t.Any]:
             if statement is not None
         ]
     except QUERY_ERRORS as e:
-        return error_response(e)
+        return error_response(e, query=request.asql)
 
     statements = [statement for statement in statements if statement.strip()]
     if not statements:
@@ -655,7 +660,7 @@ async def parse_to_visual(request: VisualParseRequest) -> dict[str, t.Any]:
     except ASQLSyntaxError as e:
         return error_response(e, "Syntax error", success=False)
     except QUERY_ERRORS as e:
-        return error_response(e, "Parse error", success=False)
+        return error_response(e, "Parse error", query=asql_text, success=False)
     return {"success": True, "query": query_json}
 
 
@@ -687,7 +692,7 @@ async def parse_sql_to_visual(request: VisualParseSQLRequest) -> dict[str, t.Any
     except sqlglot.errors.ParseError as e:
         return error_response(e, "SQL Parse error", success=False)
     except QUERY_ERRORS as e:
-        return error_response(e, "Error", success=False)
+        return error_response(e, "Error", query=sql_text, success=False)
     return {"success": True, "query": query_json}
 
 

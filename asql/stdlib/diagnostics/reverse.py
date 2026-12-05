@@ -55,7 +55,7 @@ SQL_GROUPING_SETS = plugin.diagnostic(
     "ERR-SQL-GROUPING-SETS",
     title="ROLLUP, CUBE or GROUPING SETS",
     message=_MESSAGE,
-    fix="{advice}",
+    fix="Write one query per grouping level and combine them with `union all`.",
     doc=(
         "`group by` in ASQL groups at one level. ROLLUP, CUBE, GROUPING SETS "
         "and WITH TOTALS return several levels of grouping in one result, "

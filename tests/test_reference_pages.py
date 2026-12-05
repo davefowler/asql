@@ -4,10 +4,13 @@ registry: the page holds a marker, `docs/macros.py` fills it in."""
 from __future__ import annotations
 
 import importlib.util
+import re
 from pathlib import Path
 
+import duckdb
 import pytest
 
+import asql
 from asql import skills
 from asql.core import Plugin
 from asql.stdlib import REGISTRY
@@ -77,3 +80,80 @@ def test_tables_follow_the_registry_given():
 def test_unknown_table():
     with pytest.raises(skills.SkillError, match="no reference table"):
         skills.reference_table("settings")
+
+
+def test_keywords_page_lists_every_step_from_the_registry():
+    source = (DOCS / "reference" / "keywords.md").read_text()
+    assert "<!-- asql:steps -->" in source
+    page = _expanded("keywords.md")
+    assert "asql:steps" not in page
+    for step in REGISTRY.describe()["steps"]:
+        assert f"| `{step['keyword']}` |" in page
+        assert f"`{step['example']}`" in page
+    assert "## Pipeline Keywords" in page, "the hand-written sections stay"
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "<!-- asql:function -->",
+        "<!-- asql:operators postfix -->",
+        "<!-- asql:skill -->",
+        "<!-- asql:skill nope -->",
+        "<!-- asql:diagnostics errors -->",
+        "<!--asql:functions-->",
+    ],
+)
+def test_a_misspelt_marker_fails_the_build(marker):
+    with pytest.raises(ValueError, match="asql:") as raised:
+        _macros().expand_markers(f"# Page\n\n{marker}\n")
+    assert marker in str(raised.value)
+    assert "asql:functions" in str(raised.value), "the message lists the markers"
+
+
+def test_a_marker_mentioned_in_code_is_left_alone():
+    page = "Write `<!-- asql:function -->` on its own line.\n"
+    assert _macros().expand_markers(page) == page
+
+
+def test_every_docs_page_expands():
+    for path in sorted(DOCS.rglob("*.md")):
+        _macros().expand_markers(path.read_text())
+
+
+def test_a_runnable_fence_the_build_would_skip_fails_it():
+    macros = _macros()
+    indented = "- item\n\n    ```asql-play\n    from users\n    ```\n"
+    assert "from users" in macros.process_asql_blocks(indented, show_split_pane=False)
+    assert "```asql-play" not in macros.process_asql_blocks(
+        indented, show_split_pane=False
+    )
+    with pytest.raises(ValueError, match="asql-play"):
+        macros.process_asql_blocks(
+            '```asql-play title="x"\nfrom users\n```\n', show_split_pane=False
+        )
+
+
+_MATCHES = re.compile(r'email matches "([^"]+)"')
+
+
+@pytest.mark.parametrize(
+    "doc", ["spec.md", "syntax/expressions.md", "reference/operators.md"]
+)
+def test_documented_regex_example_matches_what_it_says(doc):
+    """`matches` takes a regular expression; the example on each page finds a
+    gmail address when it is run."""
+    patterns = _MATCHES.findall((DOCS / doc).read_text())
+    assert patterns, f'{doc} has no `email matches "..."` example'
+    con = duckdb.connect()
+    con.sql("CREATE TABLE users (email VARCHAR)")
+    con.sql("INSERT INTO users VALUES ('a@gmail.com'), ('b@gmailxcom.org')")
+    for pattern in patterns:
+        (sql,) = asql.compile(
+            f'from users where email matches "{pattern}" select email'
+        ).sql
+        assert con.sql(sql).fetchall() == [("a@gmail.com",)], pattern
+
+
+def test_integrating_page_shows_no_template_tags():
+    assert "{% raw %}" not in (DOCS / "integrating.md").read_text()

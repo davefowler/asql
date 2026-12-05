@@ -39,9 +39,9 @@ JOIN_AMBIGUOUS_LEFT = plugin.diagnostic(
     title="A join could attach to more than one earlier table",
     message=(
         "Cannot tell which table '{table}' joins to: the schema relates it to "
-        "more than one table already in the query"
+        "more than one table already in the query, which allows {options}"
     ),
-    fix="Write the condition, {options}.",
+    fix="Write the condition you mean after '{table}': {options}.",
     doc=(
         "In `from a & b & c` the new table is joined to the previous one when "
         "the schema relates them. When it does not, the earlier tables are "
@@ -79,7 +79,8 @@ JOIN_NO_RELATIONSHIP = plugin.diagnostic(
     title="A join has no condition and the schema has no relationship",
     message=(
         "Cannot infer how to join '{left}' to '{right}': no `on` clause, and no "
-        "relationship between the tables in the schema"
+        "relationship between the tables in the schema (the naming convention "
+        "would give `{example}`, and `infer_join_keys` is off)"
     ),
     fix=(
         "Add one, e.g. `join {right} on {example}`, or define the relationship "
@@ -136,10 +137,12 @@ STAR_COLUMN_NEEDS_TABLE = plugin.diagnostic(
     "ERR-STAR-COLUMN-NEEDS-TABLE",
     title="`except` names a column without its table in a query with joins",
     message=(
-        "`{column}` in except/rename/replace does not say which of the joined "
-        "tables ({tables}) it belongs to"
+        "`{column}` in except/rename/replace {problem}: the joined tables are {tables}"
     ),
-    fix="With a join, say which table the column belongs to, e.g. `{example}`.",
+    fix=(
+        "With a join, say which table the column belongs to: "
+        "`<table>.{column}`, with one of {tables}."
+    ),
     doc=(
         "In a query with joins `*` expands to one `table.*` per table, and each "
         "excluded column has to move to the star of the table that owns it. An "

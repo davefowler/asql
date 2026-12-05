@@ -385,6 +385,15 @@ def process_asql_blocks(markdown_content: str, show_split_pane: bool = True) -> 
         asql_pattern, replace_asql_block, markdown_content, flags=re.DOTALL
     )
 
+    # The pattern wants the fence's first line to be exactly ```asql-play: one
+    # with attributes after it would be shown as text and never compiled.
+    skipped = re.search(r"^[ \t]*`{3,}asql-play[^\n]*$", processed_content, re.M)
+    if skipped:
+        raise ValueError(
+            f"{skipped.group(0).strip()!r}: an asql-play fence takes nothing "
+            "after ```asql-play on its opening line"
+        )
+
     return processed_content
 
 
@@ -491,7 +500,10 @@ def insert_skill(markdown_content: str) -> str:
     from asql import skills
 
     def page(match: re.Match) -> str:
-        body = skills.body(match.group(1))
+        try:
+            body = skills.body(match.group(1))
+        except skills.SkillError:
+            return match.group(0)  # no such page: reported by expand_markers
         return re.sub(r"\A# .*\n+", "", body).rstrip()
 
     return _SKILL_MARKER.sub(page, markdown_content)
@@ -509,10 +521,18 @@ def insert_reference_tables(markdown_content: str) -> str:
         return markdown_content
     from asql import skills
 
-    return _REFERENCE_MARKER.sub(
-        lambda match: skills.reference_table(match.group(1), match.group(2) or ""),
-        markdown_content,
-    )
+    def table(match: re.Match) -> str:
+        try:
+            return skills.reference_table(match.group(1), match.group(2) or "")
+        except skills.SkillError:
+            return match.group(0)  # no such table: reported by expand_markers
+
+    return _REFERENCE_MARKER.sub(table, markdown_content)
+
+
+# A marker stands on a line of its own; whatever is still there after the
+# known ones are filled in was misspelt, and would silently leave a table out.
+_ANY_MARKER = re.compile(r"^[ \t]*<!--\s*asql:.*?-->[ \t]*$", re.MULTILINE)
 
 
 def expand_markers(markdown_content: str) -> str:
@@ -521,7 +541,17 @@ def expand_markers(markdown_content: str) -> str:
     pages as Markdown (`scripts/mkdocs_agent_markdown.py`)."""
     markdown_content = insert_diagnostics_reference(markdown_content)
     markdown_content = insert_reference_tables(markdown_content)
-    return insert_skill(markdown_content)
+    markdown_content = insert_skill(markdown_content)
+    left = _ANY_MARKER.search(markdown_content)
+    if left:
+        raise ValueError(
+            f"unknown marker {left.group(0).strip()}: the markers are "
+            "<!-- asql:functions -->, <!-- asql:steps -->, "
+            "<!-- asql:operators infix -->, <!-- asql:operators prefix -->, "
+            "<!-- asql:diagnostics error -->, <!-- asql:diagnostics warning --> "
+            "and <!-- asql:skill NAME -->"
+        )
+    return markdown_content
 
 
 def on_pre_page_macros(env) -> None:

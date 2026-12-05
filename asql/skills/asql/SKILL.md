@@ -11,7 +11,8 @@ ASQL is SQL in pipeline order: `from` a table, then one step after another,
 each reading the rows the step before it produced. `asql compile` turns it into
 SQL for the target warehouse. What this page does not list is written as in
 SQL: expressions, `case`, `in`, `over (...)`, subqueries, and every function
-of the target dialect.
+of the target dialect. A note like (postgres: `ERR-...`) marks what one
+target refuses, and with which error.
 
 ## Shape
 
@@ -35,7 +36,6 @@ from orders
   `select`. A total over all rows is `select sum(amount) as total`.
 - An aggregate without `as` gets a name: `sum(amount)` is `sum_amount`, `#` is
   `num`. Later steps use that name.
-- Line breaks and indentation carry no meaning. Comments are `--`.
 
 ## Steps
 
@@ -44,9 +44,9 @@ from orders
 | `where` | Keep the rows where a condition holds; after `group by` it filters the grouped rows. |
 | `select` | Choose the output columns; without it every column is kept. |
 | `extend` | Add computed columns and keep the existing ones: `extend expr as name, ...`. |
-| `except` | Drop the named columns and keep the rest. |
-| `rename` | Rename columns and keep the rest: `rename old as new, ...`. |
-| `replace` | Recompute a column in place and keep the rest: `replace col with expr, ...`. |
+| `except` | Drop the named columns and keep the rest. (postgres: `ERR-TARGET-STAR-NEEDS-SCHEMA`) |
+| `rename` | Rename columns and keep the rest: `rename old as new, ...`. (postgres: `ERR-TARGET-STAR-NEEDS-SCHEMA`) |
+| `replace` | Recompute a column in place and keep the rest: `replace col with expr, ...`. (postgres: `ERR-TARGET-STAR-NEEDS-SCHEMA`) |
 | `distinct` | Drop duplicate rows. |
 | `group by` | Aggregate: `group by key, ... ( aggregate, ... )`; the keys are output columns already. |
 | `having` | Filter the groups of the `group by` it follows (a `where` there does the same). |
@@ -101,8 +101,7 @@ The shorthand rule: a one-argument ASQL function may be written without
 parentheses, the name joined to its argument by a space or an underscore.
 `sum(amount)`, `sum amount` and `sum_amount` are the same; so are
 `days_since(created_at)`, `days since created_at` and `days_since_created_at`.
-Write the call form; expect the others in queries you read. A real column of
-that name wins over the shorthand.
+Write the call form; expect the others in queries you read.
 
 What ASQL adds to the target's own functions:
 
@@ -138,15 +137,16 @@ or a parenthesized pipeline (called as a source: `from big_orders(500)`).
 ## Compile and check
 
 ```text
-asql check query.asql --to postgres      prints ok, or the error (exit status 1)
+asql check query.asql --to postgres      prints ok, or the error (exit 1)
 asql compile query.asql --to postgres    prints the SQL
 echo "from users limit 5" | asql compile - --to duckdb
 ```
 
 `--schema schema.yml` gives the tables, columns and relationships (needed to
-join without `on`). `--plugin NAME` loads a file of definitions or a plugin.
-`--json` prints one object: `ok`, `sql`, `diagnostics`, and `error` on
-failure. Run `asql check` on every query you write, before you show it.
+join without `on`). `--plugin NAME` loads definitions. `--json` always prints
+one object: `ok`, `diagnostics`, `sql` (from `compile`), and `error` on
+failure. Exit 1: the query is wrong; 2: the command or a file is. Run
+`asql check` on every query you write, before you show it.
 
 ## Reading a diagnostic
 
@@ -159,6 +159,5 @@ error[ERR-FANOUT-UNPROTECTED]: what is wrong, with the names from the query
 
 `error[...]` means no SQL was produced; `warning[...]` comes with the SQL. Do
 what the `Fix:` line says, then run `asql check` again. `asql skill
-diagnostics` lists every code. An error without a code is one line ending in
-`Line N, Col: M`, where reading stopped: look at that token and the step
-before it.
+diagnostics` lists every code. A few errors have no code and are one plain
+line.

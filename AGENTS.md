@@ -145,7 +145,9 @@ cannot drift from the compiler:
   reads everything installed into a project, and copies go stale.
 - The docs site fills `<!-- asql:... -->` markers at build time
   (`docs/macros.py`): `asql:skill asql` (the cheat sheet), `asql:functions`,
-  `asql:operators infix|prefix`, `asql:diagnostics error|warning`.
+  `asql:steps`, `asql:operators infix|prefix`,
+  `asql:diagnostics error|warning`. A marker goes on a line of its own; one
+  that is misspelt fails the build.
   `scripts/mkdocs_agent_markdown.py` publishes a `.md` twin of every page and
   `llms-full.txt`; `docs/llms.txt` is hand-written and its links are tested
   (`tests/test_llms_txt.py`).

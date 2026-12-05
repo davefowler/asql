@@ -37,21 +37,45 @@ METRIC_IN_WHERE = plugin.diagnostic(
 
 METRIC_JOIN_NEEDS_GROUP_BY = plugin.diagnostic(
     "ERR-METRIC-JOIN-NEEDS-GROUP-BY",
-    title="A metric over a join without a protected `group by`",
+    title="A metric over a join without a `group by`",
     message=(
         "Metrics over a join need a group by with fanout protection on, so "
-        "the join cannot multiply the metric's rows; {metrics} has neither"
+        "the join cannot multiply the metric's rows; the select of {metrics} "
+        "has no group by"
     ),
     fix=(
-        "Aggregate the metric in its own step and join the result instead, or "
-        "add a `group by` and leave `fanout_protection` on."
+        "Add a `group by` to the select of {metrics}, or aggregate the metric "
+        "in its own step and join the result instead."
     ),
     doc=(
         "With a join in the query, ASQL has to show that the join does not "
         "repeat the rows a metric aggregates. It does that for a grouped "
         "select, where fanout protection can aggregate the many side first. "
-        "Without a `group by`, or with `fanout_protection` off, nothing checks "
+        "A select without a `group by` is not rewritten, so nothing checks "
         "the join."
+    ),
+)
+
+METRIC_JOIN_NEEDS_FANOUT_PROTECTION = plugin.diagnostic(
+    "ERR-METRIC-JOIN-NEEDS-FANOUT-PROTECTION",
+    title="A metric over a join with fanout protection off",
+    message=(
+        "Metrics over a join need a group by with fanout protection on, so "
+        "the join cannot multiply the metric's rows; {metrics} is computed "
+        "with `fanout_protection` off"
+    ),
+    fix=(
+        "Leave `fanout_protection` on for the query that computes {metrics} "
+        "(remove `SET fanout_protection = false`), or aggregate the metric in "
+        "its own step and join the result instead."
+    ),
+    doc=(
+        "Fanout protection is what proves that a join does not repeat the "
+        "rows a metric aggregates: it aggregates the many side before the "
+        "join. With `fanout_protection` off a plain aggregate keeps the "
+        "joined-row result, which is the caller's choice; a metric has one "
+        "meaning, defined in the graph, so ASQL does not compute it over rows "
+        "it cannot show are unrepeated."
     ),
 )
 
@@ -142,9 +166,13 @@ ATTRIBUTE_NOT_FOUND = plugin.diagnostic(
     title="A relationship has no attribute of that name",
     message=(
         'Relationship "{relationship}" (entity "{entity}") has no attribute '
-        '"{attribute}"'
+        '"{attribute}"; the attributes of {entity} are: {available}'
     ),
-    fix="Use one of the attributes the graph declares for {entity}: {available}.",
+    fix=(
+        "Use one of the attributes the graph declares for {entity} "
+        "({available}), or declare {attribute} on the model whose grain is "
+        "{entity}."
+    ),
     doc=(
         "`relationship.name` in a query over a graph model is an attribute of "
         "the relationship's entity, declared on the model whose grain is that "

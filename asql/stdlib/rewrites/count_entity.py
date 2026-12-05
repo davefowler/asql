@@ -62,7 +62,7 @@ def resolve_count_entities(stmt: exp.Expr, settings: CompileSettings) -> exp.Exp
                 tables=", ".join(a for a, _ in known),
             )
 
-        resolved = _entity_key(name, known, schema, has_unknown)
+        resolved = _entity_key(name, known, schema, has_unknown, count)
         if resolved is None:
             continue
         alias, key = resolved
@@ -87,8 +87,10 @@ def _entity_key(
     known: list[tuple[str, Table]],
     schema: Schema,
     has_unknown: bool,
+    count: exp.Count,
 ) -> tuple[str, str] | None:
-    """(table alias, column) in the query that identifies one `entity` row.
+    """(table alias, column) in the query that identifies one `entity` row,
+    for the `# entity` that `count` is.
 
     None means the key is not provable but an unknown query table (CTE, derived
     table) might own it, so the caller keeps `COUNT(name)`.
@@ -97,6 +99,7 @@ def _entity_key(
     if len(own) > 1:
         raise ASQLResolutionError.from_code(
             COUNT_ENTITY_AMBIGUOUS,
+            node=count,
             entity=entity,
             reason=f"the table appears as {', '.join(a for a, _ in own)}",
         )
@@ -106,6 +109,7 @@ def _entity_key(
         if pk is None:
             raise ASQLResolutionError.from_code(
                 COUNT_ENTITY_NO_KEY,
+                node=count,
                 entity=entity,
                 reason=f"table '{tbl.name}' has no primary key",
             )
@@ -124,6 +128,7 @@ def _entity_key(
             via = ", ".join(sorted(f"{a}.{c}" for a, c in found))
             raise ASQLResolutionError.from_code(
                 COUNT_ENTITY_AMBIGUOUS,
+                node=count,
                 entity=entity,
                 reason=f"relationships via {via}",
             )
@@ -138,6 +143,7 @@ def _entity_key(
     if owners:
         raise ASQLResolutionError.from_code(
             COUNT_ENTITY_AMBIGUOUS,
+            node=count,
             entity=entity,
             reason=(
                 f"no relationship from ({tables}) and several tables have "
@@ -146,6 +152,7 @@ def _entity_key(
         )
     raise ASQLResolutionError.from_code(
         COUNT_ENTITY_NO_KEY,
+        node=count,
         entity=entity,
         reason=(
             f"no relationship from ({tables}) and no query table has '{convention}'"

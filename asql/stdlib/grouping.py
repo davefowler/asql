@@ -16,6 +16,7 @@ from sqlglot.tokens import TokenType
 
 from asql.dialect import staging
 from asql.dialect.staging import GROUP_STAGE, expression_list, unwrap_spine
+from asql.errors import ASQLSyntaxError
 from asql.stdlib.diagnostics import syntax as dx
 
 if t.TYPE_CHECKING:
@@ -58,6 +59,7 @@ def keys_and_block(
     """
     block = _block_start(p)
     if block is None:
+        _reject_unclosed(p, after)
         keys = expression_list(p, after)
         return keys, None
 
@@ -81,6 +83,24 @@ def keys_and_block(
             dx.UNCLOSED, closer=")", opened=f"the aggregate block of `{after}`"
         )
     return keys, aggregates
+
+
+def _reject_unclosed(p: ASQLParser, after: str) -> None:
+    """A `(` in the step with no `)`: an aggregate block, or a call in the
+    keys, left open. sqlglot would say `Expecting )` and no more."""
+    end = p._find_transform_boundary_index()
+    depth = 0
+    for token in p._tokens[p._index : end]:
+        depth += (token.token_type == TokenType.L_PAREN) - (
+            token.token_type == TokenType.R_PAREN
+        )
+    if depth > 0:
+        p.raise_coded(
+            dx.UNCLOSED,
+            token=p._tokens[end] if end < p._tokens_size else p._tokens[-1],
+            closer=")",
+            opened=f"the parenthesis opened after `{after}`",
+        )
 
 
 _WORD = (TokenType.VAR, TokenType.IDENTIFIER)
@@ -242,11 +262,16 @@ def ordered_pick(
     if value is None or not p._in_aggregate_block:
         return None
     if len(order_expressions) != 1:
-        p.raise_coded(
-            dx.ORDERED_PICK_KEYS,
-            function="last" if last else "first",
-            count=len(order_expressions),
-        )
+        fields: dict[str, t.Any] = {
+            "function": "last" if last else "first",
+            "count": len(order_expressions),
+        }
+        if len(order_expressions) > 1:
+            # At the first key too many.
+            raise ASQLSyntaxError.at_node(
+                dx.ORDERED_PICK_KEYS, order_expressions[1], p.sql, **fields
+            )
+        p.raise_coded(dx.ORDERED_PICK_KEYS, **fields)
     ordered = order_expressions[0]
     if not isinstance(ordered, exp.Ordered):
         return None

@@ -12,8 +12,8 @@ With `--json` the same content is data: `diagnostics` holds the warnings and
 `diagnostic` the error, each with `code`, `message`, `fix` and `span`. In the
 messages below, `{name}` stands for a name from the query.
 
-Most errors have no code yet. Those are one-line messages ending in
-`Line N, Col: M`; the message says what was expected at that place.
+Some errors have no code yet. Those are plain one-line messages that say
+what was expected.
 
 A warning can be silenced for one query with
 `SET ignore_diagnostics = 'WARN-CODE';` as its first line. An error cannot.
@@ -50,7 +50,7 @@ An argument with nothing in it. A step made with `def` was called with an empty 
 
 ### ERR-ARGUMENTS-REFUSED
 
-A function that cannot take these arguments. The function exists and has no reading for the arguments it was given: `running_sum()` with no column to sum, or a column where a literal unit or number is required.
+A function that cannot take these arguments. The function exists and has no reading for the arguments it was given: a call with no arguments to a function that needs one, or a column where a literal is required.
 
 - Message: {name}() cannot be called with these arguments
 - Fix: Check what {name}() takes in the function reference: an argument is missing, or is of a kind the function does not accept.
@@ -73,8 +73,8 @@ An attribute lives on a model with a compound grain. Reading an attribute joins 
 
 A relationship has no attribute of that name. `relationship.name` in a query over a graph model is an attribute of the relationship's entity, declared on the model whose grain is that entity. The name is not among them: a typo, or a column of the model that the graph does not expose as an attribute.
 
-- Message: Relationship "{relationship}" (entity "{entity}") has no attribute "{attribute}"
-- Fix: Use one of the attributes the graph declares for {entity}: {available}.
+- Message: Relationship "{relationship}" (entity "{entity}") has no attribute "{attribute}"; the attributes of {entity} are: {available}
+- Fix: Use one of the attributes the graph declares for {entity} ({available}), or declare {attribute} on the model whose grain is {entity}.
 
 ### ERR-BUCKET-LABEL-COUNT
 
@@ -148,10 +148,10 @@ A definition's parameter list is not usable. The parameters of a definition are 
 
 ### ERR-DEF-RECURSION
 
-A definition that calls itself. A definition is expanded in place where it is used, so one that uses itself would expand without end. Recursion over rows (a parent/child table) is what the `recurse` step is for.
+A definition that calls itself. A definition is expanded in place where it is used, so one that uses itself would expand without end.
 
 - Message: `{name}` calls itself: a definition cannot call itself
-- Fix: Remove the call to `{name}` from its own body; use `recurse` to walk a hierarchy.
+- Fix: Remove the call to `{name}` from its own body.
 
 ### ERR-DEF-RESERVED-NAME
 
@@ -206,8 +206,8 @@ A date literal that is not a date. `@2025-01-10` is a date and `@2025-01-10T09:3
 
 A join could attach to more than one earlier table. In `from a & b & c` the new table is joined to the previous one when the schema relates them. When it does not, the earlier tables are tried; if two of them qualify, ASQL does not pick one, because the two joins return different rows.
 
-- Message: Cannot tell which table '{table}' joins to: the schema relates it to more than one table already in the query
-- Fix: Write the condition, {options}.
+- Message: Cannot tell which table '{table}' joins to: the schema relates it to more than one table already in the query, which allows {options}
+- Fix: Write the condition you mean after '{table}': {options}.
 
 ### ERR-JOIN-AMBIGUOUS-RELATIONSHIP
 
@@ -227,7 +227,7 @@ The `on <column>` shorthand names a key ASQL cannot place. `& users on user_id` 
 
 A join has no condition and the schema has no relationship. A join written without `on` takes its condition from a relationship declared in the schema. Guessing the key from column names is off by default, because a wrong guess compiles to a query that runs and returns the wrong rows.
 
-- Message: Cannot infer how to join '{left}' to '{right}': no `on` clause, and no relationship between the tables in the schema
+- Message: Cannot infer how to join '{left}' to '{right}': no `on` clause, and no relationship between the tables in the schema (the naming convention would give `{example}`, and `infer_join_keys` is off)
 - Fix: Add one, e.g. `join {right} on {example}`, or define the relationship in your schema. To guess keys from the `<table>_id` naming convention instead, enable `infer_join_keys` (`SET infer_join_keys = true`). For a cartesian product use `* {right}`.
 
 ### ERR-JOIN-OUTER-AFTER-WHERE
@@ -253,7 +253,7 @@ A joined subquery has no condition. ASQL infers a join condition from the schema
 
 ### ERR-JSON-NO-PIPELINE
 
-Visual JSON with no pipeline. Visual ASQL JSON is a pipeline object, or a list of pipeline objects for a query of several statements. An empty list or an empty object holds nothing to compile.
+Visual JSON with no pipeline. Visual ASQL JSON is a pipeline object, or a list of pipeline objects for a query of several statements. An empty list holds nothing to compile. (An empty object is a pipeline without a source: `ERR-JSON-NO-SOURCE`.)
 
 - Message: The visual JSON has no pipeline: it is {found}
 - Fix: Pass one pipeline object, with a `from` and a list of `transforms`, or a list of such objects, one per statement.
@@ -262,7 +262,7 @@ Visual JSON with no pipeline. Visual ASQL JSON is a pipeline object, or a list o
 
 A pipeline in the visual JSON without a source. Every pipeline starts from a table, a subquery or a stashed CTE. The `from` object of this one names none.
 
-- Message: A pipeline in the visual JSON has no source: its `from` is {found}
+- Message: A pipeline in the visual JSON has no source: {found}
 - Fix: Set `from.table` to the table's name; a source the form cannot model goes in `from.raw` as ASQL text.
 
 ### ERR-JSON-UNKNOWN-TYPE
@@ -279,12 +279,19 @@ A metric is used in a `where` before the grouping. A `where` before `group by` f
 - Message: Metric "{metric}" is an aggregate and cannot be used in a where before group by
 - Fix: Filter after the group by block, where {metric} has a value.
 
+### ERR-METRIC-JOIN-NEEDS-FANOUT-PROTECTION
+
+A metric over a join with fanout protection off. Fanout protection is what proves that a join does not repeat the rows a metric aggregates: it aggregates the many side before the join. With `fanout_protection` off a plain aggregate keeps the joined-row result, which is the caller's choice; a metric has one meaning, defined in the graph, so ASQL does not compute it over rows it cannot show are unrepeated.
+
+- Message: Metrics over a join need a group by with fanout protection on, so the join cannot multiply the metric's rows; {metrics} is computed with `fanout_protection` off
+- Fix: Leave `fanout_protection` on for the query that computes {metrics} (remove `SET fanout_protection = false`), or aggregate the metric in its own step and join the result instead.
+
 ### ERR-METRIC-JOIN-NEEDS-GROUP-BY
 
-A metric over a join without a protected `group by`. With a join in the query, ASQL has to show that the join does not repeat the rows a metric aggregates. It does that for a grouped select, where fanout protection can aggregate the many side first. Without a `group by`, or with `fanout_protection` off, nothing checks the join.
+A metric over a join without a `group by`. With a join in the query, ASQL has to show that the join does not repeat the rows a metric aggregates. It does that for a grouped select, where fanout protection can aggregate the many side first. A select without a `group by` is not rewritten, so nothing checks the join.
 
-- Message: Metrics over a join need a group by with fanout protection on, so the join cannot multiply the metric's rows; {metrics} has neither
-- Fix: Aggregate the metric in its own step and join the result instead, or add a `group by` and leave `fanout_protection` on.
+- Message: Metrics over a join need a group by with fanout protection on, so the join cannot multiply the metric's rows; the select of {metrics} has no group by
+- Fix: Add a `group by` to the select of {metrics}, or aggregate the metric in its own step and join the result instead.
 
 ### ERR-METRIC-UNSAFE-JOIN
 
@@ -319,7 +326,7 @@ A word the step needs is missing. Several steps are written with a fixed word be
 A name is missing. A place that takes a name has none, or has something that cannot be one: `total as` at the end of a step, `stash as` with no name for the CTE, `rename` with no column, a `def` whose parameter list holds something other than names.
 
 - Message: Expected {what} after `{after}`
-- Fix: Write {what} after `{after}`; a name that is also a keyword goes in double quotes.
+- Fix: Write {what} after `{after}`.
 
 ### ERR-MISSING-NUMBER
 
@@ -349,6 +356,13 @@ SQL that ASQL cannot spell. Converting SQL to ASQL met a clause ASQL has no synt
 - Message: now() takes no arguments, and was given {arguments}
 - Fix: Write `now()`; for a moment in the past write `7 days ago`.
 
+### ERR-ORDER-POSITION-AFTER-STAR
+
+`order by <number>` counts across `*` where a window needs the ordering. A running or rolling window, `prior()` and `next()` without their own `over (order by ...)` are ordered by the expression the query's `order by` names. A position is looked up in the select list as written, and `*` there stands for however many columns the table has, so a position at or after it could be any of them, or the window itself.
+
+- Message: `order by {position}` counts columns at or after `*` in the select list, and the columns `*` stands for are not known where {function} takes its ordering from the query
+- Fix: Order by the column's name in place of {position}, or write an explicit `over (order by ...)` on the function.
+
 ### ERR-ORDER-POSITION-OUT-OF-RANGE
 
 `order by <number>` names a column the query does not have. `order by 2` sorts by the second selected column. A window function that takes its ordering from the query needs the expression behind that position, and there is none when the number is larger than the select list.
@@ -361,7 +375,7 @@ SQL that ASQL cannot spell. Converting SQL to ASQL met a clause ASQL has no synt
 first/last in an aggregate block with several ordering keys. Inside an aggregate block `first(x order by d)` compiles to ARG_MIN(x, d) and `last` to ARG_MAX, which compare one value. Ordering by several keys needs a row-per-group step, which `per ... first by` is.
 
 - Message: {function}(x order by ...) in an aggregate block takes one ordering key, and this one has {count}
-- Fix: Order by a single key, or deduplicate before grouping: `per <keys> first by <key>`.
+- Fix: Order by a single key, or deduplicate before grouping: `per <keys> {function} by <key>`.
 
 ### ERR-PER-OPERATION
 
@@ -389,7 +403,7 @@ first/last in an aggregate block with several ordering keys. Inside an aggregate
 `recurse` follows a step it cannot carry into the recursion. `recurse` compiles to a recursive CTE: the rows the `where` picks, then the table read again for each level below them. A join, a `group by`, a `select` or an `order by` written before it applies to the starting rows only and has no place in the levels that follow, so ASQL refuses it instead of dropping it.
 
 - Message: recurse walks one table from the rows a `where` picks; {problem} before it would be lost
-- Fix: Either {move} (`from employees where id = 1 recurse(manager_id) ...`), or name the rows so far with `stash as` and recurse over that name.
+- Fix: Either write {problem} after recurse (`from employees where id = 1 recurse(manager_id) ...`), or name the rows so far with `stash as` and recurse over that name.
 
 ### ERR-RECURSE-NEEDS-TABLE
 
@@ -473,7 +487,7 @@ A DISTINCT ON that is not one row-per-key step. `SELECT DISTINCT ON (keys) ... O
 ROLLUP, CUBE or GROUPING SETS. `group by` in ASQL groups at one level. ROLLUP, CUBE, GROUPING SETS and WITH TOTALS return several levels of grouping in one result, which an aggregate block cannot express.
 
 - Message: Cannot write this SQL as ASQL: there is no ASQL spelling for {clause}
-- Fix: {advice}
+- Fix: Write one query per grouping level and combine them with `union all`.
 
 ### ERR-SQL-JOIN-KIND
 
@@ -507,15 +521,15 @@ A TRY_ or SAFE function. `TRY_TO_NUMBER(x)` and BigQuery's `SAFE.` prefix return
 
 `except` names a column without its table in a query with joins. In a query with joins `*` expands to one `table.*` per table, and each excluded column has to move to the star of the table that owns it. An unqualified name, or one qualified with a table that is not in the query, has no star to go to.
 
-- Message: `{column}` in except/rename/replace does not say which of the joined tables ({tables}) it belongs to
-- Fix: With a join, say which table the column belongs to, e.g. `{example}`.
+- Message: `{column}` in except/rename/replace {problem}: the joined tables are {tables}
+- Fix: With a join, say which table the column belongs to: `<table>.{column}`, with one of {tables}.
 
 ### ERR-STAR-MODIFIER
 
 `* REPLACE` or `* RENAME` in SQL read into the visual form. SQL's `SELECT * REPLACE (expr AS a)` changes column `a` in place. ASQL reads `replace` and `rename` after a star as steps of their own, which without a schema put the column last, so the text would not mean what the SQL did.
 
 - Message: `* {modifier} (...)` has no ASQL spelling that keeps the column where it was
-- Fix: List the columns in the select, or use the `{step}` step.
+- Fix: List the columns in the select, or use the `replace` or `rename` step.
 
 ### ERR-STEP-AFTER-BARE-GROUP
 
@@ -593,6 +607,13 @@ A parenthesis or bracket is not closed. An aggregate block, a call or a list com
 
 - Message: Expected `{closer}` to close {opened}
 - Fix: Add `{closer}` where {opened} ends.
+
+### ERR-UNCLOSED-QUOTE
+
+A quote that is never closed. A string, or a quoted name, runs to the end of the query: its closing quote is missing, or a quote inside it ended it early and the next one opened another. The position is the quote that was left open.
+
+- Message: The {quote} opened here has no closing {quote}
+- Fix: Add the closing {quote}. Inside a string, a single quote is written twice (`'it''s'`).
 
 ### ERR-UNEXPECTED-TOKEN
 

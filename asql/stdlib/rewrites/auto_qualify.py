@@ -105,9 +105,14 @@ def _expand_select_star_with_qualification(select: exp.Select) -> None:
                     raise ASQLCompilationError.from_code(
                         STAR_COLUMN_NEEDS_TABLE,
                         node=column,
-                        column=column.sql(),
+                        column=column.name,
+                        problem=(
+                            f"is qualified with `{column.table}`, which is not "
+                            "a table of this query"
+                            if column.table
+                            else "does not say which table it belongs to"
+                        ),
                         tables=", ".join(refs),
-                        example=f"{refs[0]}.{column.name}",
                     )
             # Replace first * with table.* for each table
             for table_ref in refs:

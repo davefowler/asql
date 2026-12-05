@@ -12,8 +12,15 @@ import typing as t
 from sqlglot import exp
 from sqlglot.tokens import TokenType
 
+from asql.core.diagnostics import Declared
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
+
+if t.TYPE_CHECKING:
+    from asql.stdlib.diagnostics import syntax as dx
+else:
+    # The standard library's modules import this one.
+    dx = Declared("asql.stdlib.diagnostics.syntax")
 
 
 def unwrap_spine(key: exp.Expr) -> exp.Expr:
@@ -144,13 +151,6 @@ def pipe_cte_output_columns(query: exp.Query) -> set[str] | None:
     return None
 
 
-def _dx() -> t.Any:
-    # Imported when first needed: the standard library's modules import this one.
-    from asql.stdlib.diagnostics import syntax
-
-    return syntax
-
-
 def expression_list(p: t.Any, after: str) -> list[exp.Expr]:
     """One or more comma-separated expressions; `after` names the step for
     the error. A trailing comma or an empty list is an error, not fewer items."""
@@ -158,14 +158,14 @@ def expression_list(p: t.Any, after: str) -> list[exp.Expr]:
     if p._prev and p._prev.token_type == TokenType.COMMA:
         trailing_comma(p)
     if not items:
-        p.raise_coded(_dx().MISSING_EXPRESSION, what="an expression", after=after)
+        p.raise_coded(dx.MISSING_EXPRESSION, what="an expression", after=after)
     return items
 
 
 def trailing_comma(p: t.Any) -> t.NoReturn:
     """The list just read ended in a comma: point at the comma."""
     raise p.coded_error(
-        _dx().TRAILING_COMMA,
+        dx.TRAILING_COMMA,
         token=p._prev,
         before=f"`{p._curr.text}`" if p._curr else "the end of the query",
     )
@@ -175,7 +175,7 @@ def condition(p: t.Any, after: str) -> exp.Expr:
     """The condition of `having` / `qualify`; missing is an error."""
     parsed = p._parse_assignment()
     if parsed is None:
-        p.raise_coded(_dx().MISSING_EXPRESSION, what="a condition", after=after)
+        p.raise_coded(dx.MISSING_EXPRESSION, what="a condition", after=after)
     return t.cast(exp.Expr, parsed)
 
 
@@ -217,7 +217,7 @@ def _stage_read(select: exp.Select) -> exp.CTE | None:
 
 def _refuse(written: str, why: str, advice: str) -> t.NoReturn:
     raise ASQLCompilationError.from_code(
-        _dx().CLOSED_STAGE_REFERENCE, written=written, why=why, advice=advice
+        dx.CLOSED_STAGE_REFERENCE, written=written, why=why, advice=advice
     )
 
 
