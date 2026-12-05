@@ -239,6 +239,59 @@ def _null_ordering(expression: exp.Ordered) -> str:
     return " nulls first" if nulls_first else " nulls last"
 
 
+# What `::` can follow as printed: it binds tighter than every operator.
+_CAST_OPERAND_ATOMS = (
+    exp.Column,
+    exp.Identifier,
+    exp.Literal,
+    exp.Paren,
+    exp.Subquery,
+    exp.Cast,
+    exp.Bracket,
+    exp.Dot,
+    exp.Null,
+    exp.Boolean,
+    exp.Var,
+    exp.Placeholder,
+    exp.Parameter,
+)
+
+
+def _is_single_call(text: str) -> bool:
+    """Whether `text` is one word or one call `name(...)`, as opposed to an
+    operator spelling (`a ?? b`, `7 days ago`) or `f(a) ?? g(b)`."""
+    name, paren, rest = text.partition("(")
+    if not name.replace(".", "").replace("_", "").isalnum():
+        return False
+    if not paren:
+        return True
+    depth, quote = 1, ""
+    for position, char in enumerate(rest):
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "'\"`":
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return position == len(rest) - 1
+    return False
+
+
+def _cast_operand_sql(operand: exp.Expr | None, text: str) -> str:
+    """`text` in parentheses unless `::` applies to all of it as printed:
+    `(a + 1)::INT`, because `a + 1::INT` casts the 1."""
+    if isinstance(operand, exp.Window):
+        tight = text.endswith(")")
+    elif isinstance(operand, exp.Func) and not isinstance(operand, exp.Cast):
+        tight = _is_single_call(text)
+    else:
+        tight = isinstance(operand, _CAST_OPERAND_ATOMS) and not text.startswith("-")
+    return text if tight else f"({text})"
+
+
 class ASQLGenerator(Generator):
     """Generator for ASQL. Converts SQLGlot AST back to ASQL syntax.
 
@@ -433,7 +486,7 @@ class ASQLGenerator(Generator):
         if cast_style == "function":
             return f"CAST({expr_sql} AS {type_sql})"
         else:
-            return f"{expr_sql}::{type_sql}"
+            return f"{_cast_operand_sql(expression.this, expr_sql)}::{type_sql}"
 
     def preprocess(self, expression: exp.Expr) -> exp.Expr:
         """Refuse the TRY_/SAFE variants that would print as the failing form.
