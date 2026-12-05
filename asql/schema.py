@@ -80,14 +80,18 @@ def _checked(data: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     for name, table in tables.items():
         _text(name, "a name in tables", "a string")
         here = f"tables.{name}"
-        columns = table
+        # A table, or its `columns`, left null is a table with no columns.
+        columns = [] if table is None else table
         if isinstance(table, dict):
-            columns = table.get("columns", [])
+            columns = table.get("columns")
+            columns = [] if columns is None else columns
             here += ".columns"
             for key, value in table.items():
+                if key == "columns":
+                    continue
                 if isinstance(value, dict) and "distinct_values" in value:
                     _values(value["distinct_values"], f"tables.{name}.{key}")
-        elif not isinstance(table, list):
+        elif table is not None and not isinstance(table, list):
             raise _refuse(here, "a list of columns or a mapping with `columns`", table)
         if isinstance(columns, dict):
             for column, kind in columns.items():

@@ -47,10 +47,11 @@ VALUES: dict[str, t.Any] = {
 _SPOTS: list[tuple[tuple[t.Any, ...], str, str]] = [
     ((), "null,a number,text,empty text,a list,true", "the schema"),
     (("tables",), "null,a number,text,empty text,a list,true", "tables"),
-    (("tables", "orders"), "null,a number,text,empty text,true", "tables.orders"),
+    # null is not here: a table or its columns left null is a table with none.
+    (("tables", "orders"), "a number,text,empty text,true", "tables.orders"),
     (
         ("tables", "orders", "columns"),
-        "null,a number,text,empty text,true",
+        "a number,text,empty text,true",
         "tables.orders.columns",
     ),
     (
