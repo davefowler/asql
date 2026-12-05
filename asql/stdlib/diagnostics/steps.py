@@ -10,8 +10,9 @@ RECURSE_AFTER_STEP = plugin.diagnostic(
         "before it would be lost"
     ),
     fix=(
-        "Either {move} (`from employees where id = 1 recurse(manager_id) ...`), "
-        "or name the rows so far with `stash as` and recurse over that name."
+        "Either write {problem} after recurse "
+        "(`from employees where id = 1 recurse(manager_id) ...`), or name the "
+        "rows so far with `stash as` and recurse over that name."
     ),
     doc=(
         "`recurse` compiles to a recursive CTE: the rows the `where` picks, "

@@ -442,8 +442,13 @@ def build_bucket(args: list[exp.Expr]) -> exp.Expr:
         if isinstance(arg, exp.EQ):
             # Keyword argument: start=0, end=100, width=10
             key = arg.this.name.lower() if hasattr(arg.this, "name") else str(arg.this)
-            val = _extract_literal_value(arg.expression)
-            if key in ("start", "end", "width") and val is not None:
+            if key in ("start", "end", "width"):
+                val = _extract_literal_value(arg.expression)
+                if isinstance(val, str) or val is None:
+                    raise _bucket_usage(
+                        f"{key} is `{arg.expression.sql()}`, which is not a number",
+                        arg.expression,
+                    )
                 kwargs[key] = float(val)
         else:
             positional_args.append(arg)
@@ -457,6 +462,10 @@ def build_bucket(args: list[exp.Expr]) -> exp.Expr:
         if width_val <= 0:
             raise _bucket_usage(
                 f"width is {width_val:g}, which is not greater than zero", input_expr
+            )
+        if end_val < start_val:
+            raise _bucket_usage(
+                f"end ({end_val:g}) is less than start ({start_val:g})", input_expr
             )
 
         # Generate boundaries from start, end, width

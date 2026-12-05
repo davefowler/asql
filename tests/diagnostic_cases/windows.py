@@ -15,6 +15,9 @@ CASES: dict[str, dict[str, object]] = {
     "ERR-ORDER-POSITION-OUT-OF-RANGE": {
         "sql": "from sales select day, running_sum(amount) as total order by 3",
     },
+    "ERR-ORDER-POSITION-AFTER-STAR": {
+        "sql": "from sales select *, running_sum(amount) as total order by 1",
+    },
     "ERR-ROLLING-WINDOW-SIZE": {
         "sql": "from sales select rolling_sum(amount, n) as total order by day",
     },

@@ -108,6 +108,7 @@ def _order_without_aliases(
     expressions: inside OVER (...) an output alias is not yet defined."""
     from asql.errors import ASQLCompilationError
     from asql.stdlib.diagnostics.windows import (
+        ORDER_POSITION_AFTER_STAR,
         ORDER_POSITION_OUT_OF_RANGE,
         WINDOW_ORDERED_BY_ITSELF,
     )
@@ -120,6 +121,16 @@ def _order_without_aliases(
         position = ordered.this
         if isinstance(position, exp.Literal) and position.is_int:
             index = int(position.name) - 1
+            stars = [i for i, e in enumerate(select.expressions) if e.is_star]
+            if stars and index >= stars[0]:
+                # `*` is not expanded yet: what a later position holds, and
+                # how many columns there are, is unknown.
+                raise ASQLCompilationError.from_code(
+                    ORDER_POSITION_AFTER_STAR,
+                    node=position,
+                    position=position.name,
+                    function=f"`{window.this.sql()}`",
+                )
             if not 0 <= index < len(select.expressions):
                 raise ASQLCompilationError.from_code(
                     ORDER_POSITION_OUT_OF_RANGE,

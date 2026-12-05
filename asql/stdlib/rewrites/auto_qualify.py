@@ -107,7 +107,7 @@ def _expand_select_star_with_qualification(select: exp.Select) -> None:
                         node=column,
                         column=column.sql(),
                         tables=", ".join(refs),
-                        example=f"{refs[0]}.{column.name}",
+                        name=column.name,
                     )
             # Replace first * with table.* for each table
             for table_ref in refs:

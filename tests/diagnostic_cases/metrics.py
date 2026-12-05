@@ -44,6 +44,11 @@ CASES: dict[str, dict[str, object]] = {
         "sql": _ITEMS + "select volume",
         "schema": _schema(),
     },
+    "ERR-METRIC-JOIN-NEEDS-FANOUT-PROTECTION": {
+        "sql": _ITEMS + "group by transactions.status ( volume )",
+        "schema": _schema(),
+        "fanout_protection": False,
+    },
     "ERR-METRIC-WRONG-MODEL": {
         "sql": "from line_items group by quantity ( volume )",
         "schema": _schema(),
