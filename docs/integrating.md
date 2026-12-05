@@ -233,6 +233,8 @@ the whole reference. That page is generated from the compiler:
 
 ```bash
 asql skill                 # the language on one page (the cheat sheet)
+asql skill patterns        # worked examples: windows, spine, pivot, subqueries, fan-out
+asql skill steps           # every step, with an example
 asql skill functions       # every function, with an example
 asql skill diagnostics     # every error and warning code, with its fix
 asql skill --plugin macros.asql   # the same, with your own definitions on the page

@@ -1,9 +1,12 @@
 """The ASQL skill: what an AI agent reads before it writes a query.
 
-Three pages, rendered from `templates/` against a registry:
+Five pages, rendered from `templates/` against a registry:
 
-- `asql`: the core page (pipeline shape, steps, operators, the shorthand
-  rule, `def`, the CLI, how to read a diagnostic). Kept to 1-2k tokens.
+- `asql`: the core page (pipeline shape, the steps most queries use, the
+  operators, the shorthand rule, `def`, the CLI, how to read a diagnostic),
+  with one line for each thing the other pages hold. Kept to 1-2k tokens.
+- `patterns`: worked examples of what takes more than one step.
+- `steps`: every step with an example.
 - `functions`: every function with its forms and an example.
 - `diagnostics`: every error and warning code with its fix.
 
@@ -46,6 +49,12 @@ PAGES: dict[str, tuple[str, str]] = {
         "SKILL.md",
         "the language on one page: steps, operators, shorthand, def, the CLI",
     ),
+    "patterns": (
+        "patterns.md",
+        "worked examples: windows after group by, spine, pivot, subqueries, "
+        "set operations, fan-out",
+    ),
+    "steps": ("steps.md", "every step, with an example"),
     "functions": ("functions.md", "every function, with its forms and an example"),
     "diagnostics": ("diagnostics.md", "every error and warning code, with its fix"),
 }
@@ -227,8 +236,10 @@ class _Page:
     def helpers(self) -> dict[str, t.Any]:
         return {
             "steps": self.steps_table,
+            "step_names": self.step_names,
             "other_steps": self.other_steps,
             "operators": self.operators_table,
+            "operator_forms": self.operator_forms,
             "names": self.function_names,
             "functions": self.functions_table,
             "other_functions": self.other_functions,
@@ -256,11 +267,23 @@ class _Page:
             return _table(("Step", "What it does", "Example"), rows)
         return _table(("Step", "What it does"), self._step_rows(keywords))
 
-    def other_steps(self) -> str:
-        """The steps no `steps(...)` call has placed, or nothing."""
+    def step_names(self, *keywords: str) -> str:
+        """The step keywords as inline code, checked against the registry."""
+        for keyword in keywords:
+            if keyword not in self.steps:
+                raise SkillError(
+                    f"the template names step {keyword!r}; none is registered"
+                )
+        self.placed_steps.update(keywords)
+        return ", ".join(f"`{keyword}`" for keyword in keywords)
+
+    def other_steps(self, examples: bool = False) -> str:
+        """The steps no `steps(...)` or `step_names(...)` call has placed, or
+        nothing."""
         rest = [k for k in self.steps if k not in self.placed_steps]
-        self.placed_steps.update(rest)
-        return _table(("Step", "What it does"), self._step_rows(rest)) if rest else ""
+        if not rest:
+            return ""
+        return self.steps_table(*rest, examples=examples)
 
     def _step_rows(self, keywords: t.Iterable[str]) -> list[tuple[str, str]]:
         return [(_code(k), self._doc(self.steps[k])) for k in keywords]
@@ -284,6 +307,19 @@ class _Page:
         ]
         header = ("Operator", "What it does", *(["Example"] if examples else []))
         return _table(header, rows)
+
+    def operator_forms(self, position: str) -> str:
+        """Every word operator at one position as it is written, on one
+        line: `a contains b`, `a starts with b`, ..."""
+        return ", ".join(
+            _code(
+                f"a {op['spelling']} b"
+                if position == "infix"
+                else f"{op['spelling']} a"
+            )
+            for op in self.operators
+            if op["position"] == position
+        )
 
     # functions
 
