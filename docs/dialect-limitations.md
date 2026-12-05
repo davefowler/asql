@@ -56,7 +56,7 @@ from events
 
 These databases have no cast that returns NULL on failure. ASQL raises instead of compiling to `CAST`, which would fail on the rows `try_cast` is there for.
 
-**Workaround for unsupported dialects**: Use a plain cast (`value::int`) where the input is known to be clean, or guard it (`value matches '^[0-9]+$' ? value::int : null`).
+**Workaround for unsupported dialects**: Use a plain cast (`value::int`) where the input is known to be clean, or test the value first (`value matches '^-?[0-9]+$' ? value::int : null`). The error message says the same, with the cast as it was written.
 
 ---
 
