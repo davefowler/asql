@@ -21,11 +21,15 @@ def strip_group_by_aliases(ast: exp.Expr) -> exp.Expr:
 
         # `coalesce(region, 'unknown') as region`: GROUP BY region would bind
         # to the input column on most engines, so such keys keep their
-        # expression. Any other column name mentioned in the SELECT counts.
+        # expression. Any column name the query reads from its input counts:
+        # `& customers on orders.customer_id = customers.id` and then
+        # `group by customers.id as customer_id` names an input column in
+        # the join condition only. (`order by` and `having` may name the
+        # alias itself, so they say nothing.)
+        reading = [*select.expressions, *select.args.get("joins", [])]
+        reading += [select.args[k] for k in ("from_", "where") if select.args.get(k)]
         referenced = {
-            column.name
-            for expression in select.expressions
-            for column in expression.find_all(exp.Column)
+            column.name for part in reading for column in part.find_all(exp.Column)
         }
         new_exprs = []
         for group_expr in group.expressions:
