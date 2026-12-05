@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Reference pages follow the registry: the function table of `docs/reference/functions.md` and the word-operator tables of `docs/reference/operators.md` are generated at build time from each registration's `doc` and `example` (`<!-- asql:functions -->`, `<!-- asql:operators infix -->`; `asql.skills.reference_table()`), with the hand-written sections kept around them
 - Docs site for AI agents: every page is also published as Markdown beside its HTML (`syntax/pipe.md`), with the generated parts filled in and ` ```asql-play ` fences as ` ```asql `; `llms-full.txt` holds every nav page in order; `docs/llms.txt` is the hand-written index, starting with the install command and the cheat sheet. A [Cheat Sheet](docs/reference/cheatsheet.md) page shows the generated core skill. Written by an MkDocs hook (`scripts/mkdocs_agent_markdown.py`), inside the normal docs build
 - Docs: "Command Line" and "AI Agents" sections in [Integrating ASQL](docs/integrating.md)
 - A skill for AI agents, generated from the registry and shipped in the package: `asql skill` prints the language on one page (about 2k tokens: pipeline shape, steps, operators, the shorthand rule, `def`, the CLI, how to read a diagnostic), `asql skill functions` every function with an example, `asql skill diagnostics` every error and warning code with its fix; `--plugin NAME` adds a plugin's functions, steps, operators, definitions and codes to the pages. `asql init skills [--dir DIR]` writes one short pointer skill (`.claude/skills/asql/SKILL.md`) that tells an agent to run `asql skill` first. The standard pages are committed under `asql/skills/asql/`; `just skills` regenerates them and a test fails when they are stale
@@ -55,6 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/architecture.md` is rewritten to describe the code as it is (core, standard library, pipeline parser, passes)
 
 ### Fixed
+- Docs: `reference/operators.md` said `matches` takes a LIKE pattern; it takes a regular expression (the generated table now says what the compiler does)
 - Fanout protection: unqualified columns are placed through the schema's column lists; aggregates inside expressions (`sum(a.x) / count(b.y)`), in HAVING and ORDER BY, selects with aggregates and no `group by`, `?&` / `?&?` joins and reverse-direction queries with HAVING / ORDER BY / LIMIT are protected; `SUM(DISTINCT ...)` and `FILTER` aggregates are no longer pre-aggregated per key
 - Alias reuse on targets without lateral aliases: grouped selects (`sum(amount) as total, total / count(*) as avg`), union branches and subqueries, table-qualified columns, aliases named like a source column, and output aliases in HAVING and ORDER BY expressions (PostgreSQL rejects them)
 - A later stage's reference to an auto-named column (`group by region (sum(amount)) select sum_amount`) is no longer expanded into a second call

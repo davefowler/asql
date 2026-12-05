@@ -83,6 +83,24 @@ def body(name: str = "asql", registry: Registry | None = None) -> str:
     return text.lstrip("\n")
 
 
+def reference_table(
+    kind: str, which: str = "", registry: Registry | None = None
+) -> str:
+    """A Markdown table of everything of one kind in the registry, with
+    examples: `functions`, `steps`, or `operators` (`which`: `infix`, `prefix`
+    or both). The docs site's reference pages are filled in with these."""
+    from asql.stdlib import REGISTRY
+
+    page = _Page(registry or REGISTRY, REGISTRY)
+    if kind == "functions":
+        return page.other_functions()
+    if kind == "steps":
+        return page.steps_table(*page.steps, examples=True)
+    if kind == "operators" and which in ("", "infix", "prefix"):
+        return page.operators_table(which, examples=True)
+    raise SkillError(f"no reference table for {' '.join((kind, which)).strip()!r}")
+
+
 def write_skill_files() -> list[Path]:
     """Rewrite the committed pages (`just skills`)."""
     written = []
@@ -176,7 +194,7 @@ class _Page:
 
     # steps
 
-    def steps_table(self, *keywords: str) -> str:
+    def steps_table(self, *keywords: str, examples: bool = False) -> str:
         """`| step | what it does |` for the named steps, in that order."""
         for keyword in keywords:
             if keyword not in self.steps:
@@ -184,6 +202,14 @@ class _Page:
                     f"the template names step {keyword!r}; none is registered"
                 )
         self.placed_steps.update(keywords)
+        if examples:
+            rows = [
+                (*row, _code(self.steps[keyword]["example"]))
+                for keyword, row in zip(
+                    keywords, self._step_rows(keywords), strict=True
+                )
+            ]
+            return _table(("Step", "What it does", "Example"), rows)
         return _table(("Step", "What it does"), self._step_rows(keywords))
 
     def other_steps(self) -> str:
@@ -197,8 +223,8 @@ class _Page:
 
     # operators
 
-    def operators_table(self) -> str:
-        """Every word operator, as it is written."""
+    def operators_table(self, position: str = "", examples: bool = False) -> str:
+        """Every word operator (or those at one position), as it is written."""
         rows = [
             (
                 _code(
@@ -207,10 +233,13 @@ class _Page:
                     else f"{op['spelling']} a"
                 ),
                 _cell(op["doc"]),
+                *([_code(op["example"])] if examples else []),
             )
             for op in self.operators
+            if position in ("", op["position"])
         ]
-        return _table(("Operator", "What it does"), rows)
+        header = ("Operator", "What it does", *(["Example"] if examples else []))
+        return _table(header, rows)
 
     # functions
 

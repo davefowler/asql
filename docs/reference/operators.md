@@ -185,15 +185,12 @@ uniq(user_id) as unique_users      -- COUNT(DISTINCT user_id)
 
 ASQL provides intuitive string matching operators that are more readable than SQL's `LIKE` syntax.
 
-| Operator | Description | SQL Equivalent | Example |
-|----------|-------------|----------------|---------|
-| `contains "pattern"` | Case-sensitive substring match | `LIKE '%pattern%'` | `where email contains "@gmail.com"` |
-| `icontains "pattern"` | Case-insensitive substring match | `ILIKE '%pattern%'` (PostgreSQL) or `LOWER(column) LIKE LOWER('%pattern%')` | `where email icontains "gmail"` |
-| `starts with "pattern"` | Case-sensitive prefix match | `LIKE 'pattern%'` | `where name starts with "John"` |
-| `istarts with "pattern"` | Case-insensitive prefix match | `ILIKE 'pattern%'` or `LOWER(column) LIKE LOWER('pattern%')` | `where domain istarts with "https://"` |
-| `ends with "pattern"` | Case-sensitive suffix match | `LIKE '%pattern'` | `where filename ends with ".pdf"` |
-| `iends with "pattern"` | Case-insensitive suffix match | `ILIKE '%pattern'` or `LOWER(column) LIKE LOWER('%pattern')` | `where email iends with ".com"` |
-| `matches "pattern"` | LIKE pattern matching (with `%` and `_` wildcards) | `LIKE 'pattern'` | `where email matches "%@gmail.com"` |
+This table is generated from the compiler's registry.
+
+<!-- asql:operators infix -->
+
+The case-insensitive operators compile to `ILIKE` where the dialect has it,
+and to `LOWER(column) LIKE LOWER(pattern)` elsewhere.
 
 ### Examples
 
@@ -211,10 +208,10 @@ where name istarts with "john"
 where filename iends with ".pdf"
 ```
 
-**Pattern matching with wildcards:**
+**Regular expressions:**
 ```asql
-where email matches "%@gmail.com"
-where phone matches "555-___-____"
+where email matches "@gmail\.com$"
+where phone matches "^555-[0-9]{3}-[0-9]{4}$"
 ```
 
 **With logical operators:**
@@ -229,11 +226,17 @@ where upper(name) contains "JOHN"
 where (email ?? "") contains "@"
 ```
 
-**Note**: The `matches` operator uses LIKE syntax (with `%` and `_` wildcards), not regex. Case-insensitive operators use `ILIKE` for PostgreSQL and dialects that support it; otherwise they compile to `LOWER(column) LIKE LOWER(pattern)`.
+**Note**: `matches` takes a regular expression, not a LIKE pattern; for `%` and `_` wildcards write `like`.
 
 ---
 
 ## Date Operators
+
+### Date Parts
+
+Each gives a number; `month(d)` and the other [date truncation functions](functions.md#date-truncation-functions) give a date. This table is generated from the compiler's registry.
+
+<!-- asql:operators prefix -->
 
 ### Date Literal
 

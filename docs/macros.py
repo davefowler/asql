@@ -497,11 +497,30 @@ def insert_skill(markdown_content: str) -> str:
     return _SKILL_MARKER.sub(page, markdown_content)
 
 
+_REFERENCE_MARKER = re.compile(r"<!-- asql:(functions|operators|steps)(?: (\w+))? -->")
+
+
+def insert_reference_tables(markdown_content: str) -> str:
+    """Replace `<!-- asql:functions -->`, `<!-- asql:steps -->` and
+    `<!-- asql:operators infix -->` (or `prefix`) with the table of everything
+    of that kind in the registry: name, one-line description and example, as
+    written on the registration (`doc=`, `example=`)."""
+    if "<!-- asql:" not in markdown_content:
+        return markdown_content
+    from asql import skills
+
+    return _REFERENCE_MARKER.sub(
+        lambda match: skills.reference_table(match.group(1), match.group(2) or ""),
+        markdown_content,
+    )
+
+
 def expand_markers(markdown_content: str) -> str:
     """Fill in every `<!-- asql:... -->` marker: the parts of a page that are
     generated from the registry. Also used by the hook that publishes the
     pages as Markdown (`scripts/mkdocs_agent_markdown.py`)."""
     markdown_content = insert_diagnostics_reference(markdown_content)
+    markdown_content = insert_reference_tables(markdown_content)
     return insert_skill(markdown_content)
 
 
