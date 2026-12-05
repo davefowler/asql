@@ -40,6 +40,22 @@ CASES: dict[str, dict[str, object]] = {
     "ERR-DEF-NAME-TAKEN": {"sql": "def month(a) = a; from orders"},
     "ERR-DEF-PARAMETERS": {"sql": "def ratio(a, a) = a / a; from orders"},
     "ERR-DEF-RECURSION": {"sql": "def twice(a) = twice(a) * 2; from orders"},
+    "ERR-DEF-EXPANSION-LIMIT": {
+        "sql": (
+            "def one(a) = a + 1; def two(a) = one(a) + one(a); "
+            "from orders select two(two(amount)) as y"
+        ),
+        "max_def_expansion": 10,
+    },
+    "ERR-DEF-TOO-DEEP": {
+        "sql": "def f0(a) = a + 1; "
+        + "".join(f"def f{i}(a) = f{i - 1}(a) + 1; " for i in range(1, 52))
+        + "from orders select f51(amount) as y"
+    },
+    "ERR-NESTED-TOO-DEEPLY": {
+        "sql": "from orders select " + "(" * 400 + "amount" + ")" * 400 + " as y"
+    },
+    "ERR-SETTING-NOT-INLINE": {"sql": "SET max_def_expansion = 0; from orders"},
     "ERR-DEF-STEP-CYCLE": {"sql": _STEP_CYCLE},
     "ERR-STEP-AFTER-BARE-GROUP": {
         "sql": "from orders group by region where amount > 5"

@@ -350,6 +350,19 @@ SCHEMA_SET_INLINE = plugin.diagnostic(
     ),
 )
 
+SETTING_NOT_INLINE = plugin.diagnostic(
+    "ERR-SETTING-NOT-INLINE",
+    title="A setting only the caller can set",
+    message="`{setting}` cannot be set inline with `SET {setting}`",
+    fix="Pass it to the call: `asql.transpile(query, {setting}=...)`.",
+    doc=(
+        "Some settings are limits the program that compiles the query puts "
+        "on it, such as how much its definitions may expand to. A query "
+        "that could `SET` one could lift its own limit, so these are given "
+        "to `asql.compile()` or `asql.transpile()` as arguments only."
+    ),
+)
+
 # --- def ------------------------------------------------------------------------
 
 DEF_KEYWORD_PARAMETER = plugin.diagnostic(

@@ -1,4 +1,4 @@
-# ASQL: SQL with Analytics Built In
+# ASQL: SQL for Analytics
 
 Analytic SQL (ASQL) is a query language designed for analytics work. It's a **superset of SQL** — any standard SQL query is valid ASQL — with a **pipe syntax** that flows top-to-bottom, **built-in helpers** for common analytics patterns (like dbt_utils macros), and **cross-dialect** compilation handled automatically.
 
@@ -20,6 +20,27 @@ Think of it as SQL with analytics superpowers. Write ASQL, get standard SQL for 
 - [Count shorthand](concepts/shorthand.md) — `#` is `COUNT(*)`, `##col` is `COUNT(DISTINCT col)`, and `order by -x` sorts descending. Less punctuation for the patterns you write constantly.
 - [Multi-dialect output](reference/index.md) — compiles to standard SQL for PostgreSQL, BigQuery, Snowflake, DuckDB, and more, so you can always read and run the generated query.
 - [Extensible](learn-more/plugins.md) — name your own functions and pipeline steps with `def`, or add functions, steps, operators and whole-query rewrites from Python. Like macros, but they work on the parsed query, not on text.
+
+---
+
+## Why Now
+
+AI writes most SQL now, so a nicer syntax for *writing* queries matters less
+than it used to. Three other things matter more.
+
+- **You still have to read it.** Someone reviews and approves what the AI
+  wrote, and reviewing a pile of nested, inside-out SQL is slow and easy to
+  get wrong. A query that reads top to bottom, one step per line, is quicker
+  to check.
+- **You keep control of what things mean.** [Definitions and plugins](learn-more/plugins.md)
+  and [metrics and relationships](concepts/semantic-layer.md) put your team's
+  knowledge into the language: what "revenue" is, how tables join, which join
+  would inflate a total. The AI writes against those, and the compiler
+  [warns or refuses](concepts/fanout.md) when a query goes outside them.
+- **It makes a visual editor possible.** A pipeline of steps maps onto a UI of
+  steps; nested SQL does not. Visual ASQL in the [playground](playground.md)
+  is built on that: the same query as text or as blocks, converted both ways
+  without loss.
 
 ---
 

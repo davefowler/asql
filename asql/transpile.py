@@ -21,6 +21,7 @@ from sqlglot.errors import ErrorLevel, ParseError, TokenError, UnsupportedError
 
 from asql.core import Context, Diagnostic, Plugin, Registry
 from asql.core.diagnostics import ignored_codes
+from asql.core.macros import nested_too_deeply
 from asql.core.passes import run_passes
 from asql.errors import ASQLDialectError
 
@@ -170,12 +171,23 @@ def compile(
 
     # Parse with ASQL (runs parser-stage transforms)
     try:
+        return _compile(sql, asql_dialect, write, pretty)
+    except RecursionError:
+        # sqlglot walks the tree on the Python stack.
+        raise nested_too_deeply() from None
+
+
+def _compile(
+    sql: str, asql_dialect: t.Any, write: t.Any, pretty: bool
+) -> CompileResult:
+    """Parse ASQL, run the compile-stage passes, print for `write`."""
+    try:
         asts = sqlglot.parse(sql, dialect=asql_dialect)
     except (ParseError, TokenError) as error:
         _reraise_coded(error, sql)
 
     ctx_target = _get_dialect_name(write) or "duckdb"
-    registry: Registry = asql_dialect.REGISTRY  # type: ignore[attr-defined]
+    registry: Registry = asql_dialect.REGISTRY
 
     # Refuse a bad ignore_diagnostics whether or not anything is compiled.
     ignored_codes(asql_dialect.settings.get("ignore_diagnostics"), registry.diagnostics)

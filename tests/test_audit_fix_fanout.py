@@ -15,9 +15,9 @@ import pytest
 
 import asql
 from asql.errors import ASQLCompilationError
-from asql.schema import Relationship, Schema, Table
+from asql.schema import Column, Relationship, Schema, Table
 
-from .execution.test_execution import _fanout_schema
+from .execution.test_execution import _fanout_schema, _fanout_schema_with_returns
 
 _JOIN = "from orders & order_items on orders.order_id = order_items.order_id "
 _REVERSE = "from order_items & orders on order_items.order_id = orders.order_id "
@@ -87,6 +87,97 @@ def test_unqualified_many_side_column_outside_aggregates_is_seen(con) -> None:
     not collapse order_items to its join key (which loses `item_id`)."""
     with pytest.raises(ASQLCompilationError, match="order_items"):
         _sql(_JOIN + "group by item_id (sum(shipping_cost) as s)")
+
+
+# --- PR #34 review, finding 5: grouped at the many side's grain --------------
+# `sum(orders.shipping_cost)` grouped by an order_items column is inflated
+# when several items can share the key's value, and is not when the key is
+# unique in order_items: each group is then one joined row. The schema says
+# which: `item_id` above is an ordinary column; below it is the primary key
+# (or declared unique).
+
+
+def _schema_with_item_key(**marks: bool) -> Schema:
+    schema = _fanout_schema()
+    items = schema.get_table("order_items")
+    assert items is not None
+    items.add_column(Column(name="item_id", **marks))
+    return schema
+
+
+_PER_ITEM = [(1, 5), (2, 5), (3, 7), (4, 7), (5, 7)]
+
+
+def test_group_by_a_column_the_schema_does_not_call_unique_still_raises() -> None:
+    for key in ("item_id", "order_items.item_id"):
+        with pytest.raises(ASQLCompilationError, match="Fanout.*order_items"):
+            _sql(_JOIN + f"group by {key} (sum(orders.shipping_cost) as s)")
+
+
+@pytest.mark.parametrize("marks", [{"primary_key": True}, {"unique": True}])
+@pytest.mark.parametrize("key", ["order_items.item_id", "item_id"])
+@pytest.mark.parametrize("join", [_JOIN, _REVERSE])
+def test_group_by_the_many_sides_unique_column_is_one_row_per_group(
+    con, marks: dict[str, bool], key: str, join: str
+) -> None:
+    query = join + f"group by {key} (sum(orders.shipping_cost) as s) order by 1"
+    sql = _sql(query, _schema_with_item_key(**marks))
+    assert _rows(con, sql) == _PER_ITEM
+    # What the plain join gives: nothing was inflated, nothing to protect.
+    plain = asql.transpile(query, write="duckdb", fanout_protection=False)[0]
+    assert _rows(con, plain) == _PER_ITEM
+
+
+def test_unique_key_among_other_group_keys(con) -> None:
+    sql = _sql(
+        _JOIN + "group by orders.customer_id, order_items.item_id "
+        "(sum(orders.shipping_cost) as s, count(*) as n) order by 2",
+        _schema_with_item_key(primary_key=True),
+    )
+    assert _rows(con, sql) == [(10, i, s, 1) for i, s in _PER_ITEM]
+
+
+def test_an_expression_over_the_unique_column_is_not_a_unique_key() -> None:
+    with pytest.raises(ASQLCompilationError, match="Fanout.*order_items"):
+        _sql(
+            _JOIN + "group by order_items.item_id % 2 as odd "
+            "(sum(orders.shipping_cost) as s)",
+            _schema_with_item_key(primary_key=True),
+        )
+
+
+def _items_keyed_with_returns() -> Schema:
+    schema = _fanout_schema_with_returns()
+    items = schema.get_table("order_items")
+    assert items is not None
+    items.add_column(Column(name="item_id", primary_key=True))
+    return schema
+
+
+_WITH_RETURNS = _JOIN + "& returns on orders.order_id = returns.order_id "
+
+
+def test_another_fanout_beside_the_grouped_one_is_still_protected(con) -> None:
+    """One row per item; order 2's two returns must not double its cost."""
+    con.sql(
+        "create table returns as select * from (values (2, 100), (2, 101)) "
+        "t(order_id, return_id)"
+    )
+    sql = _sql(
+        _WITH_RETURNS
+        + "group by order_items.item_id (sum(orders.shipping_cost) as s) order by 1",
+        _items_keyed_with_returns(),
+    )
+    assert _rows(con, sql) == [(3, 7), (4, 7), (5, 7)]
+
+
+def test_another_fanout_that_cannot_be_rewritten_still_raises() -> None:
+    with pytest.raises(ASQLCompilationError, match="Fanout.*matching returns row"):
+        _sql(
+            _WITH_RETURNS + "where returns.return_id > 100 "
+            "group by order_items.item_id (sum(orders.shipping_cost) as s)",
+            _items_keyed_with_returns(),
+        )
 
 
 def test_undecidable_column_is_not_guessed() -> None:

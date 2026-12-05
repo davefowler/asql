@@ -186,6 +186,21 @@ class TestConfig:
         )
         assert sql == "SELECT * FROM orders WHERE status = 'paid'"
 
+    def test_one_plugin_written_as_a_string(self, macros_file: Path):
+        # `plugins: macros.asql` in YAML is a string, not a list of one; it
+        # was read as a list of its characters (unknown plugin 'm').
+        config_path = macros_file.parent / "asql.config.json"
+        config_path.write_text(json.dumps({"plugins": "macros.asql"}))
+        config = ASQLConfig.load(config_path)
+        assert config.plugins == ["macros.asql"]
+        assert [plugin.name for plugin in config.load_plugins()] == ["macros"]
+
+    def test_plugins_that_are_not_names_are_refused(self):
+        with pytest.raises(ValueError, match="plugins.*a name or a list of names"):
+            ASQLConfig.from_dict({"plugins": {"macros.asql": True}})
+        with pytest.raises(ValueError, match="plugins.*a name or a list of names"):
+            ASQLConfig.from_dict({"plugins": 3})
+
     def test_no_plugins_by_default(self):
         config = ASQLConfig.from_dict({})
         assert config.plugins == [] and config.load_plugins() == []
