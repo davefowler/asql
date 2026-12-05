@@ -203,6 +203,28 @@ class TestVisualRoundTrip:
         assert back.startswith("def safe_divide(a, b) = a / nullif(b, 0)\n")
         assert asql.transpile(back) == asql.transpile(self.QUERY)
 
+    @pytest.mark.parametrize(
+        ("definition", "call"),
+        [
+            # The body is itself a remembered call: the definition's call is
+            # what was written, not the body's (PR #34 review).
+            ("def f(x) = month(x)", "f(d)"),
+            ("def f(x) = slugify(month(x))", "f(d)"),
+            ("def f(x) = days_since(x)", "f(d)"),
+            ("def same(x) = x", "same(month(d))"),
+            ("def f(x) = month(x)\ndef g(x) = f(x)", "g(d)"),
+        ],
+    )
+    def test_a_body_that_is_a_call_round_trips_as_the_definitions_call(
+        self, definition, call
+    ):
+        query = f"{definition}\nfrom t select {call} as m"
+        (text,) = sqlglot.transpile(query, read="asql", write="visual_asql")
+        back = json_to_asql(json.loads(text))
+        assert back.startswith(definition + "\n")
+        assert f"select {call} as m" in back
+        assert asql.transpile(back) == asql.transpile(query)
+
 
 class TestStepShape:
     """`def name(params) = <pipeline steps>`, used as `name(args)` in a pipeline."""
