@@ -461,7 +461,7 @@ class TestDiagnostics:
     def test_a_coded_error_has_its_diagnostic_beside_the_text(self) -> None:
         from asql.errors import ASQLCompilationError
         from asql.playground.app import error_response
-        from asql.stdlib.diagnostics import FANOUT_UNPROTECTED
+        from asql.stdlib.diagnostics.fanout import FANOUT_UNPROTECTED
 
         error = ASQLCompilationError.from_code(
             FANOUT_UNPROTECTED,

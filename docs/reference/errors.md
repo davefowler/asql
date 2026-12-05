@@ -19,7 +19,7 @@ changes the behaviour, the fix names it.
 Most of ASQL's errors do not have a code yet; they are plain messages. This
 page grows as they are given one.
 
-This page is generated from the declarations in `asql/stdlib/diagnostics.py`.
+This page is generated from the declarations in `asql/stdlib/diagnostics/`.
 
 ## Codes
 

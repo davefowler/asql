@@ -12,7 +12,7 @@ from sqlglot.optimizer.qualify_columns import qualify_columns
 
 from asql.errors import ASQLDialectError
 from asql.functions import ALIAS_FUNC_META, week_trunc
-from asql.stdlib.diagnostics import RELATIVE_DATE_TYPE_UNKNOWN
+from asql.stdlib.diagnostics.dates import RELATIVE_DATE_TYPE_UNKNOWN
 from asql.stdlib.targets.sqlglot_schema_adapter import to_sqlglot_schema
 
 if t.TYPE_CHECKING:

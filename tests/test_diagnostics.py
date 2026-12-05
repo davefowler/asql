@@ -18,6 +18,8 @@ from asql.errors import ASQLCompilationError, ASQLError
 from asql.schema import Column, Relationship, Schema, Table
 from asql.stdlib import REGISTRY
 
+from .diagnostic_cases import all_cases
+
 _DATE_FILTER = "from orders where created_at >= 7 days ago"
 _UNKNOWN_TYPE = "WARN-RELATIVE-DATE-TYPE-UNKNOWN"
 
@@ -204,21 +206,10 @@ def test_an_error_without_a_code_is_unchanged() -> None:
 
 # --- the registry ---------------------------------------------------------------
 
-# One query that fires each code the standard library declares. A new code
-# needs an entry here, so no code exists that nothing can produce.
-_FIRES: dict[str, dict[str, object]] = {
-    _UNKNOWN_TYPE: {"sql": _DATE_FILTER, "write": "bigquery"},
-    "WARN-FANOUT-COUNT-STAR": {
-        "sql": _JOIN
-        + "group by orders.customer_id (sum(orders.shipping_cost) as s, # as n)",
-        "schema": _fanout_schema(),
-    },
-    "ERR-FANOUT-UNPROTECTED": {
-        "sql": _JOIN + "where order_items.quantity > 1 "
-        "group by orders.customer_id (sum(orders.shipping_cost) as s)",
-        "schema": _fanout_schema(),
-    },
-}
+# tests/diagnostic_cases/ holds one query that fires each declared code, a
+# module per area. A new code needs a case there, so no code exists that
+# nothing can produce.
+_FIRES = all_cases()
 
 
 def test_every_declared_code_has_a_query_that_fires_it() -> None:

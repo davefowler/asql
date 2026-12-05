@@ -33,7 +33,7 @@ from orders where created_at >= 7 days ago
 or `asql.compile(query, ignore_diagnostics="WARN-A, WARN-B")`. Only warnings
 can be ignored; naming an error, or a code nothing declares, is refused.
 
-This page is generated from the declarations in `asql/stdlib/diagnostics.py`.
+This page is generated from the declarations in `asql/stdlib/diagnostics/`.
 A [plugin](../learn-more/plugins.md#errors-and-warnings) declares its own
 codes the same way.
 

@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from sqlglot import exp
 
 from asql.errors import ASQLCompilationError
-from asql.stdlib.diagnostics import FANOUT_COUNT_STAR, FANOUT_UNPROTECTED
+from asql.stdlib.diagnostics.fanout import FANOUT_COUNT_STAR, FANOUT_UNPROTECTED
 
 if t.TYPE_CHECKING:
     from asql.config import CompileSettings
