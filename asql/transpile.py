@@ -19,6 +19,7 @@ from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import ErrorLevel, UnsupportedError
 
 from asql.core import Context, Plugin, Registry
+from asql.core.macros import nested_too_deeply
 from asql.core.passes import run_passes
 from asql.errors import ASQLDialectError
 
@@ -117,10 +118,19 @@ def transpile(
         asql_dialect = _with_plugins(dialect_class, plugins)(**kwargs)
 
     # Parse with ASQL (runs parser-stage transforms)
+    try:
+        return _compile(sql, asql_dialect, write, pretty)
+    except RecursionError:
+        # sqlglot walks the tree on the Python stack.
+        raise nested_too_deeply() from None
+
+
+def _compile(sql: str, asql_dialect: t.Any, write: t.Any, pretty: bool) -> list[str]:
+    """Parse ASQL, run the compile-stage passes, print for `write`."""
     asts = sqlglot.parse(sql, dialect=asql_dialect)
 
     ctx_target = _get_dialect_name(write) or "duckdb"
-    registry: Registry = asql_dialect.REGISTRY  # type: ignore[attr-defined]
+    registry: Registry = asql_dialect.REGISTRY
 
     results = []
     for ast in asts:

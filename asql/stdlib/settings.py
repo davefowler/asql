@@ -6,6 +6,7 @@ come from these declarations.
 """
 
 from asql.core import Plugin
+from asql.core.macros import DEFAULT_EXPANSION_LIMIT, EXPANSION_LIMIT_SETTING
 
 plugin = Plugin("asql.settings")
 
@@ -22,6 +23,16 @@ plugin.setting(
     "schema",
     inline=False,
     description="Tables, columns and relationships, for join inference and column operators",
+)
+# Not settable inline: it is the host's guard against a query whose
+# definitions multiply (asql.core.macros), and a query must not lift it.
+plugin.setting(
+    EXPANSION_LIMIT_SETTING,
+    DEFAULT_EXPANSION_LIMIT,
+    inline=False,
+    description=(
+        "Most syntax nodes the `def`s of one statement may expand to (0: no limit)"
+    ),
 )
 plugin.setting(
     "auto_spine",

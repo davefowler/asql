@@ -58,9 +58,14 @@ def remember(
     `month(d)`, and was written `f(d)`).
     """
     if all(isinstance(arg, exp.Expr) for arg in args):
-        node.meta[ORIGIN_META] = Origin(
-            kind, name.lower(), tuple(a.copy() for a in args)
-        )
+        origin = Origin(kind, name.lower(), tuple(a.copy() for a in args))
+        # The origin's arguments say how everything below `node` was written,
+        # and a printer that spells the origin never looks below it. Left on
+        # both, each level of nesting would carry its arguments' origins
+        # twice, and `f(f(f(...)))` would double in size with every level.
+        for below in node.walk():
+            below.meta.pop(ORIGIN_META, None)
+        node.meta[ORIGIN_META] = origin
     return node
 
 
