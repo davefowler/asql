@@ -21,6 +21,7 @@ from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 from asql.stdlib import grouping
 from asql.stdlib.diagnostics.functions import NOW_ARGUMENTS
+from asql.stdlib.diagnostics import syntax as dx
 
 plugin = Plugin("asql.functions")
 
@@ -177,7 +178,7 @@ def _last(p: t.Any) -> exp.Expr:
     """last(value order by x) → the value on the last row by that ordering."""
     value = p._parse_expression()
     if not value:
-        p.raise_error("Expected expression after last(")
+        p.raise_coded(dx.MISSING_EXPRESSION, what="an expression", after="last(")
 
     if not p._match(TokenType.ORDER_BY):
         # No ORDER BY form: an ordinary function call.
@@ -186,7 +187,7 @@ def _last(p: t.Any) -> exp.Expr:
 
     order_expressions = p._parse_csv(p._parse_ordered)
     if not p._curr or p._curr.token_type != TokenType.R_PAREN:
-        p.raise_error("Expected ) to close last(...)")
+        p.raise_coded(dx.UNCLOSED, closer=")", opened="`last(`")
 
     picked = grouping.ordered_pick(p, value, order_expressions, last=True)
     if picked is not None:

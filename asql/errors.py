@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import re
 import typing as t
+from dataclasses import replace
+
+from sqlglot.errors import ParseError
 
 if t.TYPE_CHECKING:
     from sqlglot import exp
+    from sqlglot.tokens import Token
 
     from asql.core.diagnostics import Diagnostic, DiagnosticDef
+
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
 class ASQLError(Exception):
@@ -47,6 +55,24 @@ class ASQLError(Exception):
         diagnostic = definition.format(node, **fields)
         return cls(diagnostic.message, diagnostic=diagnostic)
 
+    @classmethod
+    def at_token(
+        cls,
+        definition: DiagnosticDef,
+        token: Token,
+        sql: str = "",
+        context_length: int = 100,
+        **fields: t.Any,
+    ) -> t.Self:
+        """An error with a code found while parsing: `definition` filled in
+        with `fields`, at `token` of the query text `sql`."""
+        from asql.core.diagnostics import span_of_token
+
+        error = cls.from_code(definition, **fields)
+        assert error.diagnostic is not None
+        error.diagnostic = replace(error.diagnostic, span=span_of_token(token))
+        return error
+
     @property
     def code(self) -> str | None:
         return self.diagnostic.code if self.diagnostic else None
@@ -60,10 +86,91 @@ class ASQLError(Exception):
         return self.message
 
 
-class ASQLSyntaxError(ASQLError):
-    """Syntax error in ASQL query."""
+class ASQLSyntaxError(ASQLError, ParseError):
+    """The query text cannot be read: a parse error with a code.
 
-    pass
+    It is also a `sqlglot.errors.ParseError`, for two reasons. The parser
+    backtracks by catching `ParseError` (`_try_parse`), so an error raised
+    inside a speculative parse must be one or the attempt could not be
+    abandoned. And code written before parse errors had codes catches
+    `ParseError`; it keeps working. `errors` has sqlglot's shape (one entry:
+    `description`, `line`, `col`, `start_context`, `highlight`,
+    `end_context`), and `context` is the query text around the error with
+    the offending token underlined, as sqlglot prints it.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        position: int | None = None,
+        diagnostic: Diagnostic | None = None,
+        errors: list[dict[str, t.Any]] | None = None,
+        context: str = "",
+    ):
+        super().__init__(message, position, diagnostic)
+        self.errors = errors or []
+        self.context = context
+
+    @classmethod
+    def at_token(
+        cls,
+        definition: DiagnosticDef,
+        token: Token,
+        sql: str = "",
+        context_length: int = 100,
+        **fields: t.Any,
+    ) -> t.Self:
+        from sqlglot.errors import highlight_sql
+
+        error = super().at_token(definition, token, **fields)
+        context, before, highlight, after = highlight_sql(
+            sql=sql,
+            positions=[(token.start, token.end)],
+            context_length=context_length,
+        )
+        error.context = context
+        error.errors = [
+            {
+                "description": error.message,
+                "line": token.line,
+                "col": token.col,
+                "start_context": before,
+                "highlight": highlight,
+                "end_context": after,
+                "into_expression": None,
+            }
+        ]
+        return error
+
+    @classmethod
+    def from_parse_error(
+        cls, definition: DiagnosticDef, error: ParseError, **fields: t.Any
+    ) -> t.Self:
+        """A `ParseError` sqlglot raised, under the code `definition`.
+
+        The definition's templates may use `message` (sqlglot's description of
+        the first error) and `near` (the token it points at). The span is that
+        token's; raise the result `from error` to keep the original.
+        """
+        from asql.core.diagnostics import Span
+
+        first: dict[str, t.Any] = error.errors[0] if error.errors else {}
+        highlight = first.get("highlight") or ""
+        message = first.get("description") or _ANSI.sub("", str(error))
+        coded = cls.from_code(definition, message=message, near=highlight, **fields)
+        line, col = first.get("line"), first.get("col")
+        if line and col:
+            assert coded.diagnostic is not None
+            # sqlglot gives the column the token ends on.
+            start = Span(line=line, column=max(1, col - max(len(highlight) - 1, 0)))
+            coded.diagnostic = replace(coded.diagnostic, span=start)
+        coded.errors = list(error.errors)
+        if first:
+            coded.context = (
+                f"{first.get('start_context') or ''}\033[4m{highlight}\033[0m"
+                f"{first.get('end_context') or ''}"
+            )
+        return coded
 
 
 class ASQLCompilationError(ASQLError):

@@ -25,6 +25,7 @@ from asql.core import REMOVE, Plugin
 from asql.core.provenance import remember
 from asql.dialect.staging import time_interval
 from asql.stdlib import grouping
+from asql.stdlib.diagnostics import syntax as dx
 from asql.stdlib.rewrites.count_entity import ENTITY_CANDIDATE
 
 if t.TYPE_CHECKING:
@@ -63,7 +64,7 @@ def dangling_coalesce(p: ASQLParser, parse_next: Next) -> exp.Expr | None:
         and not this.expressions
         and p._prev.token_type == TokenType.DQMARK
     ):
-        p.raise_error("Expected an expression after `??`")
+        p.raise_coded(dx.MISSING_EXPRESSION, what="an expression", after="??")
     return this
 
 
@@ -89,9 +90,7 @@ TIME_UNITS = frozenset(
 
 
 def _reject_hive_only_modifier(p: ASQLParser, keyword: str) -> None:
-    p.raise_error(
-        f"`{keyword}` is not ASQL — use `order by` (`order by -col` for descending)"
-    )
+    p.raise_coded(dx.HIVE_ORDERING, token=p._prev, keyword=keyword)
 
 
 def timezone_cast(p: ASQLParser, parse_next: Next) -> exp.Expr | None:
@@ -162,8 +161,7 @@ def _pivot(p: ASQLParser) -> exp.Pivot | None:
     # Parse the pivot column
     pivot_col = p._parse_column()
     if pivot_col is None:
-        p.raise_error("Expected a column after 'by'")
-        return None
+        p.raise_coded(dx.MISSING_EXPRESSION, what="a column", after="pivot ... by")
 
     # Check for optional 'values' clause
     values: list[exp.Expr] = []
@@ -197,12 +195,18 @@ def _unpivot(p: ASQLParser) -> exp.Pivot | None:
 
     # Expect 'into' keyword
     if not p._match_text_seq("INTO"):
-        p.raise_error("Expected 'into' after unpivot columns")
+        p.raise_coded(
+            dx.MISSING_KEYWORD, keyword="into", after="the columns of `unpivot`"
+        )
 
     # Parse name and value column identifiers
     name_col = p._parse_id_var()
     if not p._match(TokenType.COMMA):
-        p.raise_error("Expected comma between name and value columns")
+        p.raise_coded(
+            dx.MISSING_KEYWORD,
+            keyword=",",
+            after="the name column of `unpivot ... into`",
+        )
     value_col = p._parse_id_var()
 
     # Build SQLGlot UNPIVOT expression
@@ -260,14 +264,16 @@ def _first_ordered(p: ASQLParser) -> exp.Expr:
     or ARG_MIN/ARG_MAX inside an aggregate block."""
     value = p._parse_expression()
     if not value:
-        p.raise_error("Expected expression after FIRST(")
+        p.raise_coded(dx.MISSING_EXPRESSION, what="an expression", after="first(")
 
     if not p._match(TokenType.ORDER_BY):
-        p.raise_error("Expected ORDER BY inside FIRST(...)")
+        p.raise_coded(
+            dx.MISSING_KEYWORD, keyword="order by", after="the value in `first(`"
+        )
 
     order_expressions = p._parse_csv(p._parse_ordered)
     if not p._match(TokenType.R_PAREN):
-        p.raise_error("Expected ) to close FIRST(...)")
+        p.raise_coded(dx.UNCLOSED, closer=")", opened="`first(`")
 
     picked = grouping.ordered_pick(p, value, order_expressions, last=False)
     if picked is not None:
@@ -295,7 +301,7 @@ def count_shorthand(p: ASQLParser) -> exp.Expr:
             return exp.Count(this=exp.Distinct(expressions=[exp.Star()]))
         if p._curr and p._curr.token_type in (TokenType.VAR, TokenType.IDENTIFIER):
             return exp.Count(this=exp.Distinct(expressions=[p._parse_column()]))
-        p.raise_error("Expected a column after `##` (count distinct)")
+        p.raise_coded(dx.MISSING_EXPRESSION, what="a column", after="##")
 
     # #* → COUNT(*)
     if p._advance_past_count_star():
@@ -489,14 +495,14 @@ def _when(p: ASQLParser) -> exp.Expr:
 
     for branch in ifs:
         if branch.args.get("true") is None:
-            p.raise_error("Expected a result after `then`")
+            p.raise_coded(dx.MISSING_EXPRESSION, what="a result", after="then")
     return exp.Case(ifs=ifs, default=default)
 
 
 def _otherwise(p: ASQLParser) -> exp.Expr:
     default = _when_result(p)
     if default is None:
-        p.raise_error("Expected a result after `otherwise`")
+        p.raise_coded(dx.MISSING_EXPRESSION, what="a result", after="otherwise")
     return t.cast(exp.Expr, default)
 
 
@@ -737,7 +743,7 @@ def _list_comprehension(p: ASQLParser) -> exp.Expr:
 
     # Expect ]
     if not p._match(TokenType.R_BRACKET):
-        p.raise_error("Expected ']' at end of list comprehension")
+        p.raise_coded(dx.UNCLOSED, closer="]", opened="the list comprehension")
 
     # Keep as Comprehension AST - dialect-specific conversion happens in compile()
     # DuckDB: native [x FOR x IN arr] syntax
@@ -783,12 +789,12 @@ def ternary(p: ASQLParser, parse_next: Next) -> exp.Expr | None:
     if p._match(TokenType.PLACEHOLDER):  # Found ?
         true = p._parse_assignment()
         if true is None:
-            p.raise_error("Expected a value after `?`")
+            p.raise_coded(dx.MISSING_EXPRESSION, what="a value", after="?")
         false = None
         if p._match(TokenType.COLON):
             false = p._parse_assignment()
             if false is None:
-                p.raise_error("Expected a value after `:`")
+                p.raise_coded(dx.MISSING_EXPRESSION, what="a value", after=":")
         return p.expression(exp.If(this=this, true=true, false=false))
 
     return this
@@ -930,7 +936,7 @@ def date_literal(p: ASQLParser) -> exp.Expr | None:
     try:
         datetime.date.fromisoformat(date_str)
     except ValueError:
-        p.raise_error(f"@{date_str} is not a date")
+        p.raise_coded(dx.INVALID_DATE_LITERAL, literal=date_str, kind="a date")
 
     # A time follows as `T10`, `T10:30` or `T10:30:15`; the tokenizer joins
     # the T with the hour.
@@ -945,14 +951,18 @@ def date_literal(p: ASQLParser) -> exp.Expr | None:
     p._advance()
     while len(parts) < 3 and p._match(TokenType.COLON):
         if not p._match(TokenType.NUMBER):
-            p.raise_error("Expected minutes or seconds after `:` in a date literal")
+            p.raise_coded(dx.MISSING_NUMBER, after=f"@{date_str}T{':'.join(parts)}:")
         parts.append(p._prev.text)
     parts += ["00"] * (3 - len(parts))
     time_str = ":".join(part.zfill(2) for part in parts)
     try:
         datetime.time.fromisoformat(time_str)
     except ValueError:
-        p.raise_error(f"@{date_str}T{time_str} is not a time of day")
+        p.raise_coded(
+            dx.INVALID_DATE_LITERAL,
+            literal=f"{date_str}T{time_str}",
+            kind="a time of day",
+        )
     return exp.Timestamp(this=exp.Literal.string(f"{date_str} {time_str}"))
 
 
@@ -967,7 +977,7 @@ def row_number(p: ASQLParser, parse_next: Next) -> exp.Expr | None:
     index = p._index
     if p._match_text_seq("ROW", "NUMBER") and p._match(TokenType.L_PAREN):
         if not p._match(TokenType.R_PAREN):
-            p.raise_error("Expected ) after row number(")
+            p.raise_coded(dx.UNCLOSED, closer=")", opened="`row number(`")
         return t.cast("exp.Expr | None", p._parse_window(exp.RowNumber()))
     p._retreat(index)
     return parse_next()

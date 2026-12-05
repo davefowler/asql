@@ -350,7 +350,7 @@ class TestErrors:
         assert data.get("success") is not True
         assert data["error"]
         assert "\x1b" not in data["error"]
-        assert "Line" in data["error"]  # the position survives
+        assert "line" in data["error"].lower()  # the position survives
 
     def test_asql_errors_are_user_errors(self) -> None:
         data = post(
@@ -479,7 +479,19 @@ class TestDiagnostics:
         assert data["diagnostic"]["fields"]["many"] == "order_items"
 
     def test_an_uncoded_error_is_text_only(self) -> None:
+        # A setting's value is refused with a ValueError, which has no code.
         data = post(
-            "/api/compile", {"asql": "from users select (", "dialect": "duckdb"}
+            "/api/compile",
+            {"asql": "SET week_start = someday; from users", "dialect": "duckdb"},
         )
         assert set(data) == {"error"}
+
+    def test_a_syntax_error_has_a_code_and_a_position(self) -> None:
+        data = post(
+            "/api/compile", {"asql": "from users\nselect (", "dialect": "duckdb"}
+        )
+        assert data["diagnostic"]["code"] == "ERR-SYNTAX"
+        assert data["diagnostic"]["span"]["line"] == 2
+        data = post("/api/compile", {"asql": "from users limit", "dialect": "duckdb"})
+        assert data["diagnostic"]["code"] == "ERR-MISSING-NUMBER"
+        assert data["diagnostic"]["span"] == {"line": 1, "column": 12}

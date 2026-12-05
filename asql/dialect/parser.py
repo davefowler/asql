@@ -34,6 +34,7 @@ from sqlglot.parser import Parser
 from sqlglot.tokens import Token, TokenType
 
 from asql.core import REMOVE, Context, Registry, macros
+from asql.core.diagnostics import DEFINITION_RECURSION, DiagnosticDef
 from asql.core.hooks import OperatorDef, StepDef, takes_dialect
 from asql.core.passes import run_passes
 from asql.core.provenance import (
@@ -50,9 +51,10 @@ from asql.dialect.staging import (
     select_all,
     unwrap_spine,
 )
-from asql.errors import ASQLCompilationError
+from asql.errors import ASQLCompilationError, ASQLError, ASQLSyntaxError
 from asql.expressions import Definition
 from asql.stdlib import REGISTRY, grouping
+from asql.stdlib.diagnostics import syntax as dx
 
 _T = t.TypeVar("_T")
 
@@ -76,6 +78,46 @@ class ASQLParser(Parser):
     # The plugin set this parser reads its tables from. A parser built for a
     # user's plugins is a subclass with another registry.
     REGISTRY: t.ClassVar[Registry]
+
+    def coded_error(
+        self,
+        definition: DiagnosticDef,
+        token: Token | None = None,
+        error: type[ASQLError] = ASQLSyntaxError,
+        **fields: t.Any,
+    ) -> ASQLError:
+        """The error `definition` at `token` (default: the token the parser
+        stands on, or the last one at the end of the text)."""
+        token = token or self._curr or self._prev or Token.string("")
+        return error.at_token(
+            definition, token, self.sql, self.error_message_context, **fields
+        )
+
+    def raise_coded(
+        self,
+        definition: DiagnosticDef,
+        token: Token | None = None,
+        error: type[ASQLError] = ASQLSyntaxError,
+        **fields: t.Any,
+    ) -> t.NoReturn:
+        """Stop parsing with a coded error: `raise_error` with a code.
+
+            p.raise_coded(MISSING_NUMBER, after="limit")
+
+        The error is an `ASQLSyntaxError`, which is a sqlglot `ParseError`,
+        so a speculative parse (`_try_parse`) backtracks over it as over any
+        other. Unlike `raise_error` it always raises, whatever the parser's
+        `error_level`: no ASQL parse continues past an error. Pass
+        `error=ASQLCompilationError` where the text reads fine and its
+        meaning is refused; that one is not a `ParseError` and is never
+        backtracked over.
+        """
+        raise self.coded_error(definition, token, error, **fields)
+
+    def _unexpected(self, expected: str) -> t.NoReturn:
+        """The current token does not belong: `expected` says what would."""
+        found = repr(self._curr.text) if self._curr else "end of the query"
+        self.raise_coded(dx.UNEXPECTED_TOKEN, found=found, expected=expected)
 
     def _get_setting(self, name: str, default: t.Any = None) -> t.Any:
         """Get a setting from dialect.settings with fallback to default."""
@@ -165,16 +207,10 @@ class ASQLParser(Parser):
             if key.endswith(("_alias_prefix", "_alias_template")):
                 pass  # per-function forms of alias_prefixes / alias_templates
             elif declared is None:
-                self.raise_error(
-                    f"Unknown setting {key!r}. `SET` changes how ASQL compiles "
-                    "the statements after it; a database session setting "
-                    "belongs in the session, not in the query."
-                )
+                self.raise_coded(dx.UNKNOWN_SETTING, setting=key)
             elif key == "schema":
                 # The one setting that is an object, not a value.
-                self.raise_error(
-                    "the schema cannot be set inline; pass schema= to asql.transpile()"
-                )
+                self.raise_coded(dx.SCHEMA_SET_INLINE, setting=key)
             value = self.normalize_setting(key, value)
 
             if key.endswith("_alias_prefix"):
@@ -299,7 +335,7 @@ class ASQLParser(Parser):
         explicit_as = bool(self._curr and self._curr.token_type == TokenType.ALIAS)
         aliased = super()._parse_alias(this, explicit=explicit)
         if explicit_as and aliased is this:
-            self.raise_error("Expected a name after `as`")
+            self.raise_coded(dx.MISSING_NAME, what="a name", after="as")
         return aliased
 
     @staticmethod
@@ -401,6 +437,8 @@ class ASQLParser(Parser):
         else:
             distinct = self.dialect.SET_OP_DISTINCT_BY_DEFAULT[operation]
             if distinct is None:
+                # Only a dialect built on ASQL that drops the default can get
+                # here, so this one has no code of its own.
                 self.raise_error(f"Expected DISTINCT or ALL for {operation.__name__}")
 
         by_name = self._match_text_seq("BY", "NAME") or self._match_text_seq(
@@ -424,13 +462,8 @@ class ASQLParser(Parser):
                 # is not built yet; the clause could also be meant for this
                 # branch alone.
                 clause = self._tokens[misplaced]
-                self.raise_error(
-                    f"`{clause.text.lower()}` comes after the limit of a set "
-                    "operation: put the set operation in parentheses and "
-                    "continue after it (`from (... union all ...) limit 2 "
-                    "where ...`), or move the clause before the limit if it "
-                    "belongs to the last query",
-                    token=clause,
+                self.raise_coded(
+                    dx.STEP_AFTER_LIMIT, token=clause, clause=clause.text.lower()
                 )
             expression = self._try_parse(
                 lambda: Parser._parse_select(
@@ -446,7 +479,11 @@ class ASQLParser(Parser):
             self._retreat(rhs_index)
             expression = self._parse_query(nested=True, parse_set_operation=False)
         if not expression:
-            self.raise_error(f"Expected a query after {operation.__name__.upper()}")
+            self.raise_coded(
+                dx.MISSING_EXPRESSION,
+                what="a query",
+                after=operation.__name__.lower(),
+            )
 
         combined = self.expression(
             operation(
@@ -689,23 +726,28 @@ class ASQLParser(Parser):
         params: list[str] = []
         while not self._match(TokenType.R_PAREN):
             if not self._curr or not self._curr.text.isidentifier():
-                self.raise_error(f"def {name}: expected a parameter name")
-            assert self._curr is not None
-            if self._curr.token_type != TokenType.VAR:
+                self.raise_coded(
+                    dx.MISSING_NAME, what="a parameter name", after=f"def {name}("
+                )
+            parameter = self._curr
+            if parameter.token_type != TokenType.VAR:
                 # `limit`, `left`, `date`: the body would read it as the
                 # keyword, not as the parameter.
-                self.raise_error(
-                    f"def {name}: `{self._curr.text}` is a keyword and cannot "
-                    "name a parameter"
+                self.raise_coded(
+                    dx.DEF_KEYWORD_PARAMETER, name=name, parameter=parameter.text
                 )
-            params.append(self._curr.text)
+            params.append(parameter.text)
             self._advance()
             if not self._match(TokenType.COMMA) and not (
                 self._curr and self._curr.token_type == TokenType.R_PAREN
             ):
-                self.raise_error(f"def {name}: expected , or ) in the parameter list")
+                self._unexpected(f"`,` or `)` in the parameter list of def {name}")
         if not self._match(TokenType.EQ):
-            self.raise_error(f"def {name}: expected = after the parameter list")
+            self.raise_coded(
+                dx.MISSING_KEYWORD,
+                keyword="=",
+                after=f"the parameter list of def {name}",
+            )
 
         upper = name.upper()
         if (
@@ -714,9 +756,8 @@ class ASQLParser(Parser):
         ):
             # `trim(...)`, `cast(...)`: SQL reads these calls with a grammar of
             # their own, before any function by that name is looked up.
-            raise ASQLCompilationError(
-                f"def {name}: `{name}` has its own syntax in SQL and cannot be "
-                "redefined; choose another name"
+            self.raise_coded(
+                dx.DEF_RESERVED_NAME, start, ASQLCompilationError, name=name
             )
         # A def may stand in for a plain SQL function (`safe_divide` exists on
         # BigQuery only), but not for one of ASQL's own or an earlier def.
@@ -725,13 +766,19 @@ class ASQLParser(Parser):
             or "FUNCTIONS" in self.__dict__
             and (self.FUNCTIONS.get(upper) is not type(self).FUNCTIONS.get(upper))
         ):
-            raise ASQLCompilationError(
-                f"def {name}: `{name}` is already defined; choose another name"
+            self.raise_coded(
+                dx.DEF_NAME_TAKEN,
+                start,
+                ASQLCompilationError,
+                name=name,
+                taken="defined",
             )
         try:
             macros.check_params(name, params)
         except ValueError as error:
-            raise ASQLCompilationError(f"def {error}") from error
+            raise self.coded_error(
+                dx.DEF_PARAMETERS, start, ASQLCompilationError, problem=str(error)
+            ) from error
 
         if self._starts_step_body():
             self._define_step(name, params)
@@ -740,13 +787,19 @@ class ASQLParser(Parser):
 
         body = self._parse_assignment()
         if body is None:
-            self.raise_error(f"def {name}: expected an expression after =")
-        assert body is not None
+            self.raise_coded(
+                dx.MISSING_EXPRESSION,
+                what="an expression",
+                after=f"def {name}({', '.join(params)}) =",
+            )
         for node in body.walk():
             # The name is not defined yet, so a self-call parsed as unknown.
             if isinstance(node, exp.Anonymous) and node.name.upper() == upper:
-                raise ASQLCompilationError(
-                    f"def {name}: a definition cannot call itself"
+                self.raise_coded(
+                    DEFINITION_RECURSION,
+                    start,
+                    ASQLCompilationError,
+                    name=name,
                 )
 
         def build(args: list[t.Any]) -> exp.Expr:
@@ -835,8 +888,11 @@ class ASQLParser(Parser):
         steps are then parsed as if written there."""
         upper = name.upper()
         if upper in self.STEPS:
-            raise ASQLCompilationError(
-                f"def {name}: `{name}` is already a pipeline step; choose another name"
+            self.raise_coded(
+                dx.DEF_NAME_TAKEN,
+                error=ASQLCompilationError,
+                name=name,
+                taken="a pipeline step",
             )
         end = self._step_body_end()
         body = list(self._tokens[self._index : end])
@@ -844,12 +900,14 @@ class ASQLParser(Parser):
             token.token_type != TokenType.STRING and token.text.upper() == upper
             for token in body
         ):
-            raise ASQLCompilationError(f"def {name}: a definition cannot call itself")
+            self.raise_coded(
+                DEFINITION_RECURSION, error=ASQLCompilationError, name=name
+            )
         self._advance(end - self._index)
 
         def expand(parser: ASQLParser, query: exp.Query) -> exp.Query:
             if not parser._match(TokenType.L_PAREN):
-                parser.raise_error(f"Expected ( after the step `{name}`")
+                parser.raise_coded(dx.MISSING_OPEN_PAREN, after=name)
             first = parser._index
             depth, last = 1, first
             while last < parser._tokens_size and depth:
@@ -857,7 +915,7 @@ class ASQLParser(Parser):
                 depth += (kind in macros._OPEN) - (kind in macros._CLOSE)
                 last += 1
             if depth:
-                parser.raise_error(f"Expected ) to close {name}(...)")
+                parser.raise_coded(dx.UNCLOSED, closer=")", opened=f"`{name}(`")
             args = macros.split_arguments(parser._tokens[first : last - 1])
             expanded = macros.substitute_tokens(name, params, body, args)
             # Replace `name ( args )` with the body and resume at its start.
@@ -890,9 +948,7 @@ class ASQLParser(Parser):
         inside = [e for e in self._expansions if e[1] <= call < e[2]]
         if any(entry[0] == name for entry in inside):
             chain = " -> ".join([*(entry[0] for entry in inside), name])
-            raise ASQLCompilationError(
-                f"step definitions call each other in a circle: {chain}"
-            )
+            self.raise_coded(dx.DEF_STEP_CYCLE, error=ASQLCompilationError, chain=chain)
         for entry in inside:
             entry[2] += size - (last - call)
         self._expansions = [*inside, [name, call, call + size]]
@@ -913,14 +969,10 @@ class ASQLParser(Parser):
                 key_expr: exp.Expr = group_expr
                 for node in key_expr.walk(prune=lambda n: isinstance(n, exp.Select)):
                     if isinstance(node, exp.AggFunc):
-                        self.raise_error(
-                            "aggregates are not allowed inside GROUP BY — this "
-                            "looks like an ASQL aggregate block after a SELECT "
-                            "query. Either start the query with `from` to use "
-                            "pipe syntax (from orders group by region ( "
-                            "sum(amount) as rev )), or write standard SQL with "
-                            "aggregates in the SELECT list and plain keys in "
-                            "GROUP BY"
+                        raise ASQLSyntaxError.from_code(
+                            dx.AGGREGATE_IN_GROUP_BY,
+                            node=node,
+                            aggregate=node.sql(dialect="duckdb"),
                         )
 
     def _parse_statement_unvalidated(self) -> exp.Expr | None:
@@ -996,7 +1048,7 @@ class ASQLParser(Parser):
             end -= 1  # a trailing comma before the step
         parsed = self._parse_within(end, self._parse_statement_unvalidated)
         if self._index < end:
-            self.raise_error("Invalid expression / Unexpected token")
+            self._unexpected("the end of the SQL query or a pipeline step")
         if not isinstance(parsed, exp.Query):
             self.raise_error("Pipeline steps can only follow a query")
             return parsed
@@ -1120,9 +1172,11 @@ class ASQLParser(Parser):
             if stage == "bare" and transform_name == "SELECT":
                 query.meta[GROUP_STAGE] = "selected"
             elif stage == "bare":
-                raise ASQLCompilationError(
-                    f"`{transform_name.lower()}` after a bare `group by` has nothing "
-                    "to read: add an aggregate block or a select before it"
+                self.raise_coded(
+                    dx.STEP_AFTER_BARE_GROUP,
+                    self._prev,
+                    ASQLCompilationError,
+                    step=transform_name.lower(),
                 )
             else:
                 query = self._build_pipe_cte(query, [exp.Star()])
@@ -1536,7 +1590,7 @@ class ASQLParser(Parser):
                 # followed by `(` is a function call, not the next step.
                 end_index = self._find_transform_boundary_index()
             if not self._curr or self._index >= end_index:
-                self.raise_error("Trailing comma: expected another expression")
+                staging.trailing_comma(self)
 
         self._reject_leftover_tokens(end_index)
         return expressions
@@ -1549,10 +1603,7 @@ class ASQLParser(Parser):
         silently changed the query.
         """
         if self._curr and self._index < end_index:
-            self.raise_error(
-                f"Unexpected {self._curr.text!r}: expected a comma, an operator "
-                "or the next pipeline step"
-            )
+            self._unexpected("a comma, an operator or the next pipeline step")
 
     # True aggregate names for unaliased aggregate-block detection. Subset of
     # NATURAL_AGG_FUNCS: date parts like MONTH are group keys, not aggregates.
@@ -1603,16 +1654,20 @@ class ASQLParser(Parser):
         if "joins" in table_expr.arg_types and self._match_text_seq("EXPLODE"):
             array_expr = self._parse_unary()
             if not array_expr:
-                self.raise_error("Expected expression after 'explode'")
-                return table_expr
+                self.raise_coded(
+                    dx.MISSING_EXPRESSION, what="an expression", after="explode"
+                )
 
             if not self._match(TokenType.ALIAS):  # AS
-                self.raise_error("Expected 'as' after explode expression")
+                self.raise_coded(
+                    dx.MISSING_KEYWORD, keyword="as", after="`explode <expression>`"
+                )
 
             alias = self._parse_id_var()
             if alias is None:
-                self.raise_error("Expected alias name after 'explode ... as'")
-                return table_expr
+                self.raise_coded(
+                    dx.MISSING_NAME, what="an alias name", after="explode ... as"
+                )
 
             unnest = exp.Unnest(
                 expressions=[array_expr],
@@ -1650,7 +1705,9 @@ class ASQLParser(Parser):
             stashed=query.args["with_"],
         )
         if next_query is None:
-            self.raise_error("Expected a pipeline after `stash as`")
+            self.raise_coded(
+                dx.MISSING_EXPRESSION, what="a pipeline", after="stash as <name>"
+            )
         return next_query
 
     def _build_pipe_cte(
@@ -1685,8 +1742,10 @@ class ASQLParser(Parser):
                     continue
                 right = self._parse_range()
                 if right is None:
-                    self.raise_error(
-                        f"Expected an expression after `{operator.spelling}`"
+                    self.raise_coded(
+                        dx.MISSING_EXPRESSION,
+                        what="an expression",
+                        after=operator.spelling,
                     )
                 built = operator.build(left, right)
                 return remember(built, "infix", operator.spelling, (left, right))
@@ -1715,7 +1774,11 @@ class ASQLParser(Parser):
             if self._match_text_seq(*operator.words):
                 argument = self._parse_column()
                 if not argument:
-                    self.raise_error(f"Expected expression after '{operator.spelling}'")
+                    self.raise_coded(
+                        dx.MISSING_EXPRESSION,
+                        what="an expression",
+                        after=operator.spelling,
+                    )
                 built = operator.build(argument)
                 return remember(built, "prefix", operator.spelling, (argument,))
 

@@ -15,6 +15,7 @@ from sqlglot.tokens import TokenType
 
 from asql.errors import ASQLCompilationError
 from asql.stdlib.diagnostics.joins import JOIN_OUTER_AFTER_WHERE
+from asql.stdlib.diagnostics import syntax as dx
 
 if t.TYPE_CHECKING:
     from asql.dialect.parser import ASQLParser
@@ -35,10 +36,10 @@ def join(p: ASQLParser, query: exp.Select, kind: str = "INNER") -> exp.Select:
     on_condition = None
     if p._match(TokenType.ON):
         if not p._curr or p._starts_join_step(p._index):
-            p.raise_error("Expected a condition after `on`")
+            p.raise_coded(dx.MISSING_EXPRESSION, what="a condition", after="on")
         on_condition = p._parse_asql_expression_until_transform_boundary()
         if on_condition is None:
-            p.raise_error("Expected a condition after `on`")
+            p.raise_coded(dx.MISSING_EXPRESSION, what="a condition", after="on")
 
     if kind in ("RIGHT", "FULL OUTER") and query.args.get("where"):
         if query.args.get("joins"):

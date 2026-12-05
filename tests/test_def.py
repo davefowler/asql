@@ -164,7 +164,7 @@ class TestErrors:
             asql.transpile("def f(a, a) = a\nfrom t")
 
     def test_missing_equals(self):
-        with pytest.raises(sqlglot.errors.ParseError, match="expected = after"):
+        with pytest.raises(sqlglot.errors.ParseError, match="Expected `=` after"):
             asql.transpile("def f(a) a + 1\nfrom t")
 
     def test_a_definition_does_not_leak_into_the_next_call(self):
@@ -295,7 +295,7 @@ class TestStepShape:
 
     def test_needs_parentheses_at_the_use(self):
         with pytest.raises(
-            sqlglot.errors.ParseError, match="Expected \\( after the step `paid`"
+            sqlglot.errors.ParseError, match="Expected `\\(` after `paid`"
         ):
             asql.transpile("def paid() = where status = 'paid'\nfrom orders paid")
 

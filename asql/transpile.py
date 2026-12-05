@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 
 import sqlglot
 from sqlglot.dialects.dialect import Dialect
-from sqlglot.errors import ErrorLevel, UnsupportedError
+from sqlglot.errors import ErrorLevel, ParseError, UnsupportedError
 
 from asql.core import Context, Diagnostic, Plugin, Registry
 from asql.core.diagnostics import ignored_codes
@@ -132,9 +132,12 @@ def compile(
                 f"{read!r}. To print SQL as ASQL with plugins, pass "
                 "write=ASQL.with_plugins(...)."
             )
-        return CompileResult(
-            sqlglot.transpile(sql, read=read, write=write, pretty=pretty, **kwargs)
-        )
+        try:
+            return CompileResult(
+                sqlglot.transpile(sql, read=read, write=write, pretty=pretty, **kwargs)
+            )
+        except ParseError as error:
+            _reraise_coded(error)
     if _reads_visual(read):
         # Visual ASQL is JSON for the same language: read it as its text.
         import json
@@ -166,7 +169,10 @@ def compile(
         asql_dialect = _with_plugins(dialect_class, plugins)(**kwargs)
 
     # Parse with ASQL (runs parser-stage transforms)
-    asts = sqlglot.parse(sql, dialect=asql_dialect)
+    try:
+        asts = sqlglot.parse(sql, dialect=asql_dialect)
+    except ParseError as error:
+        _reraise_coded(error)
 
     ctx_target = _get_dialect_name(write) or "duckdb"
     registry: Registry = asql_dialect.REGISTRY  # type: ignore[attr-defined]
@@ -198,6 +204,23 @@ def compile(
             ) from error
 
     return CompileResult(results, list(getattr(asql_dialect, "diagnostics", ())))
+
+
+def _reraise_coded(error: ParseError) -> t.NoReturn:
+    """A parse error as it leaves `compile()`: always one with a code.
+
+    An error a parser method raised with `raise_coded` passes as it is. One
+    from sqlglot's own grammar, or from a `raise_error` site without a code,
+    becomes `ERR-SYNTAX`: an `ASQLSyntaxError` (still a `ParseError`) with the
+    original message, its line and column as the span, and the original as
+    `__cause__`.
+    """
+    from asql.stdlib.diagnostics.syntax import coded
+
+    with_code = coded(error)
+    if with_code is error:
+        raise error
+    raise with_code from error
 
 
 def transpile_one(

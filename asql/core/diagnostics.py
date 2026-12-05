@@ -40,6 +40,9 @@ from dataclasses import dataclass, field
 
 from sqlglot import exp
 
+if t.TYPE_CHECKING:
+    from sqlglot.tokens import Token
+
 Level = t.Literal["error", "warning"]
 
 _CODE = re.compile(r"(ERR|WARN)-[A-Z0-9]+(-[A-Z0-9]+)*")
@@ -72,6 +75,12 @@ def span_of(node: exp.Expr | None) -> Span | None:
             width = meta.get("end", 0) - meta.get("start", 0)
             return Span(line=meta["line"], column=max(1, meta["col"] - width))
     return None
+
+
+def span_of_token(token: Token) -> Span:
+    """The position a token starts at."""
+    # As in `span_of`: `col` is the column the token ends on.
+    return Span(line=token.line, column=max(1, token.col - (token.end - token.start)))
 
 
 @dataclass(frozen=True)
@@ -228,3 +237,70 @@ def render_reference(declared: t.Iterable[DiagnosticDef], level: Level) -> str:
             block += ["", f"**Fix:** {_markdown_text(definition.fix)}"]
         blocks.append("\n".join(block))
     return "\n\n".join(blocks)
+
+
+# --- what the framework itself reports ------------------------------------------
+#
+# Calling a registered function or a definition with the wrong arguments is
+# found here, in `asql.core`, whatever plugin registered it. The standard
+# library lists these with its own (`asql/stdlib/diagnostics/calls.py`).
+
+ARGUMENT_COUNT = DiagnosticDef(
+    code="ERR-ARGUMENT-COUNT",
+    title="A call with the wrong number of arguments",
+    message="{name}() takes {wanted} ({parameters}), got {count}",
+    fix="Call {name}() with {wanted}: {name}({parameters}).",
+    doc=(
+        "A function, or a `def`, was called with more or fewer arguments "
+        "than it declares. The message lists its parameters in order."
+    ),
+)
+
+ARGUMENT_EMPTY = DiagnosticDef(
+    code="ERR-ARGUMENT-EMPTY",
+    title="An argument with nothing in it",
+    message="{name}(): no value given for `{parameter}`",
+    fix="Write a value for `{parameter}` in the call to {name}().",
+    doc=(
+        "A step made with `def` was called with an empty argument, as in "
+        "`recent(, 5)`. Each argument is put into the step's body in place "
+        "of its parameter, and an empty one would leave a hole there."
+    ),
+)
+
+ARGUMENTS_REFUSED = DiagnosticDef(
+    code="ERR-ARGUMENTS-REFUSED",
+    title="A function that cannot take these arguments",
+    message="{name}() cannot be called with these arguments",
+    fix=(
+        "Check what {name}() takes in the function reference: an argument "
+        "is missing, or is of a kind the function does not accept."
+    ),
+    doc=(
+        "The function exists and has no reading for the arguments it was "
+        "given: `running_sum()` with no column to sum, or a column where a "
+        "literal unit or number is required."
+    ),
+)
+
+DEFINITION_RECURSION = DiagnosticDef(
+    code="ERR-DEF-RECURSION",
+    title="A definition that calls itself",
+    message="`{name}` calls itself: a definition cannot call itself",
+    fix=(
+        "Remove the call to `{name}` from its own body; use `recurse` to walk "
+        "a hierarchy."
+    ),
+    doc=(
+        "A definition is expanded in place where it is used, so one that "
+        "uses itself would expand without end. Recursion over rows (a "
+        "parent/child table) is what the `recurse` step is for."
+    ),
+)
+
+FRAMEWORK_DIAGNOSTICS = (
+    ARGUMENT_COUNT,
+    ARGUMENT_EMPTY,
+    ARGUMENTS_REFUSED,
+    DEFINITION_RECURSION,
+)

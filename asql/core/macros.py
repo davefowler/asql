@@ -14,6 +14,11 @@ import typing as t
 from sqlglot import exp
 from sqlglot.tokens import Token, TokenType
 
+from asql.core.diagnostics import (
+    ARGUMENT_COUNT,
+    ARGUMENT_EMPTY,
+    DEFINITION_RECURSION,
+)
 from asql.core.provenance import ORIGIN_META, Origin, origin_of
 from asql.errors import ASQLCompilationError
 
@@ -56,15 +61,24 @@ def check_params(name: str, params: t.Sequence[str]) -> None:
         raise ValueError(f"{name}: duplicate parameter name")
 
 
+def _wrong_count(
+    name: str, params: t.Sequence[str], given: int
+) -> ASQLCompilationError:
+    return ASQLCompilationError.from_code(
+        ARGUMENT_COUNT,
+        name=name,
+        wanted=f"{len(params)} argument{'' if len(params) == 1 else 's'}",
+        parameters=", ".join(params) or "none",
+        count=given,
+    )
+
+
 def expand(
     name: str, params: t.Sequence[str], body: exp.Expr, args: t.Sequence[t.Any]
 ) -> exp.Expr:
     """`body` with each parameter replaced by its argument."""
     if len(args) != len(params):
-        wanted = f"{len(params)} argument{'' if len(params) == 1 else 's'}"
-        raise ASQLCompilationError(
-            f"{name}() takes {wanted} ({', '.join(params) or 'none'}), got {len(args)}"
-        )
+        raise _wrong_count(name, params, len(args))
     bound = {param.lower(): arg for param, arg in zip(params, args, strict=True)}
 
     def substitute(node: exp.Expr) -> exp.Expr:
@@ -112,7 +126,7 @@ def template_builder(
     def build(args: list[t.Any], dialect: t.Any) -> exp.Expr:
         key = id(dialect)
         if key in parsing:
-            raise ASQLCompilationError(f"{name}: a definition cannot call itself")
+            raise ASQLCompilationError.from_code(DEFINITION_RECURSION, name=name)
         parsing.add(key)
         try:
             tree = dialect.parse_into(exp.Expr, body)[0]
@@ -207,13 +221,12 @@ def substitute_tokens(
 ) -> list[Token]:
     """`body` with each parameter token replaced by its argument's tokens."""
     if len(args) != len(params):
-        wanted = f"{len(params)} argument{'' if len(params) == 1 else 's'}"
-        raise ASQLCompilationError(
-            f"{name}() takes {wanted} ({', '.join(params) or 'none'}), got {len(args)}"
-        )
+        raise _wrong_count(name, params, len(args))
     for param, arg in zip(params, args, strict=True):
         if not arg:
-            raise ASQLCompilationError(f"{name}(): no value given for `{param}`")
+            raise ASQLCompilationError.from_code(
+                ARGUMENT_EMPTY, name=name, parameter=param
+            )
     bound = {
         param.lower(): splice_argument(arg)
         for param, arg in zip(params, args, strict=True)

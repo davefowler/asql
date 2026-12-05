@@ -18,7 +18,7 @@ from sqlglot.tokens import Tokenizer, TokenType
 
 from asql.core import macros
 from asql.core.context import Context
-from asql.core.diagnostics import DiagnosticDef
+from asql.core.diagnostics import ARGUMENT_COUNT, ARGUMENTS_REFUSED, DiagnosticDef
 from asql.core.hooks import (
     Builder,
     FunctionDef,
@@ -485,9 +485,12 @@ def _positional_builder(name: str, func: t.Callable[..., t.Any]) -> Builder:
                 if variadic
                 else f"{required} to {len(named)}"
             )
-            raise ASQLCompilationError(
-                f"{name}() takes {wanted} argument(s) "
-                f"({', '.join(p.name for p in named)}), got {len(args)}"
+            raise ASQLCompilationError.from_code(
+                ARGUMENT_COUNT,
+                name=name,
+                wanted=f"{wanted} argument(s)",
+                parameters=", ".join(p.name for p in named),
+                count=len(args),
             )
         # Each argument is one operand wherever the function places it, and so
         # is the result: `f(a + 1)` and `2 * f(a)` cannot regroup.
@@ -771,11 +774,14 @@ def _remembering(written: str, function: FunctionDef) -> Builder:
         if wants_dialect and dialect is None:
             raise TypeError(f"{written.lower()}() needs the dialect")
         built = build(args, dialect) if wants_dialect else build(args)
+        if built is None:
+            raise ASQLCompilationError.from_code(
+                ARGUMENTS_REFUSED, name=written.lower()
+            )
         if not isinstance(built, exp.Expr):
+            # The plugin author's mistake, not the query's: no code.
             raise ASQLCompilationError(
-                f"{written.lower()}() cannot be called with these arguments"
-                if built is None
-                else f"{written.lower()}() returned {type(built).__name__}, "
+                f"{written.lower()}() returned {type(built).__name__}, "
                 "not a sqlglot expression"
             )
         return remember_call(written, args, built) if function.remember else built
