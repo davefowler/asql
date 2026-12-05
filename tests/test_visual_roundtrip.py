@@ -78,7 +78,7 @@ CASES: list[tuple[str, str]] = [
     ("rolling_avg", "from t select a, rolling_avg(b, 7) as r7 order by a"),
     (
         "bucket",
-        "from t select bucket(amount, [10, 100], ['low', 'mid', 'high']) as tier",
+        "from t select bucket(amount, [0, 10, 100, 1000], ['low', 'mid', 'high']) as tier",
     ),
     ("fill_forward", "from t select fill_forward(x) as fx order by d"),
     (
@@ -166,6 +166,19 @@ CASES: list[tuple[str, str]] = [
     ),
     ("stash_then_continue", "from t where a = 1 stash as act group by b ( # as n )"),
     ("stash_then_from", "from t where a = 1 stash as act\n\nfrom act select b"),
+    ("union_three", "from a union from b union all from c"),
+    ("intersect_then_union", "from a intersect from b union from c"),
+    ("union_order_limit", "from a union from b order by x limit 2"),
+    ("union_by_name", "from a union by name from b"),
+    ("union_with_stash", "from a where x = 1 stash as s select y union from b"),
+    (
+        "union_staged_both_sides",
+        "from t extend a + 1 as d where d > 2 union all from u extend a + 1 as d",
+    ),
+    (
+        "union_pipeline_rhs",
+        "from t select a, b union all from u group by a (sum(b) as b)",
+    ),
     (
         "stash_then_join",
         "from a where x = 1 stash as a1\n\nfrom b & a1 on b.id = a1.id",
@@ -217,6 +230,181 @@ CASES: list[tuple[str, str]] = [
     ),
     ("unpivot", "from quarterly_metrics unpivot q1, q2, q3, q4 into quarter, value"),
     ("multi_statement", "from a where x = 1;\nfrom b where y = 2"),
+    (
+        "def_expression",
+        "def safe_divide(a, b) = a / nullif(b, 0)\n"
+        "from orders group by region ( sum(amount) as revenue, sum(refunds) as refunds )\n"
+        "extend safe_divide(refunds, revenue) as refund_rate",
+    ),
+    (
+        "def_nested_in_where",
+        "def net(a, b) = a - b\ndef margin(a, b) = net(a, b) / nullif(a, 0)\n"
+        "from orders where margin(amount, cost) > 0.2 select id, net(amount, cost) as n",
+    ),
+    (
+        "def_step",
+        "def dedupe(keys, o) = per keys first by o\n"
+        "def paid() = where status = 'paid'\n"
+        "from orders paid() dedupe([customer_id, region], -created_at) select id, amount",
+    ),
+    (
+        "def_shared_by_statements",
+        "def double(x) = x * 2;\nfrom a select double(x) as y;\nfrom b select double(z) as w",
+    ),
+    ("def_body_is_a_call", "def f(x) = month(x)\nfrom t group by f(d) ( # as n )"),
+    # A body that is a query: the definition is a parameterized source.
+    (
+        "def_source",
+        "def big_orders(low) = (from orders where amount > low)\n"
+        "from big_orders(100) select id, amount",
+    ),
+    (
+        "def_source_aliased_and_grouped",
+        "def big_orders(low) = (from orders where amount > low)\n"
+        "from big_orders(100) as b group by b.region ( sum(b.amount) as total )",
+    ),
+    (
+        "def_source_joined",
+        "def big_orders(low) = (from orders where amount > low)\n"
+        "from users & big_orders(100) as b on users.id = b.user_id "
+        "select users.id, b.amount",
+    ),
+    (
+        "def_source_in_condition",
+        "def big_spenders(low) = (from orders where amount > low select user_id)\n"
+        "from users where id in big_spenders(100) select id",
+    ),
+    (
+        "def_source_and_expression",
+        "def big_orders(low) = (from orders where amount > low)\n"
+        "def net(a, b) = a - b\n"
+        "from big_orders(100) select net(amount, cost) as n",
+    ),
+    # A call under a word operator, or under another call (PR #34 re-review).
+    ("call_under_contains", "from t where slugify(name) contains '1' select id"),
+    ("call_under_starts_with", "from t where slugify(name) starts with 'a' select id"),
+    ("call_under_ends_with", "from t where upper(slugify(name)) ends with 'Z'"),
+    ("days_since_under_contains", "from t where days_since(d) contains '1'"),
+    (
+        "def_call_under_contains",
+        "def f(x) = x * 2\nfrom t where f(a) contains '1' select id",
+    ),
+    (
+        "def_call_under_starts_with",
+        "def f(x) = x * 2\nfrom t where f(a) starts with '1' and f(b) ends with '0'",
+    ),
+    (
+        "def_around_over_shorthand",
+        "def same(x) = x\n"
+        "from t group by cohort, d ( sum(x) as x ) "
+        "select cohort, d, same(running_sum(x) over cohort) as r order by d",
+    ),
+    (
+        "over_shorthand_on_a_call",
+        "from t group by cohort, d ( sum(x) as x ) "
+        "select cohort, d, running_sum(x) over cohort as r order by d",
+    ),
+    (
+        "def_body_nested_calls",
+        "def f(x) = slugify(month(x))\nfrom t select f(d) as m, days_since(d) as s",
+    ),
+    # --- audit 2026-11-30, V5-V15 ----------------------------------------
+    ("count_entity_select", "from orders select # users as c"),
+    (
+        "count_entity_having",
+        "from orders group by status ( # as n ) having # users > 2",
+    ),
+    (
+        "set_before_query",
+        "SET week_start = 'sunday';\nfrom t group by week(d) ( # as n )",
+    ),
+    (
+        "set_between_statements",
+        "from a select x;\nset week_start = 'sunday';\nset auto_spine = false;\n"
+        "from t group by week(d) ( # as n )",
+    ),
+    (
+        "set_after_def",
+        "def f(x) = week(x)\nSET week_start = 'sunday';\nfrom t group by f(d), week(e) ( # as n )",
+    ),
+    (
+        "set_before_def",
+        "SET week_start = 'sunday';\ndef f(x) = week(x)\nfrom t group by f(d) ( # as n )",
+    ),
+    ("limit_percent", "from t limit 10 percent"),
+    ("limit_percent_sql", "SELECT * FROM t LIMIT 10 PERCENT"),
+    ("fetch_with_ties", "SELECT * FROM t ORDER BY a FETCH FIRST 5 ROWS WITH TIES"),
+    ("fetch_rows_only", "SELECT a FROM t ORDER BY a OFFSET 2 FETCH FIRST 5 ROWS ONLY"),
+    ("try_cast", "from t select try_cast(a as int) as b where try_cast(c as date) > d"),
+    ("left_after_comma", "SELECT a, LEFT(name, 2) FROM t"),
+    (
+        "step_words_as_functions",
+        "from t select a, left(name, 2) as l, right(name, 1) as r, "
+        "replace(name, 'a', 'b') as swapped where a > 1",
+    ),
+    ("string_agg_order", "from t group by k ( string_agg(a, ',' order by b) as s )"),
+    (
+        "string_agg_forms",
+        "from t select string_agg(a, ',') as s, string_agg(a) as s3, "
+        "string_agg(distinct a, ',' order by a) as s2",
+    ),
+    ("double_negative", "from t where a = - -1 and b = -(-c) select - -d as e"),
+    ("order_by_negated_desc", "from t order by - -y, -(-x)"),
+    ("explode_twice", "from posts explode tags as tag explode cats as cat"),
+    (
+        "explode_twice_then_steps",
+        "from posts explode tags as tag explode tag as t2 where t2 > 1 select post_id",
+    ),
+    (
+        "sql_join_then_explode",
+        "from posts cross join unnest(tags) as tag explode cats as cat",
+    ),
+    ("positional_parameter", "from t where a = $1 and b > $2"),
+    (
+        "positional_parameter_names",
+        "from t where $1 = 1 group by $1 ( sum($2) as n ) order by -$1",
+    ),
+    (
+        "quoted_plain_names",
+        "from `Foo` as `Bar` & `Baz` as `Q` on `Bar`.x = `Q`.`Y` "
+        "select `Bar`.x as `Total`, `Bar`.`Z`",
+    ),
+    (
+        "quoted_plain_names_grouped",
+        "from t where `Foo` = 1 group by `Foo`, `Bar` as `G` "
+        "( sum(`Amt`) as `S`, #(`x y`) as n ) order by -`Foo`",
+    ),
+    (
+        "quoted_operator_names",
+        "from t where `a+b` = 1 select `a+b`, `$1`, `123`, `x.y`, `a b` order by -`a+b`",
+    ),
+    ("quoted_operator_names_grouped", "from t group by `a+b` ( sum(`c-d`) as s )"),
+    ("unquoted_unicode_name", "from t select café, `café` as c2 where café = 1"),
+    (
+        "unquoted_keyword_names",
+        "from t where format = 1 select a as case, format, t.comment, b as `case` "
+        "order by -format",
+    ),
+    (
+        "unquoted_keyword_names_grouped",
+        "from t group by format, x + 1 as end ( sum(key) as all, max(y) as top )",
+    ),
+    ("quoted_names_column_ops", "from t except `Foo`, `a+b` rename bar as `Baz`"),
+    ("tablesample_no_method", "SELECT * FROM t TABLESAMPLE (10 PERCENT)"),
+    ("tablesample_bernoulli", "SELECT * FROM t TABLESAMPLE BERNOULLI (10 PERCENT)"),
+    ("tablesample_system", "SELECT * FROM t TABLESAMPLE SYSTEM (10 PERCENT)"),
+    (
+        "with_recursive",
+        "WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 5) "
+        "SELECT * FROM r",
+    ),
+    (
+        "comments_everywhere",
+        "-- header\nfrom orders -- source\n& customers on orders.cid = customers.id -- join\n"
+        "where amount > 10 -- filter\n  and status = 'x' /* two\nlines */\n"
+        "group by region ( sum(amount) as total )\nhaving total > 5 -- having\n"
+        "order by -total -- order\nlimit 10 -- limit\n",
+    ),
 ]
 
 # The 42 playground examples (the audit found 19 changed meaning and 5 failed).
@@ -366,3 +554,28 @@ def test_unsupported_nodes_are_explicit(name: str, query: str) -> None:
                 pipeline
             )
             assert "error" not in pipeline["from"], pipeline
+
+
+# What the user wrote must come back as written, not as what it expanded to:
+# (case name, text the regenerated ASQL has, text it must not have).
+_SPELLED = [
+    ("call_under_contains", 'slugify(name) contains "1"', "REGEXP_REPLACE"),
+    ("call_under_starts_with", 'slugify(name) starts with "a"', "REGEXP_REPLACE"),
+    ("call_under_ends_with", "slugify(name)", "REGEXP_REPLACE"),
+    ("days_since_under_contains", 'days_since(d) contains "1"', "DATEDIFF"),
+    ("def_call_under_contains", 'f(a) contains "1"', "a * 2"),
+    ("def_call_under_starts_with", 'f(a) starts with "1"', "a * 2"),
+    ("def_call_under_starts_with", 'f(b) ends with "0"', "b * 2"),
+    ("def_around_over_shorthand", "same(running_sum(x) over cohort)", "COALESCE"),
+    ("over_shorthand_on_a_call", "running_sum(x) over cohort", "COALESCE"),
+    ("def_body_nested_calls", "f(d) as m, days_since(d) as s", "REGEXP_REPLACE"),
+]
+
+
+@pytest.mark.parametrize(("name", "written", "expansion"), _SPELLED)
+def test_calls_come_back_as_written(name: str, written: str, expansion: str) -> None:
+    query = dict(CASES)[name]
+    (pipelines,) = _visual(query)
+    back = json_to_asql(pipelines)
+    assert written.lower() in back.lower(), back
+    assert expansion.lower() not in back.lower(), back

@@ -645,7 +645,12 @@ checks this over a corpus for DuckDB, PostgreSQL and Snowflake.
 `column` nodes, aliases, dimension strings, order-by columns, aggregate
 columns, `except`/`rename` columns) are raw identifiers; `json_to_asql`
 backtick-quotes any that is not a plain identifier (`Last Name` → `` `Last Name` ``,
-each dotted part of a table name separately). Fields that hold an *expression*
+each dotted part of a table name separately). A name that arrives already
+backtick-quoted is kept as written: the generator does that for a name written
+in quotes that `json_to_asql` would not quote, or would split (`` `Total` ``,
+`` `a.b` ``, `` `a+b` ``), since quoting decides case sensitivity on some
+engines. A name written without quotes that is not a plain identifier (`$1`)
+is carried as expression text. Fields that hold an *expression*
 (`expression` keys, `raw` nodes) are ASQL text pasted verbatim.
 
 **Structured nodes.** Conditions use `column`, `literal`, `binary` (comparisons,
@@ -657,8 +662,17 @@ Transforms cover `where`, `having`, `qualify`, `join`, `select`, `extend`,
 `except`, `rename`, `replace`, `group_by` (dimensions as names or
 `{"expression", "alias"}`; aggregates as `{"function", "column", "alias"}` or
 `{"expression", "alias"}`), `order_by` (`column` or `expression`, `direction`,
-optional `nulls`), `limit`, `offset`, `distinct`, `sample` (`size`, optional
+optional `nulls`), `limit` (`count` or `expression`, `percent` for
+`limit 10 percent`), `offset`, `distinct`, `sample` (`size`, optional
 `per`), `explode`, `pivot` and `unpivot`.
+
+**What travels with a statement.** The first pipeline of a statement carries
+`definitions` (the `def` lines in scope, as text) and `settings` (the `SET`
+statements in effect, each `{"asql": "SET week_start = 'sunday'"}`, with
+`after_definitions: n` when it was written after the first *n* definitions).
+`json_to_asql` prints both ahead of the query. Comments are kept where the
+parser keeps them: `comments` on a pipeline (printed on lines of their own
+above it), on `from` and on a transform (printed at the end of its line).
 
 **Unsupported constructs stay explicit.** Anything the visual form cannot model
 is carried verbatim rather than dropped:
@@ -668,7 +682,11 @@ is carried verbatim rather than dropped:
 - `{"from": {"table": "", "raw": "..."}}` for a FROM source that is not a table
 - `{"raw": "..."}` on a pipeline for a whole body with no pipeline form
   (joins other than table joins, `WITH RECURSIVE`, a CTE that is a set
-  operation, `DISTINCT ON`, ...)
+  operation, `DISTINCT ON`, `FETCH FIRST n ROWS WITH TIES`, ...)
+
+The one construct with no ASQL text at all is `* REPLACE (...)` / `* RENAME (...)`
+from another dialect (ASQL reads those words as its own steps, which place the
+column differently): generating the JSON raises `ASQLCompilationError`.
 
 A named pipeline becomes `stash as name`; a later pipeline that does not
 continue it starts with its own `from`, which ASQL reads as a new pipeline over

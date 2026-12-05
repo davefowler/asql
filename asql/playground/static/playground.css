@@ -479,15 +479,6 @@ button:disabled {
     border-radius: 4px;
 }
 
-.detected-dialect {
-    font-size: 11px;
-    color: #999;
-    font-style: italic;
-    padding: 8px 16px;
-    background: #f8f9fa;
-    border-top: 1px solid #dadce0;
-}
-
 /* ========== Modal ========== */
 .modal {
     display: none;

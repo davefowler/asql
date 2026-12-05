@@ -8,8 +8,10 @@ the visual_asql dialect.
 
 import json
 
+import pytest
 import sqlglot
 
+from asql.errors import ASQLCompilationError
 from asql.json_schema import _expression_to_asql, json_to_asql, validate_pipelines
 
 
@@ -298,26 +300,6 @@ class TestJsonToAsql:
         result = json_to_asql(query_json)
         assert "stash as active_users" in result
 
-    def test_deduplicate_transform(self):
-        """Test DEDUPLICATE transform."""
-        query_json = {
-            "from": {"table": "events"},
-            "transforms": [
-                {"type": "deduplicate", "columns": ["user_id", "event_type"]}
-            ],
-        }
-        result = json_to_asql(query_json)
-        assert "deduplicate user_id, event_type" in result
-
-    def test_deduplicate_without_columns(self):
-        """Test DEDUPLICATE without columns."""
-        query_json = {
-            "from": {"table": "events"},
-            "transforms": [{"type": "deduplicate"}],
-        }
-        result = json_to_asql(query_json)
-        assert "deduplicate" in result
-
     def test_extend_transform(self):
         """Test EXTEND transform."""
         query_json = {
@@ -379,67 +361,6 @@ class TestJsonToAsql:
         }
         result = json_to_asql(query_json)
         assert "explode items" in result
-
-    def test_per_transform(self):
-        """Test PER transform."""
-        query_json = {
-            "from": {"table": "sales"},
-            "transforms": [{"type": "per", "columns": ["region", "product"]}],
-        }
-        result = json_to_asql(query_json)
-        assert "per region, product" in result
-
-    def test_number_transform(self):
-        """Test NUMBER transform."""
-        query_json = {"from": {"table": "users"}, "transforms": [{"type": "number"}]}
-        result = json_to_asql(query_json)
-        assert "number" in result
-
-    def test_rank_transform(self):
-        """Test RANK transform."""
-        query_json = {"from": {"table": "sales"}, "transforms": [{"type": "rank"}]}
-        result = json_to_asql(query_json)
-        assert "rank" in result
-
-    def test_dense_transform(self):
-        """Test DENSE transform."""
-        query_json = {"from": {"table": "sales"}, "transforms": [{"type": "dense"}]}
-        result = json_to_asql(query_json)
-        assert "dense" in result
-
-    def test_cohort_transform(self):
-        """Test COHORT transform."""
-        query_json = {
-            "from": {"table": "events"},
-            "transforms": [
-                {
-                    "type": "cohort",
-                    "entity": "user_id",
-                    "cohort_date": "signup_date",
-                    "event_date": "event_date",
-                }
-            ],
-        }
-        result = json_to_asql(query_json)
-        assert "cohort user_id by signup_date on event_date" in result
-
-    def test_recurse_transform(self):
-        """Test RECURSE transform."""
-        query_json = {
-            "from": {"table": "employees"},
-            "transforms": [{"type": "recurse", "max_depth": 10}],
-        }
-        result = json_to_asql(query_json)
-        assert "recurse 10" in result
-
-    def test_recurse_without_depth(self):
-        """Test RECURSE without max depth."""
-        query_json = {
-            "from": {"table": "employees"},
-            "transforms": [{"type": "recurse"}],
-        }
-        result = json_to_asql(query_json)
-        assert "recurse" in result
 
     def test_multiple_transforms(self):
         """Test multiple transforms together."""
@@ -965,13 +886,6 @@ class TestEdgeCases:
 
         assert result == "from users"
 
-    def test_missing_from_clause(self):
-        """Test handling missing FROM clause."""
-        query_json = {"from": {}, "transforms": []}
-        result = json_to_asql(query_json)
-
-        assert "# Enter table name" in result
-
     def test_none_condition(self):
         """Test join without condition."""
         query_json = {
@@ -1295,3 +1209,36 @@ class TestPipelineValidation:
         """Test validation handles empty pipelines list."""
         errors = validate_pipelines([])
         assert any("No pipelines provided" in e for e in errors)
+
+
+class TestNothingIsSkipped:
+    """What the reader does not know is an error, not a shorter query. (It used
+    to skip unknown transforms and expressions, and carried branches for
+    transform types no writer produces, some of them not valid ASQL.)"""
+
+    def test_unknown_transform_type_raises(self):
+        with pytest.raises(
+            ASQLCompilationError, match="Unknown transform type 'cohort'"
+        ):
+            json_to_asql([{"from": {"table": "t"}, "transforms": [{"type": "cohort"}]}])
+
+    def test_unknown_expression_type_raises(self):
+        pipeline = {
+            "from": {"table": "t"},
+            "transforms": [{"type": "where", "condition": {"type": "mystery"}}],
+        }
+        with pytest.raises(ASQLCompilationError, match="Unknown expression type"):
+            json_to_asql([pipeline])
+
+    def test_missing_source_raises(self):
+        with pytest.raises(ASQLCompilationError, match="no source"):
+            json_to_asql([{"transforms": []}])
+        with pytest.raises(ASQLCompilationError, match="no pipeline"):
+            json_to_asql([])
+
+    def test_raw_carries_any_step(self):
+        pipeline = {
+            "from": {"table": "t"},
+            "transforms": [{"type": "raw", "asql": "per a first by -b"}],
+        }
+        assert json_to_asql([pipeline]) == "from t\n  per a first by -b"

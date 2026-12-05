@@ -12,6 +12,7 @@ import pytest
 import sqlglot
 from sqlglot.schema import MappingSchema
 
+from asql.errors import ASQLCompilationError
 from asql.visual_dialect import VisualASQLGenerator
 
 
@@ -517,16 +518,16 @@ class TestErrorCases:
             sqlglot.transpile(json_input, read="visual_asql", write="postgres")
 
     def test_malformed_transform(self):
-        """Test malformed transform is skipped gracefully."""
+        """An unknown transform is an error: skipping it would compile a
+        different query than the JSON describes."""
         json_input = json.dumps(
             {
                 "from": {"table": "users"},
                 "transforms": [{"type": "nonexistent_transform"}],
             }
         )
-        # Unknown transform types are skipped
-        result = sqlglot.transpile(json_input, read="visual_asql", write="postgres")
-        assert result is not None
+        with pytest.raises(ASQLCompilationError, match="nonexistent_transform"):
+            sqlglot.transpile(json_input, read="visual_asql", write="postgres")
 
 
 class TestHavingClause:

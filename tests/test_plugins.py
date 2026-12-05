@@ -1,0 +1,579 @@
+"""Extending ASQL from Python: `asql.Plugin` and `transpile(plugins=...)`."""
+
+from __future__ import annotations
+
+import pytest
+from sqlglot import exp
+from sqlglot.dialects.dialect import Dialect
+
+import asql
+from asql.errors import ASQLCompilationError
+
+
+def _plugin() -> asql.Plugin:
+    plugin = asql.Plugin("test")
+    plugin.setting("pct_scale", 100)
+    plugin.macro("safe_divide(a, b)", "a / nullif(b, 0)")
+
+    @plugin.function
+    def pct(num, den, ctx):
+        ratio = exp.Div(
+            this=num, expression=exp.Nullif(this=den, expression=exp.Literal.number(0))
+        )
+        return exp.Mul(
+            this=exp.Literal.number(ctx.get("pct_scale")),
+            expression=exp.Paren(this=ratio),
+        )
+
+    @plugin.function(natural=True)
+    def half(x):
+        return exp.Div(this=x, expression=exp.Literal.number(2))
+
+    @plugin.function(name="clamp")
+    def _clamp(x, low, high=None):
+        bounded = exp.func("GREATEST", x, low)
+        return exp.func("LEAST", bounded, high) if high else bounded
+
+    return plugin
+
+
+PLUGIN = _plugin()
+
+
+def compile_one(query: str, **kwargs) -> str:
+    (sql,) = asql.transpile(query, plugins=[PLUGIN], **kwargs)
+    return sql
+
+
+class TestFunctions:
+    def test_python_function(self):
+        assert (
+            compile_one("from t select pct(a, b) as p")
+            == "SELECT (100 * (a / NULLIF(b, 0))) AS p FROM t"
+        )
+
+    def test_arguments_and_result_stay_single_operands(self):
+        # `half` builds Div(x, 2) directly; neither side may regroup.
+        assert compile_one("from t select 3 - half(a + 1) as h") == (
+            "SELECT 3 - ((a + 1) / 2) AS h FROM t"
+        )
+
+    def test_macro_is_a_template_in_asql(self):
+        sql = compile_one("from t select 2 * safe_divide(a + 1, b) as r")
+        assert sql == "SELECT 2 * ((a + 1) / NULLIF(b, 0)) AS r FROM t"
+
+    def test_every_form_in_one_query(self):
+        sql = compile_one(
+            "from t select pct(a, b) as p, 2 * safe_divide(a + 1, b) as r, "
+            "half amount as h, half_cost"
+        )
+        assert sql == (
+            "SELECT (100 * (a / NULLIF(b, 0))) AS p, 2 * ((a + 1) / NULLIF(b, 0)) AS r, "
+            "(amount / 2) AS h, (cost / 2) AS half_cost FROM t"
+        )
+
+    def test_natural_function_takes_the_prefix_and_underscore_forms(self):
+        assert compile_one("from t select half amount as h") == (
+            "SELECT (amount / 2) AS h FROM t"
+        )
+        assert compile_one("from t select half_amount") == (
+            "SELECT (amount / 2) AS half_amount FROM t"
+        )
+
+    def test_optional_parameter(self):
+        assert "GREATEST(x, 0)" in compile_one("from t select clamp(x, 0) as c")
+        assert "LEAST(GREATEST(x, 0), 9)" in compile_one(
+            "from t select clamp(x, 0, 9) as c"
+        )
+
+    def test_wrong_argument_count_names_the_parameters(self):
+        with pytest.raises(ASQLCompilationError, match=r"pct\(\) takes 2 argument"):
+            compile_one("from t select pct(a) as p")
+        with pytest.raises(ASQLCompilationError, match=r"clamp\(\) takes 2 to 3"):
+            compile_one("from t select clamp(a) as p")
+
+    def test_stdlib_functions_still_work_alongside(self):
+        sql = compile_one("from t select month(d) as m, days since d as n")
+        assert "DATE_TRUNC('MONTH', d)" in sql and "DATE_DIFF('DAY', d" in sql
+
+    def test_a_def_can_call_a_plugin_function(self):
+        sql = compile_one("def twice(x) = 2 * half(x)\nfrom t select twice(a) as b")
+        assert "2 * (a / 2)" in sql
+
+
+class TestSettings:
+    def test_function_reads_its_setting(self):
+        assert "1 * (a / NULLIF(b, 0))" in compile_one(
+            "from t select pct(a, b) as p", pct_scale=1
+        )
+
+    def test_inline_set_reaches_a_plugin_function(self):
+        assert "1 * (a / NULLIF(b, 0))" in compile_one(
+            "SET pct_scale = 1; from t select pct(a, b) as p"
+        )
+
+    def test_unknown_setting_without_the_plugin(self):
+        with pytest.raises(ValueError, match="pct_scale"):
+            asql.transpile("from t", pct_scale=1)
+
+
+class TestPasses:
+    def test_compile_pass_sees_the_target_and_can_be_ordered(self):
+        plugin = asql.Plugin("limit")
+        seen: list[str | None] = []
+
+        @plugin.rewrite(after=["alias_reuse"])
+        def default_limit(ast, ctx):
+            seen.append(ctx.target)
+            if isinstance(ast, exp.Select) and not ast.args.get("limit"):
+                return ast.limit(1000)
+            return None
+
+        assert asql.transpile("from t", plugins=[plugin], write="postgres") == [
+            "SELECT * FROM t LIMIT 1000"
+        ]
+        assert seen == ["postgres"]
+        assert asql.transpile("from t limit 5", plugins=[plugin]) == [
+            "SELECT * FROM t LIMIT 5"
+        ]
+
+    def test_check_can_reject_a_query(self):
+        plugin = asql.Plugin("policy")
+
+        @plugin.check(stage="parse")
+        def no_select_star(ast, ctx):
+            if any(
+                isinstance(e, exp.Star)
+                for s in ast.find_all(exp.Select)
+                for e in s.expressions
+            ):
+                raise ASQLCompilationError("select the columns you need, not *")
+
+        with pytest.raises(ASQLCompilationError, match="not \\*"):
+            asql.transpile("from t", plugins=[plugin])
+        assert asql.transpile("from t select a", plugins=[plugin]) == [
+            "SELECT a FROM t"
+        ]
+
+
+class TestDialect:
+    def test_without_the_plugin_the_function_is_unknown(self):
+        assert asql.transpile("from t select pct(a, b) as p") == [
+            "SELECT PCT(a, b) AS p FROM t"
+        ]
+
+    def test_dialect_class_is_built_once_and_not_registered_by_name(self):
+        extended = asql.ASQL.with_plugins([PLUGIN])
+        assert extended is asql.ASQL.with_plugins([PLUGIN])
+        assert issubclass(extended, asql.ASQL)
+        assert sorted(k for k in Dialect.classes if "asql" in k.lower()) == [
+            "asql",
+            "visual_asql",
+            "visualasql",
+        ]
+
+    def test_instance_can_be_passed_as_read(self):
+        dialect = asql.ASQL.with_plugins([PLUGIN])(pct_scale=10)
+        assert asql.transpile("from t select pct(a, b) as p", read=dialect) == [
+            "SELECT (10 * (a / NULLIF(b, 0))) AS p FROM t"
+        ]
+
+    def test_two_plugins_cannot_define_one_function(self):
+        other = asql.Plugin("other")
+        other.macro("pct(a, b)", "a / b")
+        with pytest.raises(ValueError, match="function 'pct' is registered by both"):
+            asql.transpile("from t", plugins=[PLUGIN, other])
+
+    def test_a_plugin_cannot_redefine_a_stdlib_function(self):
+        mine = asql.Plugin("mine")
+        mine.macro("days_since(a)", "a")
+        with pytest.raises(ValueError, match="function 'days_since'"):
+            asql.transpile("from t", plugins=[mine])
+
+
+class TestSteps:
+    @staticmethod
+    def _plugin() -> asql.Plugin:
+        plugin = asql.Plugin("steps")
+
+        @plugin.step("top", reads_output=False)
+        def top(p, query):  # top 5 by revenue
+            n = p._parse_number()
+            p._match_text_seq("BY")
+            key = exp.Ordered(this=p._parse_column(), desc=True)
+            return query.order_by(key, copy=False).limit(n, copy=False)
+
+        @plugin.step("keep")
+        def keep(p, query):  # keep positive amount  →  where amount > 0
+            p._match_text_seq("POSITIVE")
+            return query.where(
+                exp.GT(this=p._parse_column(), expression=exp.Literal.number(0)),
+                copy=False,
+            )
+
+        return plugin
+
+    def compile(self, query: str) -> str:
+        (sql,) = asql.transpile(query, plugins=[self._plugin()])
+        return sql
+
+    def test_step_completes_the_select_it_follows(self):
+        assert self.compile(
+            "from orders group by region ( sum(amount) as revenue ) top 5 by revenue"
+        ) == (
+            "SELECT region, SUM(amount) AS revenue FROM orders GROUP BY region "
+            "ORDER BY revenue DESC LIMIT 5"
+        )
+
+    def test_step_that_reads_output_is_staged_after_a_group(self):
+        # The default: `keep` filters the grouped rows, from a CTE.
+        sql = self.compile(
+            "from orders group by region ( sum(amount) as revenue ) keep positive revenue"
+        )
+        assert sql == (
+            "WITH __tmp1 AS (SELECT region, SUM(amount) AS revenue FROM orders "
+            "GROUP BY region) SELECT * FROM __tmp1 WHERE revenue > 0"
+        )
+
+    def test_step_word_is_not_read_as_a_table_alias(self):
+        assert self.compile("from orders top 3 by amount") == (
+            "SELECT * FROM orders ORDER BY amount DESC LIMIT 3"
+        )
+
+    def test_steps_chain_with_the_built_in_ones(self):
+        sql = self.compile(
+            "from orders where status = 'paid' keep positive amount top 2 by amount select id"
+        )
+        assert sql == (
+            "SELECT id FROM orders WHERE status = 'paid' AND amount > 0 "
+            "ORDER BY amount DESC LIMIT 2"
+        )
+
+    def test_without_the_plugin_the_word_is_just_a_word(self):
+        assert asql.transpile("from orders top") == ["SELECT * FROM orders AS top"]
+
+    def test_a_plugin_cannot_take_a_built_in_step(self):
+        plugin = asql.Plugin("clash")
+        plugin.step("where")(lambda p, q: q)
+        with pytest.raises(ValueError, match="step 'where' is registered by both"):
+            asql.transpile("from t", plugins=[plugin])
+
+
+class TestOperators:
+    @staticmethod
+    def _plugin() -> asql.Plugin:
+        plugin = asql.Plugin("operators")
+
+        @plugin.operator("within range")
+        def within_range(left, right):  # x within range [lo, hi]
+            low, high = right.expressions
+            return exp.Between(this=left, low=low, high=high)
+
+        @plugin.operator("within")  # a shorter spelling of the same first word
+        def within(left, right):
+            return exp.In(this=left, expressions=right.expressions)
+
+        @plugin.operator("absolute", position="prefix")
+        def absolute(operand):
+            return exp.Abs(this=operand)
+
+        return plugin
+
+    def compile(self, query: str) -> str:
+        (sql,) = asql.transpile(query, plugins=[self._plugin()])
+        return sql
+
+    def test_infix_operator(self):
+        assert self.compile("from t where amount within range [1, 9]") == (
+            "SELECT * FROM t WHERE amount BETWEEN 1 AND 9"
+        )
+
+    def test_infix_operator_binds_at_comparison_level(self):
+        assert self.compile("from t where a + 1 within range [1, 9] and b = 2") == (
+            "SELECT * FROM t WHERE a + 1 BETWEEN 1 AND 9 AND b = 2"
+        )
+
+    def test_longest_spelling_wins(self):
+        assert self.compile("from t where status within ['a', 'b']") == (
+            "SELECT * FROM t WHERE status IN ('a', 'b')"
+        )
+
+    def test_operator_cannot_start_with_a_sql_keyword(self):
+        plugin = asql.Plugin("bad")
+        plugin.operator("is within")(lambda left, right: left)
+        with pytest.raises(ValueError, match="cannot start with 'is'"):
+            asql.transpile("from t", plugins=[plugin])
+
+    def test_prefix_operator(self):
+        assert self.compile("from t select absolute delta as d") == (
+            "SELECT ABS(delta) AS d FROM t"
+        )
+
+    def test_built_in_operators_still_work_alongside(self):
+        sql = self.compile(
+            "from t where name contains 'x' and day of week d = 1 and n within range [1, 2]"
+        )
+        assert "name LIKE '%x%'" in sql and "n BETWEEN 1 AND 2" in sql
+
+    def test_two_plugins_cannot_take_one_spelling(self):
+        clash = asql.Plugin("clash")
+        clash.operator("contains")(lambda left, right: left)
+        with pytest.raises(ValueError, match="infix operator 'contains'"):
+            asql.transpile("from t", plugins=[clash])
+
+
+class TestSyntaxEscapeHatch:
+    @staticmethod
+    def _plugin() -> asql.Plugin:
+        plugin = asql.Plugin("syntax")
+
+        @plugin.syntax("_parse_unary")
+        def percent(p, parse_next):  # 50 percent  →  50 / 100
+            this = parse_next()
+            if this is not None and p._match_text_seq("PERCENT"):
+                return exp.Paren(
+                    this=exp.Div(this=this, expression=exp.Literal.number(100))
+                )
+            return this
+
+        return plugin
+
+    def test_layer_wraps_a_parser_method(self):
+        (sql,) = asql.transpile(
+            "from t where rate > 50 percent", plugins=[self._plugin()]
+        )
+        assert sql == "SELECT * FROM t WHERE rate > (50 / 100)"
+
+    def test_layer_sits_outside_the_built_in_layers(self):
+        # `7 days ago` is itself a layer on the same method; both still apply.
+        (sql,) = asql.transpile(
+            "from t where d > 7 days ago and rate > 5 percent",
+            plugins=[self._plugin()],
+            write="postgres",
+        )
+        assert "INTERVAL '7 DAY'" in sql and "/ 100)" in sql
+
+    def test_the_stdlib_parser_is_untouched(self):
+        asql.transpile("from t where rate > 50 percent", plugins=[self._plugin()])
+        assert asql.transpile("from t select 50 percent") == [
+            "SELECT 50 AS percent FROM t"
+        ]
+
+    def test_unknown_method_is_refused(self):
+        plugin = asql.Plugin("bad")
+        plugin.syntax("_parse_nothing")(lambda p, parse_next: parse_next())
+        with pytest.raises(ValueError, match="no method '_parse_nothing'"):
+            asql.transpile("from t", plugins=[plugin])
+
+    def test_table_entry(self):
+        from sqlglot.tokens import TokenType
+
+        plugin = asql.Plugin("tables")
+        # A plugin's entry replaces the built-in one for the same token.
+        plugin.table(
+            "PRIMARY_PARSERS", TokenType.HASH, lambda p, token: exp.Literal.number(42)
+        )
+        assert asql.transpile("from t select # as n", plugins=[plugin]) == [
+            "SELECT 42 AS n FROM t"
+        ]
+        assert asql.transpile("from t select # as n") == ["SELECT COUNT(*) AS n FROM t"]
+
+    def test_unknown_table_is_refused(self):
+        plugin = asql.Plugin("bad")
+        plugin.table("NO_SUCH_TABLE", 1, 2)
+        with pytest.raises(ValueError, match="no table 'NO_SUCH_TABLE'"):
+            asql.transpile("from t", plugins=[plugin])
+
+
+class TestRoundTrip:
+    """What a plugin adds is printed back as it was written."""
+
+    @staticmethod
+    def _plugin() -> asql.Plugin:
+        plugin = asql.Plugin("spelled")
+        plugin.macro("safe_divide(a, b)", "a / nullif(b, 0)")
+
+        @plugin.operator("within range")
+        def within_range(left, right):
+            low, high = right.expressions
+            return exp.Between(this=left, low=low, high=high)
+
+        @plugin.operator("absolute", position="prefix")
+        def absolute(operand):
+            return exp.Abs(this=operand)
+
+        @plugin.spelling(exp.Sqrt)
+        def root(node, gen):
+            return f"root({gen.sql(node, 'this')})"
+
+        @plugin.function
+        def root(x):  # noqa: F811 - the function the spelling prints
+            return exp.Sqrt(this=x)
+
+        return plugin
+
+    QUERY = (
+        "from orders where amount within range [1, 9] "
+        "select absolute discount as d, safe_divide(amount, tax) as r"
+    )
+
+    def _visual(self, query: str) -> tuple[str, list[dict]]:
+        import json
+
+        import sqlglot
+
+        from asql.visual_dialect import VisualASQL
+
+        dialect = asql.ASQL.with_plugins([self._plugin()])
+        visual = VisualASQL.with_plugins([self._plugin()])
+        (text,) = sqlglot.transpile(query, read=dialect(), write=visual())
+        return text, json.loads(text)
+
+    def test_origin_is_recorded_for_functions_and_operators(self):
+        import sqlglot
+
+        from asql.core.provenance import origin_of
+
+        dialect = asql.ASQL.with_plugins([self._plugin()])
+        tree = sqlglot.parse_one(self.QUERY, dialect=dialect())
+        written = sorted(
+            (origin.kind, origin.name)
+            for origin in (origin_of(node) for node in tree.walk())
+            if origin
+        )
+        assert written == [
+            ("call", "safe_divide"),
+            ("infix", "within range"),
+            ("prefix", "absolute"),
+        ]
+
+    def test_json_spells_plugin_operators_as_written(self):
+        text, _ = self._visual(self.QUERY)
+        assert "amount within range " in text
+        assert "absolute discount" in text
+        assert "safe_divide(amount, tax)" in text
+        assert "BETWEEN" not in text.upper()
+
+    def test_json_reads_back_to_the_same_query(self):
+        from asql.json_schema import json_to_asql
+
+        plugins = [self._plugin()]
+        _, pipelines = self._visual(self.QUERY)
+        back = json_to_asql(pipelines)
+        assert asql.transpile(back, plugins=plugins) == asql.transpile(
+            self.QUERY, plugins=plugins
+        )
+
+    def test_built_in_operators_keep_their_json_node_types(self):
+        _, pipelines = self._visual("from t where name contains 'x'")
+        (where,) = pipelines[0]["transforms"]
+        assert where["condition"]["type"] == "contains"
+
+    def test_spelling_prints_a_node_type_in_sql_to_asql(self):
+        import sqlglot
+
+        dialect = asql.ASQL.with_plugins([self._plugin()])
+        (text,) = sqlglot.transpile(
+            "SELECT SQRT(x) AS r FROM t", read="duckdb", write=dialect()
+        )
+        assert "root(x)" in text
+        (plain,) = sqlglot.transpile(
+            "SELECT SQRT(x) AS r FROM t", read="duckdb", write="asql"
+        )
+        assert "SQRT(x)" in plain
+
+    def test_spelling_can_decline(self):
+        import sqlglot
+
+        plugin = asql.Plugin("declines")
+        plugin.spelling(exp.Sqrt)(lambda node, gen: None)
+        dialect = asql.ASQL.with_plugins([plugin])
+        (text,) = sqlglot.transpile(
+            "SELECT SQRT(x) AS r FROM t", read="duckdb", write=dialect()
+        )
+        assert "SQRT(x)" in text
+
+
+class TestNaturalFormOfAPluginFunction:
+    """PR #34 review, finding 6: `dbl amount` reached the function's builder
+    directly, past the wrapper that checks its result and records the call."""
+
+    @staticmethod
+    def _plugin() -> asql.Plugin:
+        plugin = asql.Plugin("natural")
+
+        @plugin.function(natural=True)
+        def dbl(x):
+            return exp.Mul(this=x, expression=exp.Literal.number(2))
+
+        @plugin.function(natural=True)
+        def strn(x):
+            return "oops"
+
+        @plugin.function(natural=True)
+        def nothing(x):
+            return None
+
+        return plugin
+
+    def _compile(self, query: str) -> str:
+        (sql,) = asql.transpile(query, plugins=[self._plugin()])
+        return sql
+
+    def test_both_forms_compile_alike(self):
+        assert self._compile("from t select dbl amount as d") == self._compile(
+            "from t select dbl(amount) as d"
+        )
+
+    @pytest.mark.parametrize(
+        ("name", "says"),
+        [
+            ("strn", r"strn\(\) returned str, not a sqlglot expression"),
+            ("nothing", r"nothing\(\) cannot be called with these arguments"),
+        ],
+    )
+    def test_a_bad_result_is_the_same_error_in_both_forms(self, name, says):
+        for call in (f"{name}(amount)", f"{name} amount"):
+            with pytest.raises(ASQLCompilationError, match=says):
+                self._compile(f"from t select {call} as d")
+
+    def test_the_call_is_recorded(self):
+        import sqlglot
+
+        from asql.core.provenance import origin_of
+
+        dialect = asql.ASQL.with_plugins([self._plugin()])
+        tree = sqlglot.parse_one("from t select dbl amount as d", dialect=dialect())
+        written = [
+            (origin.kind, origin.name, [arg.sql() for arg in origin.args])
+            for origin in (origin_of(node) for node in tree.walk())
+            if origin
+        ]
+        assert written == [("call", "dbl", ["amount"])]
+
+    def test_visual_round_trip_keeps_the_call(self):
+        import json
+
+        import sqlglot
+
+        from asql.json_schema import json_to_asql
+        from asql.visual_dialect import VisualASQL
+
+        plugins = [self._plugin()]
+        query = "from t select dbl amount as d"
+        dialect = asql.ASQL.with_plugins(plugins)
+        visual = VisualASQL.with_plugins(plugins)
+        (text,) = sqlglot.transpile(query, read=dialect(), write=visual())
+        (select,) = json.loads(text)[0]["transforms"]
+        (column,) = select["columns"]
+        assert column["expression"] == "dbl(amount)"  # was "(amount * 2)"
+        back = json_to_asql(json.loads(text))
+        assert "dbl(amount) as d" in back
+        assert asql.transpile(back, plugins=plugins) == asql.transpile(
+            query, plugins=plugins
+        )
+
+    def test_built_in_natural_functions_are_unchanged(self):
+        assert self._compile(
+            "from t group by month created_at (sum amount as s)"
+        ) == self._compile("from t group by month(created_at) (sum(amount) as s)")

@@ -114,25 +114,10 @@ let visualStylePreference = localStorage.getItem('asql_visual_style') || 'text';
 // Show columns preference (persisted in localStorage)
 let showColumnsPreference = localStorage.getItem('asql_show_columns') === 'true';
 
-const defaultSettings = {
-    compile: {
-        auto_spine: true,
-        week_start: 'monday',
-        relative_date_type: 'timestamp',
-        invent_join_keys: true,
-        passthrough_comments: true,
-        include_transpilation_comments: true
-    },
-    style: {
-        equality: 'single',
-        count: 'hash',
-        coalesce: 'operator',
-        descending: 'prefix',
-        cast: 'double_colon',
-        quotes: 'double',
-        function_shorthand: 'underscore'
-    }
-};
+// Defaults are the settings registry's, read from /api/settings-schema at
+// startup (applySettingsDefaults). Until they arrive, currentSettings holds
+// only the stored overrides, which is exactly what the requests send.
+const defaultSettings = { compile: {}, style: {} };
 
 // ========== Embedding Detection ==========
 const isEmbedded = window.ASQL_EMBEDDED || (window.parent !== window && window.parent.location.hostname === window.location.hostname);
@@ -296,12 +281,32 @@ async function fetchSettingsSchema() {
         const response = await fetch('/api/settings-schema');
         if (response.ok) {
             settingsSchemaCache = await response.json();
+            applySettingsDefaults(settingsSchemaCache);
             return settingsSchemaCache;
         }
     } catch (e) {
         console.warn('Failed to fetch settings schema:', e);
     }
     return null;
+}
+
+function applySettingsDefaults(schema) {
+    for (const category of ['compile', 'style']) {
+        const fields = (schema[category] && schema[category].fields) || [];
+        const known = new Set(fields.map(field => field.name));
+        for (const field of fields) {
+            defaultSettings[category][field.name] = field.default;
+            if (!(field.name in currentSettings[category])) {
+                currentSettings[category][field.name] = field.default;
+            }
+        }
+        // A stored override for a setting that no longer exists would be
+        // refused by the server on every request.
+        for (const name of Object.keys(currentSettings[category])) {
+            if (!known.has(name)) delete currentSettings[category][name];
+        }
+    }
+    updateSettingsButton();
 }
 
 async function renderSettingsForm() {
@@ -1022,7 +1027,7 @@ async function transpileInputToNewDialect(currentInput, newDialect) {
         const response = await fetch('/api/visual/parse', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ asql: asqlText })
+            body: JSON.stringify({ asql: asqlText, settings: getCompileSettings() })
         });
         const data = await response.json();
         if (data.success) {
@@ -1142,13 +1147,11 @@ function updateURL() {
 async function translateQuery() {
     const input = inputEditor.getValue();
     const errorDiv = document.getElementById('error');
-    const detectedDialectSpan = document.getElementById('detected-dialect');
 
     outputEditor.setValue('');
     errorDiv.style.display = 'none';
     errorDiv.className = '';
     errorDiv.textContent = '';
-    detectedDialectSpan.style.display = 'none';
 
     if (!input.trim()) return;
 
@@ -1214,7 +1217,7 @@ async function translateQuery() {
                 const response = await fetch('/api/visual/parse', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ asql: input })
+                    body: JSON.stringify({ asql: input, settings: getCompileSettings() })
                 });
 
                 if (!response.ok) {
@@ -1285,21 +1288,7 @@ async function translateQuery() {
                 }
             }
         } else if (currentMode === 'sql-to-asql') {
-            let sourceDialect = fromDialect;
-
-            if (!sourceDialect) {
-                const detectResponse = await fetch('/api/detect-dialect', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ sql: input })
-                });
-                const detectData = await detectResponse.json();
-                if (detectData.dialect) {
-                    sourceDialect = detectData.dialect;
-                    detectedDialectSpan.textContent = `Detected: ${sourceDialect}`;
-                    detectedDialectSpan.style.display = 'inline';
-                }
-            }
+            const sourceDialect = fromDialect;
 
             // If output is visual-asql, use direct SQL -> Visual JSON conversion
             // This bypasses ASQL text intermediate and handles CTEs better
@@ -1339,21 +1328,7 @@ async function translateQuery() {
                 }
             }
         } else if (currentMode === 'sql-to-sql') {
-            let sourceDialect = fromDialect;
-
-            if (!sourceDialect) {
-                const detectResponse = await fetch('/api/detect-dialect', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ sql: input })
-                });
-                const detectData = await detectResponse.json();
-                if (detectData.dialect) {
-                    sourceDialect = detectData.dialect;
-                    detectedDialectSpan.textContent = `Detected: ${sourceDialect}`;
-                    detectedDialectSpan.style.display = 'inline';
-                }
-            }
+            const sourceDialect = fromDialect;
 
             const styleSettings = getStyleSettings();
             const reverseResponse = await fetch('/api/reverse-compile', {
@@ -1427,7 +1402,7 @@ async function translateQuery() {
                     const response = await fetch('/api/visual/parse', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ asql: input })
+                        body: JSON.stringify({ asql: input, settings: getCompileSettings() })
                     });
 
                     const data = await response.json();
@@ -1708,6 +1683,7 @@ document.addEventListener('keydown', function(e) {
 
 // ========== Initialize ==========
 loadSettingsFromStorage();
+fetchSettingsSchema();
 
 document.addEventListener('DOMContentLoaded', function() {
     let modeCheckAttempts = 0;
@@ -2567,6 +2543,9 @@ function renderPipeStepContent(transform) {
             const count = transform.count || transform.limit || 0;
             const offset = transform.offset;
             let limitStr = `<span class="value-number">${count}</span>`;
+            if (transform.percent) {
+                limitStr += ` <span class="value-operator">percent</span>`;
+            }
             if (offset) {
                 limitStr += ` <span class="value-operator">offset</span> <span class="value-number">${offset}</span>`;
             }
@@ -2691,7 +2670,7 @@ function renderOutputBlockBody(transform) {
             return `${keyword('order by')} ${orders}`;
         }
         case 'limit':
-            return `${keyword('limit')} ${num(transform.count ?? 10)}`;
+            return `${keyword('limit')} ${num(transform.count ?? 10)}${transform.percent ? ' ' + keyword('percent') : ''}`;
         case 'offset':
             return `${keyword('offset')} ${num(transform.offset ?? 0)}`;
         case 'distinct':
@@ -2853,7 +2832,8 @@ const onVisualEditorChange = debounce(async () => {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     query,
-                    target_dialect: toDialect
+                    target_dialect: toDialect,
+                    settings: getCompileSettings()
                 })
             });
 

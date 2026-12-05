@@ -15,6 +15,8 @@ don't support PIVOT and SQLGlot will drop it with a warning. This is SQLGlot beh
 not something ASQL attempts to fix with fallback transforms.
 """
 
+import pytest
+
 from ..validator import ASQLValidator
 
 
@@ -45,19 +47,16 @@ class TestPivotParsing(ASQLValidator):
             dialect="bigquery",
         )
 
-    def test_pivot_parses_for_postgres(self) -> None:
-        """PostgreSQL: PIVOT parses but SQLGlot may not generate it.
+    def test_pivot_raises_for_postgres(self) -> None:
+        """PostgreSQL has no PIVOT: the query is refused, not compiled without it."""
+        import asql
+        from asql.errors import ASQLDialectError
 
-        SQLGlot drops PIVOT for postgres (it doesn't support native PIVOT).
-        This is expected SQLGlot behavior - we don't add a fallback transform.
-        """
-        # Just verify it compiles without error - validate_contains with no
-        # substrings just checks compilation succeeds and returns the SQL
-        self.validate_contains(
-            "from sales pivot sum(amount) by category values ('A', 'B')",
-            dialect="postgres",
-        )
-        # We don't assert specific output - SQLGlot handles (or drops) PIVOT
+        with pytest.raises(ASQLDialectError, match="PIVOT"):
+            asql.transpile(
+                "from sales pivot sum(amount) by category values ('A', 'B')",
+                write="postgres",
+            )
 
 
 class TestDynamicPivot(ASQLValidator):

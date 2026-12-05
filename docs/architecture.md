@@ -1,295 +1,138 @@
-# Analytic SQL Architecture
+# Architecture
 
-**Last Updated:** January 19, 2026
+ASQL is a [sqlglot](https://sqlglot.com) dialect plus a set of passes over
+sqlglot's AST. This page describes how the pieces fit, for people changing
+ASQL itself. To add to the language from outside, see
+[Extending ASQL](learn-more/plugins.md).
 
-This document describes the actual implementation of Analytic SQL (ASQL), a pipeline-based query language that transpiles to SQL.
-
-## Overview
-
-Analytic SQL is implemented as a Python library that parses ASQL syntax and generates standard SQL using SQLGlot. The system uses a custom parser to handle ASQL's unique pipe syntax, then transforms the parsed structure into SQLGlot's AST for SQL generation.
-
-## High-Level Flow
+## The path of a query
 
 ```
-ASQL Text
-  → ASQLParser (custom parser)
-  → PipelineStep objects
-  → SQLGlot AST (with CTEs)
-  → SQLGlot Generator
-  → SQL String
+ASQL text
+  → tokenizer            asql/dialect/tokenizer.py
+  → pipeline parser      asql/dialect/parser.py       builds a sqlglot AST
+  → parse-stage passes   asql/stdlib/passes.py        no target dialect yet
+  → compile-stage passes asql/stdlib/passes.py        target dialect known
+  → sqlglot generator                                 SQL for the target
 ```
 
-The key insight is that ASQL's pipe syntax is transformed into SQL Common Table Expressions (CTEs), where each pipeline step becomes a CTE that feeds into the next step.
+`asql.transpile()` (`asql/transpile.py`) runs the whole path. The first three
+stages are also what `sqlglot.parse(..., read="asql")` runs, so SQL → ASQL and
+the visual editor see the parse-stage passes too.
 
-## Core Components
+## Core and standard library
 
-### 1. Parser (`asql/parser.py`)
+The code is in two layers.
 
-The `ASQLParser` class handles parsing ASQL syntax into an internal representation that can be converted to SQLGlot AST.
+**`asql/core/`** is the framework. It knows no ASQL syntax.
 
-**Key Responsibilities:**
-- Parse pipe syntax (`from`, `where`, `group by`, `order by`, `limit`)
-- Handle ASQL-specific operators (`==`, `!=`, `#` for count)
-- Parse expressions and aggregations
-- Handle `with` statements for CTEs
-- Parse joins (`join ... on ...`)
-- Convert parsed elements into `PipelineStep` objects
+| Module | Holds |
+|---|---|
+| `hooks.py` | The records a plugin registers: `FunctionDef`, `StepDef`, `OperatorDef`, `PassDef`, `SpellingDef`, and the escape hatches `SyntaxDef` and `TableDef` |
+| `settings.py` | `Setting`: a declared option and its validation |
+| `plugin.py` | `Plugin` (a bundle of registrations) and `Registry` (an ordered, conflict-checked set of plugins) |
+| `context.py` | `Context`: settings, schema, target and scratch state for one statement |
+| `passes.py` | Ordering passes by their `after` / `before` constraints, and running them |
+| `macros.py` | Template functions: `def` and `plugin.macro` |
+| `provenance.py` | `Origin`: what the user wrote, recorded on the node it expanded to |
 
-**Implementation Approach:**
-- Custom recursive descent parser (not using SQLGlot's parser directly)
-- Line-by-line parsing with indentation awareness
-- Expression parsing using SQLGlot's expression parser where possible
-- Builds `PipelineStep` objects that track each transformation step
+**`asql/stdlib/`** is the language, registered through those hooks.
 
-### 2. Pipeline System (`asql/pipeline.py`)
+| Module | Registers |
+|---|---|
+| `settings.py` | Every setting, once |
+| `functions.py` | The functions ASQL adds (`days_since`, `running_sum`, `bucket`, ...) |
+| `pipeline.py` | The clauses SQL has, in FROM-first order (`where`, `select`, `order by`, `stash`, ...) |
+| `grouping.py`, `joins.py` | The two larger clauses `pipeline.py` registers: `group by` with its aggregate block, and the joins with their symbols |
+| `steps.py` | The sugar steps (`extend`, `per`, `sample`, `deduplicate`, ...) |
+| `operators.py` | Word operators (`contains`, `starts with`, `day of week`) |
+| `syntax.py` | Token-shaped expression syntax (`a ? b : c`, `7 days ago`, `when`, slices), as layers on parser methods |
+| `spellings.py` | How node types print back as ASQL |
+| `passes.py` | Which AST passes run, in which stage and order, for which targets |
+| `rewrites/` | The pass implementations, one module per feature |
+| `targets/` | Passes that exist for one target dialect |
 
-The pipeline system manages how ASQL's sequential operations are transformed into SQL CTEs.
+`asql.stdlib.REGISTRY` is the registry the `ASQL` dialect is built from. A
+user's plugins extend it: `ASQL.with_plugins([...])` builds a dialect subclass
+whose parser tables come from the extended registry.
 
-**PipelineStep Class:**
-- Tracks a single transformation step (FROM, WHERE, GROUP BY, etc.)
-- Stores SQLGlot expressions for each clause
-- Supports multiple WHERE clauses and JOINs per step
-- Can have a `store_name` for named CTEs
+## The parser
 
-**CTE Generation:**
-- `build_cte_pipeline()` converts a list of `PipelineStep` objects into a SQLGlot AST
-- Each step becomes a CTE (except the final step)
-- CTEs are named descriptively (e.g., `1_where_status`, `2_group_by_country`)
-- The final step becomes the main SELECT statement
+`ASQLParser` subclasses sqlglot's parser. What it keeps for itself is the
+pipeline skeleton:
 
-**Example Transformation:**
-```asql-play
-from users
-where status = "active"
-group by country ( # as total_users )
-```
+- starting a query at `from`, and telling where one step ends and the next
+  begins;
+- staging: closing the query so far into a CTE when the next step has to read
+  its output (`_apply_pipeline_transform`, `_build_pipe_cte`);
+- the payload readers a step uses to take its part of the token stream
+  (`_parse_asql_expression_until_transform_boundary`, `_parse_within`);
+- `def` and `SET` statements;
+- the dispatchers that consult the registry at each precedence level.
 
-Becomes:
-```sql
-WITH 1_where_status AS (
-  SELECT * FROM users WHERE status = 'active'
-)
-SELECT country, COUNT(*) AS total_users
-FROM 1_where_status
-GROUP BY country
-```
+`asql/dialect/staging.py` holds what the parser and the steps share: the
+stage markers on a query, the CTE helpers and the list and condition readers.
+A stage closes over the tables it read: when a statement is parsed,
+`repoint_stage_references` points a later `orders.amount` at the stage's
+column `amount`, and raises when the stage does not output it.
+The clauses themselves (`where`, `select`, `group by`, the joins, `stash`)
+are steps in `asql/stdlib/`, like the sugar steps.
 
-### 3. Transpiler (`asql/transpile.py`)
+Everything looked up by name comes from the registry: functions, steps, word
+operators. A step is a function of `(parser, query)`; the sugar steps live in
+`asql/stdlib/steps.py` as such functions. Expression syntax shaped by tokens
+(`#`, `@2024-01-15`, `a ? b : c`, `== null`, `7 days ago`, `x + 7 days`,
+slices, `when`) is layered onto the parser's methods from
+`asql/stdlib/syntax.py`. `_bind`, at the bottom of `parser.py`, is the one
+place the registry is read into the parser.
 
-The `asql.transpile()` function is the main entry point for converting ASQL to SQL.
+`def` statements and `SET` statements are consumed by the parser as they are
+read. Neither produces SQL. An expression- or source-shaped `def` is parsed
+once and expanded on the AST at each call; a step-shaped `def` is kept as
+tokens and spliced into the pipeline where it is used
+(`asql/core/macros.py`). Definitions a plugin carries (`plugin.define`, a
+`.asql` file) are in force at the start of every parse. A body can read
+differently under different settings (`7 days ago`), so they are parsed for
+the dialect instance that runs the query and again after a `SET`; a
+`plugin.macro` body is parsed at each call.
 
-**Key Responsibilities:**
-- Accept ASQL query string and target dialect
-- Handle multiple queries separated by semicolons
-- Parse each query using `ASQLParser`
-- Apply dialect-aware transforms (spine, alias_reuse, column_operators, list_comprehension)
-- Generate SQL using SQLGlot's generator
-- Format SQL output (pretty printing)
+## Plugins and editors
 
-**Dialect Support:**
-- Uses SQLGlot's dialect system for SQL generation
-- Full ASQL feature support for primary dialects: DuckDB, PostgreSQL, MySQL, Snowflake, BigQuery, Redshift, Databricks, Trino
-- Other SQLGlot dialects work for basic SQL generation (passthrough mode)
-- Some features have dialect limitations (see `docs/dialect-limitations.md`)
+`asql/plugins.py` resolves a plugin name (a `.asql` file, `module:attribute`
+or an `asql.plugins` entry point). `asql/editor.py` reads the registry into
+the word lists the playground's highlighter loads and into the VS Code
+extension's grammar; `just vocabulary` regenerates the checked-in copies and
+a test fails when one is stale. `asql/ui_schema.py` lays the registry over
+the hand-written labels in `ui-metadata.json`. `asql/testing/plugins.py` is
+`check_plugin`, the contracts below applied to a plugin's example queries.
 
-### 4. Dialect Definition (`asql/dialect/`)
+## Passes
 
-The ASQL dialect is a full SQLGlot dialect implementation in the `asql/dialect/` package:
+A pass is `fn(ast, ctx) -> ast`. The implementations are in
+`asql/stdlib/rewrites/` and `asql/stdlib/targets/`;
+`asql/stdlib/passes.py` is the one place that says which run and in what
+order. Dependencies between passes are written as `after=` / `before=` on the
+registration, so an ordering that would break one fails when the registry is
+built.
 
-**Components:**
-- `tokenizer.py`: Token mappings (`|` → PIPE, `#` → COUNT shorthand, etc.)
-- `parser.py`: Full ASQL syntax parsing with TRANSFORM_PARSERS pattern
-- `generator.py`: AST to ASQL string output
-- `dialect.py`: Dialect class registration with SQLGlot
+## Printing ASQL back
 
-**Key Features:**
-- FROM-first syntax parsing
-- Pipeline operators (`|`, transform chaining)
-- ASQL-specific operators (`&` for joins, `#` for COUNT, `@` for dates)
-- Proper CTE wrapping for pipeline semantics
+- `asql/dialect/generator.py` prints a sqlglot AST as ASQL text
+  (`sqlglot.transpile(sql, write="asql")`).
+- `asql/visual_dialect/generator.py` prints it as the Visual ASQL JSON, and
+  `asql/json_schema.py` turns that JSON back into ASQL text. The pair must be
+  lossless; `tests/test_visual_roundtrip.py` is the contract.
 
-**Integration:**
-Use `asql.transpile()` for ASQL → SQL conversion:
-```python
-import asql
-import sqlglot
+Sugar is parsed straight to its expansion, so the written form is recorded on
+the expansion as an `Origin` (`asql/core/provenance.py`) for these printers to
+spell back. A node type that needs its own ASQL spelling gets one through the
+`spelling` hook.
 
-# ASQL → PostgreSQL
-asql.transpile(asql_query, write='postgres')[0]
+## Tests that guard the whole path
 
-# SQL → ASQL (use sqlglot directly)
-sqlglot.transpile(sql_query, read='postgres', write='asql')[0]
-```
-
-### 5. Generator (`asql/dialect/generator.py`)
-
-The ASQL Generator converts SQLGlot AST back to ASQL syntax. This integrates with SQLGlot's standard `transpile()` API.
-
-**Key Methods:**
-- `select_sql()`: Generates FROM-first ASQL output
-- `join_sql()`: Converts SQL joins to ASQL symbols (`&`, `&?`, etc.)
-- `with_sql()`: Converts CTEs to `stash as` syntax
-- `cast_sql()`: Generates `::` cast syntax
-
-**Usage:**
-```python
-import sqlglot
-import asql  # Registers the ASQL dialect
-
-# Convert SQL to ASQL
-asql_query = sqlglot.transpile(sql, write='asql')[0]
-```
-
-**Use Cases:**
-- Converting existing SQL queries to ASQL
-- Learning ASQL by seeing SQL equivalents
-- Migration tools
-
-### 6. Error Handling (`asql/errors.py`)
-
-Custom exception classes for ASQL-specific errors.
-
-**Error Types:**
-- `ASQLError`: Base exception class
-- `ASQLSyntaxError`: Syntax errors in ASQL queries
-- `ASQLCompilationError`: Errors during compilation
-- `ASQLResolutionError`: Schema resolution errors (not currently used)
-
-## Implementation Details
-
-### Expression Parsing
-
-ASQL expressions are parsed using SQLGlot's expression parser where possible:
-- Binary operators (`==`, `!=`, `<`, `>`, `<=`, `>=`, `and`, `or`)
-- Unary operators (`-`, `not`)
-- Function calls (`sum()`, `avg()`, `year()`, etc.)
-- Identifiers (table.column, column)
-- Literals (strings, numbers)
-
-The parser converts ASQL operators to SQL operators:
-- `==` → `=`
-- `#` → `COUNT(*)`
-- `-column` → `ORDER BY column DESC`
-
-### Pipeline to CTE Transformation
-
-Each pipeline step is converted to a CTE:
-1. First step: Creates initial CTE with FROM and WHERE clauses
-2. Subsequent steps: Create CTEs that SELECT from previous CTEs
-3. Final step: Main SELECT statement that may include GROUP BY, ORDER BY, LIMIT
-
-This approach ensures that:
-- Each transformation step is explicit
-- Complex queries remain readable
-- SQL output is clear and debuggable
-
-### Multiple Query Handling
-
-The compiler supports multiple queries separated by semicolons:
-- Each query is parsed separately
-- CTEs from all queries are collected
-- CTEs are merged into the final query
-- Useful for defining reusable CTEs with `with` statements
-
-### WITH Statement Support
-
-ASQL supports `with variable = query` syntax:
-- Creates a named CTE
-- Can be referenced in subsequent queries
-- Stored in the CTE registry for reuse
-
-## File Structure
-
-```
-asql/
-├── __init__.py          # Public API (transpile, etc.)
-├── transpile.py         # Main transpile() function
-├── expressions.py       # Custom AST nodes (Spine, CohortBy)
-├── dialect/             # SQLGlot dialect implementation
-│   ├── __init__.py      # Package exports
-│   ├── tokenizer.py     # ASQLTokenizer - token mappings
-│   ├── parser.py        # ASQLParser - ASQL syntax parsing
-│   ├── generator.py     # ASQLGenerator - AST to ASQL output
-│   ├── dialect.py       # ASQL dialect registration
-│   └── transforms/      # Parser-stage transforms (no dialect needed)
-│       ├── underscore_shorthands.py  # days_since_col → DATEDIFF
-│       ├── auto_alias.py             # Automatic column aliasing
-│       ├── auto_qualify.py           # Column qualification in joins
-│       ├── join_fk_shorthand.py      # ON user_id expansion
-│       ├── join_inference.py         # FK relationship inference
-│       └── cohort_transform.py       # Cohort analysis CTEs
-├── compiler/            # Dialect-aware transforms (transpile stage)
-│   ├── spine.py         # Spine gap-filling (explicit spine())
-│   ├── spine_helpers.py # Helper functions for spine generation
-│   ├── alias_reuse.py   # CTE chain for alias reuse
-│   ├── column_operators.py  # EXCEPT expansion
-│   └── list_comprehension.py  # DuckDB [x FOR x] conversion
-├── functions.py         # Function registry
-├── config.py            # Configuration classes
-└── errors.py            # Error classes
-
-tests/
-├── test_parser.py       # Parser tests
-├── test_compiler.py     # Compiler tests
-├── test_reverse_translation.py  # SQL to ASQL tests
-├── test_basic.py        # Basic query tests
-├── test_join.py         # Join tests
-└── ...                  # Additional test files
-```
-
-## Dependencies
-
-- **sqlglot**: Core dependency for SQL AST manipulation and SQL generation
-- **pytest**: Testing framework
-
-## Design Decisions
-
-### Why Custom Parser?
-
-ASQL's syntax is fundamentally different from SQL:
-- Pipeline-based (`from users where ...`) vs SELECT-first (`SELECT ... FROM users`)
-- Different operator syntax (`==` vs `=`)
-- Count shorthand (`#` vs `COUNT(*)`)
-- Indentation-based structure
-
-SQLGlot's parser expects SQL syntax, so a custom parser was necessary to handle ASQL's unique structure.
-
-### Why SQLGlot for SQL Generation?
-
-SQLGlot provides:
-- Proven SQL AST library
-- Support for multiple SQL dialects
-- Handles SQL generation edge cases
-- Active maintenance
-
-The system uses SQLGlot for:
-- Expression parsing (where SQL syntax is used)
-- AST building (SQLGlot AST nodes)
-- SQL generation (dialect-specific SQL output)
-
-### Pipeline to CTE Approach
-
-Converting pipeline steps to CTEs provides:
-- Clear separation of transformation steps
-- Readable SQL output
-- Easy debugging (each step is explicit)
-- Natural mapping from ASQL's sequential syntax
-
-## Current Limitations
-
-- Schema resolution and relationship inference are not yet implemented
-- No automatic join inference (joins must be explicit)
-- No plural/singular table name resolution
-- No foreign key inference
-
-These features are planned but not yet implemented in the current version.
-
-## Testing
-
-The codebase includes comprehensive tests:
-- Unit tests for parser, compiler, and pipeline components
-- Integration tests for end-to-end ASQL → SQL conversion
-- Tests for multiple SQL dialects
-- Edge case and error handling tests
-
-Tests use pytest and follow TDD principles where possible.
+| Test | Guards |
+|---|---|
+| `tests/test_visual_roundtrip.py` | ASQL → JSON → ASQL keeps a query's meaning, on three dialects |
+| `tests/test_baseline.py` | Compiler output for the round-trip corpus against a recorded baseline. A difference is to be assessed, not assumed wrong |
+| `tests/test_docs_examples.py`, `tests/test_docs_execute.py` | Every runnable docs example compiles and executes |
+| `tests/test_schema_sync.py` | The editor metadata covers what the registry registers |

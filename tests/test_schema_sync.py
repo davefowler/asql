@@ -1,19 +1,13 @@
-"""
-Tests to validate that ui-metadata.json stays in sync with the parser.
+"""The editor schema covers the language, and the language covers the schema.
 
-These tests ensure that the UI metadata (asql/ui-metadata.json) contains entries
-for all features that the parser (asql/dialect.py) supports, and vice versa.
+The schema is `asql/ui-metadata.json` (labels, descriptions, widgets) with the
+registry's facts laid over it by `asql.ui_schema.get_schema`.
 """
 
 import json
 from pathlib import Path
 
-
-def get_schema():
-    """Load ui-metadata.json."""
-    schema_path = Path(__file__).parent.parent / "asql" / "ui-metadata.json"
-    with open(schema_path) as f:
-        return json.load(f)
+from asql.ui_schema import get_schema
 
 
 def get_all_schema_functions():
@@ -70,7 +64,7 @@ def get_all_schema_aggregates():
 
 
 class TestTransformsSync:
-    """Test that schema transforms match parser TRANSFORM_PARSERS."""
+    """Test that schema transforms match the registered pipeline steps."""
 
     def test_all_parser_transforms_in_schema(self):
         """Every parser transform should have a schema entry."""
@@ -81,7 +75,7 @@ class TestTransformsSync:
 
         # Get parser transforms, normalize to lowercase with underscores
         parser_transforms = set()
-        for key in ASQLParser.TRANSFORM_PARSERS:
+        for key in ASQLParser.STEPS:
             # Skip internal ASQL_ prefixed keys (these are implementation details)
             if key.startswith("ASQL_"):
                 continue
@@ -102,12 +96,12 @@ class TestTransformsSync:
         schema_transforms = set(schema["transforms"].keys())
 
         # 'from' is a special case - it's the starting point of a query, not a transform
-        # in the pipeline sense. It's handled by the base parser, not TRANSFORM_PARSERS.
+        # in the pipeline sense. It's handled by the base parser, not a registered step.
         schema_transforms.discard("from")
 
         # Build set of normalized parser transforms
         parser_transforms = set()
-        for key in ASQLParser.TRANSFORM_PARSERS:
+        for key in ASQLParser.STEPS:
             if key.startswith("ASQL_"):
                 continue
             normalized = key.lower().replace(" ", "_")
@@ -125,7 +119,7 @@ class TestTransformsSync:
         schema = get_schema()
 
         for transform_name, transform_data in schema["transforms"].items():
-            # Skip 'from' - it's handled by base parser, not TRANSFORM_PARSERS
+            # Skip 'from' - it's handled by base parser, not a registered step
             if transform_name == "from":
                 continue
 
@@ -134,7 +128,7 @@ class TestTransformsSync:
                 continue
 
             # Check that at least one keyword is recognized by parser
-            parser_keys = {k.upper() for k in ASQLParser.TRANSFORM_PARSERS}
+            parser_keys = {k.upper() for k in ASQLParser.STEPS}
             found = any(
                 kw.upper() in parser_keys or kw.upper().replace(" ", "_") in parser_keys
                 for kw in keywords
@@ -331,31 +325,30 @@ class TestFunctionsSync:
                 assert "args" in func, f"Function '{category}.{name}' missing args"
 
     def test_asql_function_registry_in_schema(self):
-        """All ASQL_FUNCTION_REGISTRY entries should have ui-metadata.json entries.
+        """Every registered function should have a ui-metadata.json entry.
 
         This ensures the central function registry is completely documented.
         Aliases are allowed to map to a primary function entry.
         """
-        from asql.functions import ASQL_FUNCTION_REGISTRY
+        from asql.stdlib import REGISTRY
 
-        _, all_with_aliases = get_all_schema_functions()
+        _, functions = get_all_schema_functions()
+        _, aggregates = get_all_schema_aggregates()
 
-        # Get all ASQL function names from the registry
-        registry_funcs = set(ASQL_FUNCTION_REGISTRY.keys())
-
-        # Each registry function should be in schema (as primary or alias)
-        missing = registry_funcs - all_with_aliases
+        # Every registered name: a function, an aggregate, or an alias of one
+        registry_funcs = set(REGISTRY.function_builders())
+        missing = registry_funcs - functions - aggregates
         assert not missing, (
-            f"ASQL_FUNCTION_REGISTRY functions missing from ui-metadata.json: {missing}\n"
+            f"Registered functions missing from ui-metadata.json: {missing}\n"
             "Add these functions to the appropriate category in asql/ui-metadata.json"
         )
 
     def test_natural_agg_funcs_in_schema(self):
-        """All NATURAL_AGG_FUNCS should be in ui-metadata.json.
+        """Every natural function should be in ui-metadata.json.
 
         These functions support natural syntax like 'sum amount'.
         """
-        from asql.functions import NATURAL_AGG_FUNCS
+        from asql.stdlib import REGISTRY
 
         _, all_with_aliases = get_all_schema_functions()
         _primary_aggs, agg_with_aliases = get_all_schema_aggregates()
@@ -364,12 +357,12 @@ class TestFunctionsSync:
         all_schema = all_with_aliases | agg_with_aliases
 
         # Get all natural agg function names
-        natural_funcs = set(NATURAL_AGG_FUNCS.keys())
+        natural_funcs = set(REGISTRY.natural_functions())
 
         # Each natural function should be in schema (as primary or alias)
         missing = natural_funcs - all_schema
         assert not missing, (
-            f"NATURAL_AGG_FUNCS missing from ui-metadata.json: {missing}\n"
+            f"Natural functions missing from ui-metadata.json: {missing}\n"
             "Add these functions to the appropriate category in asql/ui-metadata.json"
         )
 
@@ -379,10 +372,10 @@ class TestFunctionsSync:
         Ensures no orphaned entries in the metadata that don't actually work.
         """
         from asql.dialect import ASQLParser
-        from asql.functions import ASQL_FUNCTION_REGISTRY
+        from asql.stdlib import REGISTRY
 
         # Get ASQL-specific function names
-        asql_funcs = set(ASQL_FUNCTION_REGISTRY.keys())
+        asql_funcs = set(REGISTRY.function_builders())
         # FUNCTION_PARSERS contains functions with custom parsing (like BUCKET)
         function_parsers = set(ASQLParser.FUNCTION_PARSERS.keys())
 
@@ -399,13 +392,13 @@ class TestFunctionsSync:
                     for alias in func_data.get("aliases", []):
                         asql_only_funcs.add(alias.upper())
 
-        # All ASQL-only functions should exist in ASQL_FUNCTION_REGISTRY or FUNCTION_PARSERS
+        # All ASQL-only functions should be registered, as a builder or a parser
         # (parser base functions like UPPER, LOWER don't need to be in registry)
         asql_supported = asql_funcs | function_parsers
         missing = asql_only_funcs - asql_supported
         assert not missing, (
             f"ui-metadata.json ASQL-only functions missing from parser: {missing}\n"
-            "Either add these to asql/functions.py or parser FUNCTION_PARSERS, "
+            "Either register these in asql/stdlib/functions.py, "
             "or remove asql_only flag"
         )
 
@@ -520,3 +513,133 @@ class TestUISchemaModule:
         assert isinstance(transforms, dict)
         assert len(transforms) > 0
         assert "where" in transforms
+
+
+class TestRegistryIsTheSourceOfTruth:
+    """Facts the editor metadata repeats from the registry must agree with it."""
+
+    @staticmethod
+    def _entries() -> dict:
+        schema = get_schema()
+        entries: dict = {}
+        for functions in schema.get("functions", {}).values():
+            entries.update(functions)
+        for name, entry in schema.get("aggregates", {}).items():
+            entries.setdefault(name, entry)
+        return entries
+
+    def test_aliases_and_paren_free_forms_come_from_the_registry(self):
+        """The file does not repeat them; the schema carries the registry's."""
+        import json
+
+        from asql.stdlib import REGISTRY
+        from asql.ui_schema import _SCHEMA_PATH
+
+        entries = self._entries()
+        written = json.loads(_SCHEMA_PATH.read_text())
+        on_file: dict = {}
+        for functions in written["functions"].values():
+            on_file.update(functions)
+        on_file.update(written["aggregates"])
+        for function in REGISTRY.describe()["functions"]:
+            name = function["name"]
+            entry = entries.get(name)
+            if entry is None:
+                continue
+            assert entry.get("aliases", []) == function["aliases"], name
+            paren_free = function["natural"] or function["spoken"]
+            assert bool(entry.get("natural_syntax")) == paren_free, name
+            repeated = {"aliases", "natural_syntax"} & set(on_file.get(name, {}))
+            assert not repeated, f"{name}: {repeated} belongs to the registry"
+
+    def test_every_standard_function_has_prose(self):
+        """A standard function without an entry would land under "plugin"."""
+        from asql.ui_schema import PLUGIN_CATEGORY
+
+        assert PLUGIN_CATEGORY not in get_schema()["functions"]
+        assert all(
+            entry["description"]
+            for entry in get_schema()["operators"].get("words", {}).values()
+        )
+
+    def test_a_plugin_appears_in_the_schema(self):
+        import asql
+        from asql.stdlib import REGISTRY
+        from asql.ui_schema import PLUGIN_CATEGORY
+
+        plugin = asql.Plugin("words")
+        plugin.macro("safe_divide(a, b)", "a / nullif(b, 0)")
+
+        @plugin.function(aliases=["percent"])
+        def pct(num, den):
+            """Share of a total, in percent."""
+            return num / den
+
+        @plugin.step("top")
+        def top(parser, query):
+            """Keep the first rows by a key."""
+            return query
+
+        @plugin.operator("within range")
+        def within(left, right):
+            """Whether a value lies in a range."""
+            return left
+
+        schema = get_schema(REGISTRY.extended([plugin]))
+        added = schema["functions"][PLUGIN_CATEGORY]
+        assert added["pct"] == {
+            "label": "pct",
+            "description": "Share of a total, in percent.",
+            "args": [],
+            "aliases": ["percent"],
+        }
+        assert added["safe_divide"]["description"] == (
+            "safe_divide(a, b) = a / nullif(b, 0)"
+        )
+        assert schema["transforms"]["top"]["description"] == (
+            "Keep the first rows by a key."
+        )
+        assert schema["operators"]["words"]["within range"]["position"] == "infix"
+        # the standard schema is untouched
+        assert "top" not in get_schema()["transforms"]
+
+    def test_playground_vocabulary_is_generated(self):
+        from asql.editor import VOCABULARY_JS, vocabulary_js
+
+        assert VOCABULARY_JS.read_text() == vocabulary_js(), (
+            "asql-vocabulary.js is out of date: run `just vocabulary`"
+        )
+
+    def test_vscode_grammar_is_generated(self):
+        import re
+
+        from asql.editor import VSCODE_GRAMMAR, vscode_grammar, vscode_grammar_json
+
+        assert VSCODE_GRAMMAR.read_text() == vscode_grammar_json(), (
+            "asql.tmLanguage.json is out of date: run `just vocabulary`"
+        )
+        repository = vscode_grammar()["repository"]
+        steps = re.compile(repository["steps"]["patterns"][0]["match"])
+        assert steps.findall("from t GROUP   BY a") == ["from", "GROUP   BY"]
+        assert steps.findall("from t stash as x") == ["from", "stash"]
+        functions = re.compile(repository["functions"]["patterns"][0]["match"])
+        assert functions.search("select days_since(d)").group(1) == "days_since"
+        assert not functions.search("select days_since")
+        for group in repository.values():
+            for pattern in group["patterns"]:
+                for key in ("match", "begin", "end"):
+                    if key in pattern:
+                        re.compile(pattern[key])
+
+    def test_vocabulary_follows_a_plugin(self):
+        import asql
+        from asql.editor import vocabulary
+        from asql.stdlib import REGISTRY
+
+        plugin = asql.Plugin("words")
+        plugin.macro("safe_divide(a, b)", "a / nullif(b, 0)")
+        plugin.step("top")(lambda p, q: q)
+        plugin.operator("within range")(lambda left, right: left)
+        words = vocabulary(REGISTRY.extended([plugin]))
+        assert "safe_divide" in words["functions"]
+        assert {"top", "within", "range"} <= set(words["keywords"])

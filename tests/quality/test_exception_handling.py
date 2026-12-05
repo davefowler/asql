@@ -15,8 +15,8 @@ import sqlglot.errors
 from sqlglot import exp
 
 from asql.config import ASQLConfig
-from asql.dialect.transforms.auto_alias import _get_function_name, _render_template
 from asql.errors import ASQLSyntaxError
+from asql.stdlib.rewrites.auto_alias import _get_function_name, _render_template
 
 from ..fixtures import transpile as asql_transpile
 
@@ -130,7 +130,7 @@ class TestJinja2Required:
     def test_jinja2_import_at_module_level(self):
         """Jinja2 should be imported at module level, not conditionally."""
         # If Jinja2 wasn't installed, importing auto_alias would fail
-        from asql.dialect.transforms import auto_alias
+        from asql.stdlib.rewrites import auto_alias
 
         # Verify the import is at module level
         assert hasattr(auto_alias, "Environment") or "jinja2" in str(
