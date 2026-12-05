@@ -40,13 +40,18 @@ const waitForVisualEditor = async (requireInitialized = false) => {
 };
 
 // ========== Global Error Handling ==========
-function showGlobalError(raw) {
+// `diagnostic` is the coded form of the error, when the server sent one.
+function showGlobalError(raw, diagnostic) {
     const errorDiv = document.getElementById('error');
     if (!errorDiv) return;
 
     // Simple error message extraction
     let simplified = raw;
-    if (typeof raw === 'string') {
+    if (diagnostic) {
+        const span = diagnostic.span;
+        const where = span ? ` (line ${span.line}, column ${span.column})` : '';
+        simplified = `${diagnostic.code}${where}: ${diagnostic.message}`;
+    } else if (typeof raw === 'string') {
         // Extract main error message, ignoring stack traces
         const match = raw.match(/^([^\n]+)/);
         simplified = match ? match[1] : raw;
@@ -66,6 +71,13 @@ function showGlobalError(raw) {
     message.textContent = simplified || 'Unknown error';
     errorDiv.appendChild(message);
 
+    if (diagnostic && diagnostic.fix) {
+        const fix = document.createElement('div');
+        fix.className = 'error-fix';
+        fix.textContent = diagnostic.fix;
+        errorDiv.appendChild(fix);
+    }
+
     if (raw && simplified && String(raw).trim() !== simplified) {
         const details = document.createElement('details');
         const summary = document.createElement('summary');
@@ -75,6 +87,39 @@ function showGlobalError(raw) {
         details.appendChild(summary);
         details.appendChild(pre);
         errorDiv.appendChild(details);
+    }
+}
+
+// Warnings the compiler returned with the SQL: code, message, fix, docs.
+function showWarnings(diagnostics) {
+    const errorDiv = document.getElementById('error');
+    if (!errorDiv) return;
+    errorDiv.className = 'warning warning-banner';
+    errorDiv.style.display = 'block';
+    errorDiv.textContent = '';
+    for (const diagnostic of diagnostics) {
+        const item = document.createElement('div');
+        item.className = 'warning-item';
+        const title = document.createElement('div');
+        title.className = 'warning-title';
+        const where = diagnostic.span ? ` (line ${diagnostic.span.line})` : '';
+        title.textContent = `${diagnostic.code}${where}: ${diagnostic.message}`;
+        item.appendChild(title);
+        if (diagnostic.fix) {
+            const fix = document.createElement('div');
+            fix.className = 'warning-fix';
+            fix.textContent = diagnostic.fix;
+            item.appendChild(fix);
+        }
+        if (diagnostic.docs_url) {
+            const link = document.createElement('a');
+            link.href = diagnostic.docs_url;
+            link.target = '_blank';
+            link.rel = 'noopener';
+            link.textContent = 'What this means';
+            item.appendChild(link);
+        }
+        errorDiv.appendChild(item);
     }
 }
 
@@ -1176,8 +1221,15 @@ async function translateQuery() {
         return cleaned.trim();
     };
 
-    const showError = (raw) => {
-        const simplified = simplifyErrorMessage(raw);
+    // `diagnostic` is the coded form of the error, when the server sent one:
+    // its message leads, with the code and where in the query it points.
+    const showError = (raw, diagnostic) => {
+        let simplified = simplifyErrorMessage(raw);
+        if (diagnostic) {
+            const span = diagnostic.span;
+            const where = span ? ` (line ${span.line}, column ${span.column})` : '';
+            simplified = `${diagnostic.code}${where}: ${diagnostic.message}`;
+        }
         errorDiv.className = 'error error-banner';
         errorDiv.style.display = 'block';
         errorDiv.textContent = '';
@@ -1192,6 +1244,13 @@ async function translateQuery() {
         message.textContent = simplified || 'Unknown error';
         errorDiv.appendChild(message);
 
+        if (diagnostic && diagnostic.fix) {
+            const fix = document.createElement('div');
+            fix.className = 'error-fix';
+            fix.textContent = diagnostic.fix;
+            errorDiv.appendChild(fix);
+        }
+
         if (raw && simplified && String(raw).trim() !== simplified) {
             const details = document.createElement('details');
             const summary = document.createElement('summary');
@@ -1201,37 +1260,6 @@ async function translateQuery() {
             details.appendChild(summary);
             details.appendChild(pre);
             errorDiv.appendChild(details);
-        }
-    };
-
-    // Warnings the compiler returned with the SQL: code, message, fix, docs.
-    const showWarnings = (diagnostics) => {
-        errorDiv.className = 'warning warning-banner';
-        errorDiv.style.display = 'block';
-        errorDiv.textContent = '';
-        for (const diagnostic of diagnostics) {
-            const item = document.createElement('div');
-            item.className = 'warning-item';
-            const title = document.createElement('div');
-            title.className = 'warning-title';
-            const where = diagnostic.span ? ` (line ${diagnostic.span.line})` : '';
-            title.textContent = `${diagnostic.code}${where}: ${diagnostic.message}`;
-            item.appendChild(title);
-            if (diagnostic.fix) {
-                const fix = document.createElement('div');
-                fix.className = 'warning-fix';
-                fix.textContent = diagnostic.fix;
-                item.appendChild(fix);
-            }
-            if (diagnostic.docs_url) {
-                const link = document.createElement('a');
-                link.href = diagnostic.docs_url;
-                link.target = '_blank';
-                link.rel = 'noopener';
-                link.textContent = 'What this means';
-                item.appendChild(link);
-            }
-            errorDiv.appendChild(item);
         }
     };
 
@@ -1258,7 +1286,7 @@ async function translateQuery() {
 
                 const data = await response.json();
                 if (!data.success) {
-                    showError(data.error || 'Failed to parse ASQL');
+                    showError(data.error || 'Failed to parse ASQL', data.diagnostic);
                 } else {
                     // Show JSON in text editor
                     outputEditor.setValue(JSON.stringify(data.query, null, 2));
@@ -1284,7 +1312,7 @@ async function translateQuery() {
                             });
                             const compileData = await compileResponse.json();
                             if (!compileData.success) {
-                                showError(compileData.error || 'Failed to convert visual query');
+                                showError(compileData.error || 'Failed to convert visual query', compileData.diagnostic);
                                 return;
                             }
                             asqlInput = compileData.asql;
@@ -1312,7 +1340,7 @@ async function translateQuery() {
 
                 const data = await response.json();
                 if (data.error) {
-                    showError(data.error);
+                    showError(data.error, data.diagnostic);
                 } else if (data.sql) {
                     outputEditor.setValue(data.sql);
                     if (data.diagnostics && data.diagnostics.length) {
@@ -1335,7 +1363,7 @@ async function translateQuery() {
 
                 const parseData = await parseResponse.json();
                 if (!parseData.success) {
-                    showError(parseData.error || 'Failed to convert SQL to visual format');
+                    showError(parseData.error || 'Failed to convert SQL to visual format', parseData.diagnostic);
                 } else {
                     // Show JSON in text editor
                     outputEditor.setValue(JSON.stringify(parseData.query, null, 2));
@@ -1355,7 +1383,7 @@ async function translateQuery() {
 
                 const data = await response.json();
                 if (data.error) {
-                    showError(data.error);
+                    showError(data.error, data.diagnostic);
                 } else {
                     outputEditor.setValue(data.asql);
                     updateURL();
@@ -1382,7 +1410,7 @@ async function translateQuery() {
 
                 const parseData = await parseResponse.json();
                 if (!parseData.success) {
-                    showError(parseData.error || 'Failed to convert SQL to visual format');
+                    showError(parseData.error || 'Failed to convert SQL to visual format', parseData.diagnostic);
                 } else {
                     // Show JSON in text editor
                     outputEditor.setValue(JSON.stringify(parseData.query, null, 2));
@@ -1396,7 +1424,7 @@ async function translateQuery() {
 
             const reverseData = await reverseResponse.json();
             if (reverseData.error) {
-                showError(reverseData.error);
+                showError(reverseData.error, reverseData.diagnostic);
                 return;
             }
 
@@ -1410,7 +1438,7 @@ async function translateQuery() {
 
             const compileData = await compileResponse.json();
             if (compileData.error) {
-                showError(compileData.error);
+                showError(compileData.error, compileData.diagnostic);
             } else {
                 outputEditor.setValue(compileData.sql);
                 updateURL();
@@ -1441,7 +1469,7 @@ async function translateQuery() {
 
                     const data = await response.json();
                     if (!data.success) {
-                        showError(data.error || 'Failed to parse ASQL');
+                        showError(data.error || 'Failed to parse ASQL', data.diagnostic);
                     } else {
                         outputEditor.setValue(JSON.stringify(data.query, null, 2));
                         outputEditor.setOption('mode', 'application/json');
@@ -1465,7 +1493,7 @@ async function translateQuery() {
                             outputEditor.setOption('mode', 'text/x-asql');
                             updateURL();
                         } else {
-                            showError(data.error || 'Failed to convert to ASQL');
+                            showError(data.error || 'Failed to convert to ASQL', data.diagnostic);
                         }
                     } catch (e) {
                         showError('Invalid JSON: ' + e.message);
@@ -2914,10 +2942,14 @@ const onVisualEditorChange = debounce(async () => {
                     });
                 }
 
-                hideGlobalError();
+                if (data.diagnostics && data.diagnostics.length) {
+                    showWarnings(data.diagnostics);
+                } else {
+                    hideGlobalError();
+                }
                 updateURL();
             } else {
-                showGlobalError(data.error || 'Transpile failed');
+                showGlobalError(data.error || 'Transpile failed', data.diagnostic);
             }
         } catch (error) {
             console.error('Visual editor transpile error:', error);

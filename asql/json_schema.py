@@ -30,6 +30,7 @@ Names versus expressions:
     (``expression`` keys and ``raw`` nodes) are ASQL text pasted verbatim.
 """
 
+import json
 import re
 from typing import Any
 
@@ -39,6 +40,7 @@ from sqlglot.tokens import TokenType
 from asql.core.macros import nested_too_deeply
 from asql.dialect.tokenizer import ASQLTokenizer
 from asql.errors import ASQLCompilationError
+from asql.stdlib.diagnostics import visual as dx
 
 _PLAIN_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # Words the ASQL tokenizer reads as keywords (`order`, `select`, `limit`); a
@@ -174,7 +176,10 @@ def _json_to_asql(query_json: dict[str, Any] | list[dict[str, Any]]) -> str:
     pipelines = [query_json] if isinstance(query_json, dict) else query_json
 
     if not pipelines:
-        raise ASQLCompilationError("The visual JSON has no pipeline")
+        raise ASQLCompilationError.from_code(
+            dx.JSON_NO_PIPELINE,
+            found="an empty list" if isinstance(query_json, list) else "empty",
+        )
 
     result_lines: list[str] = []
 
@@ -424,9 +429,8 @@ def _transforms_to_asql_lines(transforms: list[dict[str, Any]]) -> list[str]:
                 lines.append(f"  {text}")
 
         else:
-            raise ASQLCompilationError(
-                f"Unknown transform type {transform_type!r} in visual JSON; "
-                'carry text the form cannot model as {"type": "raw", "asql": ...}'
+            raise ASQLCompilationError.from_code(
+                dx.JSON_UNKNOWN_TYPE, kind="transform", type=repr(transform_type)
             )
 
         if transform.get("comments"):
@@ -457,9 +461,8 @@ def _pipeline_to_asql(pipeline: dict[str, Any]) -> str:
         return "\n".join([*lines, str(raw).strip()])
 
     # FROM clause
-    from_clause = pipeline.get("from", {})
-    if not isinstance(from_clause, dict):
-        from_clause = {}
+    written = pipeline.get("from")
+    from_clause = written if isinstance(written, dict) else {}
     table = from_clause.get("table", "")
     source = from_clause.get("raw")
     first_line = len(lines)
@@ -468,8 +471,13 @@ def _pipeline_to_asql(pipeline: dict[str, Any]) -> str:
     elif table:
         lines.append(f"from {_table_sql(table, from_clause.get('alias'))}")
     else:
-        raise ASQLCompilationError(
-            "A pipeline in the visual JSON has no source: set `from.table`"
+        raise ASQLCompilationError.from_code(
+            dx.JSON_NO_SOURCE,
+            found=(
+                "it has no `from`"
+                if written is None
+                else f"its `from` is {json.dumps(written)}, which names no table"
+            ),
         )
     if from_clause.get("comments"):
         _add_comments(lines, first_line, from_clause["comments"])
@@ -785,9 +793,8 @@ def _expression_to_asql(expr: dict[str, Any] | str) -> str:
         return str(expr.get("value", "")).strip()
 
     else:
-        raise ASQLCompilationError(
-            f"Unknown expression type {expr_type!r} in visual JSON; carry text "
-            'the form cannot model as {"type": "raw", "asql": ...}'
+        raise ASQLCompilationError.from_code(
+            dx.JSON_UNKNOWN_TYPE, kind="expression", type=repr(expr_type)
         )
 
 

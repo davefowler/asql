@@ -57,6 +57,7 @@ from asql.functions import (
 )
 from asql.json_schema import name_sql, quote_identifier
 from asql.stdlib import operators as stdlib_operators
+from asql.stdlib.diagnostics.visual import STAR_MODIFIER
 
 # Spellings for the ASQL text carried in the JSON. Function style keeps every
 # spelling a call the ASQL parser reads back to the same node (`COALESCE(a, b)`
@@ -178,10 +179,8 @@ class _TextGenerator(ASQLGenerator):
             if expression.args.get(key):
                 # ASQL reads `replace` / `rename` after a star as its own
                 # steps, which move the column to the end without a schema.
-                raise ASQLCompilationError(
-                    f"`* {key.upper()} (...)` has no ASQL spelling that keeps "
-                    "the column where it was; list the columns in the select, "
-                    f"or use the `{key}` step"
+                raise ASQLCompilationError.from_code(
+                    STAR_MODIFIER, node=expression, modifier=key.upper()
                 )
         return super().star_sql(expression)
 

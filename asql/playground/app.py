@@ -16,11 +16,13 @@ from sqlglot.dialects import Dialects
 from sqlglot.schema import MappingSchema
 
 import asql
+from asql.core.diagnostics import DiagnosticDef
 from asql.core.macros import EXPANSION_LIMIT_SETTING, nested_too_deeply
 from asql.dialect import ASQL
 from asql.errors import ASQLCompilationError, ASQLError, ASQLSyntaxError
 from asql.json_schema import json_to_asql
 from asql.schema import Schema
+from asql.stdlib.diagnostics.syntax import coded, coded_token_error
 from asql.visual_dialect import VisualASQLGenerator
 
 from .examples import (
@@ -217,6 +219,44 @@ class VisualTranspileRequest(BaseModel):
 # Limits that protect the server; a request cannot change them.
 _SERVER_SETTINGS = frozenset({EXPANSION_LIMIT_SETTING})
 
+# What the playground refuses in a request before any compiling. They are
+# the playground's own codes, not the language's: no query fires them.
+SERVER_SETTING = DiagnosticDef(
+    code="ERR-REQUEST-SERVER-SETTING",
+    title="A setting the server sets",
+    message="The setting '{setting}' is set by the server",
+    fix="Leave '{setting}' out of the request's `settings`.",
+    doc=(
+        "The playground sets the limits that protect it, and a request "
+        "cannot change them."
+    ),
+)
+DIALECT_NAME = DiagnosticDef(
+    code="ERR-REQUEST-DIALECT-NAME",
+    title="A dialect given with settings after its name",
+    message=(
+        "'{dialect}' is not a dialect name; settings go in `settings`, "
+        "not after the name"
+    ),
+    fix="Give the dialect's name alone, and its settings in `settings`.",
+    doc=(
+        'A dialect string may carry settings (`"asql, name=value"`), which '
+        "would go around the check on the request's `settings`."
+    ),
+)
+
+
+class RequestRefused(ValueError):
+    """A request the playground refuses, with a code."""
+
+    def __init__(self, definition: DiagnosticDef, **fields: t.Any) -> None:
+        self.diagnostic = definition.format(**fields)
+        super().__init__(self.diagnostic.message)
+
+    def __str__(self) -> str:
+        return self.diagnostic.render()
+
+
 # What a query that cannot be read or compiled raises (ValueError: a setting's
 # value, an unknown dialect). Only these are reported as the user's error;
 # anything else is a bug in ASQL and is answered 500 by `unexpected_error`.
@@ -243,11 +283,32 @@ def labelled_error(error: Exception, syntax: str = "Syntax Error") -> str:
     return f"Error: {error_text(error)}"
 
 
-def error_response(error: Exception) -> dict[str, t.Any]:
+def error_response(
+    error: Exception,
+    label: str | None = None,
+    limit: int | None = None,
+    query: str = "",
+    **also: t.Any,
+) -> dict[str, t.Any]:
     """`error` as the text every client shows, with the coded form beside it
-    when the error has a code."""
-    response: dict[str, t.Any] = {"error": labelled_error(error)}
+    when the error has a code.
+
+    `label` replaces the default prefix (`Syntax Error`, `Compilation Error`,
+    `Error`) and `limit` cuts the text short; `also` is what the endpoint's
+    responses carry besides (`success=False`). A parse error from an
+    endpoint that parses without `asql.compile()` gets the code `compile()`
+    would have given it; so does a tokenizer error, given the `query` text it
+    is about.
+    """
+    text = (
+        f"{label}: {error_text(error, limit=limit)}" if label else labelled_error(error)
+    )
+    response: dict[str, t.Any] = {**also, "error": text}
     diagnostic = getattr(error, "diagnostic", None)
+    if diagnostic is None and isinstance(error, sqlglot.errors.ParseError):
+        diagnostic = coded(error).diagnostic
+    elif diagnostic is None and isinstance(error, sqlglot.errors.TokenError):
+        diagnostic = coded_token_error(error, query).diagnostic
     if diagnostic is not None:
         response["diagnostic"] = diagnostic.to_dict()
     return response
@@ -285,7 +346,7 @@ def checked_settings(settings: dict[str, t.Any]) -> dict[str, t.Any]:
         if name == "schema" or name not in ASQL.REGISTRY.settings:
             raise ValueError(f"Unknown setting '{name}'")
         if name in _SERVER_SETTINGS:
-            raise ValueError(f"The setting '{name}' is set by the server")
+            raise RequestRefused(SERVER_SETTING, setting=name)
     return dict(settings)
 
 
@@ -300,10 +361,7 @@ def checked_dialect(name: str) -> str:
     (`_SERVER_SETTINGS`) included.
     """
     if not _DIALECT_NAME.fullmatch(name):
-        raise ValueError(
-            f"'{name}' is not a dialect name; settings go in `settings`, "
-            "not after the name"
-        )
+        raise RequestRefused(DIALECT_NAME, dialect=name)
     return name
 
 
@@ -453,11 +511,11 @@ def api_reverse_compile(request: ReverseCompileRequest) -> dict[str, t.Any]:
         )
     except RecursionError:
         # sqlglot's own parsers, too, work on the Python stack.
-        return {"error": f"Error: {error_text(nested_too_deeply())}"}
+        return error_response(nested_too_deeply())
     except sqlglot.errors.ParseError as e:
-        return {"error": f"Parse Error: {error_text(e, limit=500)}"}
+        return error_response(e, "Parse Error", limit=500)
     except QUERY_ERRORS as e:
-        return {"error": f"Error: {error_text(e, limit=500)}"}
+        return error_response(e, "Error", limit=500, query=request.sql)
 
     converted = join_statements(results)
     if not converted:
@@ -492,7 +550,7 @@ def api_normalize(request: NormalizeRequest) -> dict[str, t.Any]:
             if statement is not None
         ]
     except QUERY_ERRORS as e:
-        return {"error": labelled_error(e)}
+        return error_response(e, query=request.asql)
 
     statements = [statement for statement in statements if statement.strip()]
     if not statements:
@@ -667,9 +725,9 @@ def parse_to_visual(request: VisualParseRequest) -> dict[str, t.Any]:
         generator = VisualASQLGenerator(schema=MappingSchema(schema=dict(tables)))
         query_json = json.loads(generator.generate(ast))
     except ASQLSyntaxError as e:
-        return {"success": False, "error": f"Syntax error: {error_text(e)}"}
+        return error_response(e, "Syntax error", success=False)
     except QUERY_ERRORS as e:
-        return {"success": False, "error": f"Parse error: {error_text(e)}"}
+        return error_response(e, "Parse error", query=asql_text, success=False)
     return {"success": True, "query": query_json}
 
 
@@ -700,11 +758,11 @@ def parse_sql_to_visual(request: VisualParseSQLRequest) -> dict[str, t.Any]:
         generator = VisualASQLGenerator(schema=MappingSchema(schema=dict(tables)))
         query_json = json.loads(generator.generate(ast))
     except RecursionError:
-        return {"success": False, "error": f"Error: {error_text(nested_too_deeply())}"}
+        return error_response(nested_too_deeply(), success=False)
     except sqlglot.errors.ParseError as e:
-        return {"success": False, "error": f"SQL Parse error: {error_text(e)}"}
+        return error_response(e, "SQL Parse error", success=False)
     except QUERY_ERRORS as e:
-        return {"success": False, "error": f"Error: {error_text(e)}"}
+        return error_response(e, "Error", query=sql_text, success=False)
     return {"success": True, "query": query_json}
 
 
@@ -724,7 +782,7 @@ def compile_from_visual(request: VisualCompileRequest) -> dict[str, t.Any]:
     try:
         asql_text = json_to_asql(request.query)
     except QUERY_ERRORS as e:
-        return {"success": False, "error": f"Compilation error: {error_text(e)}"}
+        return error_response(e, "Compilation error", success=False)
     return {"success": True, "asql": asql_text}
 
 
@@ -761,7 +819,7 @@ def transpile_from_visual(request: VisualTranspileRequest) -> dict[str, t.Any]:
     try:
         schema, tables = schemas_for(request.tables)
         asql_text = json_to_asql(query_json)
-        results = asql.transpile(
+        result = asql.compile(
             asql_text,
             read="asql",
             write=checked_dialect(request.target_dialect),
@@ -769,16 +827,19 @@ def transpile_from_visual(request: VisualTranspileRequest) -> dict[str, t.Any]:
             **checked_settings(request.settings),
         )
     except ASQLSyntaxError as e:
-        return {"success": False, "error": f"Syntax error: {error_text(e)}"}
+        return error_response(e, "Syntax error", success=False)
     except QUERY_ERRORS as e:
-        return {"success": False, "error": f"Transpile error: {error_text(e)}"}
+        return error_response(e, "Transpile error", success=False)
 
-    return {
+    response: dict[str, t.Any] = {
         "success": True,
         "asql": asql_text,
-        "sql": join_statements(results),
+        "sql": join_statements(result.sql),
         "enriched_query": enrich_query_with_columns(query_json, asql_text, tables),
     }
+    if result.diagnostics:
+        response["diagnostics"] = [d.to_dict() for d in result.diagnostics]
+    return response
 
 
 def enrich_query_with_columns(

@@ -18,6 +18,7 @@ from asql.core import Plugin
 from asql.dialect import staging
 from asql.dialect.staging import AUTO_CTE_RE, STASHED
 from asql.stdlib import grouping, joins
+from asql.stdlib.diagnostics import syntax as dx
 
 if t.TYPE_CHECKING:
     from asql.dialect.parser import ASQLParser
@@ -31,20 +32,20 @@ def where(p: ASQLParser, query: exp.Query) -> exp.Query:
     """Parse WHERE clause."""
     condition = p._parse_asql_expression_until_transform_boundary()
     if not condition:
-        p.raise_error("Missing WHERE condition")
+        p.raise_coded(dx.MISSING_EXPRESSION, what="a condition", after="where")
     return query.where(condition, copy=False)
 
 
 def _number(p: ASQLParser, after: str) -> exp.Expr:
     number = p._parse_number()
     if number is None:
-        p.raise_error(f"Expected a number after `{after}`")
+        p.raise_coded(dx.MISSING_NUMBER, after=after)
     return t.cast(exp.Expr, number)
 
 
 def _limit(p: ASQLParser) -> exp.Expr:
     if not p._curr:
-        p.raise_error("Expected a number after `limit`")
+        p.raise_coded(dx.MISSING_NUMBER, after="limit")
     return t.cast(exp.Expr, p._parse_limit(skip_limit_token=True))
 
 
@@ -54,7 +55,9 @@ def order_by(p: ASQLParser, query: exp.Query) -> exp.Query:
     Note: ORDER BY is tokenized as a single token, so BY is already consumed.
     """
     if not p._curr:
-        p.raise_error("Expected a column or expression after `order by`")
+        p.raise_coded(
+            dx.MISSING_EXPRESSION, what="a column or expression", after="order by"
+        )
     expressions = p._parse_csv(p._parse_ordered)
     order = p.expression(exp.Order(expressions=expressions))
     return query.order_by(order, copy=False)
@@ -67,7 +70,9 @@ def select(p: ASQLParser, query: exp.Query) -> exp.Query:
         query = distinct(p, query)
     expressions = p._parse_asql_select_expressions_until_transform_boundary()
     if not expressions:
-        p.raise_error("Expected at least one expression after `select`")
+        p.raise_coded(
+            dx.MISSING_EXPRESSION, what="at least one expression", after="select"
+        )
 
     p._apply_star_column_override(expressions, staging.pipe_cte_output_columns(query))
 
@@ -79,7 +84,9 @@ def distinct(p: ASQLParser, query: exp.Query) -> exp.Query:
     if p._match(TokenType.ON):
         on_columns = p._parse_wrapped_csv(p._parse_column)
         if not on_columns:
-            p.raise_error("Expected column list after DISTINCT ON")
+            p.raise_coded(
+                dx.MISSING_EXPRESSION, what="a column list", after="distinct on"
+            )
         query.set("distinct", exp.Distinct(on=exp.Tuple(expressions=on_columns)))
         return query
 
@@ -90,12 +97,11 @@ def distinct(p: ASQLParser, query: exp.Query) -> exp.Query:
 def stash(p: ASQLParser, query: exp.Query) -> exp.Query:
     """Parse STASH AS clause for CTEs."""
     if not p._match(TokenType.ALIAS):  # AS
-        p.raise_error("Expected 'as' after 'stash'")
+        p.raise_coded(dx.MISSING_KEYWORD, keyword="as", after="`stash`")
 
     alias = p._parse_id_var()
     if alias is None:
-        p.raise_error("Expected CTE name after 'stash as'")
-        return query
+        p.raise_coded(dx.MISSING_NAME, what="a name for the CTE", after="stash as")
 
     # Create CTE and continue with SELECT * FROM cte
     # Pass the alias name as a string, not TableAlias, so that _build_pipe_cte

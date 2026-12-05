@@ -133,11 +133,6 @@ def test_count_entity_of_a_table_without_a_primary_key() -> None:
         ),
     ],
 )
-@pytest.mark.xfail(
-    strict=True,
-    reason="the `#` prefix (asql/stdlib/syntax.py) records no position on the "
-    "count it builds; the raise sites pass the node, so this passes once it does",
-)
 def test_count_entity_errors_say_where(
     query: str, tables: dict[str, tuple[str, ...]], code: str
 ) -> None:
@@ -312,8 +307,20 @@ def _fields(template: str) -> set[str]:
     return {name for _, name, _, _ in string.Formatter().parse(template) if name}
 
 
-# ERR-FANOUT-UNPROTECTED builds its advice from the shape of the query.
-_FIX_HAS_ITS_OWN_FIELDS = {"ERR-FANOUT-UNPROTECTED"}
+# ERR-FANOUT-UNPROTECTED builds its advice from the shape of the query. So do
+# the stage-boundary error (what the stage outputs decides the way out) and the
+# SQL -> ASQL codes that cover several clauses, each with its own replacement.
+_FIX_HAS_ITS_OWN_FIELDS = {
+    "ERR-FANOUT-UNPROTECTED",
+    "ERR-CLOSED-STAGE-REFERENCE",
+    "ERR-NO-ASQL-SPELLING",
+    "ERR-SQL-ALL-SHORTHAND",
+    "ERR-SQL-DISTINCT-ON",
+    "ERR-SQL-JOIN-KIND",
+    "ERR-SQL-JOIN-USING",
+    "ERR-SQL-LIMIT-VARIANT",
+    "ERR-SQL-SAFE-FUNCTION",
+}
 
 
 @pytest.mark.parametrize(
@@ -324,3 +331,30 @@ def test_fix_uses_only_names_the_message_gives(code: str) -> None:
     reader of the message alone has every name from the query."""
     declared = REGISTRY.diagnostics[code]
     assert _fields(declared.fix) <= _fields(declared.message)
+
+
+# --- naming what was written --------------------------------------------------------
+
+
+def test_order_position_after_star_names_the_function_as_written() -> None:
+    error = _error("from orders select *, running_sum(amount) as total order by 1")
+    assert error.code == "ERR-ORDER-POSITION-AFTER-STAR"
+    assert "`running_sum(amount)`" in error.message
+    assert "SUM(" not in error.message
+
+
+def test_unqualified_except_names_the_column_once() -> None:
+    with pytest.raises(ASQLError) as raised:
+        asql.compile(
+            "from orders & users on orders.user_id = users.id except password_hash",
+            write="postgres",
+        )
+    error = raised.value
+    assert error.code == "ERR-STAR-COLUMN-NEEDS-TABLE"
+    assert error.message.count("password_hash") == 1
+    with pytest.raises(ASQLError) as raised:
+        asql.compile(
+            "from orders & users on orders.user_id = users.id except x.password_hash",
+            write="postgres",
+        )
+    assert "qualified with `x`" in raised.value.message

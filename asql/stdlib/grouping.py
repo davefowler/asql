@@ -14,7 +14,10 @@ import typing as t
 from sqlglot import exp
 from sqlglot.tokens import TokenType
 
+from asql.dialect import staging
 from asql.dialect.staging import GROUP_STAGE, expression_list, unwrap_spine
+from asql.errors import ASQLSyntaxError
+from asql.stdlib.diagnostics import syntax as dx
 
 if t.TYPE_CHECKING:
     from asql.dialect.parser import ASQLParser
@@ -56,6 +59,7 @@ def keys_and_block(
     """
     block = _block_start(p, query)
     if block is None:
+        _reject_unclosed(p, after)
         keys = expression_list(p, after)
         return keys, None
 
@@ -65,23 +69,38 @@ def keys_and_block(
         else []
     )
     if not keys:
-        p.raise_error(f"Expected a column or expression after `{after}`")
+        p.raise_coded(dx.MISSING_EXPRESSION, what="a column or expression", after=after)
     if p._index != block:
-        p.raise_error(
-            f"Unexpected {p._curr.text!r}: expected a comma or the aggregate block"
-        )
+        p._unexpected("a comma or the aggregate block")
     p._match(TokenType.L_PAREN)
     if p._curr and p._curr.token_type == TokenType.R_PAREN:
-        p.raise_error(
-            "Empty aggregate block: add an aggregate, e.g. ( # as n ), or "
-            "remove the parentheses"
-        )
+        p.raise_coded(dx.EMPTY_AGGREGATE_BLOCK, after=after)
     aggregates = aggregate_block_items(p)
     if p._prev and p._prev.token_type == TokenType.COMMA:
-        p.raise_error("Trailing comma: expected another expression")
+        staging.trailing_comma(p)
     if not p._match(TokenType.R_PAREN):
-        p.raise_error("Expected ) to close aggregate block")
+        p.raise_coded(
+            dx.UNCLOSED, closer=")", opened=f"the aggregate block of `{after}`"
+        )
     return keys, aggregates
+
+
+def _reject_unclosed(p: ASQLParser, after: str) -> None:
+    """A `(` in the step with no `)`: an aggregate block, or a call in the
+    keys, left open. sqlglot would say `Expecting )` and no more."""
+    end = p._find_transform_boundary_index()
+    depth = 0
+    for token in p._tokens[p._index : end]:
+        depth += (token.token_type == TokenType.L_PAREN) - (
+            token.token_type == TokenType.R_PAREN
+        )
+    if depth > 0:
+        p.raise_coded(
+            dx.UNCLOSED,
+            token=p._tokens[end] if end < p._tokens_size else p._tokens[-1],
+            closer=")",
+            opened=f"the parenthesis opened after `{after}`",
+        )
 
 
 _WORD = (TokenType.VAR, TokenType.IDENTIFIER)
@@ -272,10 +291,16 @@ def ordered_pick(
     if value is None or not p._in_aggregate_block:
         return None
     if len(order_expressions) != 1:
-        p.raise_error(
-            "first/last(x order by ...) in an aggregate block takes one "
-            "ordering key; with more, deduplicate first: `per <keys> first by <key>`"
-        )
+        fields: dict[str, t.Any] = {
+            "function": "last" if last else "first",
+            "count": len(order_expressions),
+        }
+        if len(order_expressions) > 1:
+            # At the first key too many.
+            raise ASQLSyntaxError.at_node(
+                dx.ORDERED_PICK_KEYS, order_expressions[1], p.sql, **fields
+            )
+        p.raise_coded(dx.ORDERED_PICK_KEYS, **fields)
     ordered = order_expressions[0]
     if not isinstance(ordered, exp.Ordered):
         return None

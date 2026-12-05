@@ -271,8 +271,12 @@ class TestJoins:
             to_asql(using)
 
     def test_star_over_using_error_says_what_to_write(self) -> None:
-        with pytest.raises(ASQLCompilationError, match="List the columns"):
+        with pytest.raises(ASQLCompilationError, match="List the columns") as raised:
             to_asql("SELECT * FROM t RIGHT JOIN u USING (a)")
+        diagnostic = raised.value.diagnostic
+        assert diagnostic is not None
+        assert diagnostic.code == "ERR-SQL-JOIN-USING"
+        assert diagnostic.span is not None
 
     @pytest.mark.parametrize("side", ["", "LEFT ", "RIGHT ", "FULL "])
     def test_qualified_star_over_using(

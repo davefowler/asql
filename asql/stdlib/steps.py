@@ -24,6 +24,7 @@ from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 from asql.functions import SAMPLE_META
 from asql.stdlib import grouping
+from asql.stdlib.diagnostics import syntax as dx
 from asql.stdlib.diagnostics.steps import RECURSE_AFTER_STEP, RECURSE_NEEDS_TABLE
 
 if t.TYPE_CHECKING:
@@ -69,16 +70,14 @@ def explode(p: ASQLParser, query: exp.Select) -> exp.Select:
     """
     array_expr = p._parse_unary()
     if not array_expr:
-        p.raise_error("Expected expression after 'explode'")
-        return query
+        p.raise_coded(dx.MISSING_EXPRESSION, what="an expression", after="explode")
 
     if not p._match(TokenType.ALIAS):  # AS
-        p.raise_error("Expected 'as' after explode expression")
+        p.raise_coded(dx.MISSING_KEYWORD, keyword="as", after="`explode <expression>`")
 
     alias = p._parse_id_var()
     if alias is None:
-        p.raise_error("Expected alias name after 'explode ... as'")
-        return query
+        p.raise_coded(dx.MISSING_NAME, what="an alias name", after="explode ... as")
 
     unnest = exp.Unnest(
         expressions=[array_expr],
@@ -113,8 +112,7 @@ def per(p: ASQLParser, query: exp.Query) -> exp.Query:
             break
 
     if not partition_cols:
-        p.raise_error("Expected partition columns after PER")
-        return query
+        p.raise_coded(dx.MISSING_EXPRESSION, what="one or more columns", after="per")
 
     # Check for operation type: first/last/number/rank/dense rank
     # Use dict lookups instead of elif chains (SQLGlot idiomatic pattern)
@@ -135,12 +133,19 @@ def per(p: ASQLParser, query: exp.Query) -> exp.Query:
     # Check window operations (NUMBER, RANK, DENSE RANK)
     for tokens, (expr_class, default_alias) in _PER_WINDOW_OPS.items():
         if p._match_text_seq(*tokens):
-            return _per_window(p, query, partition_cols, expr_class, default_alias)
+            return _per_window(
+                p,
+                query,
+                partition_cols,
+                expr_class,
+                default_alias,
+                written=" ".join(tokens).lower(),
+            )
 
-    p.raise_error(
-        "Expected FIRST, LAST, NUMBER, RANK, or DENSE RANK after partition columns"
+    p.raise_coded(
+        dx.PER_OPERATION,
+        found=f"`{p._curr.text}`" if p._curr else "the end of the query",
     )
-    return query
 
 
 def _per_qualify(
@@ -151,8 +156,11 @@ def _per_qualify(
 ) -> exp.Query:
     """Handle PER ... FIRST/LAST BY ... → QUALIFY ROW_NUMBER() = 1."""
     if not p._match_text_seq("BY"):
-        p.raise_error("Expected BY after FIRST/LAST")
-        return query
+        p.raise_coded(
+            dx.MISSING_KEYWORD,
+            keyword="by",
+            after="`per ... last`" if reverse_order else "`per ... first`",
+        )
     order_expr, order_desc = _order_column(p)
     if reverse_order:
         order_desc = not order_desc
@@ -165,11 +173,14 @@ def _per_window(
     partition_cols: list[exp.Expr],
     expr_class: type[exp.Func],
     default_alias: str,
+    written: str,
 ) -> exp.Query:
-    """Handle PER ... NUMBER/RANK/DENSE RANK BY ... → add window function to SELECT."""
+    """Handle PER ... NUMBER/RANK/DENSE RANK BY ... → add window function to SELECT.
+
+    `written` is the operation word as the query has it (`number`, `dense rank`).
+    """
     if not p._match_text_seq("BY"):
-        p.raise_error(f"Expected BY after {default_alias.upper()}")
-        return query
+        p.raise_coded(dx.MISSING_KEYWORD, keyword="by", after=f"`per ... {written}`")
     order_expr, order_desc = _order_column(p)
     alias = _alias_after_as(p)
     return _add_window(
@@ -190,7 +201,7 @@ def _order_column(p: ASQLParser) -> tuple[exp.Expr, bool]:
         order_desc = True
     order_expr = p._parse_column()
     if order_expr is None:
-        p.raise_error("Expected a column to order by after `by`")
+        p.raise_coded(dx.MISSING_EXPRESSION, what="a column to order by", after="by")
     return t.cast(exp.Expr, order_expr), order_desc
 
 
@@ -276,12 +287,10 @@ def _rank_step(
 def dense_rank(p: ASQLParser, query: exp.Query) -> exp.Query:
     """Parse dense rank by <col> [as alias] (handles the space in 'dense rank')."""
     if not p._match_text_seq("RANK"):
-        p.raise_error("Expected RANK after DENSE")
-        return query
+        p.raise_coded(dx.MISSING_KEYWORD, keyword="rank", after="`dense`")
     result = _rank_step(p, query, exp.DenseRank, "dense_rank")
     if result is None:
-        p.raise_error("Expected `by` after `dense rank`")
-        return query
+        p.raise_coded(dx.MISSING_KEYWORD, keyword="by", after="`dense rank`")
     return result
 
 
@@ -291,8 +300,7 @@ def deduplicate(p: ASQLParser, query: exp.Query) -> exp.Query:
     This is syntactic sugar for: per <cols> first by <col>
     """
     if not p._match_text_seq("BY"):
-        p.raise_error("Expected BY after DEDUPLICATE")
-        return query
+        p.raise_coded(dx.MISSING_KEYWORD, keyword="by", after="`deduplicate`")
 
     # Parse partition columns
     partition_cols: list[exp.Expr] = []
@@ -304,13 +312,17 @@ def deduplicate(p: ASQLParser, query: exp.Query) -> exp.Query:
             break
 
     if not partition_cols:
-        p.raise_error("Expected columns after DEDUPLICATE BY")
-        return query
+        p.raise_coded(
+            dx.MISSING_EXPRESSION, what="one or more columns", after="deduplicate by"
+        )
 
     # Expect ORDER BY
     if not p._match(TokenType.ORDER_BY) and not p._match_text_seq("ORDER", "BY"):
-        p.raise_error("DEDUPLICATE BY requires ORDER BY clause")
-        return query
+        p.raise_coded(
+            dx.MISSING_KEYWORD,
+            keyword="order by",
+            after="the columns of `deduplicate by`",
+        )
 
     # Parse order expression with optional - prefix
     order_expr, order_desc = _order_column(p)
@@ -326,8 +338,7 @@ def spine_by(p: ASQLParser, query: exp.Select) -> exp.Select:
         spine by month(created_at) (sum(amount))
     """
     if not p._match_text_seq("BY"):
-        p.raise_error("Expected BY after SPINE")
-        return query
+        p.raise_coded(dx.MISSING_KEYWORD, keyword="by", after="`spine`")
 
     keys, aggregates = grouping.keys_and_block(p, "spine by", query)
     # `quarter(d) as quarter` keeps the alias outside the Spine, so every
@@ -347,7 +358,7 @@ def except_(p: ASQLParser, query: exp.Query) -> exp.Query:
     # EXCEPT col1, col2 - exclude columns
     columns = p._parse_csv(p._parse_column)
     if not columns:
-        p.raise_error("Expected one or more column names after `except`")
+        p.raise_coded(dx.MISSING_NAME, what="one or more column names", after="except")
 
     # In maintainer-style dialects, prefer mutating the query projection in-place
     # rather than wrapping in synthetic CTEs unless semantics require it.
@@ -380,17 +391,20 @@ def rename(p: ASQLParser, query: exp.Query) -> exp.Query:
     while True:
         old = p._parse_column()
         if not old or not isinstance(old, exp.Column):
-            p.raise_error("Expected column name after RENAME")
-            return query
+            p.raise_coded(dx.MISSING_NAME, what="a column name", after="rename")
 
         if not p._match(TokenType.ALIAS) and not p._match_text_seq("AS"):
-            p.raise_error("Expected AS in RENAME mapping")
-            return query
+            p.raise_coded(
+                dx.MISSING_KEYWORD, keyword="as", after=f"`rename {old.name}`"
+            )
 
         new = p._parse_id_var()
         if not new:
-            p.raise_error("Expected new column name after AS in RENAME mapping")
-            return query
+            p.raise_coded(
+                dx.MISSING_NAME,
+                what="the new column name",
+                after=f"rename {old.name} as",
+            )
 
         rename_pairs.append((old, new))
 
@@ -429,17 +443,20 @@ def replace(p: ASQLParser, query: exp.Query) -> exp.Query:
     while True:
         col = p._parse_column()
         if not col or not isinstance(col, exp.Column):
-            p.raise_error("Expected column name after REPLACE")
-            return query
+            p.raise_coded(dx.MISSING_NAME, what="a column name", after="replace")
 
         if not p._match_text_seq("WITH"):
-            p.raise_error("Expected WITH in REPLACE clause")
-            return query
+            p.raise_coded(
+                dx.MISSING_KEYWORD, keyword="with", after=f"`replace {col.name}`"
+            )
 
         expr = p._parse_assignment()
         if not expr:
-            p.raise_error("Expected expression after WITH in REPLACE clause")
-            return query
+            p.raise_coded(
+                dx.MISSING_EXPRESSION,
+                what="an expression",
+                after=f"replace {col.name} with",
+            )
 
         replace_pairs.append((col, expr))
 
@@ -480,7 +497,7 @@ def sample(p: ASQLParser, query: exp.Select) -> exp.Query:
     - `sample N per col`: N random rows of each `col`
     """
     if not p._match(TokenType.NUMBER):
-        p.raise_error("Expected number after SAMPLE")
+        p.raise_coded(dx.MISSING_NUMBER, after="sample")
 
     assert p._prev is not None  # _match(NUMBER) returned True: token consumed
     n = exp.Literal.number(p._prev.text)
@@ -508,8 +525,9 @@ def sample(p: ASQLParser, query: exp.Select) -> exp.Query:
     if p._match_text_seq("PER"):
         partition_col = p._parse_column()
         if not partition_col:
-            p.raise_error("Expected column after SAMPLE <n> PER")
-            return query
+            p.raise_coded(
+                dx.MISSING_EXPRESSION, what="a column", after=f"sample {n.name} per"
+            )
 
         rand = exp.Rand()
         window = exp.Window(
@@ -565,7 +583,9 @@ def _recursion_source(query: exp.Query) -> exp.Table:
     )
     if problem or not isinstance(query, exp.Select):
         raise ASQLCompilationError.from_code(
-            RECURSE_AFTER_STEP, problem=problem or "a set operation"
+            RECURSE_AFTER_STEP,
+            # A set operation: name it, so the fix says what to move.
+            problem=problem or f"the `{query.key.lower()}` and the queries it combines",
         )
     from_ = query.args.get("from_")
     source = from_.this if from_ else None
@@ -592,14 +612,12 @@ def recurse(p: ASQLParser, query: exp.Query) -> exp.Query:
     """
     # Expect ( after RECURSE
     if not p._match(TokenType.L_PAREN):
-        p.raise_error("Expected ( after RECURSE")
-        return query
+        p.raise_coded(dx.MISSING_OPEN_PAREN, after="recurse")
 
     # Parse FK column
     fk_column = p._parse_column()
     if not fk_column:
-        p.raise_error("Expected FK column name in RECURSE")
-        return query
+        p.raise_coded(dx.MISSING_NAME, what="the foreign-key column", after="recurse(")
 
     fk_col_name = fk_column.name
 
@@ -614,8 +632,7 @@ def recurse(p: ASQLParser, query: exp.Query) -> exp.Query:
             p._advance()
 
     if not p._match(TokenType.R_PAREN):
-        p.raise_error("Expected ) after RECURSE arguments")
-        return query
+        p.raise_coded(dx.UNCLOSED, closer=")", opened="`recurse(`")
 
     source = _recursion_source(query)
     where = query.args.get("where")

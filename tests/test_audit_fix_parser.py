@@ -620,7 +620,7 @@ class TestQualifiedReferencesAfterAStage:
             # Every column of several tables: `a` could be either's.
             (
                 "from t & u on t.a = u.a limit 5 where u.a > 1",
-                r"`u\.a`.*name of its own",
+                r"(?s)`u\.a`.*name of its own",
             ),
             ("from t & u on t.a = u.a extend 1 as one where u.c > 1", r"`u\.c`"),
             ("from t group by t.a (count(*) as n) select t.*", r"`t\.\*`"),

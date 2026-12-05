@@ -62,7 +62,7 @@ class TestAggregateBlockRejected:
             transpile("select * from orders group by region ( sum(amount) as rev )")
 
     def test_error_names_both_rewrites(self) -> None:
-        with pytest.raises(ASQLSyntaxError, match=r"(?s)start.*from.*SELECT"):
+        with pytest.raises(ASQLSyntaxError, match=r"(?s)Start.*from.*SELECT"):
             transpile("select * from orders group by region ( sum(amount) as rev )")
 
     def test_count_shorthand_block_raises(self) -> None:

@@ -12,8 +12,15 @@ import typing as t
 from sqlglot import exp
 from sqlglot.tokens import TokenType
 
+from asql.core.diagnostics import Declared
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
+
+if t.TYPE_CHECKING:
+    from asql.stdlib.diagnostics import syntax as dx
+else:
+    # The standard library's modules import this one.
+    dx = Declared("asql.stdlib.diagnostics.syntax")
 
 
 def unwrap_spine(key: exp.Expr) -> exp.Expr:
@@ -149,17 +156,26 @@ def expression_list(p: t.Any, after: str) -> list[exp.Expr]:
     the error. A trailing comma or an empty list is an error, not fewer items."""
     items = [item for item in p._parse_csv(p._parse_expression) if item is not None]
     if p._prev and p._prev.token_type == TokenType.COMMA:
-        p.raise_error("Trailing comma: expected another expression")
+        trailing_comma(p)
     if not items:
-        p.raise_error(f"Expected an expression after `{after}`")
+        p.raise_coded(dx.MISSING_EXPRESSION, what="an expression", after=after)
     return items
+
+
+def trailing_comma(p: t.Any) -> t.NoReturn:
+    """The list just read ended in a comma: point at the comma."""
+    raise p.coded_error(
+        dx.TRAILING_COMMA,
+        token=p._prev,
+        before=f"`{p._curr.text}`" if p._curr else "the end of the query",
+    )
 
 
 def condition(p: t.Any, after: str) -> exp.Expr:
     """The condition of `having` / `qualify`; missing is an error."""
     parsed = p._parse_assignment()
     if parsed is None:
-        p.raise_error(f"Expected a condition after `{after}`")
+        p.raise_coded(dx.MISSING_EXPRESSION, what="a condition", after=after)
     return t.cast(exp.Expr, parsed)
 
 
@@ -199,10 +215,9 @@ def _stage_read(select: exp.Select) -> exp.CTE | None:
     return None
 
 
-def _refuse(written: str, why: str) -> t.NoReturn:
-    raise ASQLCompilationError(
-        f"`{written}` cannot be read here: the steps before it were closed into "
-        f"a stage, {why}"
+def _refuse(written: str, why: str, advice: str) -> t.NoReturn:
+    raise ASQLCompilationError.from_code(
+        dx.CLOSED_STAGE_REFERENCE, written=written, why=why, advice=advice
     )
 
 
@@ -253,8 +268,8 @@ def _stage_output(
     if isinstance(column, exp.Star):
         _refuse(
             written,
-            f"where the table `{table}` is no longer in scope. Use `*` for the "
-            "stage's columns, or name the ones to keep",
+            f"where the table `{table}` is no longer in scope",
+            "Use `*` for the stage's columns, or name the ones to keep.",
         )
 
     wanted = column.name.lower()
@@ -298,9 +313,9 @@ def _stage_output(
             _refuse(
                 written,
                 "which outputs every column of the tables it joins, and "
-                f"`{wanted}` may be in more than one of them. Select it under a "
-                f"name of its own before that (`{written} as ...`) and use "
-                "that name, or use it before the stage ends",
+                f"`{wanted}` may be in more than one of them",
+                f"Select it under a name of its own before that (`{written} as "
+                "...`) and use that name, or use it before the stage ends.",
             )
         output: exp.Expr = column
     elif explicit:
@@ -309,14 +324,15 @@ def _stage_output(
         listed = ", ".join(names) if names and not starred else "other columns"
         _refuse(
             written,
-            f"which outputs {listed}. Add it to that stage (its `select` or "
-            "`group by` keys), or use it before the stage ends",
+            f"which outputs {listed}",
+            "Add it to that stage (its `select` or `group by` keys), or use it "
+            "before the stage ends.",
         )
     if names.count(output.name.lower()) > (0 if passes else 1):
         _refuse(
             written,
-            f"which outputs more than one column named `{output.name}`. Give "
-            f"it a name of its own there (`{written} as ...`) and use that name",
+            f"which outputs more than one column named `{output.name}`",
+            f"Give it a name of its own there (`{written} as ...`) and use that name.",
         )
     return output
 

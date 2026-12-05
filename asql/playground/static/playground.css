@@ -482,6 +482,11 @@ button:disabled {
     z-index: 5;
 }
 
+#error .error-fix {
+    margin-top: 4px;
+    font-style: italic;
+}
+
 #error .error-title {
     font-weight: 600;
     margin-bottom: 4px;

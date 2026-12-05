@@ -171,7 +171,7 @@ class TestErrors:
             asql.transpile("def f(a, a) = a\nfrom t")
 
     def test_missing_equals(self):
-        with pytest.raises(sqlglot.errors.ParseError, match="expected = after"):
+        with pytest.raises(sqlglot.errors.ParseError, match="Expected `=` after"):
             asql.transpile("def f(a) a + 1\nfrom t")
 
     def test_a_definition_does_not_leak_into_the_next_call(self):
@@ -324,7 +324,7 @@ class TestStepShape:
 
     def test_needs_parentheses_at_the_use(self):
         with pytest.raises(
-            sqlglot.errors.ParseError, match="Expected \\( after the step `paid`"
+            sqlglot.errors.ParseError, match="Expected `\\(` after `paid`"
         ):
             asql.transpile("def paid() = where status = 'paid'\nfrom orders paid")
 
@@ -397,7 +397,8 @@ class TestExpansionIsBounded:
     def test_a_sum_that_doubles_per_level_is_refused(self, levels):
         seconds, result = _timed(_doubling(levels, "{p}(x) + {p}(x)"))
         assert isinstance(result, ASQLCompilationError), result
-        assert re.search(r"^f\d+\(\): .*more than 50000 syntax nodes", str(result))
+        assert re.search(r"^f\d+\(\): .*more than 50000 syntax nodes", result.message)
+        assert result.diagnostic.code == "ERR-DEF-EXPANSION-LIMIT"
         assert "max_def_expansion" in str(result)
         assert "use fewer levels" in str(result)
         assert seconds < self.QUICK
@@ -420,7 +421,8 @@ class TestExpansionIsBounded:
     def test_a_long_chain_is_an_asql_error(self, levels):
         seconds, result = _timed(_doubling(levels, "{p}(x) + 1"))
         assert isinstance(result, ASQLCompilationError), result
-        assert re.search(r"^def f50: .*more than 50 levels deep", str(result))
+        assert re.search(r"^def f50: .*more than 50 levels deep", result.message)
+        assert result.diagnostic.code == "ERR-DEF-TOO-DEEP"
         assert "Use fewer levels" in str(result)
         assert seconds < self.QUICK
 
@@ -435,7 +437,7 @@ class TestExpansionIsBounded:
         lines += [f"def s{i}() = s{i - 1}() s{i - 1}()" for i in range(1, 31)]
         seconds, result = _timed("\n".join([*lines, "from t s30()"]))
         assert isinstance(result, ASQLCompilationError), result
-        assert re.search(r"^s\d+\(\): .*more than 50000 tokens", str(result))
+        assert re.search(r"^s\d+\(\): .*more than 50000 tokens", result.message)
         assert seconds < self.QUICK
 
     def test_plugin_macros_that_double_are_refused(self):

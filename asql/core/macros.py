@@ -15,6 +15,14 @@ import typing as t
 from sqlglot import exp
 from sqlglot.tokens import Token, TokenType
 
+from asql.core.diagnostics import (
+    ARGUMENT_COUNT,
+    ARGUMENT_EMPTY,
+    DEFINITION_EXPANSION_LIMIT,
+    DEFINITION_RECURSION,
+    DEFINITION_TOO_DEEP,
+    NESTED_TOO_DEEPLY,
+)
 from asql.core.provenance import ORIGIN_META
 from asql.errors import ASQLCompilationError
 
@@ -57,6 +65,18 @@ def check_params(name: str, params: t.Sequence[str]) -> None:
         raise ValueError(f"{name}: duplicate parameter name")
 
 
+def _wrong_count(
+    name: str, params: t.Sequence[str], given: int
+) -> ASQLCompilationError:
+    return ASQLCompilationError.from_code(
+        ARGUMENT_COUNT,
+        name=name,
+        wanted=f"{len(params)} argument{'' if len(params) == 1 else 's'}",
+        parameters=", ".join(params) or "none",
+        count=given,
+    )
+
+
 def expand(
     name: str,
     params: t.Sequence[str],
@@ -69,10 +89,7 @@ def expand(
     With `dialect`, the size of the result is charged to the statement's
     expansion budget before it is built (see `charge`)."""
     if len(args) != len(params):
-        wanted = f"{len(params)} argument{'' if len(params) == 1 else 's'}"
-        raise ASQLCompilationError(
-            f"{name}() takes {wanted} ({', '.join(params) or 'none'}), got {len(args)}"
-        )
+        raise _wrong_count(name, params, len(args))
     bound = {param.lower(): arg for param, arg in zip(params, args, strict=True)}
     if dialect is not None:
         charge(dialect, name, _expanded_size(body, bound), "syntax nodes")
@@ -185,13 +202,12 @@ def charge(dialect: t.Any, name: str, amount: int, unit: str) -> None:
     budget = _budget(dialect)
     budget.used += amount
     if limit and budget.used > int(limit):
-        raise ASQLCompilationError(
-            f"{name}(): the definitions used here expand to more than "
-            f"{int(limit)} {unit} (the `{EXPANSION_LIMIT_SETTING}` setting). "
-            "A definition that uses another one several times multiplies in "
-            "size at every level: use fewer levels, or compute the shared "
-            "value once in an earlier step (`extend ... as name`) and pass "
-            "the column."
+        raise ASQLCompilationError.from_code(
+            DEFINITION_EXPANSION_LIMIT,
+            name=name,
+            limit=int(limit),
+            unit=unit,
+            setting=EXPANSION_LIMIT_SETTING,
         )
 
 
@@ -215,11 +231,8 @@ def definition_levels(dialect: t.Any, name: str) -> t.Iterator[list[int]]:
     finally:
         budget.levels = outer
     if levels[0] > MAX_DEFINITION_LEVELS:
-        raise ASQLCompilationError(
-            f"def {name}: definitions that use other definitions go more than "
-            f"{MAX_DEFINITION_LEVELS} levels deep here. Use fewer levels: write "
-            "the repeated part once, or compute it in an earlier step "
-            "(`extend ... as name`) and pass the column."
+        raise ASQLCompilationError.from_code(
+            DEFINITION_TOO_DEEP, name=name, levels=MAX_DEFINITION_LEVELS
         )
 
 
@@ -232,12 +245,7 @@ def note_levels(dialect: t.Any, levels: int) -> None:
 def nested_too_deeply() -> ASQLCompilationError:
     """For a RecursionError from parsing or printing: the tree is deeper
     than the Python stack sqlglot walks it with."""
-    return ASQLCompilationError(
-        "The query is nested too deeply to compile: too many levels of "
-        "parentheses, of nested calls, or of definitions that use other "
-        "definitions. Compute the inner part in an earlier step "
-        "(`extend ... as name`) and use the column."
-    )
+    return ASQLCompilationError.from_code(NESTED_TOO_DEEPLY)
 
 
 def as_operand(node: exp.Expr) -> exp.Expr:
@@ -260,7 +268,7 @@ def template_builder(
     def build(args: list[t.Any], dialect: t.Any) -> exp.Expr:
         key = id(dialect)
         if key in parsing:
-            raise ASQLCompilationError(f"{name}: a definition cannot call itself")
+            raise ASQLCompilationError.from_code(DEFINITION_RECURSION, name=name)
         parsing.add(key)
         try:
             tree = dialect.parse_into(exp.Expr, body)[0]
@@ -355,13 +363,12 @@ def substitute_tokens(
 ) -> list[Token]:
     """`body` with each parameter token replaced by its argument's tokens."""
     if len(args) != len(params):
-        wanted = f"{len(params)} argument{'' if len(params) == 1 else 's'}"
-        raise ASQLCompilationError(
-            f"{name}() takes {wanted} ({', '.join(params) or 'none'}), got {len(args)}"
-        )
+        raise _wrong_count(name, params, len(args))
     for param, arg in zip(params, args, strict=True):
         if not arg:
-            raise ASQLCompilationError(f"{name}(): no value given for `{param}`")
+            raise ASQLCompilationError.from_code(
+                ARGUMENT_EMPTY, name=name, parameter=param
+            )
     bound = {
         param.lower(): splice_argument(arg)
         for param, arg in zip(params, args, strict=True)

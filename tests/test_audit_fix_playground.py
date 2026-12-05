@@ -352,7 +352,7 @@ class TestErrors:
         assert data.get("success") is not True
         assert data["error"]
         assert "\x1b" not in data["error"]
-        assert "Line" in data["error"]  # the position survives
+        assert "line" in data["error"].lower()  # the position survives
 
     def test_asql_errors_are_user_errors(self) -> None:
         data = post(
@@ -481,15 +481,171 @@ class TestDiagnostics:
         assert data["diagnostic"]["fields"]["many"] == "order_items"
 
     def test_an_uncoded_error_is_text_only(self) -> None:
+        # A setting's value is refused with a ValueError, which has no code.
         data = post(
-            "/api/compile", {"asql": "from users select (", "dialect": "duckdb"}
+            "/api/compile",
+            {"asql": "SET week_start = someday; from users", "dialect": "duckdb"},
         )
         assert set(data) == {"error"}
+
+    def test_a_syntax_error_has_a_code_and_a_position(self) -> None:
+        data = post(
+            "/api/compile", {"asql": "from users\nselect (", "dialect": "duckdb"}
+        )
+        assert data["diagnostic"]["code"] == "ERR-SYNTAX"
+        assert data["diagnostic"]["span"]["line"] == 2
+        data = post("/api/compile", {"asql": "from users limit", "dialect": "duckdb"})
+        assert data["diagnostic"]["code"] == "ERR-MISSING-NUMBER"
+        assert data["diagnostic"]["span"] == {"line": 1, "column": 12}
+
+
+class TestEveryEndpointSendsTheDiagnostic:
+    """An error with a code has its `diagnostic` beside `error` from every
+    endpoint that answers a query, not from `/api/compile` alone."""
+
+    @pytest.mark.parametrize(
+        ("path", "body", "code"),
+        [
+            ("/api/normalize", {"asql": "from users limit"}, "ERR-MISSING-NUMBER"),
+            # No site of ours saw this one: the generic code, with a position.
+            ("/api/normalize", {"asql": "from users select ("}, "ERR-SYNTAX"),
+            (
+                "/api/reverse-compile",
+                {"sql": "SELECT * FROM a SEMI JOIN b ON a.id = b.id"},
+                "ERR-SQL-JOIN-KIND",
+            ),
+            ("/api/reverse-compile", {"sql": "SELECT ((("}, "ERR-SYNTAX"),
+            (
+                "/api/visual/parse",
+                {"asql": "from users where"},
+                "ERR-MISSING-EXPRESSION",
+            ),
+            (
+                "/api/visual/parse-sql",
+                {"sql": "SELECT * REPLACE (a + 1 AS a) FROM t", "dialect": "duckdb"},
+                "ERR-STAR-MODIFIER",
+            ),
+            (
+                "/api/visual/parse-sql",
+                {"sql": "SELECT (((", "dialect": "duckdb"},
+                "ERR-SYNTAX",
+            ),
+            (
+                "/api/visual/compile",
+                {
+                    "query": {
+                        "from": {"table": "users"},
+                        "transforms": [{"type": "cohort"}],
+                    }
+                },
+                "ERR-JSON-UNKNOWN-TYPE",
+            ),
+            (
+                "/api/visual/transpile",
+                {
+                    "query": {
+                        "from": {"table": "users"},
+                        "transforms": [{"type": "raw", "asql": "limit"}],
+                    }
+                },
+                "ERR-MISSING-NUMBER",
+            ),
+        ],
+    )
+    def test_error_has_its_diagnostic(self, path: str, body: t.Any, code: str) -> None:
+        data = post(path, body)
+        assert data["error"]
+        assert data["diagnostic"]["code"] == code
+        assert data["diagnostic"]["fix"]
+        if path.startswith("/api/visual"):
+            assert data["success"] is False
+
+    def test_visual_transpile_returns_warnings(self) -> None:
+        data = post(
+            "/api/visual/transpile",
+            {
+                "query": {
+                    "from": {"table": "mystery"},
+                    "transforms": [
+                        {"type": "raw", "asql": "where seen_at >= 7 days ago"}
+                    ],
+                },
+                "target_dialect": "bigquery",
+            },
+        )
+        assert data["success"] is True
+        (warning,) = data["diagnostics"]
+        assert warning["code"] == "WARN-RELATIVE-DATE-TYPE-UNKNOWN"
+
+    def test_visual_transpile_has_no_diagnostics_key_without_warnings(self) -> None:
+        data = post("/api/visual/transpile", {"query": {"from": {"table": "users"}}})
+        assert data["success"] is True
+        assert "diagnostics" not in data
+
+    def test_the_banner_shows_the_position(self) -> None:
+        script = (STATIC / "playground.js").read_text()
+        assert "showError(data.error, data.diagnostic)" in script
+        assert "line ${span.line}, column ${span.column}" in script
+
+
+class TestUnclosedQuoteAndVisualBanner:
+    @pytest.mark.parametrize(
+        ("path", "body"),
+        [
+            (
+                "/api/compile",
+                {"asql": "from users\nwhere name = 'x", "dialect": "duckdb"},
+            ),
+            ("/api/normalize", {"asql": "from users\nwhere name = 'x"}),
+            ("/api/reverse-compile", {"sql": "SELECT *\nFROM t WHERE a = 'x"}),
+            ("/api/visual/parse", {"asql": "from users\nwhere name = 'x"}),
+            (
+                "/api/visual/parse-sql",
+                {"sql": "SELECT *\nFROM t WHERE a = 'x", "dialect": "duckdb"},
+            ),
+        ],
+    )
+    def test_an_unclosed_quote_has_its_diagnostic(self, path: str, body: t.Any) -> None:
+        data = post(path, body)
+        assert data["diagnostic"]["code"] == "ERR-UNCLOSED-QUOTE"
+        assert data["diagnostic"]["span"]["line"] == 2
+
+    def test_the_visual_editor_shows_what_transpile_returns(self) -> None:
+        script = (STATIC / "playground.js").read_text()
+        call = script.index("fetch('/api/visual/transpile'")
+        handler = script[call : call + 4000]
+        assert "showWarnings(data.diagnostics)" in handler
+        assert (
+            "showGlobalError(data.error || 'Transpile failed', data.diagnostic)"
+            in handler
+        )
+        # One banner helper for both editors, defined where both can reach it.
+        assert script.count("function showWarnings(") == 1
+        assert "const showWarnings" not in script
+
+
+class TestJsonSourceMessage:
+    @pytest.mark.parametrize(
+        ("pipeline", "says"),
+        [
+            ({"transforms": []}, "it has no `from`"),
+            ({"from": "orders"}, 'its `from` is "orders", which names no table'),
+            ({"from": {}}, "its `from` is {}, which names no table"),
+        ],
+    )
+    def test_no_source_says_what_from_is(self, pipeline: t.Any, says: str) -> None:
+        data = post("/api/visual/compile", {"query": {**pipeline, "x": 1}})
+        assert data["diagnostic"]["code"] == "ERR-JSON-NO-SOURCE"
+        assert says in data["diagnostic"]["message"]
 
 
 class TestACompileCannotStallTheServer:
     """PR #34 review, finding 4: a few lines of `def` could take minutes, in
     a coroutine, so every other request waited for it."""
+
+    # Seconds. The slowest of these takes about 0.7 s on a laptop;
+    # CI runners can be slower; 5 s still proves the fix (vs the 11+ s before).
+    QUICK = 5.0
 
     BOMB = "\n".join(
         [
@@ -512,7 +668,7 @@ class TestACompileCannotStallTheServer:
     ) -> None:
         start = time.perf_counter()
         status, answer = call("POST", path, body)
-        assert time.perf_counter() - start < 2
+        assert time.perf_counter() - start < self.QUICK
         assert status == 200
         assert "max_def_expansion" in answer["error"]
 
@@ -521,6 +677,7 @@ class TestACompileCannotStallTheServer:
         body = {"asql": "from users", "settings": {"max_def_expansion": 0}}
         _, answer = call("POST", path, body)
         assert "set by the server" in answer["error"]
+        assert answer["diagnostic"]["code"] == "ERR-REQUEST-SERVER-SETTING"
 
     # sqlglot reads settings out of a dialect string ("asql, name=value"), so
     # every parameter that names a dialect, read or written, takes a bare name
@@ -553,6 +710,7 @@ class TestACompileCannotStallTheServer:
         status, answer = call("POST", path, {**body, parameter: dialect})
         assert status == 200
         assert "is not a dialect name" in answer["error"]
+        assert answer["diagnostic"]["code"] == "ERR-REQUEST-DIALECT-NAME"
 
     @pytest.mark.parametrize(("path", "body", "parameter"), DIALECT_PARAMETERS)
     @pytest.mark.parametrize("dialect", ["asql", "duckdb", "tsql", ""])
@@ -573,7 +731,7 @@ class TestACompileCannotStallTheServer:
     def test_asql_read_as_sql_has_the_limit_too(self, path: str, body: t.Any) -> None:
         start = time.perf_counter()
         status, answer = call("POST", path, body)
-        assert time.perf_counter() - start < 2
+        assert time.perf_counter() - start < self.QUICK
         assert status == 200
         assert "max_def_expansion" in answer["error"]
 
