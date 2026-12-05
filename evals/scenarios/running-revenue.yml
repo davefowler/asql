@@ -1,0 +1,33 @@
+id: running-revenue
+tags: [window, running-total, join, group-by, dates]
+task: >
+  Revenue of paid orders per month (a line's revenue is quantity times unit
+  price, the month is the order's), for the months that have paid orders,
+  with the running total up to and including that month. Give the month as
+  its first day, earliest month first.
+  Columns: month, revenue, running total. The row order matters.
+compare:
+  ordered: true
+requires: ['\brunning_sum\s*\(']
+reference:
+  sql: |
+    WITH monthly AS (
+      SELECT CAST(DATE_TRUNC('month', o.order_date) AS DATE) AS month,
+             SUM(i.quantity * i.unit_price) AS revenue
+      FROM orders AS o
+      JOIN order_items AS i ON i.order_id = o.id
+      WHERE o.status = 'paid'
+      GROUP BY 1
+    )
+    SELECT month, revenue, SUM(revenue) OVER (ORDER BY month) AS running_total
+    FROM monthly
+    ORDER BY month
+solution: |
+  from orders
+    & order_items
+    where orders.status = 'paid'
+    group by month(orders.order_date) as month (
+      sum(order_items.quantity * order_items.unit_price) as revenue
+    )
+    select month, revenue, running_sum(revenue) as running_total
+    order by month

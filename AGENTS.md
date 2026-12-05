@@ -16,6 +16,7 @@ points here; keep this file the single source of truth.
 | `just check` | `lint` then `test`: everything CI's `test` and `lint` jobs run, minus `smoke` |
 | `just review [base]` | `check`, then the diff summary against `base` (default `main`) for a reviewer |
 | `just skills` | regenerate the committed skill pages (`asql/skills/asql/`) from the registry |
+| `just evals [args]` | agent evals (`evals/README.md`); `--dry-run` runs the loop without a model |
 | `just smoke` | build the wheel, install it in a clean venv, compile a query as a library and with the `asql` command, check the skill is packaged |
 | `just serve` | playground on :8011 and docs on :8012 with reload |
 
@@ -71,6 +72,32 @@ recipes pin the locked environment (`uv run --all-extras --locked`).
   (`examples/asql/*.json`) double as test corpora.
 - `docs/` is the mkdocs site; `docs/spec.md` is the language reference and
   `docs/architecture.md` describes the layers above.
+
+## Agent evals
+
+`evals/` measures how well an agent writes ASQL from the skill, the `asql`
+command and the error messages alone: scenarios (`evals/scenarios/*.yml`: a
+task, a reference query, a known-good ASQL solution, tags) on a seeded DuckDB
+dataset, a deterministic grader (compile, run, compare rows; no model
+judges), and a runner that starts a fresh agent per scenario and records the
+outcome, its `asql` calls, the diagnostic codes it was shown and its answers
+to three exit questions. `evals/README.md` says how to run it, read a
+summary and add a scenario.
+
+- `tests/test_evals.py` is part of `just check` and calls no model: it grades
+  every scenario's solution in-process and runs a handful of scenarios through
+  the runner and the logged `asql` with a fake agent. `just evals --dry-run`
+  does that for all of them and is not part of `just check`; run it after
+  changing the runner. A real run (`just evals`) starts `claude -p` sessions,
+  costs tokens, and is never part of CI.
+- Change the skill templates (`asql/skills/templates/`) or a diagnostic's
+  message because a run showed the problem, and rerun the same scenarios
+  after: say in the PR what the numbers were before and after.
+- A new language feature gets a scenario, with `requires` patterns that say
+  what using the feature looks like. A scenario's `solution` must grade as
+  correct and match them, so a compiler change that breaks one fails the tests.
+- Results (`evals/results/`) are git-ignored and hold paths from the machine
+  that ran them; do not commit them.
 
 ## How to make a change
 

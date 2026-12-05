@@ -1,0 +1,17 @@
+id: revenue-by-category
+tags: [join, join-inference, group-by]
+task: >
+  Revenue per product category over all order lines, where a line's revenue
+  is its quantity times its unit price. Columns: category, revenue.
+reference:
+  sql: |
+    SELECT p.category, SUM(i.quantity * i.unit_price) AS revenue
+    FROM order_items AS i
+    JOIN products AS p ON p.id = i.product_id
+    GROUP BY p.category
+solution: |
+  from order_items
+    & products
+    group by products.category (
+      sum(order_items.quantity * order_items.unit_price) as revenue
+    )

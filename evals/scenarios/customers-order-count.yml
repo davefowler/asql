@@ -1,0 +1,15 @@
+id: customers-order-count
+tags: [join, left-join, guaranteed-groups]
+task: >
+  Every customer with the number of orders they have placed, including the
+  customers who have placed none (0 for them). Columns: customer name, orders.
+reference:
+  sql: |
+    SELECT c.name, COUNT(o.id) AS orders
+    FROM customers AS c
+    LEFT JOIN orders AS o ON o.customer_id = c.id
+    GROUP BY c.name
+solution: |
+  from customers
+    &? orders
+    group by customers.name (# orders.id as orders)

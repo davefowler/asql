@@ -58,3 +58,6 @@ site/
 .venv/
 .smoke-venv/
 node_modules/
+
+# Agent eval runs (evals/README.md)
+evals/results/

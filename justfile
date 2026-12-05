@@ -24,11 +24,16 @@ e2e *ARGS:
 coverage *ARGS:
     uv run --all-extras --locked pytest -q --tb=short -m "not slow and not e2e" --cov=asql --cov-report=term-missing:skip-covered tests {{ARGS}}
 
+# Agent evals (evals/README.md): `just evals --dry-run` runs the loop with no
+# model; without it each scenario starts a `claude -p` agent
+evals *ARGS:
+    uv run --all-extras --locked python -m evals.run {{ARGS}}
+
 # Ruff lint + format check, mypy, and ESLint
 lint:
     uv run --all-extras --locked ruff check .
     uv run --all-extras --locked ruff format --check .
-    uv run --all-extras --locked mypy asql
+    uv run --all-extras --locked mypy asql evals
     npm run lint
 
 # Everything a PR must pass locally: lint, then the test suite
