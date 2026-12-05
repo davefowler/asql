@@ -246,3 +246,14 @@ def test_except_before_columns_still_drops_them() -> None:
     assert transpile(
         "from users where active except notes limit 3", dialect="duckdb"
     ).startswith("SELECT * EXCLUDE (notes) FROM users")
+
+
+def test_except_with_parenthesized_columns_drops_them() -> None:
+    """It compiled to `SELECT * FROM users`: the clause was dropped."""
+    from asql.errors import ASQLSyntaxError
+
+    assert transpile("from users except (password_hash, notes)", dialect="duckdb") == (
+        "SELECT * EXCLUDE (notes, password_hash) FROM users"
+    )
+    with pytest.raises(ASQLSyntaxError, match="ERR-MISSING-NAME"):
+        transpile("from users except upper(name)")

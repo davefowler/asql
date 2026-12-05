@@ -69,6 +69,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/architecture.md` is rewritten to describe the code as it is (core, standard library, pipeline parser, passes)
 
 ### Fixed
+- `except (a, b)` drops the columns: with the parentheses SQL uses, the step compiled to `SELECT *` and kept them. Something after `except` that is not a column name is `ERR-MISSING-NAME`
 - `except` followed by a query is the set operation without parentheses, like `union` and `intersect`: `from newsletter select email except from customers select email` (also `except all ...`, `except select ...`) failed with `ERR-MISSING-NAME`, the keyword having been read as the column-dropping step
 - `#` and `##` before a function call count its result: `# try_cast(raw as double)` and `## lower(email)` failed with `ERR-SYNTAX: Expecting )`, the name having been read as a column
 - Docs: `value::integer?` was shown as a working safe cast on five pages; it does not parse (it is a future idea, `docs/spec_future.md`). The pages show `try_cast(value as integer)`

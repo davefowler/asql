@@ -372,8 +372,13 @@ def _except_is_set_operation(p: ASQLParser) -> bool:
 def except_(p: ASQLParser, query: exp.Query) -> exp.Query:
     """Parse EXCEPT column operator."""
     # EXCEPT col1, col2 - exclude columns
+    wrapped = p._match(TokenType.L_PAREN)  # `except (a, b)`, as SQL has it
     columns = p._parse_csv(p._parse_column)
-    if not columns:
+    if wrapped:
+        p._match_r_paren()
+    # Anything but a column name would be left out of the list, and the
+    # query would compile with the column still there.
+    if not columns or not all(isinstance(c, exp.Column) and c.name for c in columns):
         p.raise_coded(dx.MISSING_NAME, what="one or more column names", after="except")
 
     # In maintainer-style dialects, prefer mutating the query projection in-place
