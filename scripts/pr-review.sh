@@ -85,7 +85,11 @@ args=(-p "$prompt"
 [ -n "$model" ] && args+=(--model "$model")
 
 echo "Reviewing PR #$pr ($sha8 against $base_ref) with a fresh agent..." >&2
-(cd "$tree" && claude "${args[@]}") >"$out"
+(cd "$tree" && claude "${args[@]}") >"$out.raw"
+# The report format is shown in a code fence, and the reviewer often prints
+# its fence too; a comment should render as Markdown.
+awk 'NR==1 && /^```/ {next} {lines[++n]=$0} END {if (lines[n] ~ /^```$/) n--; for (i=1;i<=n;i++) print lines[i]}' "$out.raw" >"$out"
+rm -f "$out.raw"
 
 verdict=$(grep -A2 '^## Verdict' "$out" | grep -Eo 'APPROVED|REQUEST CHANGES' | head -1 || true)
 echo "Review written to ${out#"$root"/}" >&2
