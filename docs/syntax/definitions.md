@@ -128,11 +128,20 @@ A step body runs to the start of the query (`from` or `with`) or to the next
   after it in the file.
 - Each call must pass exactly the parameters the definition names.
 - A definition cannot call itself.
+- A call is replaced by the definition's body, so a definition that uses
+  another one twice is twice its size, and ten such levels a thousand times.
+  What the definitions of one statement expand to is limited (50,000 syntax
+  nodes by default, the `max_def_expansion` setting), and definitions may
+  stand on each other 50 levels deep; past either, the query is an error that
+  names the definition. Compute a value that is needed several times once,
+  in an earlier step (`extend ... as name`), and pass the column.
 - A step definition cannot take the name of an existing step (`where`,
   `sample`, ...).
 - A parameter is replaced wherever its name appears as a bare word in the
-  body, so do not name a parameter after a word the body needs: with a
-  parameter called `days`, `days days ago` loses its unit.
+  body, so do not name a parameter after a column or a word the body needs.
+- A parameter cannot be the count of a relative date: `7 days ago` takes a
+  number as written, so `def recent(n) = d > n days ago` does not parse
+  (whatever the parameter is called). Write `def recent(n) = days_since(d) < n`.
 - A name that ASQL already defines (`month`, `days_since`, ...) or that the
   file already defined cannot be defined again. A plain SQL function name can:
   the definition is used in place of the warehouse's function.

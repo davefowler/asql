@@ -13,6 +13,7 @@ from sqlglot.optimizer.scope import find_all_in_scope
 from sqlglot.transforms import eliminate_window_clause
 
 from asql.core.diagnostics import Declared, DiagnosticDef
+from asql.core.macros import nested_too_deeply
 from asql.errors import ASQLCompilationError
 from asql.functions import ALIAS_FUNC_META, unit_function_arg
 
@@ -174,17 +175,35 @@ def _source_identifier(source: exp.Expr) -> exp.Identifier | None:
     return None
 
 
+def _unqualified_star(projection: exp.Expr) -> bool:
+    """`*`, `* EXCLUDE (...)`, `COLUMNS(*)`; not `t.*` and not `COUNT(*)`."""
+    return any(
+        not isinstance(star.parent, (exp.Column, exp.Count))
+        for star in projection.find_all(exp.Star)
+    )
+
+
 def using_to_on(select: exp.Select) -> None:
     """Rewrite `JOIN u USING (a)` as `JOIN u ON t.a = u.a`, in place.
 
     ASQL joins take a condition. USING also merges the two columns into one,
     so a bare `a` elsewhere in the query is qualified with the side whose
-    value it has; `select *` returns the column once per table.
+    value it has. An unqualified `*` has no such rewrite: over USING it
+    returns the merged column once, over ON once per table (and for RIGHT and
+    FULL joins the first of the two is NULL where the merged one is not), so
+    it is refused. `t.*` and `count(*)` mean the same either way.
     """
     for index, join in enumerate(select.args.get("joins") or []):
         using = join.args.get("using")
         if not using:
             continue
+        if any(_unqualified_star(projection) for projection in select.expressions):
+            raise no_spelling(
+                "SELECT * over a JOIN ... USING, which returns the USING column once",
+                "List the columns in the SELECT, or write the join with ON.",
+                dx.SQL_JOIN_USING,
+                join,
+            )
         from_ = select.args.get("from_")
         left = _source_identifier(from_.this) if from_ else None
         right = _source_identifier(join.this)
@@ -267,6 +286,13 @@ class ASQLGenerator(Generator):
     - Joins with symbols: INNER JOIN → &
     - Pipeline-style formatting with newlines between stages
     """
+
+    def generate(self, expression: exp.Expr, copy: bool = True) -> str:
+        try:
+            return super().generate(expression, copy=copy)
+        except RecursionError:
+            # sqlglot prints the tree on the Python stack.
+            raise nested_too_deeply() from None
 
     def maybe_comment(
         self,

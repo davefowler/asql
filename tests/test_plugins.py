@@ -492,3 +492,88 @@ class TestRoundTrip:
             "SELECT SQRT(x) AS r FROM t", read="duckdb", write=dialect()
         )
         assert "SQRT(x)" in text
+
+
+class TestNaturalFormOfAPluginFunction:
+    """PR #34 review, finding 6: `dbl amount` reached the function's builder
+    directly, past the wrapper that checks its result and records the call."""
+
+    @staticmethod
+    def _plugin() -> asql.Plugin:
+        plugin = asql.Plugin("natural")
+
+        @plugin.function(natural=True)
+        def dbl(x):
+            return exp.Mul(this=x, expression=exp.Literal.number(2))
+
+        @plugin.function(natural=True)
+        def strn(x):
+            return "oops"
+
+        @plugin.function(natural=True)
+        def nothing(x):
+            return None
+
+        return plugin
+
+    def _compile(self, query: str) -> str:
+        (sql,) = asql.transpile(query, plugins=[self._plugin()])
+        return sql
+
+    def test_both_forms_compile_alike(self):
+        assert self._compile("from t select dbl amount as d") == self._compile(
+            "from t select dbl(amount) as d"
+        )
+
+    @pytest.mark.parametrize(
+        ("name", "says"),
+        [
+            ("strn", r"strn\(\) returned str, not a sqlglot expression"),
+            ("nothing", r"nothing\(\) cannot be called with these arguments"),
+        ],
+    )
+    def test_a_bad_result_is_the_same_error_in_both_forms(self, name, says):
+        for call in (f"{name}(amount)", f"{name} amount"):
+            with pytest.raises(ASQLCompilationError, match=says):
+                self._compile(f"from t select {call} as d")
+
+    def test_the_call_is_recorded(self):
+        import sqlglot
+
+        from asql.core.provenance import origin_of
+
+        dialect = asql.ASQL.with_plugins([self._plugin()])
+        tree = sqlglot.parse_one("from t select dbl amount as d", dialect=dialect())
+        written = [
+            (origin.kind, origin.name, [arg.sql() for arg in origin.args])
+            for origin in (origin_of(node) for node in tree.walk())
+            if origin
+        ]
+        assert written == [("call", "dbl", ["amount"])]
+
+    def test_visual_round_trip_keeps_the_call(self):
+        import json
+
+        import sqlglot
+
+        from asql.json_schema import json_to_asql
+        from asql.visual_dialect import VisualASQL
+
+        plugins = [self._plugin()]
+        query = "from t select dbl amount as d"
+        dialect = asql.ASQL.with_plugins(plugins)
+        visual = VisualASQL.with_plugins(plugins)
+        (text,) = sqlglot.transpile(query, read=dialect(), write=visual())
+        (select,) = json.loads(text)[0]["transforms"]
+        (column,) = select["columns"]
+        assert column["expression"] == "dbl(amount)"  # was "(amount * 2)"
+        back = json_to_asql(json.loads(text))
+        assert "dbl(amount) as d" in back
+        assert asql.transpile(back, plugins=plugins) == asql.transpile(
+            query, plugins=plugins
+        )
+
+    def test_built_in_natural_functions_are_unchanged(self):
+        assert self._compile(
+            "from t group by month created_at (sum amount as s)"
+        ) == self._compile("from t group by month(created_at) (sum(amount) as s)")

@@ -405,7 +405,17 @@ class ASQLConfig:
         config = cls.from_preset(preset)
         config.dialect = dialect
 
-        config.plugins = [str(spec) for spec in data.get("plugins") or []]
+        # `plugins: macros.asql` is one name, not a list of its characters.
+        listed = data.get("plugins") or []
+        if isinstance(listed, str):
+            listed = [listed]
+        if not isinstance(listed, (list, tuple)) or not all(
+            isinstance(spec, str) for spec in listed
+        ):
+            raise ValueError(
+                f"config: `plugins` must be a name or a list of names, got {listed!r}"
+            )
+        config.plugins = list(listed)
 
         # Override style options if provided
         if "style" in data and isinstance(data["style"], dict):

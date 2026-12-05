@@ -340,7 +340,7 @@ def spine_by(p: ASQLParser, query: exp.Select) -> exp.Select:
     if not p._match_text_seq("BY"):
         p.raise_coded(dx.MISSING_KEYWORD, keyword="by", after="`spine`")
 
-    keys, aggregates = grouping.keys_and_block(p, "spine by")
+    keys, aggregates = grouping.keys_and_block(p, "spine by", query)
     # `quarter(d) as quarter` keeps the alias outside the Spine, so every
     # later stage (and the visual form) sees a normal aliased key.
     marked: list[exp.Expr] = [
