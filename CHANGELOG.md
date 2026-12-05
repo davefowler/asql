@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `just pr-review <number> [--post]`: an independent review of a pull request by a fresh agent, with the rubric in `.claude/agents/reviewer.md`; AGENTS.md requires one before merge
 - `doc=` on function, step and operator registrations (default: the first line of the docstring). `asql.ui_schema.get_schema(registry)` lays the registry over `ui-metadata.json`, so a plugin's functions, steps and operators appear in the visual editor's metadata, and aliases and paren-free forms are no longer written in that file
 - `asql.editor.vscode_grammar()`; `just vocabulary` regenerates the VS Code grammar along with the playground's word lists
 - `def name(params) = expression` defines a function in the query file: `def safe_divide(a, b) = a / nullif(b, 0)`. A call expands at compile time on every target dialect, with arguments substituted on the AST (so `safe_divide(x + 1, y)` keeps `x + 1` as one operand). The body is ASQL and may use earlier definitions; a parenthesized pipeline as the body gives a parameterized source (`from big_orders(100)`). A body of pipeline steps defines a step, used as `name(args)` in a pipeline (`def latest_per(keys, k) = per keys first by k`). Visual ASQL JSON carries the definitions (`"definitions"`) and spells the calls

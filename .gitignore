@@ -58,3 +58,9 @@ site/
 .venv/
 .smoke-venv/
 node_modules/
+
+# Scratch output: independent reviews (just pr-review)
+.tmp/
+
+# Agent worktrees
+.claude/worktrees/

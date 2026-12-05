@@ -15,6 +15,7 @@ points here; keep this file the single source of truth.
 | `just fix` | ruff autofix + format |
 | `just check` | `lint` then `test`: everything CI's `test` and `lint` jobs run, minus `smoke` |
 | `just review [base]` | `check`, then the diff summary against `base` (default `main`) for a reviewer |
+| `just pr-review <n> [--post]` | Independent review of PR `n` by a fresh agent; writes `.tmp/review/pr-<n>-<sha>.md`, `--post` comments it on the PR |
 | `just smoke` | build the wheel, install it in a clean venv, transpile a query |
 | `just serve` | playground on :8011 and docs on :8012 with reload |
 
@@ -101,6 +102,35 @@ recipes pin the locked environment (`uv run --all-extras --locked`).
 - The description says why, what changed, how it was verified, and what is
   still unsupported or deliberately out of scope. `.github/pull_request_template.md`
   has the headings.
-- Review before merging: `just review`, then a `/code-review` pass (the
+- The author's own pass: `just review`, then a `/code-review` pass (the
   `/review` project command runs both and fixes what it confirms).
+- **Every PR gets an independent review before it merges**: see below.
 - Merge with squash so `main` stays one commit per PR.
+
+## Independent review
+
+A PR is reviewed by an agent that did not write it and has not seen it being
+written. The author's own `/review` pass does not count: the same context
+that produced a mistake tends to read past it.
+
+- `just pr-review <number> --post` starts a fresh `claude -p` process in a
+  clean checkout of the PR's head, with the rubric in
+  `.claude/agents/reviewer.md` and the PR description as its only context. It
+  cannot edit, commit or push. The review is posted as a comment on the PR,
+  with the head commit it read, and saved under `.tmp/review/`.
+- Inside a Claude Code session the same rubric is the `reviewer` agent. Spawn
+  it as a new agent with only the PR number and base; never give it your
+  conclusions, a list of what you changed, or what to look for.
+- Findings are CRITICAL, HIGH (both block), MEDIUM (said once, never blocks) or
+  dropped; the rubric defines them. Each has `file:line`, the rule broken and
+  an input with its wrong output. A finding without evidence is not one.
+- The author fixes every CRITICAL and HIGH, each with a test, or answers on
+  the PR why it is not a defect. Cheap MEDIUMs are fixed; the rest become an
+  issue or are left.
+- Re-review after a blocking fix: `just pr-review <number> --post` again, on
+  the new head. APPROVED is final for that head; a later commit that only
+  rebases, fixes a MEDIUM or edits docs does not need another round.
+- A PR merges when CI is green and its latest independent review, on the
+  current head or one that differs only as above, says APPROVED.
+- The rubric is code: when a review misses something a later one or a user
+  finds, add the rule to `.claude/agents/reviewer.md` in its own PR.
