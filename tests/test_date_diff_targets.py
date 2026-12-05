@@ -224,3 +224,19 @@ class TestPostgresWholeUnits:
         assert "AGE(" in _compile("months_since(c)", "postgres")
         assert "AGE(" in _compile("years_since(c)", "postgres")
         assert "TRUNC" not in _compile("months_since(c)", "postgres")
+
+
+def test_bigquery_weeks_spell_the_unit_as_days_since_does() -> None:
+    import asql
+
+    (weeks,) = asql.transpile(
+        "from users select weeks_since(created_at) as w", write="bigquery"
+    )
+    assert ", DAY)" in weeks and ", day)" not in weeks
+
+
+def test_postgres_date_diff_without_a_unit_truncates_like_days() -> None:
+    import asql
+
+    (sql,) = asql.transpile("from t select date_diff(a, b) as d", write="postgres")
+    assert "TRUNC(" in sql

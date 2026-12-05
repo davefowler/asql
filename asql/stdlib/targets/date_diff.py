@@ -31,7 +31,7 @@ def transform_weeks_as_days(ast: exp.Expr) -> exp.Expr:
     """
     for node in _week_diffs(ast):
         days = node.copy()
-        days.set("unit", exp.Literal.string("day"))
+        days.set("unit", exp.var("DAY"))
         ast = _replace(
             ast, node, exp.IntDiv(this=days, expression=exp.Literal.number(7))
         )
@@ -67,7 +67,7 @@ def transform_postgres_date_diff(ast: exp.Expr) -> exp.Expr:
     years, which it reads from AGE() as whole numbers, are left to it.
     """
     for node in list(ast.find_all(exp.DateDiff)):
-        seconds = _SECONDS.get(node.text("unit").upper())
+        seconds = _SECONDS.get((node.text("unit") or "DAY").upper())
         if seconds is None:
             continue
         elapsed: exp.Expr = exp.Extract(
