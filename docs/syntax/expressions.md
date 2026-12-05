@@ -166,11 +166,13 @@ select timestamp::DATE as date_only
 select amount::DECIMAL as decimal_amount
 ```
 
-For safe casting that returns NULL on failure (instead of erroring):
+For a cast that returns NULL on failure (instead of erroring), use
+`try_cast`. It compiles to the target's `TRY_CAST` / `SAFE_CAST` where it has
+one:
 
 ```asql
-select value::INTEGER? as safe_int    -- Returns NULL if cast fails
-select value::INTEGER? ?? 0 as int_or_zero
+select try_cast(value as INTEGER) as safe_int    -- Returns NULL if cast fails
+select try_cast(value as INTEGER) ?? 0 as int_or_zero
 ```
 
 ## Conditional Expressions (`when`)

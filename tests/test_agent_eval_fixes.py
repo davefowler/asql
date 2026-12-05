@@ -182,3 +182,26 @@ def test_ranking_steps_take_desc_and_asc() -> None:
     assert transpile("from orders rank by amount asc as r") == (
         "SELECT *, RANK() OVER (ORDER BY amount ASC) AS r FROM orders"
     )
+
+
+# The docs showed `value::integer?`, which does not parse ----------------------
+def test_docs_do_not_show_the_safe_cast_suffix_as_working() -> None:
+    import re
+    from pathlib import Path
+
+    from asql.errors import ASQLSyntaxError
+
+    with pytest.raises(ASQLSyntaxError):
+        transpile("from t select value::integer? as n")
+    assert transpile("from t select try_cast(value as integer) ?? 0 as n") == (
+        "SELECT COALESCE(TRY_CAST(value AS INT), 0) AS n FROM t"
+    )
+    docs = Path(__file__).parent.parent / "docs"
+    shown = [
+        f"{page.relative_to(docs)}: {line.strip()}"
+        for page in sorted(docs.rglob("*.md"))
+        if page.name != "spec_future.md"
+        for line in page.read_text(encoding="utf-8").splitlines()
+        if re.search(r"::\w+\?(?!\s*\S+\s*:)", line) and "not implemented" not in line
+    ]
+    assert not shown, shown

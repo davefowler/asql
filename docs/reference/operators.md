@@ -94,7 +94,6 @@ Compiles to `COALESCE()` in SQL.
 | Operator | Description | Example |
 |----------|-------------|---------|
 | `::` | Type cast | `value::INTEGER` |
-| `::type?` | Safe cast | `value::INTEGER?` |
 
 Standard cast (errors on failure):
 
@@ -104,11 +103,13 @@ timestamp::DATE
 amount::DECIMAL(10,2)
 ```
 
-Safe cast (returns NULL on failure):
+Safe cast (returns NULL on failure) is the function `try_cast`, which
+compiles to the target's `TRY_CAST` / `SAFE_CAST` where it has one. A `?`
+suffix on the type is not implemented.
 
 ```asql
-value::INTEGER?                 -- NULL if cast fails
-value::INTEGER? ?? 0            -- With default
+try_cast(value as INTEGER)        -- NULL if cast fails
+try_cast(value as INTEGER) ?? 0   -- With default
 ```
 
 Supported types:

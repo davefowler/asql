@@ -132,9 +132,9 @@ These features are documented as future/planned work in `docs/spec_future.md` (o
 - ✅ `explode tags as tag` - array to rows (not in spec yet, but implemented)
 
 ### Safe Cast (Section 13.7)
-- `value::integer?` - returns NULL on cast failure
+- `value::integer?` (NULL on cast failure) is not implemented; it does not parse
 
-**Workaround**: Use database-specific `TRY_CAST` or `SAFE_CAST`.
+**Use instead**: `try_cast(value as integer)`, which compiles to the target's `TRY_CAST` / `SAFE_CAST` where it has one.
 
 ---
 
