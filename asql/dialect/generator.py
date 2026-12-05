@@ -263,6 +263,10 @@ class ASQLGenerator(Generator):
     - Pipeline-style formatting with newlines between stages
     """
 
+    # `day of week d` counts from 0 (Sunday); SQL that counts from 1 prints
+    # as `(DAY_OF_WEEK(d) + 1)`.
+    DAYOFWEEK_ZERO_BASED = True
+
     def generate(self, expression: exp.Expr, copy: bool = True) -> str:
         try:
             return super().generate(expression, copy=copy)

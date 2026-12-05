@@ -147,17 +147,6 @@ _compile(
     lambda ast, ctx: date_parts.transform_day_of_year(ast),
     targets=["bigquery"],
 )
-# sqlglot has no DayOfWeek spelling for these and prints DAY_OF_WEEK(d).
-_compile(
-    "day_of_week",
-    lambda ast, ctx: date_parts.transform_day_of_week(ast, "DOW"),
-    targets=["postgres", "redshift"],
-)
-_compile(
-    "day_of_week_bigquery",
-    lambda ast, ctx: date_parts.transform_day_of_week(ast, "DAYOFWEEK"),
-    targets=["bigquery"],
-)
 _compile(
     "unnest_column_alias",
     lambda ast, ctx: unnest.transform_unnest_column_alias(ast),
