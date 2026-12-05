@@ -1,4 +1,4 @@
-# ASQL: SQL with Analytics Built In
+# ASQL: SQL for Analytics
 
 Analytic SQL (ASQL) is a query language designed for analytics work. It's a **superset of SQL** — any standard SQL query is valid ASQL — with a **pipe syntax** that flows top-to-bottom, **built-in helpers** for common analytics patterns (like dbt_utils macros), and **cross-dialect** compilation handled automatically.
 
