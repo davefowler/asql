@@ -347,9 +347,73 @@ DEFINITION_RECURSION = DiagnosticDef(
     ),
 )
 
+DEFINITION_EXPANSION_LIMIT = DiagnosticDef(
+    code="ERR-DEF-EXPANSION-LIMIT",
+    title="Definitions that expand to more than the limit",
+    message=(
+        "{name}(): the definitions used here expand to more than {limit} "
+        "{unit} (the `{setting}` setting)"
+    ),
+    fix=(
+        "A definition that uses another one several times multiplies in "
+        "size at every level: use fewer levels, or compute the shared value "
+        "once in an earlier step (`extend ... as name`) and pass the column."
+    ),
+    doc=(
+        "A definition is expanded in place where it is used. One that uses "
+        "another several times is that many times its size, and a few "
+        "levels of that make a query too large to compile in reasonable "
+        "time. What the definitions of one statement expand to is counted, "
+        "and the statement is refused past the limit. The limit is a "
+        "setting of the caller's, not of the query: a `SET` cannot raise it."
+    ),
+)
+
+DEFINITION_TOO_DEEP = DiagnosticDef(
+    code="ERR-DEF-TOO-DEEP",
+    title="Definitions that stand on too many levels of other definitions",
+    message=(
+        "def {name}: definitions that use other definitions go more than "
+        "{levels} levels deep here"
+    ),
+    fix=(
+        "Use fewer levels: write the repeated part once, or compute it in "
+        "an earlier step (`extend ... as name`) and pass the column."
+    ),
+    doc=(
+        "A definition that uses another grows a little with each level, and "
+        "every level is copied again by the next. Past a fixed number of "
+        "levels the expanded query is deeper than can be compiled."
+    ),
+)
+
+NESTED_TOO_DEEPLY = DiagnosticDef(
+    code="ERR-NESTED-TOO-DEEPLY",
+    title="A query nested too deeply to compile",
+    message=(
+        "The query is nested too deeply to compile: too many levels of "
+        "parentheses, of nested calls, or of definitions that use other "
+        "definitions"
+    ),
+    fix=(
+        "Compute the inner part in an earlier step (`extend ... as name`) "
+        "and use the column."
+    ),
+    doc=(
+        "A query is read and printed one level of nesting inside another, "
+        "and there is a limit to how many levels fit: several hundred "
+        "parentheses or calls inside each other, or a sum of a thousand "
+        "terms. The same applies to SQL given for translation and to the "
+        "visual JSON."
+    ),
+)
+
 FRAMEWORK_DIAGNOSTICS = (
     ARGUMENT_COUNT,
     ARGUMENT_EMPTY,
     ARGUMENTS_REFUSED,
+    DEFINITION_EXPANSION_LIMIT,
     DEFINITION_RECURSION,
+    DEFINITION_TOO_DEEP,
+    NESTED_TOO_DEEPLY,
 )

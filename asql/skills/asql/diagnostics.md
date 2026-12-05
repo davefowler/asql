@@ -125,6 +125,13 @@ A date truncation compared with a number. In ASQL `month(created_at)` is the fir
 - Message: {unit}({column}) truncates to the start of the {unit} (a date), so it cannot be compared with the number {number}
 - Fix: Use extract({unit} from {column}) for the {unit} number, or compare {column} against a date range.
 
+### ERR-DEF-EXPANSION-LIMIT
+
+Definitions that expand to more than the limit. A definition is expanded in place where it is used. One that uses another several times is that many times its size, and a few levels of that make a query too large to compile in reasonable time. What the definitions of one statement expand to is counted, and the statement is refused past the limit. The limit is a setting of the caller's, not of the query: a `SET` cannot raise it.
+
+- Message: {name}(): the definitions used here expand to more than {limit} {unit} (the `{setting}` setting)
+- Fix: A definition that uses another one several times multiplies in size at every level: use fewer levels, or compute the shared value once in an earlier step (`extend ... as name`) and pass the column.
+
 ### ERR-DEF-KEYWORD-PARAMETER
 
 A keyword as a parameter name. A definition's body is ASQL text in which each parameter name is replaced by its argument. A parameter called `limit`, `left` or `date` would be read in the body as that keyword, not as the parameter.
@@ -167,12 +174,26 @@ Step definitions that call each other in a circle. A step made with `def` is exp
 - Message: Step definitions call each other in a circle: {chain}
 - Fix: Remove one of the calls in {chain}: a step's body cannot lead back to itself.
 
+### ERR-DEF-TOO-DEEP
+
+Definitions that stand on too many levels of other definitions. A definition that uses another grows a little with each level, and every level is copied again by the next. Past a fixed number of levels the expanded query is deeper than can be compiled.
+
+- Message: def {name}: definitions that use other definitions go more than {levels} levels deep here
+- Fix: Use fewer levels: write the repeated part once, or compute it in an earlier step (`extend ... as name`) and pass the column.
+
 ### ERR-EMPTY-AGGREGATE-BLOCK
 
 An aggregate block with nothing in it. `group by region ( sum(amount) as revenue )` computes the aggregates in the parentheses per group. With `()` there is nothing to compute. A bare `group by region`, without parentheses, is the way to list the distinct groups.
 
 - Message: Empty aggregate block after `{after}`
 - Fix: Add an aggregate, for example `{after} ... ( # as n )`, or remove the parentheses to group without aggregating.
+
+### ERR-EMPTY-QUERY
+
+There is no query. The text held no statement: it was empty, or only comments. The `asql` command says the same of `SET` and `def` lines with no statement after them: they change how a statement compiles and produce no SQL of their own.
+
+- Message: The query is empty: there is no statement in it
+- Fix: Write a query, starting with `from`: `from orders limit 10`.
 
 ### ERR-FANOUT-COLUMN-UNDECIDED
 
@@ -342,6 +363,13 @@ An opening parenthesis is missing. `recurse` and a step made with `def` are call
 - Message: Expected `(` after `{after}`
 - Fix: Write the arguments in parentheses: `{after}(...)`.
 
+### ERR-NESTED-TOO-DEEPLY
+
+A query nested too deeply to compile. A query is read and printed one level of nesting inside another, and there is a limit to how many levels fit: several hundred parentheses or calls inside each other, or a sum of a thousand terms. The same applies to SQL given for translation and to the visual JSON.
+
+- Message: The query is nested too deeply to compile: too many levels of parentheses, of nested calls, or of definitions that use other definitions
+- Fix: Compute the inner part in an earlier step (`extend ... as name`) and use the column.
+
 ### ERR-NO-ASQL-SPELLING
 
 SQL that ASQL cannot spell. Converting SQL to ASQL met a clause ASQL has no syntax for: a locking clause, `ORDER SIBLINGS BY`, `ORDER BY ... WITH FILL`, the SEARCH or CYCLE clause of a recursive CTE, a join option. Dropping it would change what the query returns, so the conversion stops. Where ASQL has another way to get the same rows the fix names it; otherwise the query stays in SQL, which ASQL also reads.
@@ -440,6 +468,13 @@ The schema set with SET. The schema is an object (tables, columns, relationships
 - Message: The schema cannot be set inline with `SET {setting}`
 - Fix: Pass the schema to the call: `asql.transpile(query, schema=...)`.
 
+### ERR-SETTING-NOT-INLINE
+
+A setting only the caller can set. Some settings are limits the program that compiles the query puts on it, such as how much its definitions may expand to. A query that could `SET` one could lift its own limit, so these are given to `asql.compile()` or `asql.transpile()` as arguments only.
+
+- Message: `{setting}` cannot be set inline with `SET {setting}`
+- Fix: Pass it to the call: `asql.transpile(query, {setting}=...)`.
+
 ### ERR-SETTING-VALUE
 
 SET gives a setting a value it does not take. A setting takes a number, `true` or `false`, or one of a few words, according to its declaration: `SET week_start = 'tuesday'` is refused because `week_start` is 'monday' or 'sunday'. `ignore_diagnostics` takes the codes of declared warnings only.
@@ -505,7 +540,7 @@ A kind of join ASQL does not have. ASQL has inner, left, right, full and cross j
 
 ### ERR-SQL-JOIN-USING
 
-JOIN ... USING that ASQL cannot write as ON. ASQL joins are written with ON. `a JOIN b USING (id)` is rewritten to `on a.id = b.id` when it is the first join of a SELECT. After another join, USING does not say which earlier table the column comes from, and under FULL JOIN the merged column is neither side's, so the rewrite would be a guess.
+JOIN ... USING that ASQL cannot write as ON. ASQL joins are written with ON. `a JOIN b USING (id)` is rewritten to `on a.id = b.id` when it is the first join of a SELECT. After another join, USING does not say which earlier table the column comes from, and under FULL JOIN the merged column is neither side's, so the rewrite would be a guess. `SELECT *` over USING returns the merged column once and over ON once per table, so that too is refused: list the columns.
 
 - Message: Cannot write this SQL as ASQL: there is no ASQL spelling for {clause}
 - Fix: {advice}

@@ -16,6 +16,8 @@ from sqlglot.dialects import Dialects
 from sqlglot.schema import MappingSchema
 
 import asql
+from asql.core.diagnostics import DiagnosticDef
+from asql.core.macros import EXPANSION_LIMIT_SETTING, nested_too_deeply
 from asql.dialect import ASQL
 from asql.errors import ASQLCompilationError, ASQLError, ASQLSyntaxError
 from asql.json_schema import json_to_asql
@@ -210,6 +212,51 @@ class VisualTranspileRequest(BaseModel):
 
 # --- Errors, statements, schema: what every endpoint shares ---
 
+# The endpoints that parse or compile are plain functions, not coroutines:
+# the work is CPU-bound, and FastAPI runs a plain function in a worker thread,
+# so one slow query does not hold up every other request on the event loop.
+
+# Limits that protect the server; a request cannot change them.
+_SERVER_SETTINGS = frozenset({EXPANSION_LIMIT_SETTING})
+
+# What the playground refuses in a request before any compiling. They are
+# the playground's own codes, not the language's: no query fires them.
+SERVER_SETTING = DiagnosticDef(
+    code="ERR-REQUEST-SERVER-SETTING",
+    title="A setting the server sets",
+    message="The setting '{setting}' is set by the server",
+    fix="Leave '{setting}' out of the request's `settings`.",
+    doc=(
+        "The playground sets the limits that protect it, and a request "
+        "cannot change them."
+    ),
+)
+DIALECT_NAME = DiagnosticDef(
+    code="ERR-REQUEST-DIALECT-NAME",
+    title="A dialect given with settings after its name",
+    message=(
+        "'{dialect}' is not a dialect name; settings go in `settings`, "
+        "not after the name"
+    ),
+    fix="Give the dialect's name alone, and its settings in `settings`.",
+    doc=(
+        'A dialect string may carry settings (`"asql, name=value"`), which '
+        "would go around the check on the request's `settings`."
+    ),
+)
+
+
+class RequestRefused(ValueError):
+    """A request the playground refuses, with a code."""
+
+    def __init__(self, definition: DiagnosticDef, **fields: t.Any) -> None:
+        self.diagnostic = definition.format(**fields)
+        super().__init__(self.diagnostic.message)
+
+    def __str__(self) -> str:
+        return self.diagnostic.render()
+
+
 # What a query that cannot be read or compiled raises (ValueError: a setting's
 # value, an unknown dialect). Only these are reported as the user's error;
 # anything else is a bug in ASQL and is answered 500 by `unexpected_error`.
@@ -298,7 +345,24 @@ def checked_settings(settings: dict[str, t.Any]) -> dict[str, t.Any]:
     for name in settings:
         if name == "schema" or name not in ASQL.REGISTRY.settings:
             raise ValueError(f"Unknown setting '{name}'")
+        if name in _SERVER_SETTINGS:
+            raise RequestRefused(SERVER_SETTING, setting=name)
     return dict(settings)
+
+
+_DIALECT_NAME = re.compile(r"[A-Za-z0-9_]*")
+
+
+def checked_dialect(name: str) -> str:
+    """A request's dialect, refused unless it is a bare name (or none).
+
+    sqlglot reads settings out of a dialect string (`"asql, name=value"`),
+    which would pass `checked_settings` by: the limits the server sets
+    (`_SERVER_SETTINGS`) included.
+    """
+    if not _DIALECT_NAME.fullmatch(name):
+        raise RequestRefused(DIALECT_NAME, dialect=name)
+    return name
 
 
 def schemas_for(tables: Tables | None) -> tuple[Schema, Tables]:
@@ -398,7 +462,7 @@ async def index() -> HTMLResponse:
 
 
 @app.post("/api/compile")
-async def api_compile(request: CompileRequest) -> dict[str, t.Any]:
+def api_compile(request: CompileRequest) -> dict[str, t.Any]:
     """API endpoint to compile ASQL to SQL.
 
     Uses asql.transpile() to apply full ASQL transforms including:
@@ -417,7 +481,7 @@ async def api_compile(request: CompileRequest) -> dict[str, t.Any]:
     try:
         result = asql.compile(
             request.asql,
-            write=request.dialect,
+            write=checked_dialect(request.dialect),
             pretty=True,
             schema=playground_schema(),
             **checked_settings(request.settings),
@@ -431,7 +495,7 @@ async def api_compile(request: CompileRequest) -> dict[str, t.Any]:
 
 
 @app.post("/api/reverse-compile")
-async def api_reverse_compile(request: ReverseCompileRequest) -> dict[str, t.Any]:
+def api_reverse_compile(request: ReverseCompileRequest) -> dict[str, t.Any]:
     """API endpoint to compile SQL to ASQL using sqlglot.transpile().
 
     Style settings (equality, count, coalesce, etc.) flow through dialect.settings.
@@ -442,9 +506,12 @@ async def api_reverse_compile(request: ReverseCompileRequest) -> dict[str, t.Any
     try:
         results = sqlglot.transpile(
             request.sql,
-            read=request.source_dialect or None,
+            read=checked_dialect(request.source_dialect) or None,
             write=ASQL(**checked_settings(request.settings)),
         )
+    except RecursionError:
+        # sqlglot's own parsers, too, work on the Python stack.
+        return error_response(nested_too_deeply())
     except sqlglot.errors.ParseError as e:
         return error_response(e, "Parse Error", limit=500)
     except QUERY_ERRORS as e:
@@ -465,7 +532,7 @@ def _set_statement(name: str, value: t.Any) -> str:
 
 
 @app.post("/api/normalize")
-async def api_normalize(request: NormalizeRequest) -> dict[str, t.Any]:
+def api_normalize(request: NormalizeRequest) -> dict[str, t.Any]:
     """Normalize ASQL to the generator's standard formatting.
 
     Every statement is printed. An inline `SET` changes what the query after
@@ -633,7 +700,7 @@ async def api_fivetran_examples() -> list[t.Any]:
 
 
 @app.post("/api/visual/parse")
-async def parse_to_visual(request: VisualParseRequest) -> dict[str, t.Any]:
+def parse_to_visual(request: VisualParseRequest) -> dict[str, t.Any]:
     """
     Convert ASQL text to JSON representation for visual editor.
 
@@ -665,7 +732,7 @@ async def parse_to_visual(request: VisualParseRequest) -> dict[str, t.Any]:
 
 
 @app.post("/api/visual/parse-sql")
-async def parse_sql_to_visual(request: VisualParseSQLRequest) -> dict[str, t.Any]:
+def parse_sql_to_visual(request: VisualParseSQLRequest) -> dict[str, t.Any]:
     """
     Convert SQL from any dialect directly to JSON representation for visual editor.
 
@@ -685,10 +752,13 @@ async def parse_sql_to_visual(request: VisualParseSQLRequest) -> dict[str, t.Any
     try:
         _, tables = schemas_for(request.tables)
         ast = single_statement(
-            sqlglot.parse(sql_text, read=request.dialect or None), "SQL"
+            sqlglot.parse(sql_text, read=checked_dialect(request.dialect) or None),
+            "SQL",
         )
         generator = VisualASQLGenerator(schema=MappingSchema(schema=dict(tables)))
         query_json = json.loads(generator.generate(ast))
+    except RecursionError:
+        return error_response(nested_too_deeply(), success=False)
     except sqlglot.errors.ParseError as e:
         return error_response(e, "SQL Parse error", success=False)
     except QUERY_ERRORS as e:
@@ -697,7 +767,7 @@ async def parse_sql_to_visual(request: VisualParseSQLRequest) -> dict[str, t.Any
 
 
 @app.post("/api/visual/compile")
-async def compile_from_visual(request: VisualCompileRequest) -> dict[str, t.Any]:
+def compile_from_visual(request: VisualCompileRequest) -> dict[str, t.Any]:
     """
     Convert JSON representation from visual editor to ASQL text.
 
@@ -717,7 +787,7 @@ async def compile_from_visual(request: VisualCompileRequest) -> dict[str, t.Any]
 
 
 @app.post("/api/visual/transpile")
-async def transpile_from_visual(request: VisualTranspileRequest) -> dict[str, t.Any]:
+def transpile_from_visual(request: VisualTranspileRequest) -> dict[str, t.Any]:
     """
     Full transpile from visual JSON: JSON → ASQL → SQL, with column tracking.
 
@@ -752,7 +822,7 @@ async def transpile_from_visual(request: VisualTranspileRequest) -> dict[str, t.
         result = asql.compile(
             asql_text,
             read="asql",
-            write=request.target_dialect,
+            write=checked_dialect(request.target_dialect),
             schema=schema,
             **checked_settings(request.settings),
         )

@@ -321,6 +321,19 @@ INVALID_DATE_LITERAL = plugin.diagnostic(
     ),
 )
 
+EMPTY_QUERY = plugin.diagnostic(
+    "ERR-EMPTY-QUERY",
+    title="There is no query",
+    message="The query is empty: there is no statement in it",
+    fix="Write a query, starting with `from`: `from orders limit 10`.",
+    doc=(
+        "The text held no statement: it was empty, or only comments. The "
+        "`asql` command says the same of `SET` and `def` lines with no "
+        "statement after them: they change how a statement compiles and "
+        "produce no SQL of their own."
+    ),
+)
+
 # --- SET ------------------------------------------------------------------------
 
 SETTING_VALUE = plugin.diagnostic(
@@ -361,6 +374,19 @@ SCHEMA_SET_INLINE = plugin.diagnostic(
         "The schema is an object (tables, columns, relationships), not a "
         "value a `SET` statement can spell. It is given to `asql.compile()` "
         "or `asql.transpile()` as the `schema` argument."
+    ),
+)
+
+SETTING_NOT_INLINE = plugin.diagnostic(
+    "ERR-SETTING-NOT-INLINE",
+    title="A setting only the caller can set",
+    message="`{setting}` cannot be set inline with `SET {setting}`",
+    fix="Pass it to the call: `asql.transpile(query, {setting}=...)`.",
+    doc=(
+        "Some settings are limits the program that compiles the query puts "
+        "on it, such as how much its definitions may expand to. A query "
+        "that could `SET` one could lift its own limit, so these are given "
+        "to `asql.compile()` or `asql.transpile()` as arguments only."
     ),
 )
 

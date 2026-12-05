@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import json
+import re
+import time
+import typing as t
 
+import duckdb
 import pytest
 import sqlglot
 
 import asql
+from asql.core import Plugin
+from asql.core.provenance import origin_of
+from asql.dialect import ASQL
 from asql.errors import ASQLCompilationError
 from asql.json_schema import json_to_asql
 
@@ -203,6 +210,28 @@ class TestVisualRoundTrip:
         assert back.startswith("def safe_divide(a, b) = a / nullif(b, 0)\n")
         assert asql.transpile(back) == asql.transpile(self.QUERY)
 
+    @pytest.mark.parametrize(
+        ("definition", "call"),
+        [
+            # The body is itself a remembered call: the definition's call is
+            # what was written, not the body's (PR #34 review).
+            ("def f(x) = month(x)", "f(d)"),
+            ("def f(x) = slugify(month(x))", "f(d)"),
+            ("def f(x) = days_since(x)", "f(d)"),
+            ("def same(x) = x", "same(month(d))"),
+            ("def f(x) = month(x)\ndef g(x) = f(x)", "g(d)"),
+        ],
+    )
+    def test_a_body_that_is_a_call_round_trips_as_the_definitions_call(
+        self, definition, call
+    ):
+        query = f"{definition}\nfrom t select {call} as m"
+        (text,) = sqlglot.transpile(query, read="asql", write="visual_asql")
+        back = json_to_asql(json.loads(text))
+        assert back.startswith(definition + "\n")
+        assert f"select {call} as m" in back
+        assert asql.transpile(back) == asql.transpile(query)
+
 
 class TestStepShape:
     """`def name(params) = <pipeline steps>`, used as `name(args)` in a pipeline."""
@@ -319,3 +348,188 @@ class TestStepShape:
         (text,) = sqlglot.transpile(query, read="asql", write="visual_asql")
         back = json_to_asql(json.loads(text))
         assert asql.transpile(back) == asql.transpile(query)
+
+
+def _doubling(levels: int, body: str) -> str:
+    """`def f0(x) = x + 1`, then `levels` definitions each using the one
+    before it as `body` says (`{p}` is that definition's name)."""
+    lines = ["def f0(x) = x + 1"]
+    lines += [
+        f"def f{i}(x) = " + body.format(p=f"f{i - 1}") for i in range(1, levels + 1)
+    ]
+    return "\n".join([*lines, f"from t select f{levels}(a) as y"])
+
+
+def _timed(query: str, **settings: object) -> tuple[float, object]:
+    start = time.perf_counter()
+    try:
+        result: object = asql.transpile(query, **settings)[0]
+    except Exception as error:  # noqa: BLE001 (the test inspects it)
+        result = error
+    return time.perf_counter() - start, result
+
+
+def _weight(node: sqlglot.exp.Expr, seen: set[int] | None = None) -> int:
+    """The node objects a tree holds: its own, and those of the written forms
+    kept on them (an origin shared by several nodes is counted once)."""
+    seen = set() if seen is None else seen
+    total = 0
+    for part in node.walk():
+        total += 1
+        origin = origin_of(part)
+        if origin is not None and id(origin) not in seen:
+            seen.add(id(origin))
+            total += sum(_weight(arg, seen) for arg in origin.args)
+    return total
+
+
+class TestExpansionIsBounded:
+    """PR #34 review, finding 4: a few hundred characters of definitions that
+    use each other twice asked for minutes of work (and froze the playground);
+    two hundred that use each other once ended in a RecursionError."""
+
+    # Seconds. The slowest of these takes about 0.7 s on a laptop;
+    # before the fix the 13-level sum took 11 s and the 4-level nesting 100 s.
+    # CI runners can be slower; 5 s still proves the fix (vs the 11+ s before).
+    QUICK = 5.0
+
+    @pytest.mark.parametrize("levels", [13, 20, 60])
+    def test_a_sum_that_doubles_per_level_is_refused(self, levels):
+        seconds, result = _timed(_doubling(levels, "{p}(x) + {p}(x)"))
+        assert isinstance(result, ASQLCompilationError), result
+        assert re.search(r"^f\d+\(\): .*more than 50000 syntax nodes", result.message)
+        assert result.diagnostic.code == "ERR-DEF-EXPANSION-LIMIT"
+        assert "max_def_expansion" in str(result)
+        assert "use fewer levels" in str(result)
+        assert seconds < self.QUICK
+
+    def test_nesting_costs_what_it_produces(self):
+        # f4(a) is `a + 1`, sixteen times over: 100 s before, for 116 characters.
+        seconds, result = _timed(_doubling(4, "{p}({p}(x))"))
+        assert seconds < self.QUICK
+        con = duckdb.connect()
+        con.execute("create table t as select 1 as a")
+        assert con.execute(t.cast(str, result)).fetchall() == [(17,)]
+
+    @pytest.mark.parametrize("levels", [8, 12, 30])
+    def test_deep_nesting_is_refused(self, levels):
+        seconds, result = _timed(_doubling(levels, "{p}({p}(x))"))
+        assert isinstance(result, ASQLCompilationError), result
+        assert seconds < self.QUICK
+
+    @pytest.mark.parametrize("levels", [200, 2000])
+    def test_a_long_chain_is_an_asql_error(self, levels):
+        seconds, result = _timed(_doubling(levels, "{p}(x) + 1"))
+        assert isinstance(result, ASQLCompilationError), result
+        assert re.search(r"^def f50: .*more than 50 levels deep", result.message)
+        assert result.diagnostic.code == "ERR-DEF-TOO-DEEP"
+        assert "Use fewer levels" in str(result)
+        assert seconds < self.QUICK
+
+    def test_a_chain_within_the_limit_compiles(self):
+        _, result = _timed(_doubling(49, "{p}(x) + 1"))
+        con = duckdb.connect()
+        con.execute("create table t as select 1 as a")
+        assert con.execute(t.cast(str, result)).fetchall() == [(51,)]
+
+    def test_step_definitions_that_double_are_refused(self):
+        lines = ["def s0() = where a > 0"]
+        lines += [f"def s{i}() = s{i - 1}() s{i - 1}()" for i in range(1, 31)]
+        seconds, result = _timed("\n".join([*lines, "from t s30()"]))
+        assert isinstance(result, ASQLCompilationError), result
+        assert re.search(r"^s\d+\(\): .*more than 50000 tokens", result.message)
+        assert seconds < self.QUICK
+
+    def test_plugin_macros_that_double_are_refused(self):
+        plugin = Plugin("doubling")
+        plugin.macro("m0(x)", "x + 1")
+        for i in range(1, 21):
+            plugin.macro(f"m{i}(x)", f"m{i - 1}(x) + m{i - 1}(x)")
+        seconds, result = _timed("from t select m20(a) as y", plugins=[plugin])
+        assert isinstance(result, ASQLCompilationError), result
+        assert "max_def_expansion" in str(result)
+        assert seconds < self.QUICK
+
+    def test_ordinary_nesting_is_far_from_the_limit(self):
+        query = (
+            "def net(a, b) = a - b\n"
+            "def margin(a, b) = net(a, b) / nullif(a, 0)\n"
+            "def pct(a, b) = round(100 * margin(a, b), 1)\n"
+            "def banded(a, b) = pct(a, b) > 50 ? 'high' : pct(a, b) > 20 ? 'mid' : 'low'\n"
+            "from orders select "
+            + ", ".join(f"banded(amount_{i}, cost_{i}) as band_{i}" for i in range(12))
+        )
+        # A twentieth of the default: a dozen calls, four levels deep.
+        sql = asql.transpile(query, max_def_expansion=1000)[0]
+        assert sql.count("NULLIF") == 24
+
+    def test_the_limit_is_a_setting(self):
+        query = _doubling(5, "{p}(x) + {p}(x)")
+        assert asql.transpile(query)[0].count("+ 1") == 32
+        with pytest.raises(ASQLCompilationError, match="more than 100 syntax nodes"):
+            asql.transpile(query, max_def_expansion=100)
+        # 0: no limit
+        assert asql.transpile(_doubling(9, "{p}(x) + {p}(x)"), max_def_expansion=0)
+
+    def test_each_statement_has_the_whole_budget(self):
+        define = "def double(x) = x + x;\n"
+        once = "from t select double(a) as y"
+        twice = "from t select double(a) as y, double(b) as z"
+        # The limit lets one call through and not two in one statement ...
+        limit = 12
+        assert asql.transpile(define + once, max_def_expansion=limit)
+        with pytest.raises(ASQLCompilationError, match="more than 12 syntax nodes"):
+            asql.transpile(define + twice, max_def_expansion=limit)
+        # ... so six statements with one call each pass only if each starts
+        # from nothing.
+        six = define + ";\n".join([once] * 6)
+        assert len(asql.transpile(six, max_def_expansion=limit)) == 6
+
+    def test_each_definition_has_the_whole_budget(self):
+        lines = ["def double(x) = x + x"]
+        lines += [f"def d{i}(x) = double(x) * {i}" for i in range(6)]
+        query = "\n".join([*lines, "from t select d5(a) as y"])
+        assert asql.transpile(query, max_def_expansion=12)
+
+    def test_a_wide_select_of_an_ordinary_definition_passes(self):
+        # Uses that do not multiply: 1,000 columns, one call each.
+        query = (
+            "def band(v) = v > 500 ? 'a' : v > 400 ? 'b' : v > 300 ? 'c' : "
+            "v > 200 ? 'd' : v > 100 ? 'e' : 'f'\n"
+            "from t select " + ", ".join(f"band(c{i}) as b{i}" for i in range(1000))
+        )
+        assert asql.transpile(query)[0].count("CASE") == 5000
+
+    def test_a_query_cannot_lift_the_limit(self):
+        with pytest.raises(Exception, match="max_def_expansion"):
+            asql.transpile(
+                "SET max_def_expansion = 0;\n" + _doubling(13, "{p}(x) + {p}(x)")
+            )
+
+    @pytest.mark.parametrize("function", ["days_since", "slugify", "same"])
+    def test_written_forms_do_not_double_per_level_of_nesting(self, function):
+        # Each level kept its arguments' written forms twice: 2 ** depth.
+        depth = 12
+        query = (
+            "def same(x) = x\nfrom t select "
+            + f"{function}(" * depth
+            + "a"
+            + ")" * depth
+            + " as y"
+        )
+        (tree,) = [s for s in sqlglot.parse(query, read=ASQL()) if s is not None]
+        plain = sum(1 for _ in tree.walk())
+        assert _weight(tree) < plain + 40 * depth * depth
+        # A copy shares the written forms instead of copying them again.
+        copy = tree.copy()
+        assert sum(1 for _ in copy.walk()) == plain
+        originals = {id(o) for n in tree.walk() if (o := origin_of(n))}
+        assert originals and originals == {
+            id(o) for n in copy.walk() if (o := origin_of(n))
+        }
+
+    def test_a_printer_still_spells_every_level(self):
+        query = "def same(x) = x\nfrom t select same(days_since(same(month(d)))) as y"
+        (text,) = sqlglot.transpile(query, read="asql", write="visual_asql")
+        back = json_to_asql(json.loads(text))
+        assert "select same(days_since(same(month(d)))) as y" in back

@@ -358,3 +358,27 @@ def test_python_dash_m():
         check=True,
     )
     assert _same_sql(done.stdout, "SELECT * FROM users WHERE active", "postgres")
+
+
+class TestRoundFour:
+    @pytest.mark.parametrize("text", ["", "-- later", "SET week_start = 'sunday';"])
+    def test_an_empty_query_has_a_code_and_a_fix(self, tmp_path, capsys, text):
+        assert main(["check", _query(tmp_path, text), "--json"]) == 1
+        result = json.loads(capsys.readouterr().out)
+        assert result["diagnostic"]["code"] == "ERR-EMPTY-QUERY"
+        assert "from" in result["diagnostic"]["fix"]
+
+    def test_a_fault_while_registering_a_plugin_is_not_blamed_on_it(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        from asql.dialect import ASQL
+
+        def broken(plugins):
+            raise KeyError("a bug in the def parser")
+
+        monkeypatch.setattr(ASQL, "with_plugins", broken)
+        plugin = tmp_path / "p.asql"
+        plugin.write_text("def f(x) = x + 1")
+        path = _query(tmp_path, "from users")
+        assert main(["check", path, "--plugin", str(plugin)]) == 70
+        assert "internal error (KeyError" in capsys.readouterr().err

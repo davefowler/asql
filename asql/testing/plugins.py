@@ -70,7 +70,7 @@ def check_plugin(
 
     failures: list[tuple[str, str]] = []
     for example in examples:
-        problem = _check(example, dialect, visual, loaded, targets, settings)
+        problem = _check(example, dialect, visual, targets, settings)
         if problem:
             failures.append((example, problem))
     if failures:
@@ -81,7 +81,6 @@ def _check(
     example: str,
     dialect: type[ASQL],
     visual: type[VisualASQL],
-    plugins: list[Plugin],
     targets: t.Sequence[str],
     settings: dict[str, t.Any],
 ) -> str | None:

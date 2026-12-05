@@ -13,7 +13,9 @@ and the error handler are the real ones.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
+import time
 import typing as t
 from pathlib import Path
 
@@ -635,3 +637,121 @@ class TestJsonSourceMessage:
         data = post("/api/visual/compile", {"query": {**pipeline, "x": 1}})
         assert data["diagnostic"]["code"] == "ERR-JSON-NO-SOURCE"
         assert says in data["diagnostic"]["message"]
+
+
+class TestACompileCannotStallTheServer:
+    """PR #34 review, finding 4: a few lines of `def` could take minutes, in
+    a coroutine, so every other request waited for it."""
+
+    BOMB = "\n".join(
+        [
+            "def f0(x) = x + 1",
+            *(f"def f{i}(x) = f{i - 1}(x) + f{i - 1}(x)" for i in range(1, 31)),
+            "from users select f30(id) as y",
+        ]
+    )
+
+    @pytest.mark.parametrize(
+        ("path", "body"),
+        [
+            ("/api/compile", {"asql": BOMB, "dialect": "duckdb"}),
+            ("/api/normalize", {"asql": BOMB}),
+            ("/api/visual/parse", {"asql": BOMB}),
+        ],
+    )
+    def test_multiplying_definitions_are_a_quick_user_error(
+        self, path: str, body: t.Any
+    ) -> None:
+        start = time.perf_counter()
+        status, answer = call("POST", path, body)
+        assert time.perf_counter() - start < 2
+        assert status == 200
+        assert "max_def_expansion" in answer["error"]
+
+    @pytest.mark.parametrize("path", ["/api/compile", "/api/visual/parse"])
+    def test_a_request_cannot_set_the_limit(self, path: str) -> None:
+        body = {"asql": "from users", "settings": {"max_def_expansion": 0}}
+        _, answer = call("POST", path, body)
+        assert "set by the server" in answer["error"]
+        assert answer["diagnostic"]["code"] == "ERR-REQUEST-SERVER-SETTING"
+
+    # sqlglot reads settings out of a dialect string ("asql, name=value"), so
+    # every parameter that names a dialect, read or written, takes a bare name
+    # (PR #34 re-review).
+    DIALECT_PARAMETERS = (
+        ("/api/compile", {"asql": "from users"}, "dialect"),
+        ("/api/reverse-compile", {"sql": "from users"}, "source_dialect"),
+        ("/api/visual/parse-sql", {"sql": "from users"}, "dialect"),
+        (
+            "/api/visual/transpile",
+            {"query": [{"from": {"table": "users"}, "transforms": []}]},
+            "target_dialect",
+        ),
+    )
+
+    @pytest.mark.parametrize(("path", "body", "parameter"), DIALECT_PARAMETERS)
+    @pytest.mark.parametrize(
+        "dialect",
+        [
+            "asql, max_def_expansion=0",
+            "asql,max_def_expansion=1000000000",
+            "duckdb, normalization_strategy=case_sensitive",
+            "asql, auto_spine=false",
+            "asql ",
+        ],
+    )
+    def test_a_dialect_name_carries_no_settings(
+        self, path: str, body: dict[str, t.Any], parameter: str, dialect: str
+    ) -> None:
+        status, answer = call("POST", path, {**body, parameter: dialect})
+        assert status == 200
+        assert "is not a dialect name" in answer["error"]
+        assert answer["diagnostic"]["code"] == "ERR-REQUEST-DIALECT-NAME"
+
+    @pytest.mark.parametrize(("path", "body", "parameter"), DIALECT_PARAMETERS)
+    @pytest.mark.parametrize("dialect", ["asql", "duckdb", "tsql", ""])
+    def test_a_bare_dialect_name_is_taken(
+        self, path: str, body: dict[str, t.Any], parameter: str, dialect: str
+    ) -> None:
+        status, answer = call("POST", path, {**body, parameter: dialect})
+        assert status == 200
+        assert "error" not in answer, answer
+
+    @pytest.mark.parametrize(
+        ("path", "body"),
+        [
+            ("/api/reverse-compile", {"sql": BOMB, "source_dialect": "asql"}),
+            ("/api/visual/parse-sql", {"sql": BOMB, "dialect": "asql"}),
+        ],
+    )
+    def test_asql_read_as_sql_has_the_limit_too(self, path: str, body: t.Any) -> None:
+        start = time.perf_counter()
+        status, answer = call("POST", path, body)
+        assert time.perf_counter() - start < 2
+        assert status == 200
+        assert "max_def_expansion" in answer["error"]
+
+    def test_the_limit_is_not_in_the_settings_form(self) -> None:
+        _, schema = call("GET", "/api/settings-schema")
+        assert "max_def_expansion" not in json.dumps(schema)
+
+    def test_compiling_endpoints_run_off_the_event_loop(self) -> None:
+        # FastAPI runs a plain function in a worker thread; a coroutine that
+        # compiles holds the event loop, and with it every other request.
+        compiling = {
+            "/api/compile",
+            "/api/reverse-compile",
+            "/api/normalize",
+            "/api/visual/parse",
+            "/api/visual/parse-sql",
+            "/api/visual/compile",
+            "/api/visual/transpile",
+        }
+        endpoints = {
+            route.path: route.endpoint
+            for route in app.routes
+            if isinstance(route, Route) and route.path in compiling
+        }
+        assert set(endpoints) == compiling
+        for path, endpoint in endpoints.items():
+            assert not inspect.iscoroutinefunction(endpoint), path

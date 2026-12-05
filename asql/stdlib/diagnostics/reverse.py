@@ -34,7 +34,9 @@ SQL_JOIN_USING = plugin.diagnostic(
         "to `on a.id = b.id` when it is the first join of a SELECT. After "
         "another join, USING does not say which earlier table the column "
         "comes from, and under FULL JOIN the merged column is neither "
-        "side's, so the rewrite would be a guess."
+        "side's, so the rewrite would be a guess. `SELECT *` over USING "
+        "returns the merged column once and over ON once per table, so "
+        "that too is refused: list the columns."
     ),
 )
 

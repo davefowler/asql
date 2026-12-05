@@ -37,7 +37,7 @@ from pathlib import Path
 import sqlglot.errors
 
 from asql.core.settings import SettingError
-from asql.errors import ASQLError
+from asql.errors import ASQLError, ASQLSyntaxError
 
 if t.TYPE_CHECKING:
     from asql.core import Plugin
@@ -246,12 +246,13 @@ def _compile(args: argparse.Namespace) -> int:
         result = asql.compile(
             source, write=target, pretty=args.pretty, schema=schema, plugins=plugins
         )
+        if not result.sql:
+            # `SET` or `def` lines and no statement: no SQL to print or check.
+            from asql.stdlib.diagnostics.syntax import EMPTY_QUERY
+
+            raise ASQLSyntaxError.from_code(EMPTY_QUERY)
     except QUERY_ERRORS as error:
         return _failed(error, args)
-    if not result.sql:
-        return _failed(
-            ASQLError("the query is empty: there is no statement in it"), args
-        )
 
     if args.json:
         diagnostics = [d.to_dict() for d in result.diagnostics]
@@ -337,46 +338,22 @@ def _schema(name: str | None) -> Schema | None:
         return None
     import yaml
 
-    from asql.schema import Schema
+    from asql.schema import Schema, SchemaError
 
-    def refuse(why: str, error: Exception | None = None) -> t.NoReturn:
-        raise _UsageError(f"cannot read schema {name}: {why}") from error
-
-    is_json = Path(name).suffix.lower() == ".json"
     try:
-        text = Path(name).read_bytes().decode("utf-8")
-        data = json.loads(text) if is_json else yaml.safe_load(text)
+        if Path(name).suffix.lower() != ".json":
+            return Schema.from_yaml(name)
+        return Schema.from_dict(json.loads(Path(name).read_bytes().decode("utf-8")))
     except OSError as error:
-        refuse(str(error.strerror or error), error)
-    except UnicodeDecodeError as error:
-        refuse("it is not UTF-8 text", error)
-    except (yaml.YAMLError, ValueError) as error:
+        why = str(error.strerror or error)
+    except UnicodeDecodeError:
+        why = "it is not UTF-8 text"
+    except SchemaError as error:
+        why = str(error)
+    except (yaml.YAMLError, json.JSONDecodeError) as error:
         # A parser's message spans lines; the first says what and where.
-        refuse(" ".join(str(error).split("\n")[0].split()), error)
-
-    # The loaders trust the shape, so it is checked here: what they raise
-    # after this is a fault of theirs and is not blamed on the file.
-    if data is None and not is_json:
-        data = {}
-    if not isinstance(data, dict):
-        refuse("it must be a mapping with `tables` (and `relationships`)")
-    tables = data.get("tables") or {}
-    if not isinstance(tables, dict):
-        refuse("`tables` must map each table's name to its columns")
-    for table, described in tables.items():
-        columns = described.get("columns") if isinstance(described, dict) else described
-        if described is not None and not isinstance(columns, (list, dict, type(None))):
-            refuse(f"table `{table}` must give its columns as a list")
-    relationships = data.get("relationships") or []
-    if not isinstance(relationships, list):
-        refuse("`relationships` must be a list")
-    ends = ("from_table", "from_column", "to_table") if is_json else ("from", "to")
-    for relationship in relationships:
-        if not isinstance(relationship, dict) or not all(
-            isinstance(relationship.get(end), str) for end in ends
-        ):
-            refuse(f"each relationship needs {', '.join(f'`{e}`' for e in ends)}")
-    return Schema.from_dict(data) if is_json else Schema.from_yaml(name)
+        why = " ".join(str(error).split("\n")[0].split())
+    raise _UsageError(f"cannot read schema {name}: {why}")
 
 
 def _plugins(names: list[str]) -> list[Plugin]:
@@ -389,13 +366,25 @@ def _plugins(names: list[str]) -> list[Plugin]:
     plugins: list[Plugin] = []
     for name in names:
         try:
-            plugin = load(name)
+            try:
+                plugin = load(name)
+            except (OSError, ValueError):
+                raise
+            except Exception as error:  # noqa: BLE001 - a plugin is the user's code
+                raise ValueError(f"{type(error).__name__}: {error}") from error
+            # Registering it and parsing its `def` statements raises one of
+            # these for a plugin that is wrong; anything else is ASQL's fault.
             ASQL.with_plugins([*plugins, plugin])
         except OSError as error:
             raise _UsageError(
                 f"cannot load plugin {name}: {error.strerror or error}"
             ) from error
-        except Exception as error:  # noqa: BLE001 - a plugin is the user's code
+        except (
+            ValueError,
+            sqlglot.errors.SqlglotError,
+            ASQLError,
+            ImportError,
+        ) as error:
             # The first line: a coded error's Fix and Docs lines are about
             # queries, and a parser's message underlines text over two lines.
             first = _plain(str(error)).split("\n")[0].strip()

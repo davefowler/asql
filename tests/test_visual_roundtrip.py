@@ -252,6 +252,58 @@ CASES: list[tuple[str, str]] = [
         "def double(x) = x * 2;\nfrom a select double(x) as y;\nfrom b select double(z) as w",
     ),
     ("def_body_is_a_call", "def f(x) = month(x)\nfrom t group by f(d) ( # as n )"),
+    # A body that is a query: the definition is a parameterized source.
+    (
+        "def_source",
+        "def big_orders(low) = (from orders where amount > low)\n"
+        "from big_orders(100) select id, amount",
+    ),
+    (
+        "def_source_aliased_and_grouped",
+        "def big_orders(low) = (from orders where amount > low)\n"
+        "from big_orders(100) as b group by b.region ( sum(b.amount) as total )",
+    ),
+    (
+        "def_source_joined",
+        "def big_orders(low) = (from orders where amount > low)\n"
+        "from users & big_orders(100) as b on users.id = b.user_id "
+        "select users.id, b.amount",
+    ),
+    (
+        "def_source_in_condition",
+        "def big_spenders(low) = (from orders where amount > low select user_id)\n"
+        "from users where id in big_spenders(100) select id",
+    ),
+    (
+        "def_source_and_expression",
+        "def big_orders(low) = (from orders where amount > low)\n"
+        "def net(a, b) = a - b\n"
+        "from big_orders(100) select net(amount, cost) as n",
+    ),
+    # A call under a word operator, or under another call (PR #34 re-review).
+    ("call_under_contains", "from t where slugify(name) contains '1' select id"),
+    ("call_under_starts_with", "from t where slugify(name) starts with 'a' select id"),
+    ("call_under_ends_with", "from t where upper(slugify(name)) ends with 'Z'"),
+    ("days_since_under_contains", "from t where days_since(d) contains '1'"),
+    (
+        "def_call_under_contains",
+        "def f(x) = x * 2\nfrom t where f(a) contains '1' select id",
+    ),
+    (
+        "def_call_under_starts_with",
+        "def f(x) = x * 2\nfrom t where f(a) starts with '1' and f(b) ends with '0'",
+    ),
+    (
+        "def_around_over_shorthand",
+        "def same(x) = x\n"
+        "from t group by cohort, d ( sum(x) as x ) "
+        "select cohort, d, same(running_sum(x) over cohort) as r order by d",
+    ),
+    (
+        "over_shorthand_on_a_call",
+        "from t group by cohort, d ( sum(x) as x ) "
+        "select cohort, d, running_sum(x) over cohort as r order by d",
+    ),
     (
         "def_body_nested_calls",
         "def f(x) = slugify(month(x))\nfrom t select f(d) as m, days_since(d) as s",
@@ -502,3 +554,28 @@ def test_unsupported_nodes_are_explicit(name: str, query: str) -> None:
                 pipeline
             )
             assert "error" not in pipeline["from"], pipeline
+
+
+# What the user wrote must come back as written, not as what it expanded to:
+# (case name, text the regenerated ASQL has, text it must not have).
+_SPELLED = [
+    ("call_under_contains", 'slugify(name) contains "1"', "REGEXP_REPLACE"),
+    ("call_under_starts_with", 'slugify(name) starts with "a"', "REGEXP_REPLACE"),
+    ("call_under_ends_with", "slugify(name)", "REGEXP_REPLACE"),
+    ("days_since_under_contains", 'days_since(d) contains "1"', "DATEDIFF"),
+    ("def_call_under_contains", 'f(a) contains "1"', "a * 2"),
+    ("def_call_under_starts_with", 'f(a) starts with "1"', "a * 2"),
+    ("def_call_under_starts_with", 'f(b) ends with "0"', "b * 2"),
+    ("def_around_over_shorthand", "same(running_sum(x) over cohort)", "COALESCE"),
+    ("over_shorthand_on_a_call", "running_sum(x) over cohort", "COALESCE"),
+    ("def_body_nested_calls", "f(d) as m, days_since(d) as s", "REGEXP_REPLACE"),
+]
+
+
+@pytest.mark.parametrize(("name", "written", "expansion"), _SPELLED)
+def test_calls_come_back_as_written(name: str, written: str, expansion: str) -> None:
+    query = dict(CASES)[name]
+    (pipelines,) = _visual(query)
+    back = json_to_asql(pipelines)
+    assert written.lower() in back.lower(), back
+    assert expansion.lower() not in back.lower(), back
