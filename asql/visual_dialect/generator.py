@@ -58,6 +58,7 @@ from asql.functions import (
 from asql.json_schema import name_sql, quote_identifier
 from asql.stdlib import operators as stdlib_operators
 from asql.stdlib.diagnostics.visual import STAR_MODIFIER
+from asql.stdlib.rewrites.pivot_group_by import PIVOTED
 
 # Spellings for the ASQL text carried in the JSON. Function style keeps every
 # spelling a call the ASQL parser reads back to the same node (`COALESCE(a, b)`
@@ -830,9 +831,15 @@ class VisualASQLGenerator(Generator):
             or not isinstance(inner, exp.Select)
             or set(inner.args) - {"expressions", "from_"}
             or not inner.args.get("from_")
-            or not isinstance(inner.args["from_"].this, exp.Table)
             or not all(self._is_plain_column(c) for c in inner.expressions)
         ):
+            return None
+        pivoted: exp.Expr = inner.args["from_"].this
+        if isinstance(pivoted, exp.Subquery) and pivoted.alias == PIVOTED:
+            # `from (query) pivot ... group by k`: the query, as written.
+            pivoted = pivoted.copy()
+            pivoted.set("alias", None)
+        elif not isinstance(pivoted, exp.Table):
             return None
         pivot_columns = {
             c.name
@@ -846,7 +853,7 @@ class VisualASQLGenerator(Generator):
         ]
         if not keys:
             return None
-        return inner.args["from_"].this, [
+        return pivoted, [
             transform,
             {"type": "group_by", "dimensions": keys, "aggregates": []},
         ]

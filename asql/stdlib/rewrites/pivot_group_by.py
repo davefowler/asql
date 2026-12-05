@@ -18,6 +18,9 @@ from asql.stdlib.diagnostics.grouping import (
     PIVOT_GROUP_WITH_AGGREGATES,
 )
 
+# The name a parenthesized pivot source gets under the key subquery.
+PIVOTED = "_pivoted"
+
 
 def apply_pivot_group_by(stmt: exp.Expr) -> exp.Expr:
     """Fold a trailing GROUP BY on a pivoted source into the pivot's source."""
@@ -57,7 +60,7 @@ def apply_pivot_group_by(stmt: exp.Expr) -> exp.Expr:
         source = table.copy()
         source.set("pivots", None)
         if isinstance(source, exp.Subquery) and not source.alias:
-            source.set("alias", exp.TableAlias(this=exp.to_identifier("_pivoted")))
+            source.set("alias", exp.TableAlias(this=exp.to_identifier(PIVOTED)))
         inner = exp.select(*needed.values()).from_(source)
         table.replace(exp.Subquery(this=inner, pivots=[p.copy() for p in pivots]))
         select.set("group", None)
