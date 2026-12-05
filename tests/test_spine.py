@@ -527,3 +527,49 @@ def test_bigquery_exclusive_upper_bound_is_a_plain_date_literal():
     assert "GENERATE_DATE_ARRAY" in sql
     assert "'2024-03-31'" in sql
     assert "INTERVAL" not in sql.split("GENERATE_DATE_ARRAY")[1].split(")")[0]
+
+
+class TestSpineKeepsTheOrdering:
+    """PR #34 review, finding 3: `order by <spined key>` reads the spine's
+    column and keeps its direction and its NULL placement."""
+
+    SALES = (
+        "create table sales (region text, amount int);"
+        "insert into sales values ('east', 1), (NULL, 2), ('west', 3);"
+    )
+
+    def _rows(self, query: str) -> list[tuple]:
+        import duckdb
+
+        con = duckdb.connect(":memory:")
+        con.execute(self.SALES)
+        return con.execute(transpile(query, dialect="duckdb")).fetchall()
+
+    @pytest.mark.parametrize(
+        ("order", "expected"),
+        [
+            ("region", [(None, 2), ("east", 1), ("west", 3)]),
+            ("region asc", [(None, 2), ("east", 1), ("west", 3)]),
+            ("-region", [("west", 3), ("east", 1), (None, 2)]),
+            ("region desc", [("west", 3), ("east", 1), (None, 2)]),
+            ("region nulls last", [("east", 1), ("west", 3), (None, 2)]),
+            ("region desc nulls first", [(None, 2), ("west", 3), ("east", 1)]),
+            ("upper(region)", [(None, 2), ("east", 1), ("west", 3)]),
+            ("upper(region) desc", [("west", 3), ("east", 1), (None, 2)]),
+        ],
+    )
+    def test_rows_in_order_match_group_by(self, order, expected):
+        block = f"region (sum(amount) as s) order by {order}"
+        grouped = self._rows(f"from sales group by {block}")
+        spined = self._rows(f"from sales spine by {block}")
+        assert grouped == expected
+        assert spined == expected
+
+    def test_the_ordering_node_survives(self):
+        sql = transpile(
+            "from sales spine by region (sum(amount) as s) order by region",
+            dialect="duckdb",
+        )
+        order = sqlglot.parse_one(sql, read="duckdb").args["order"].expressions[0]
+        assert order.this.sql() == "spine_col_0_spine.spine_col_0_key"
+        assert order.args.get("nulls_first") is True

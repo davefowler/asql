@@ -256,6 +256,35 @@ class TestJoins:
     def test_using_with_aliases(self, con: duckdb.DuckDBPyConnection) -> None:
         assert_same_rows(con, "SELECT x.b, y.d FROM t AS x JOIN u AS y USING (a)")
 
+    @pytest.mark.parametrize("side", ["", "LEFT ", "RIGHT ", "FULL "])
+    @pytest.mark.parametrize("star", ["*", "* EXCLUDE (b)", "u.d, *"])
+    def test_star_over_using_raises(
+        self, con: duckdb.DuckDBPyConnection, side: str, star: str
+    ) -> None:
+        # PR #34 review, finding 2. USING returns the merged column once;
+        # the ON spelling returns it once per table, and for RIGHT/FULL the
+        # first of the two is NULL where USING has the value.
+        using = f"SELECT {star} FROM t {side}JOIN u USING (a)"
+        on = f"SELECT {star} FROM t {side}JOIN u ON t.a = u.a"
+        assert _rows(con, using, False) != _rows(con, on, False)
+        with pytest.raises(ASQLCompilationError, match=r"SELECT \* over.*USING"):
+            to_asql(using)
+
+    def test_star_over_using_error_says_what_to_write(self) -> None:
+        with pytest.raises(ASQLCompilationError, match="List the columns"):
+            to_asql("SELECT * FROM t RIGHT JOIN u USING (a)")
+
+    @pytest.mark.parametrize("side", ["", "LEFT ", "RIGHT ", "FULL "])
+    def test_qualified_star_over_using(
+        self, con: duckdb.DuckDBPyConnection, side: str
+    ) -> None:
+        # `t.*` is one table's columns under USING and under ON alike.
+        assert_same_rows(con, f"SELECT t.*, u.d FROM t {side}JOIN u USING (a)")
+        assert_same_rows(con, f"SELECT u.*, t.b FROM t {side}JOIN u USING (a)")
+
+    def test_count_star_over_using(self, con: duckdb.DuckDBPyConnection) -> None:
+        assert_same_rows(con, "SELECT COUNT(*) FROM t RIGHT JOIN u USING (a)")
+
     def test_using_full_join_with_merged_column_raises(self) -> None:
         with pytest.raises(ASQLCompilationError, match="USING"):
             to_asql("SELECT a FROM t FULL JOIN u USING (a)")

@@ -252,6 +252,34 @@ CASES: list[tuple[str, str]] = [
         "def double(x) = x * 2;\nfrom a select double(x) as y;\nfrom b select double(z) as w",
     ),
     ("def_body_is_a_call", "def f(x) = month(x)\nfrom t group by f(d) ( # as n )"),
+    # A body that is a query: the definition is a parameterized source.
+    (
+        "def_source",
+        "def big_orders(low) = (from orders where amount > low)\n"
+        "from big_orders(100) select id, amount",
+    ),
+    (
+        "def_source_aliased_and_grouped",
+        "def big_orders(low) = (from orders where amount > low)\n"
+        "from big_orders(100) as b group by b.region ( sum(b.amount) as total )",
+    ),
+    (
+        "def_source_joined",
+        "def big_orders(low) = (from orders where amount > low)\n"
+        "from users & big_orders(100) as b on users.id = b.user_id "
+        "select users.id, b.amount",
+    ),
+    (
+        "def_source_in_condition",
+        "def big_spenders(low) = (from orders where amount > low select user_id)\n"
+        "from users where id in big_spenders(100) select id",
+    ),
+    (
+        "def_source_and_expression",
+        "def big_orders(low) = (from orders where amount > low)\n"
+        "def net(a, b) = a - b\n"
+        "from big_orders(100) select net(amount, cost) as n",
+    ),
     (
         "def_body_nested_calls",
         "def f(x) = slugify(month(x))\nfrom t select f(d) as m, days_since(d) as s",

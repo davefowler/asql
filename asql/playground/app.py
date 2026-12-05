@@ -16,6 +16,7 @@ from sqlglot.dialects import Dialects
 from sqlglot.schema import MappingSchema
 
 import asql
+from asql.core.macros import EXPANSION_LIMIT_SETTING
 from asql.dialect import ASQL
 from asql.errors import ASQLCompilationError, ASQLError, ASQLSyntaxError
 from asql.json_schema import json_to_asql
@@ -209,6 +210,13 @@ class VisualTranspileRequest(BaseModel):
 
 # --- Errors, statements, schema: what every endpoint shares ---
 
+# The endpoints that parse or compile are plain functions, not coroutines:
+# the work is CPU-bound, and FastAPI runs a plain function in a worker thread,
+# so one slow query does not hold up every other request on the event loop.
+
+# Limits that protect the server; a request cannot change them.
+_SERVER_SETTINGS = frozenset({EXPANSION_LIMIT_SETTING})
+
 # What a query that cannot be read or compiled raises (ValueError: a setting's
 # value, an unknown dialect). Only these are reported as the user's error;
 # anything else is a bug in ASQL and is answered 500 by `unexpected_error`.
@@ -276,6 +284,8 @@ def checked_settings(settings: dict[str, t.Any]) -> dict[str, t.Any]:
     for name in settings:
         if name == "schema" or name not in ASQL.REGISTRY.settings:
             raise ValueError(f"Unknown setting '{name}'")
+        if name in _SERVER_SETTINGS:
+            raise ValueError(f"The setting '{name}' is set by the server")
     return dict(settings)
 
 
@@ -376,7 +386,7 @@ async def index() -> HTMLResponse:
 
 
 @app.post("/api/compile")
-async def api_compile(request: CompileRequest) -> dict[str, t.Any]:
+def api_compile(request: CompileRequest) -> dict[str, t.Any]:
     """API endpoint to compile ASQL to SQL.
 
     Uses asql.transpile() to apply full ASQL transforms including:
@@ -409,7 +419,7 @@ async def api_compile(request: CompileRequest) -> dict[str, t.Any]:
 
 
 @app.post("/api/reverse-compile")
-async def api_reverse_compile(request: ReverseCompileRequest) -> dict[str, t.Any]:
+def api_reverse_compile(request: ReverseCompileRequest) -> dict[str, t.Any]:
     """API endpoint to compile SQL to ASQL using sqlglot.transpile().
 
     Style settings (equality, count, coalesce, etc.) flow through dialect.settings.
@@ -443,7 +453,7 @@ def _set_statement(name: str, value: t.Any) -> str:
 
 
 @app.post("/api/normalize")
-async def api_normalize(request: NormalizeRequest) -> dict[str, t.Any]:
+def api_normalize(request: NormalizeRequest) -> dict[str, t.Any]:
     """Normalize ASQL to the generator's standard formatting.
 
     Every statement is printed. An inline `SET` changes what the query after
@@ -611,7 +621,7 @@ async def api_fivetran_examples() -> list[t.Any]:
 
 
 @app.post("/api/visual/parse")
-async def parse_to_visual(request: VisualParseRequest) -> dict[str, t.Any]:
+def parse_to_visual(request: VisualParseRequest) -> dict[str, t.Any]:
     """
     Convert ASQL text to JSON representation for visual editor.
 
@@ -643,7 +653,7 @@ async def parse_to_visual(request: VisualParseRequest) -> dict[str, t.Any]:
 
 
 @app.post("/api/visual/parse-sql")
-async def parse_sql_to_visual(request: VisualParseSQLRequest) -> dict[str, t.Any]:
+def parse_sql_to_visual(request: VisualParseSQLRequest) -> dict[str, t.Any]:
     """
     Convert SQL from any dialect directly to JSON representation for visual editor.
 
@@ -675,7 +685,7 @@ async def parse_sql_to_visual(request: VisualParseSQLRequest) -> dict[str, t.Any
 
 
 @app.post("/api/visual/compile")
-async def compile_from_visual(request: VisualCompileRequest) -> dict[str, t.Any]:
+def compile_from_visual(request: VisualCompileRequest) -> dict[str, t.Any]:
     """
     Convert JSON representation from visual editor to ASQL text.
 
@@ -695,7 +705,7 @@ async def compile_from_visual(request: VisualCompileRequest) -> dict[str, t.Any]
 
 
 @app.post("/api/visual/transpile")
-async def transpile_from_visual(request: VisualTranspileRequest) -> dict[str, t.Any]:
+def transpile_from_visual(request: VisualTranspileRequest) -> dict[str, t.Any]:
     """
     Full transpile from visual JSON: JSON → ASQL → SQL, with column tracking.
 

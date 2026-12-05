@@ -52,14 +52,20 @@ def remember(
 ) -> exp.Expr:
     """Record on `node` that it was written as `kind` / `name` / `args`.
 
-    Only when every argument is a plain expression (not a keyword argument),
-    and never over an origin the node already has: the innermost writer knows
-    what was written.
+    Only when every argument is a plain expression (not a keyword argument).
+    An origin the node already has is replaced: the outermost call is what
+    was written (`def f(x) = month(x)` used as `f(d)` builds the node of
+    `month(d)`, and was written `f(d)`).
     """
     if all(isinstance(arg, exp.Expr) for arg in args):
-        node.meta.setdefault(
-            ORIGIN_META, Origin(kind, name.lower(), tuple(a.copy() for a in args))
-        )
+        origin = Origin(kind, name.lower(), tuple(a.copy() for a in args))
+        # The origin's arguments say how everything below `node` was written,
+        # and a printer that spells the origin never looks below it. Left on
+        # both, each level of nesting would carry its arguments' origins
+        # twice, and `f(f(f(...)))` would double in size with every level.
+        for below in node.walk():
+            below.meta.pop(ORIGIN_META, None)
+        node.meta[ORIGIN_META] = origin
     return node
 
 
