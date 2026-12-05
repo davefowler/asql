@@ -174,7 +174,7 @@ def compile(
         raise nested_too_deeply() from None
 
 
-def _compile(sql: str, asql_dialect: t.Any, write: t.Any, pretty: bool) -> list[str]:
+def _compile(sql: str, asql_dialect: t.Any, write: t.Any, pretty: bool) -> CompileResult:
     """Parse ASQL, run the compile-stage passes, print for `write`."""
     asts = sqlglot.parse(sql, dialect=asql_dialect)
 
