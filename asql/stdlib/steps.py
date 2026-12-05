@@ -24,6 +24,7 @@ from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 from asql.functions import SAMPLE_META
 from asql.stdlib import grouping
+from asql.stdlib.diagnostics.steps import RECURSE_AFTER_STEP, RECURSE_NEEDS_TABLE
 
 if t.TYPE_CHECKING:
     from asql.dialect.parser import ASQLParser
@@ -564,11 +565,8 @@ def _recursion_source(query: exp.Query) -> exp.Table:
     )
     if problem or not isinstance(query, exp.Select):
         move = "join after recurse" if problem == "a join" else "put it after recurse"
-        raise ASQLCompilationError(
-            "recurse walks one table from the rows a `where` picks; "
-            f"{problem or 'a set operation'} before it would be lost. Either "
-            f"{move} (`from employees where id = 1 recurse(manager_id) ...`), "
-            "or name the rows so far with `stash as` and recurse over that name"
+        raise ASQLCompilationError.from_code(
+            RECURSE_AFTER_STEP, problem=problem or "a set operation", move=move
         )
     from_ = query.args.get("from_")
     source = from_.this if from_ else None
@@ -577,11 +575,7 @@ def _recursion_source(query: exp.Query) -> exp.Table:
         or not isinstance(source.this, exp.Identifier)
         or any(source.args.get(key) for key in ("joins", "pivots", "sample"))
     ):
-        raise ASQLCompilationError(
-            "recurse needs a table to walk, not a subquery, a sampled or a "
-            "pivoted table: name it first with `stash as` "
-            "(`from (...) stash as nodes from nodes where id = 1 recurse(parent_id)`)"
-        )
+        raise ASQLCompilationError.from_code(RECURSE_NEEDS_TABLE)
     return source
 
 
