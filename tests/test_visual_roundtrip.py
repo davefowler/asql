@@ -169,6 +169,9 @@ CASES: list[tuple[str, str]] = [
     ("union_three", "from a union from b union all from c"),
     ("intersect_then_union", "from a intersect from b union from c"),
     ("union_then_intersect", "from a union from b intersect from c"),
+    # Printed as DAY_OF_WEEK(d), which must read back counting from 0.
+    ("day_of_week", "from t select day of week d as dow"),
+    ("day_of_week_filter", "from t where day of week d in (0, 6)"),
     ("union_order_limit", "from a union from b order by x limit 2"),
     ("union_by_name", "from a union by name from b"),
     ("union_with_stash", "from a where x = 1 stash as s select y union from b"),

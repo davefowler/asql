@@ -333,3 +333,6 @@ The big difference is execution model: **ASQL compiles to SQL and runs in your w
             day of week order_date as day_of_week,
             days_since_order_date as days_ago
 ```
+
+!!! note "Day numbering differs"
+    pandas' `dt.dayofweek` counts from Monday (Monday = 0, Sunday = 6). ASQL's `day of week` counts from Sunday (Sunday = 0, Saturday = 6) on every database. For the pandas numbers, write `(day of week order_date + 6) % 7`.

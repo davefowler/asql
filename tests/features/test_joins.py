@@ -425,10 +425,15 @@ class TestAutoJoin(ASQLValidator):
         """
         from ..fixtures import transpile
 
-        for table in ("date", "left", "view", "filter"):
+        # DuckDB reserves `left`, so sqlglot quotes it; the others print bare.
+        for table, printed in (
+            ("date", "date"),
+            ("left", '"left"'),
+            ("view", "view"),
+            ("filter", "filter"),
+        ):
             sql = transpile(f"from {table} * orders")
-            # The target quotes the names it reserves (`left` on DuckDB).
-            assert f"FROM {table} CROSS JOIN orders" in sql.replace('"', ""), sql
+            assert f"FROM {printed} CROSS JOIN orders" in sql, sql
 
     def test_cross_join_no_auto_condition(self) -> None:
         """CROSS JOIN should not get auto-inferred condition."""

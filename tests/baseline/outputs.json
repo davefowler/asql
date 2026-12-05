@@ -1899,6 +1899,46 @@
    "from a UNION (from b INTERSECT from c)"
   ]
  },
+ "day_of_week": {
+  "duckdb": [
+   "SELECT DAYOFWEEK(d) AS dow FROM t"
+  ],
+  "postgres": [
+   "SELECT EXTRACT(DOW FROM d) AS dow FROM t"
+  ],
+  "snowflake": [
+   "SELECT DAYOFWEEK(d) AS dow FROM t"
+  ],
+  "bigquery": [
+   "SELECT (EXTRACT(DAYOFWEEK FROM d) - 1) AS dow FROM t"
+  ],
+  "mysql": [
+   "SELECT (DAYOFWEEK(d) - 1) AS dow FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect DAY_OF_WEEK(d) AS dow"
+  ]
+ },
+ "day_of_week_filter": {
+  "duckdb": [
+   "SELECT * FROM t WHERE DAYOFWEEK(d) IN (0, 6)"
+  ],
+  "postgres": [
+   "SELECT * FROM t WHERE EXTRACT(DOW FROM d) IN (0, 6)"
+  ],
+  "snowflake": [
+   "SELECT * FROM t WHERE DAYOFWEEK(d) IN (0, 6)"
+  ],
+  "bigquery": [
+   "SELECT * FROM t WHERE (EXTRACT(DAYOFWEEK FROM d) - 1) IN (0, 6)"
+  ],
+  "mysql": [
+   "SELECT * FROM t WHERE (DAYOFWEEK(d) - 1) IN (0, 6)"
+  ],
+  "asql<-duckdb": [
+   "from t\nwhere DAY_OF_WEEK(d) IN (0, 6)"
+  ]
+ },
  "union_order_limit": {
   "duckdb": [
    "SELECT * FROM a UNION SELECT * FROM b ORDER BY x NULLS FIRST LIMIT 2"
