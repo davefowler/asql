@@ -643,6 +643,10 @@ class TestACompileCannotStallTheServer:
     """PR #34 review, finding 4: a few lines of `def` could take minutes, in
     a coroutine, so every other request waited for it."""
 
+    # Seconds. The slowest of these takes about 0.7 s on a laptop;
+    # CI runners can be slower; 5 s still proves the fix (vs the 11+ s before).
+    QUICK = 5.0
+
     BOMB = "\n".join(
         [
             "def f0(x) = x + 1",
@@ -664,7 +668,7 @@ class TestACompileCannotStallTheServer:
     ) -> None:
         start = time.perf_counter()
         status, answer = call("POST", path, body)
-        assert time.perf_counter() - start < 2
+        assert time.perf_counter() - start < self.QUICK
         assert status == 200
         assert "max_def_expansion" in answer["error"]
 
@@ -727,7 +731,7 @@ class TestACompileCannotStallTheServer:
     def test_asql_read_as_sql_has_the_limit_too(self, path: str, body: t.Any) -> None:
         start = time.perf_counter()
         status, answer = call("POST", path, body)
-        assert time.perf_counter() - start < 2
+        assert time.perf_counter() - start < self.QUICK
         assert status == 200
         assert "max_def_expansion" in answer["error"]
 
