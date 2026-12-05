@@ -291,6 +291,20 @@ def count_shorthand(p: ASQLParser, token: Token | None = None) -> exp.Expr:
     return count
 
 
+def _starts_call(p: ASQLParser) -> bool:
+    """A function call is next: `try_cast(`, `nullif(`. The name may be a
+    keyword token of its own (`left`, `replace`)."""
+    return bool(
+        p._curr
+        and p._next
+        and p._next.token_type == TokenType.L_PAREN
+        and p._curr.token_type != TokenType.L_PAREN
+        and p._curr.text[:1].isalpha()
+        # `name (` with a space is a group key and its aggregate block.
+        and p._curr.end + 1 == p._next.start
+    )
+
+
 def _count_shorthand(p: ASQLParser) -> exp.Expr:
     """Parse ASQL # count shorthand (called after # is consumed).
 
@@ -308,7 +322,10 @@ def _count_shorthand(p: ASQLParser) -> exp.Expr:
         # We now have ## - parse the column for distinct count
         if p._advance_past_count_star():
             return exp.Count(this=exp.Distinct(expressions=[exp.Star()]))
-        if p._curr and p._curr.token_type in (TokenType.VAR, TokenType.IDENTIFIER):
+        if p._curr and (
+            p._curr.token_type in (TokenType.VAR, TokenType.IDENTIFIER)
+            or _starts_call(p)
+        ):
             return exp.Count(this=exp.Distinct(expressions=[p._parse_column()]))
         p.raise_coded(dx.MISSING_EXPRESSION, what="a column", after="##")
 
@@ -328,9 +345,10 @@ def _count_shorthand(p: ASQLParser) -> exp.Expr:
             p._match(TokenType.R_PAREN)
             return exp.Count(this=col)
 
-    # #`quoted name` and #table.column are column counts, never an entity
+    # #`quoted name`, #table.column and #f(x) are column counts, never an entity
     if p._curr and (
         p._curr.token_type == TokenType.IDENTIFIER
+        or _starts_call(p)
         or (
             p._curr.token_type == TokenType.VAR
             and p._next

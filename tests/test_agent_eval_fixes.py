@@ -205,3 +205,19 @@ def test_docs_do_not_show_the_safe_cast_suffix_as_working() -> None:
         if re.search(r"::\w+\?(?!\s*\S+\s*:)", line) and "not implemented" not in line
     ]
     assert not shown, shown
+
+
+# `#` before a function call ---------------------------------------------------
+def test_count_shorthand_takes_a_function_call() -> None:
+    assert transpile(
+        "from readings group by sensor (# try_cast(raw_value as double) as numeric)",
+        dialect="duckdb",
+    ) == (
+        "SELECT sensor, COUNT(TRY_CAST(raw_value AS DOUBLE)) AS numeric "
+        "FROM readings GROUP BY sensor"
+    )
+    assert transpile("from t select # nullif(a, 0) as n, ## lower(b) as m") == (
+        "SELECT COUNT(NULLIF(a, 0)) AS n, COUNT(DISTINCT LOWER(b)) AS m FROM t"
+    )
+    # `# name` alone is unchanged.
+    assert transpile("from t select # a as n") == "SELECT COUNT(a) AS n FROM t"
