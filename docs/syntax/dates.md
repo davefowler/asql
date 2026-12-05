@@ -59,7 +59,7 @@ Extract specific parts (returns integers, not dates):
 
 | Expression | Returns | Example |
 |------------|---------|---------|
-| `day of week date` | 1-7 | 3 (Wednesday) |
+| `day of week date` | 0-6 (0 = Sunday) | 3 (Wednesday) |
 | `day of month date` | 1-31 | 15 |
 | `day of year date` | 1-366 | 45 |
 | `week of year date` | 1-52 | 12 |
@@ -67,14 +67,14 @@ Extract specific parts (returns integers, not dates):
 | `quarter of year date` | 1-4 | 2 |
 
 !!! note "Numbering follows the database"
-    Extraction compiles to the database's own function, so numbering can differ by dialect: `week of year` is the ISO week (1-53) on PostgreSQL and DuckDB, but BigQuery's `EXTRACT(WEEK)` counts Sunday-start weeks from 0, and Snowflake's follows its `WEEK_OF_YEAR_POLICY` setting. `day of week` likewise returns the dialect's native numbering. Use `week(date)` truncation when you need weeks that line up across dialects. There is no `year of ...` extraction form; use `extract(year from date)`.
+    Extraction compiles to the database's own function, so numbering can differ by dialect: `week of year` is the ISO week (1-53) on PostgreSQL and DuckDB, but BigQuery's `EXTRACT(WEEK)` counts Sunday-start weeks from 0, and Snowflake's follows its `WEEK_OF_YEAR_POLICY` setting. `day of week` is the exception: it is 0 (Sunday) to 6 (Saturday) on every dialect, with an offset where the database's own function counts from 1 (BigQuery, MySQL). Use `week(date)` truncation when you need weeks that line up across dialects. There is no `year of ...` extraction form; use `extract(year from date)`.
 
 Comparing a truncating unit function with a number, such as `year(created_at) = 2024`, is a compile error because it compares a date with an integer. Write `extract(year from created_at) = 2024` or filter on a date range.
 
 ```asql
 -- Weekend orders
 from orders
-  where day of week order_date in (6, 7)
+  where day of week order_date in (0, 6)
 
 -- Sales by day of week
 from sales
@@ -233,7 +233,7 @@ week(created_at)           -- Default: ISO (Monday start)
 week_monday(created_at)    -- Explicit Monday start
 week_sunday(created_at)    -- US-style Sunday start
 
-day of week created_at     -- 1 = Monday, 7 = Sunday (ISO)
+day of week created_at     -- 0 = Sunday, 6 = Saturday (not affected by week start)
 ```
 
 ## Time Bucketing (Grouping)

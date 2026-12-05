@@ -113,7 +113,7 @@ Extract specific parts from dates (returns integers).
 ### day of week
 
 ```asql
-day of week created_at      -- 1-7 (Monday = 1)
+day of week created_at      -- 0-6 (0 = Sunday, 6 = Saturday)
 day_of_week(created_at)     -- Function style
 ```
 
