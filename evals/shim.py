@@ -61,8 +61,13 @@ def main(argv: t.Sequence[str] | None = None) -> int:
     log = os.environ.get(LOG_VARIABLE)
     if log:
         entry = describe(arguments, status, out.copy.getvalue(), err.copy.getvalue())
-        with Path(log).open("a") as file:
-            file.write(json.dumps(entry) + "\n")
+        # Logging must never change what the agent sees: a log that cannot be
+        # written is a hole in the record, not an error of the command.
+        try:
+            with Path(log).open("a") as file:
+                file.write(json.dumps(entry) + "\n")
+        except OSError:
+            pass
     return status
 
 

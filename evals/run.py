@@ -130,6 +130,7 @@ def run_scenario(
     are written to `out_dir/<id>/`; paths in the record are relative to
     `out_dir`.
     """
+    out_dir = out_dir.resolve()
     files = out_dir / scenario.id
     files.mkdir(parents=True)
     log = files / "asql-log.jsonl"
@@ -218,6 +219,8 @@ def run(
     progress: t.Callable[[dict[str, t.Any]], None] | None = None,
 ) -> dict[str, t.Any]:
     """Run the scenarios, write `results.json` and `summary.md`, return the report."""
+    # Absolute: the agent's `asql` runs in another directory and logs here.
+    out_dir = out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=False)
     started = datetime.datetime.now(datetime.UTC)
 

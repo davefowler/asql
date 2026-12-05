@@ -424,6 +424,14 @@ def test_shim_usage_error_keeps_status_2(tmp_path, monkeypatch, capsys):
     assert shim.read_log(log)[0]["exit"] == 2
 
 
+def test_shim_log_that_cannot_be_written_changes_nothing(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv(shim.LOG_VARIABLE, str(tmp_path / "no-such-dir" / "log.jsonl"))
+    assert shim.main(["skill", "--list"]) == 0
+    captured = capsys.readouterr()
+    assert "diagnostics" in captured.out
+    assert captured.err == ""
+
+
 def test_shim_without_a_log_file_just_runs(monkeypatch, capsys, tmp_path):
     monkeypatch.delenv(shim.LOG_VARIABLE, raising=False)
     assert shim.main(["skill", "--list"]) == 0
@@ -645,12 +653,15 @@ def test_main_list_and_bad_arguments(capsys):
         main(["--answers", "x"])
 
 
-def test_main_dry_run(tmp_path, capsys):
-    out = tmp_path / "out"
-    assert main(["--dry-run", "--only", "all-emails", "--out", str(out)]) == 0
+def test_main_dry_run_with_a_relative_out_directory(tmp_path, capsys, monkeypatch):
+    """The agent's `asql` runs elsewhere; its log must still land in the results."""
+    monkeypatch.chdir(tmp_path)
+    assert main(["--dry-run", "--only", "all-emails", "--out", "out"]) == 0
     printed = capsys.readouterr().out
     assert "correct" in printed and "1/1 correct" in printed
-    assert (out / "summary.md").exists()
+    assert "(1 asql calls" in printed
+    assert "summary: out/summary.md" in printed
+    assert (tmp_path / "out" / "all-emails" / "asql-log.jsonl").exists()
 
 
 def test_evals_are_not_in_the_wheel():
