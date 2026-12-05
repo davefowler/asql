@@ -41,10 +41,10 @@ def vocabulary(registry: Registry | None = None) -> dict[str, list[str]]:
     described = registry.describe()
     keywords: set[str] = set()
     for step in described["steps"]:
-        keywords.update(step.split())
-    for spellings in described["operators"].values():
-        for spelling in spellings:
-            keywords.update(spelling.split())
+        keywords.update(step["keyword"].split())
+    for operators in described["operators"].values():
+        for operator in operators:
+            keywords.update(operator["spelling"].split())
     functions: set[str] = set()
     for function in described["functions"]:
         functions.add(function["name"])
@@ -84,12 +84,14 @@ def vscode_grammar(registry: Registry | None = None) -> dict[str, t.Any]:
     described = registry.describe()
     # `from` opens a pipeline; it is the source, so no step registers it.
     steps = ["from"] + [
-        step for step in described["steps"] if step.replace(" ", "").isalpha()
+        step["keyword"]
+        for step in described["steps"]
+        if step["keyword"].replace(" ", "").isalpha()
     ]
     operators = [
-        spelling
-        for spellings in described["operators"].values()
-        for spelling in spellings
+        operator["spelling"]
+        for position in described["operators"].values()
+        for operator in position
     ]
     functions = vocabulary(registry)["functions"]
     return {

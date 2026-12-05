@@ -691,23 +691,88 @@ def recurse(p: ASQLParser, query: exp.Query) -> exp.Query:
 # Registrations
 # =============================================================================
 
-plugin.step("EXTEND")(extend)
-plugin.step("EXPLODE")(explode)
+plugin.step(
+    "EXTEND",
+    doc="Add computed columns and keep the existing ones: `extend expr as name, ...`.",
+    example="from orders extend amount * 1.1 as amount_with_tax",
+)(extend)
+plugin.step(
+    "EXPLODE",
+    doc="One row per element of an array column: `explode tags as tag`.",
+    example="from posts explode tags as tag",
+)(explode)
 
 # Column operators adjust the projection in place, so they may follow a limit
 # and may trail a SELECT-first query.
-plugin.step("EXCEPT", token=TokenType.EXCEPT, after_limit=True, trailing=True)(except_)
-plugin.step("RENAME", after_limit=True, trailing=True)(rename)
-plugin.step("REPLACE", after_limit=True, trailing=True)(replace)
+plugin.step(
+    "EXCEPT",
+    token=TokenType.EXCEPT,
+    after_limit=True,
+    trailing=True,
+    doc="Drop the named columns and keep the rest.",
+    example="from users except password_hash, internal_notes",
+)(except_)
+plugin.step(
+    "RENAME",
+    after_limit=True,
+    trailing=True,
+    doc="Rename columns and keep the rest: `rename old as new, ...`.",
+    example="from users rename id as user_id, name as full_name",
+)(rename)
+plugin.step(
+    "REPLACE",
+    after_limit=True,
+    trailing=True,
+    doc="Recompute a column in place and keep the rest: `replace col with expr, ...`.",
+    example="from users replace email with lower(email)",
+)(replace)
 
-plugin.step("SAMPLE", reads_output=False)(sample)
+plugin.step(
+    "SAMPLE",
+    reads_output=False,
+    doc="Random rows: `sample 100` for a count, `sample 10%` for a share.",
+    example="from events sample 100",
+)(sample)
 
-plugin.step("PER")(per)
-plugin.step("NUMBER")(lambda p, query: _rank_step(p, query, exp.RowNumber, "row_num"))
-plugin.step("RANK")(lambda p, query: _rank_step(p, query, exp.Rank, "rank"))
-plugin.step("DENSE")(dense_rank)
-plugin.step("DEDUPLICATE")(deduplicate)
+plugin.step(
+    "PER",
+    doc="Within each group of rows: `per keys first by -col` keeps one row per "
+    "group; `per keys number by col` (or `rank`, `dense rank`) numbers them.",
+    example="from orders per customer_id first by -created_at",
+)(per)
+plugin.step(
+    "NUMBER",
+    doc="Add a row number in the given order: `number by -col [as name]`.",
+    example="from orders number by -amount as position",
+)(lambda p, query: _rank_step(p, query, exp.RowNumber, "row_num"))
+plugin.step(
+    "RANK",
+    doc="Add a rank, ties sharing a rank and leaving gaps: `rank by -col [as name]`.",
+    example="from orders rank by -amount as amount_rank",
+)(lambda p, query: _rank_step(p, query, exp.Rank, "rank"))
+plugin.step(
+    "DENSE",
+    doc="Add a rank with no gaps after ties: `dense rank by -col [as name]`.",
+    example="from orders dense rank by -amount as amount_rank",
+)(dense_rank)
+plugin.step(
+    "DEDUPLICATE",
+    doc="Keep one row per key, the first by the ordering: `deduplicate by keys "
+    "order by -col`.",
+    example="from events deduplicate by user_id, event_type order by -created_at",
+)(deduplicate)
 
-plugin.step("RECURSE", reads_output=False)(recurse)
+plugin.step(
+    "RECURSE",
+    reads_output=False,
+    doc="Walk a hierarchy down from the rows so far along a self-referencing "
+    "key: `recurse(parent_id [, max_depth])`; adds a `_level` column.",
+    example="from employees where id = 1 recurse(manager_id)",
+)(recurse)
 # spine by month(date) ( aggregates ): group by, with gaps filled
-plugin.step("SPINE")(spine_by)
+plugin.step(
+    "SPINE",
+    doc="`spine by key ( aggregate, ... )`: a `group by` that fills gaps, so "
+    "every period in the range gets a row.",
+    example="from orders spine by month(created_at) (sum(amount) as revenue)",
+)(spine_by)

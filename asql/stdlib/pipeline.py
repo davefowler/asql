@@ -125,8 +125,78 @@ def stash(p: ASQLParser, query: exp.Query) -> exp.Query:
     return stashed
 
 
+_JOIN = "orders.customer_id = customers.id"
+
+# keyword → (one line, one runnable query), for editors and the generated
+# skill. The symbol spellings (ASQL_...) are described with their word form.
+_DOCS: dict[str, tuple[str, str]] = {
+    "WHERE": (
+        "Keep the rows where a condition holds; several `where` steps combine "
+        "with AND, and after `group by` it filters the grouped rows.",
+        "from users where status = 'active' where age >= 18",
+    ),
+    "DISTINCT": (
+        "Drop duplicate rows.",
+        "from events select user_id, event_type distinct",
+    ),
+    "SELECT": (
+        "Choose the output columns; without it every column is kept.",
+        "from users select name, email",
+    ),
+    "GROUP BY": (
+        "Aggregate: `group by key, ... ( aggregate, ... )`; the keys are output "
+        "columns already.",
+        "from orders group by region (sum(amount) as revenue, # as orders)",
+    ),
+    "HAVING": (
+        "Filter the groups of the `group by` it follows (a `where` there does "
+        "the same).",
+        "from orders group by region (sum(amount) as revenue) having revenue > 1000",
+    ),
+    "QUALIFY": (
+        "Filter on the result of a window function.",
+        "from orders select *, "
+        "row_number() over (partition by customer_id order by -created_at) as nth "
+        "qualify nth = 1",
+    ),
+    "ORDER BY": (
+        "Sort the rows; `-col` sorts descending.",
+        "from orders order by -amount, created_at",
+    ),
+    "LIMIT": ("Keep the first N rows.", "from orders order by -amount limit 10"),
+    "OFFSET": (
+        "Skip the first N rows.",
+        "from orders order by id limit 10 offset 20",
+    ),
+    "JOIN": (
+        "Inner join: `join t on condition`, also written `& t on condition`.",
+        f"from orders join customers on {_JOIN}",
+    ),
+    "LEFT": (
+        "Left join, keeping unmatched rows of the left side: `left join t on "
+        "condition`, also written `&? t on condition`.",
+        f"from orders left join customers on {_JOIN}",
+    ),
+    "RIGHT": (
+        "Right join, keeping unmatched rows of the right side: `right join t on "
+        "condition`, also written `?& t on condition`.",
+        f"from orders right join customers on {_JOIN}",
+    ),
+    "FULL": (
+        "Full outer join, keeping unmatched rows of both sides: `full join t on "
+        "condition`, also written `?&? t on condition`.",
+        f"from orders full join customers on {_JOIN}",
+    ),
+    "CROSS": (
+        "Cross join, every pairing of rows: `cross join t`, also written `* t`.",
+        "from sizes cross join colors",
+    ),
+}
+
+
 def _clause(keyword: str, token: TokenType, parse: Step, **staging: t.Any) -> None:
-    plugin.step(keyword, token=token, **staging)(parse)
+    doc, example = _DOCS.get(keyword, (None, ""))
+    plugin.step(keyword, token=token, doc=doc, example=example, **staging)(parse)
 
 
 # -- rows ---------------------------------------------------------------------
@@ -229,4 +299,12 @@ _clause(
 
 # `stash as name` names the query so far; it may follow a limit and may trail
 # a SELECT-first query.
-plugin.step("STASH", reads_output=False, after_limit=True, trailing=True)(stash)
+plugin.step(
+    "STASH",
+    reads_output=False,
+    after_limit=True,
+    trailing=True,
+    doc="`stash as name`: name the query so far as a CTE, to read it again later.",
+    example="from users where is_active stash as active_users "
+    "group by country (# as users)",
+)(stash)

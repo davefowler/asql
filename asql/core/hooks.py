@@ -75,6 +75,8 @@ class FunctionDef:
     remember: bool = False
     # One line for editors and generated documentation.
     doc: str = ""
+    # One runnable ASQL query that uses it, for the same readers.
+    example: str = ""
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -114,6 +116,8 @@ class StepDef:
     guard: t.Callable[[t.Any], bool] | None = None
     # One line for editors and generated documentation.
     doc: str = ""
+    # One runnable ASQL query that uses it, for the same readers.
+    example: str = ""
 
 
 @dataclass(frozen=True)
@@ -133,6 +137,8 @@ class OperatorDef:
     level: t.Literal["comparison", "unary"] = "comparison"
     # One line for editors and generated documentation.
     doc: str = ""
+    # One runnable ASQL query that uses it, for the same readers.
+    example: str = ""
 
     @property
     def spelling(self) -> str:

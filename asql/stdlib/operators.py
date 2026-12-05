@@ -20,8 +20,16 @@ plugin = Plugin("asql.operators")
 def _like(spelling: str, before: str, after: str, insensitive: bool) -> None:
     """Register `left <spelling> right` as LIKE with the pattern wrapped in
     `before` / `after` wildcards."""
+    what = {"%%": "contains", "%": "starts with", "%-": "ends with"}[
+        before + (after or "-")
+    ]
+    doc = f"True when the text {what} the value (`LIKE '{before}value{after}'`)"
 
-    @plugin.operator(spelling)
+    @plugin.operator(
+        spelling,
+        doc=f"{doc}, ignoring case." if insensitive else f"{doc}.",
+        example=f"from users where email {spelling} 'example'",
+    )
     def build(left: exp.Expr, right: exp.Expr) -> exp.Expr:
         pattern: exp.Expr
         if isinstance(right, exp.Literal) and right.is_string:
@@ -44,7 +52,11 @@ _like("ends with", "%", "", insensitive=False)
 _like("iends with", "%", "", insensitive=True)
 
 
-@plugin.operator("matches")
+@plugin.operator(
+    "matches",
+    doc="True when the text matches a regular expression (not a LIKE pattern).",
+    example="from users where name matches '^J.*'",
+)
 def _matches(left: exp.Expr, right: exp.Expr) -> exp.Expr:
     """`name matches '^J.*'`: a regular expression, not a LIKE pattern."""
     return exp.RegexpLike(this=left, expression=right)
@@ -55,7 +67,11 @@ def _matches(left: exp.Expr, right: exp.Expr) -> exp.Expr:
 # =============================================================================
 
 
-@plugin.operator("day of week", position="prefix")
+def _part_example(spelling: str) -> str:
+    return f"from orders select id, {spelling} created_at as {spelling.split()[0]}"
+
+
+@plugin.operator("day of week", position="prefix", example=_part_example("day of week"))
 def _day_of_week(operand: exp.Expr) -> exp.Expr:
     """The day of the week of a date, as a number."""
     return exp.DayOfWeek(this=operand)
@@ -63,7 +79,10 @@ def _day_of_week(operand: exp.Expr) -> exp.Expr:
 
 def _extract(spelling: str, part: str) -> None:
     @plugin.operator(
-        spelling, position="prefix", doc=f"The {spelling} of a date, as a number."
+        spelling,
+        position="prefix",
+        doc=f"The {spelling} of a date, as a number.",
+        example=_part_example(spelling),
     )
     def build(operand: exp.Expr) -> exp.Expr:
         return exp.Extract(this=exp.var(part), expression=operand)
