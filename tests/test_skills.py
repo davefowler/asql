@@ -129,6 +129,7 @@ def test_diagnostics_page_has_every_code_with_its_fix():
         ("SKILL.md.j2", '{{ steps("where", "no_such_step") }}'),
         ("SKILL.md.j2", '{{ names("month", "no_such_function") }}'),
         ("SKILL.md.j2", '{{ functions("no_such_function") }}'),
+        ("SKILL.md.j2", '{{ step_names("where", "no_such_step") }}'),
     ],
 )
 def test_a_name_the_registry_lacks_fails_the_render(page, call, tmp_path, monkeypatch):

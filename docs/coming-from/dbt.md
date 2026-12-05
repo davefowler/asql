@@ -162,7 +162,7 @@ Converts to lowercase, replaces non-alphanumeric characters with hyphens, and tr
 
 ### `safe_cast()` → `try_cast()` (and defaults with `??`)
 
-The `::type?` form is **not implemented yet**. Write `try_cast(value as integer)`, which compiles to the target's `TRY_CAST` / `SAFE_CAST`.
+The `::type?` form is **not implemented yet**. Write `try_cast(value as integer)`. It compiles to `TRY_CAST` on DuckDB and `SAFE_CAST` on BigQuery. On PostgreSQL and Snowflake it is a plain `CAST` today, which fails on a value that does not convert.
 
 ### `coalesce()` → `??`
 

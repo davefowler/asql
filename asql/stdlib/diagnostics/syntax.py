@@ -132,6 +132,26 @@ MISSING_NUMBER = plugin.diagnostic(
     ),
 )
 
+ORDER_DIRECTION_TWICE = plugin.diagnostic(
+    "ERR-ORDER-DIRECTION-TWICE",
+    title="An ordering column has its direction twice",
+    message=(
+        "`-{column} {word}` gives the direction of the ordering twice: `-` "
+        "before the column and `{word}` after it"
+    ),
+    fix=(
+        "Write `-{column}` or `{column} desc` for the largest first, "
+        "`{column}` or `{column} asc` for the smallest first."
+    ),
+    doc=(
+        "The ordering of `per ... first by`, `last by`, `rank by`, `number "
+        "by`, `dense rank by` and `deduplicate ... order by` takes a "
+        "direction as a `-` before the column or as `desc` / `asc` after it. "
+        "With both, `-amount desc` could mean descending said twice or the "
+        "reverse of descending, so it is not read as either."
+    ),
+)
+
 STEP_WORD_OR_COLUMN = plugin.diagnostic(
     "ERR-STEP-WORD-OR-COLUMN",
     title="A word reads as a function's column or as the next step",

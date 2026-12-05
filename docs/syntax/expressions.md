@@ -167,8 +167,7 @@ select amount::DECIMAL as decimal_amount
 ```
 
 For a cast that returns NULL on failure (instead of erroring), use
-`try_cast`. It compiles to the target's `TRY_CAST` / `SAFE_CAST` where it has
-one:
+`try_cast`. It compiles to `TRY_CAST` on DuckDB and `SAFE_CAST` on BigQuery. On PostgreSQL and Snowflake it is a plain `CAST` today, which fails on a value that does not convert:
 
 ```asql
 select try_cast(value as INTEGER) as safe_int    -- Returns NULL if cast fails

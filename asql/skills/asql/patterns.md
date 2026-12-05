@@ -135,8 +135,9 @@ from user_settings
   select user_id, try_cast(value as int) ?? 0 as value
 ```
 
-It compiles to `TRY_CAST` on DuckDB and `SAFE_CAST` on BigQuery. Postgres has
-neither and gets a plain `CAST`.
+It compiles to `TRY_CAST` on DuckDB and `SAFE_CAST` on BigQuery. On Postgres
+and Snowflake it is a plain `CAST`, which fails on a value that does not
+convert.
 
 ## Sums across a one-to-many join (fan-out)
 

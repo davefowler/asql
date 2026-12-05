@@ -316,6 +316,28 @@ def test_ranking_steps_take_desc_and_asc() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "step",
+    [
+        "per customer_id first by -order_date desc",
+        "per customer_id last by -order_date asc",
+        "per customer_id rank by id, -order_date desc as r",
+        "rank by -amount desc as r",
+        "number by -amount asc",
+        "dense rank by -amount desc",
+        "deduplicate by customer_id order by -order_date desc",
+    ],
+)
+def test_ranking_step_refuses_a_direction_given_twice(step: str) -> None:
+    """`-col desc`: descending twice, or `-(col desc)`, ascending. It was
+    read as ascending without a word."""
+    from asql.errors import ASQLSyntaxError
+
+    with pytest.raises(ASQLSyntaxError, match="ERR-ORDER-DIRECTION-TWICE") as raised:
+        transpile(f"from orders {step}")
+    assert "-order_date" in str(raised.value) or "-amount" in str(raised.value)
+
+
 # The docs showed `value::integer?`, which does not parse ----------------------
 def test_docs_do_not_show_the_safe_cast_suffix_as_working() -> None:
     import re
@@ -378,6 +400,20 @@ def test_except_before_columns_still_drops_them() -> None:
     assert transpile(
         "from users where active except notes limit 3", dialect="duckdb"
     ).startswith("SELECT * EXCLUDE (notes) FROM users")
+
+
+def test_except_before_doubled_parentheses_asks_for_column_names() -> None:
+    """`except ((a))` was taken for the set operation and asked for a query."""
+    from asql.errors import ASQLSyntaxError
+
+    with pytest.raises(ASQLSyntaxError, match="column names after `except`"):
+        transpile("from t except ((a))")
+    with pytest.raises(ASQLSyntaxError, match="column names after `except`"):
+        transpile("from t except ((a), b)")
+    # A query in two pairs of parentheses is still the set operation.
+    assert _tree(transpile("from t except ((from u))")) == _tree(
+        "SELECT * FROM t EXCEPT ((SELECT * FROM u))"
+    )
 
 
 def test_except_with_parenthesized_columns_drops_them() -> None:
@@ -458,6 +494,69 @@ def test_steps_after_a_grouped_pivot_read_its_columns() -> None:
         "from orders " + PIVOT + "group by customer_id where paid_num > 0 "
         "select customer_id, paid_num + pending_num as open_or_paid"
     ) == [(1, 2), (2, 1), (3, 1)]
+
+
+def _wide_rows(query: str) -> list[tuple[object, ...]]:
+    import duckdb
+
+    connection = duckdb.connect()
+    connection.execute(
+        "create table sales as select * from (values (1, 'north', 10, 20), "
+        "(2, 'south', 30, 40), (3, 'north', 50, 60)) as t(store_id, region, jan, feb)"
+    )
+    connection.execute(
+        "create table stores as select * from (values (1, 'Alpha'), (2, 'Beta'), "
+        "(3, 'Gamma')) as t(id, name)"
+    )
+    return sorted(connection.execute(transpile(query, dialect="duckdb")).fetchall())
+
+
+def test_unpivot_after_where_reads_the_filtered_rows() -> None:
+    assert _wide_rows(
+        "from sales where region = 'north' unpivot jan, feb into month, amount"
+    ) == [
+        (1, "north", "feb", 20),
+        (1, "north", "jan", 10),
+        (3, "north", "feb", 60),
+        (3, "north", "jan", 50),
+    ]
+    # A step after it reads the unpivoted rows.
+    assert _wide_rows(
+        "from sales where region = 'north' unpivot jan, feb into month, amount "
+        "where amount > 15 select store_id, month"
+    ) == [(1, "feb"), (3, "feb"), (3, "jan")]
+
+
+def test_unpivot_after_a_join_reads_the_joined_rows() -> None:
+    assert _wide_rows(
+        "from sales & stores on sales.store_id = stores.id "
+        "select name, jan, feb unpivot jan, feb into month, amount"
+    ) == [
+        ("Alpha", "feb", 20),
+        ("Alpha", "jan", 10),
+        ("Beta", "feb", 40),
+        ("Beta", "jan", 30),
+        ("Gamma", "feb", 60),
+        ("Gamma", "jan", 50),
+    ]
+    # Straight after the join, every column of both tables comes along.
+    assert _wide_rows(
+        "from sales & stores on sales.store_id = stores.id "
+        "unpivot jan, feb into month, amount "
+        "group by name (sum(amount) as total)"
+    ) == [("Alpha", 30), ("Beta", 70), ("Gamma", 110)]
+
+
+def test_pivot_after_limit_pivots_the_limited_rows() -> None:
+    # The two dearest orders: 14 (customer 3, refunded) and 12 (2, paid).
+    assert _rows(
+        "from orders order by -shipping_cost limit 2 " + PIVOT + "group by customer_id"
+    ) == [(2, 1, 0), (3, 0, 0)]
+    assert _rows(
+        "from orders order by -shipping_cost limit 3 "
+        "pivot sum(shipping_cost) by status values ('paid', 'pending')"
+        " group by customer_id"
+    ) == [(1, 5.0, None), (2, 7.0, None), (3, None, None)]
 
 
 def test_pivot_straight_after_from_is_unchanged() -> None:

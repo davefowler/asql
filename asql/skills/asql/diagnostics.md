@@ -384,6 +384,13 @@ SQL that ASQL cannot spell. Converting SQL to ASQL met a clause ASQL has no synt
 - Message: now() takes no arguments, and was given {arguments}
 - Fix: Write `now()`; for a moment in the past write `7 days ago`.
 
+### ERR-ORDER-DIRECTION-TWICE
+
+An ordering column has its direction twice. The ordering of `per ... first by`, `last by`, `rank by`, `number by`, `dense rank by` and `deduplicate ... order by` takes a direction as a `-` before the column or as `desc` / `asc` after it. With both, `-amount desc` could mean descending said twice or the reverse of descending, so it is not read as either.
+
+- Message: `-{column} {word}` gives the direction of the ordering twice: `-` before the column and `{word}` after it
+- Fix: Write `-{column}` or `{column} desc` for the largest first, `{column}` or `{column} asc` for the smallest first.
+
 ### ERR-ORDER-POSITION-AFTER-STAR
 
 `order by <number>` counts across `*` where a window needs the ordering. A running or rolling window, `prior()` and `next()` without their own `over (order by ...)` are ordered by the expression the query's `order by` names. A position is looked up in the select list as written, and `*` there stands for however many columns the table has, so a position at or after it could be any of them, or the window itself.

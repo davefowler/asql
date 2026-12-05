@@ -66,7 +66,7 @@ Each with an example in `asql skill steps`: `distinct`, `except`, `rename`, `rep
 - Relative dates: `7 days ago`, `2 weeks from now`. A date literal: `@2025-01-31`.
 - `cond ? a : b` and `when cond then a otherwise b` are CASE; `a ?? b` is
   COALESCE; `x::int` casts; `try_cast(x as int)` is NULL where `x` does not
-  convert.
+  convert (DuckDB and BigQuery; a plain cast on Postgres and Snowflake).
 - Both `'text'` and `"text"` are strings. Double quotes do not quote a name.
 - Text tests (`matches` takes a regular expression; a leading `i` ignores
   case): `a contains b`, `a ends with b`, `a icontains b`, `a iends with b`, `a istarts with b`, `a matches b`, `a starts with b`.
@@ -103,8 +103,9 @@ Each with a worked example in `asql skill patterns`.
   aggregate is NULL: write `sum(x) ?? 0`.
 - Rows to columns: `pivot sum(x) by col values ('a', 'b')`, then `group by`
   the columns to keep as rows.
-- Rows with no match, or some match, in another table: `where id not in (from
-  t select key)`, `where exists (from t where t.key = s.id)`.
+- Rows with no match, or some match, in another table: `where not exists
+  (from t where t.key = s.id)`, `where exists (...)`. `id not in (from t select
+  key)` keeps no row once a `key` is NULL.
 - Stack or subtract results: `union`, `union all`, `intersect`, `except`
   between two pipelines.
 - Sums across a one-to-many join (fan-out): given a schema with the

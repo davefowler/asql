@@ -195,7 +195,7 @@ def _order_columns(p: ASQLParser) -> list[exp.Ordered]:
     after commas (`first by -order_date, -id`)."""
     ordering: list[exp.Ordered] = []
     while True:
-        descending = bool(p._match(TokenType.DASH))
+        dashed = descending = bool(p._match(TokenType.DASH))
         column = p._parse_column()
         if column is None:
             p.raise_coded(
@@ -203,10 +203,17 @@ def _order_columns(p: ASQLParser) -> list[exp.Ordered]:
                 what="a column to order by",
                 after="`,`" if ordering else "by",
             )
-        if p._match(TokenType.DESC):
-            descending = not descending
-        else:
-            p._match(TokenType.ASC)
+        word = p._curr
+        if p._match(TokenType.DESC) or p._match(TokenType.ASC):
+            if dashed:
+                # `-col desc`: descending said twice, or `-(col desc)`.
+                raise p.coded_error(
+                    dx.ORDER_DIRECTION_TWICE,
+                    token=word,
+                    column=column.sql(dialect="asql"),
+                    word=word.text.lower(),
+                )
+            descending = word.token_type == TokenType.DESC
         ordering.append(exp.Ordered(this=column, desc=descending))
         if not p._match(TokenType.COMMA):
             return ordering
@@ -377,16 +384,17 @@ def _except_is_set_operation(p: ASQLParser) -> bool:
     """`except` with a query after it (`except from b select x`, `except
     all ...`, `except (...)`) is the set operation, as `union` and
     `intersect` are; with column names after it, it drops them."""
-    tokens = p._tokens[p._index + 1 : p._index + 3]
-    if tokens and tokens[0].token_type in (TokenType.ALL, TokenType.DISTINCT):
+    following = p._tokens[p._index + 1 :]
+    if following and following[0].token_type in (TokenType.ALL, TokenType.DISTINCT):
         return True
-    if tokens and tokens[0].token_type == TokenType.L_PAREN:
-        tokens = tokens[1:]  # `except (from ...)`, not `except (a, b)`
-    return bool(tokens) and tokens[0].token_type in (
+    # `except (from ...)` and `except ((from ...))`, not `except (a, b)`.
+    first = next(
+        (token for token in following if token.token_type != TokenType.L_PAREN), None
+    )
+    return first is not None and first.token_type in (
         TokenType.FROM,
         TokenType.SELECT,
         TokenType.WITH,
-        TokenType.L_PAREN,
     )
 
 
