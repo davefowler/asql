@@ -437,6 +437,10 @@ def _rewire_to_spines(stmt: exp.Select, spine_keys: list[_SpineKey]) -> None:
     for clause in ("order", "having", "qualify"):
         modifier = stmt.args.get(clause)
         for node in list(modifier.find_all(exp.Expr)) if modifier else []:
+            if isinstance(node, exp.Ordered):
+                # `region` and its Ordered print alike; replacing the Ordered
+                # would drop the direction and NULLS FIRST/LAST with it.
+                continue
             ref = ref_by_sql.get(node.sql())
             if ref is not None and node.find_ancestor(exp.AggFunc) is None:
                 node.replace(ref.copy())

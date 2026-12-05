@@ -92,8 +92,8 @@ def _block_start(p: ASQLParser) -> int | None:
 
     The block is the parenthesized group that ends the step. `name (...)` at
     the end is ambiguous: `month(created_at)` is a key, `region (sum(x) as
-    s)` a key and a block. A quoted name or an alias is never a function;
-    otherwise the contents decide (`_looks_like_aggregate_block_at`).
+    s)` a key and a block. A quoted name, a qualified one (`t.region`) or an
+    alias is never a function; otherwise the contents decide (`_looks_like_aggregate_block_at`).
     """
     tokens = p._tokens
     end = p._find_transform_boundary_index()
@@ -119,8 +119,11 @@ def _block_start(p: ASQLParser) -> int | None:
     )
     if not word or before.token_type == TokenType.IDENTIFIER:
         return start
-    if start - 2 >= p._index and tokens[start - 2].token_type == TokenType.ALIAS:
-        return start  # `... as cohort (`
+    if start - 2 >= p._index and tokens[start - 2].token_type in (
+        TokenType.ALIAS,
+        TokenType.DOT,
+    ):
+        return start  # `... as cohort (`, `t.region (`: a name, not a function
     name = before.text.upper()
     known_function = name in p.FUNCTION_PARSERS or name in p.FUNCTIONS
     if tokens[start + 1].token_type == TokenType.R_PAREN:

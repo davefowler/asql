@@ -112,6 +112,10 @@ class _Scope:
                 e.alias.lower() for e in group.expressions if isinstance(e, exp.Alias)
             }
 
+    def known(self, alias: str) -> t.Any:
+        """The schema's table for a source, when it lists the columns."""
+        return self._known.get(alias)
+
     def candidates(self, column: exp.Column) -> list[str]:
         """Sources that have, or may have, an unqualified column's name."""
         name = column.name.lower()
@@ -514,6 +518,27 @@ def _side_of(graph: dict[str, set[str]], start: str, edge: _Edge) -> set[str]:
     return seen
 
 
+def _grouped_by_unique_key(query: exp.Select, scope: _Scope, alias: str) -> bool:
+    """Whether a GROUP BY key is a column the schema declares unique in
+    `alias` (its primary key, or `unique`).
+
+    Each group then holds one row of that table, so the join that fans out
+    into it repeats nothing within a group: `sum(orders.shipping_cost)`
+    grouped by `order_items.item_id` is that item's order's cost. A key the
+    schema does not call unique, or an expression over one, proves nothing.
+    """
+    group = query.args.get("group")
+    table = scope.known(alias)
+    if not isinstance(group, exp.Group) or table is None:
+        return False
+    return any(
+        isinstance(key, exp.Column)
+        and scope.owner(key) == alias
+        and table.is_column_unique(key.name)
+        for key in (expression.unalias() for expression in group.expressions)
+    )
+
+
 def _raise_on_unprotected(
     query: exp.Select,
     scope: _Scope,
@@ -529,6 +554,8 @@ def _raise_on_unprotected(
     count joined rows by definition.
     """
     for edge, reason in remaining:
+        if _grouped_by_unique_key(query, scope, edge.many_alias):
+            continue
         one_side = _side_of(graph, edge.one_alias, edge)
         many_side = _side_of(graph, edge.many_alias, edge)
         for aggregate in _own_aggregates(query):

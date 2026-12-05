@@ -13,7 +13,9 @@ and the error handler are the real ones.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
+import time
 import typing as t
 from pathlib import Path
 
@@ -483,3 +485,64 @@ class TestDiagnostics:
             "/api/compile", {"asql": "from users select (", "dialect": "duckdb"}
         )
         assert set(data) == {"error"}
+
+
+class TestACompileCannotStallTheServer:
+    """PR #34 review, finding 4: a few lines of `def` could take minutes, in
+    a coroutine, so every other request waited for it."""
+
+    BOMB = "\n".join(
+        [
+            "def f0(x) = x + 1",
+            *(f"def f{i}(x) = f{i - 1}(x) + f{i - 1}(x)" for i in range(1, 31)),
+            "from users select f30(id) as y",
+        ]
+    )
+
+    @pytest.mark.parametrize(
+        ("path", "body"),
+        [
+            ("/api/compile", {"asql": BOMB, "dialect": "duckdb"}),
+            ("/api/normalize", {"asql": BOMB}),
+            ("/api/visual/parse", {"asql": BOMB}),
+        ],
+    )
+    def test_multiplying_definitions_are_a_quick_user_error(
+        self, path: str, body: t.Any
+    ) -> None:
+        start = time.perf_counter()
+        status, answer = call("POST", path, body)
+        assert time.perf_counter() - start < 2
+        assert status == 200
+        assert "max_def_expansion" in answer["error"]
+
+    @pytest.mark.parametrize("path", ["/api/compile", "/api/visual/parse"])
+    def test_a_request_cannot_set_the_limit(self, path: str) -> None:
+        body = {"asql": "from users", "settings": {"max_def_expansion": 0}}
+        _, answer = call("POST", path, body)
+        assert "set by the server" in answer["error"]
+
+    def test_the_limit_is_not_in_the_settings_form(self) -> None:
+        _, schema = call("GET", "/api/settings-schema")
+        assert "max_def_expansion" not in json.dumps(schema)
+
+    def test_compiling_endpoints_run_off_the_event_loop(self) -> None:
+        # FastAPI runs a plain function in a worker thread; a coroutine that
+        # compiles holds the event loop, and with it every other request.
+        compiling = {
+            "/api/compile",
+            "/api/reverse-compile",
+            "/api/normalize",
+            "/api/visual/parse",
+            "/api/visual/parse-sql",
+            "/api/visual/compile",
+            "/api/visual/transpile",
+        }
+        endpoints = {
+            route.path: route.endpoint
+            for route in app.routes
+            if isinstance(route, Route) and route.path in compiling
+        }
+        assert set(endpoints) == compiling
+        for path, endpoint in endpoints.items():
+            assert not inspect.iscoroutinefunction(endpoint), path

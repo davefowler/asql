@@ -646,3 +646,97 @@ class TestQualifiedReferencesAfterAStage:
             "from counted(1) order by a"
         )
         assert rows(query, TU) == [(2, 2), (3, 1)]
+
+
+class TestDottedGroupKeyBeforeTheBlock:
+    """PR #34 review, finding 1: `t.region (` is a qualified key followed by
+    the aggregate block, never a call to a function named `region`."""
+
+    @pytest.mark.parametrize(
+        ("query", "expected"),
+        [
+            (
+                "from orders o group by o.status ( any_value(o.id) )",
+                "SELECT o.status, ANY_VALUE(o.id) AS any_value_id "
+                "FROM orders AS o GROUP BY o.status",
+            ),
+            (
+                "from t group by t.region ( volume )",
+                "SELECT t.region, volume FROM t GROUP BY t.region",
+            ),
+            (
+                "from t group by t.region ( median(x) )",
+                "SELECT t.region, MEDIAN(x) AS median_x FROM t GROUP BY t.region",
+            ),
+            (
+                "from t group by t.region ( string_agg(x, ',') )",
+                "SELECT t.region, LISTAGG(x, ',') AS group_concat_x "
+                "FROM t GROUP BY t.region",
+            ),
+            (
+                "from s.t group by s.t.region ( median(x) )",
+                "SELECT s.t.region, MEDIAN(x) AS median_x FROM s.t GROUP BY s.t.region",
+            ),
+            (
+                "from t group by `t`.region ( median(x) )",
+                'SELECT "t".region, MEDIAN(x) AS median_x FROM t GROUP BY "t".region',
+            ),
+            (
+                "from t group by t.`my region` ( median(x) )",
+                'SELECT t."my region", MEDIAN(x) AS median_x '
+                'FROM t GROUP BY t."my region"',
+            ),
+            (
+                "from t group by a, t.region ( median(x) )",
+                "SELECT a, t.region, MEDIAN(x) AS median_x FROM t GROUP BY a, t.region",
+            ),
+        ],
+    )
+    def test_the_parenthesis_opens_the_block(self, query, expected):
+        assert same_sql(compile_(query), expected), compile_(query)
+
+    def test_rows(self):
+        setup = (
+            "create table orders (id int, status text);"
+            "insert into orders values (1, 'a'), (2, 'b');"
+        )
+        query = "from orders o group by o.status ( any_value(o.id) ) order by 1"
+        assert rows(query, setup) == [("a", 1), ("b", 2)]
+
+    def test_a_function_key_with_a_dotted_argument_is_still_a_key(self):
+        assert same_sql(
+            compile_("from t group by t.region, month(t.d)"),
+            "SELECT t.region, DATE_TRUNC('MONTH', t.d) AS month_d FROM t "
+            "GROUP BY t.region, DATE_TRUNC('MONTH', t.d)",
+        )
+
+
+class TestANestedCallIsParsedOnce:
+    """The comparison level parsed its left operand, then rewound and had
+    sqlglot parse it again: every level of nesting doubled the work, and a
+    function sixteen calls deep was built 65,000 times (25 s)."""
+
+    def test_each_call_is_built_once(self):
+        built = []
+        plugin = Plugin("counting")
+
+        @plugin.function
+        def wrapped(value):
+            built.append(1)
+            return sqlglot.exp.Upper(this=value)
+
+        depth = 12
+        query = "from t select " + "wrapped(" * depth + "a" + ")" * depth + " as y"
+        sql = compile_(query, plugins=[plugin])
+        assert sql.count("UPPER(") == depth
+        assert len(built) == depth
+
+    def test_word_operators_and_comparisons_still_parse(self):
+        assert same_sql(
+            compile_(
+                "from t where upper(lower(name)) contains 'x' "
+                "and len(trim(name)) >= 2 and not (a = b)"
+            ),
+            "SELECT * FROM t WHERE UPPER(LOWER(name)) LIKE '%x%' "
+            "AND LENGTH(TRIM(name)) >= 2 AND NOT (a = b)",
+        )

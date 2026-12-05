@@ -104,7 +104,10 @@ class ASQLParser(Parser):
         2. Drop SET and `def` statements from the result (ASQL config, not SQL)
         """
         self._shared_definitions = self._load_shared_definitions()
-        statements = super().parse(raw_tokens, sql)
+        try:
+            statements = super().parse(raw_tokens, sql)
+        except RecursionError:
+            raise macros.nested_too_deeply() from None
 
         # Process statements: extract SETs, apply transforms
         result: list[exp.Expr | None] = []
@@ -174,6 +177,11 @@ class ASQLParser(Parser):
                 # The one setting that is an object, not a value.
                 self.raise_error(
                     "the schema cannot be set inline; pass schema= to asql.transpile()"
+                )
+            elif key == macros.EXPANSION_LIMIT_SETTING:
+                # The host's guard against the query; the query cannot lift it.
+                self.raise_error(
+                    f"{key} cannot be set inline; pass {key}= to asql.transpile()"
                 )
             value = self.normalize_setting(key, value)
 
@@ -546,12 +554,14 @@ class ASQLParser(Parser):
     def _parse_statement(self) -> exp.Expr | None:
         self._chunk_has_definition = False
         while self._at_definition():
-            self._parse_definition()
+            with macros.expansion_scope(self.dialect):
+                self._parse_definition()
             self._chunk_has_definition = True
         if self._chunk_has_definition and not self._curr:
             return Definition()  # nothing but `def` lines up to the `;`
         start = self._curr
-        statement = self._parse_statement_unvalidated()
+        with macros.expansion_scope(self.dialect):
+            statement = self._parse_statement_unvalidated()
         if isinstance(statement, exp.Set):
             # Applied as soon as it is read, so it governs the parsing of the
             # statements after it and not only the passes run on them.
@@ -738,7 +748,8 @@ class ASQLParser(Parser):
             self._definitions.append(self.sql[start.start : self._prev.end + 1])
             return
 
-        body = self._parse_assignment()
+        with macros.definition_levels(self.dialect, name) as levels:
+            body = self._parse_assignment()
         if body is None:
             self.raise_error(f"def {name}: expected an expression after =")
         assert body is not None
@@ -750,7 +761,10 @@ class ASQLParser(Parser):
                 )
 
         def build(args: list[t.Any]) -> exp.Expr:
-            return remember_call(name, args, macros.expand(name, params, body, args))
+            macros.note_levels(self.dialect, levels[0])
+            return remember_call(
+                name, args, macros.expand(name, params, body, args, self.dialect)
+            )
 
         self.FUNCTIONS = {**self.FUNCTIONS, upper: build}  # type: ignore[misc]
         assert self._prev is not None
@@ -860,6 +874,7 @@ class ASQLParser(Parser):
                 parser.raise_error(f"Expected ) to close {name}(...)")
             args = macros.split_arguments(parser._tokens[first : last - 1])
             expanded = macros.substitute_tokens(name, params, body, args)
+            macros.charge(parser.dialect, name, len(expanded), "tokens")
             # Replace `name ( args )` with the body and resume at its start.
             call = first - 2
             parser._enter_expansion(name, call, last, len(expanded))
@@ -1691,8 +1706,11 @@ class ASQLParser(Parser):
                 built = operator.build(left, right)
                 return remember(built, "infix", operator.spelling, (left, right))
 
-        self._retreat(index)
-        return super()._parse_comparison(this)
+        # The operand already read is handed on, not parsed again: read twice
+        # here, an expression nested n calls deep would be parsed 2**n times.
+        if left is None:
+            self._retreat(index)
+        return super()._parse_comparison(left)
 
     def _parse_unary(self) -> exp.Expr | None:
         """Unary level, with what the registry adds there: prefix word

@@ -571,7 +571,6 @@ class Registry:
         self.passes: list[PassDef] = order_passes(all_passes)
         # Longest word sequence first, so `starts with` wins over `starts`.
         self.operators.sort(key=lambda op: -len(op.words))
-        self._dialect: type | None = None
 
     def extended(self, plugins: t.Sequence[Plugin]) -> Registry:
         """This registry plus `plugins` (those already present are skipped)."""
@@ -599,7 +598,7 @@ class Registry:
     def natural_functions(self) -> dict[str, Builder]:
         """NAME → builder for the prefix-word form (`sum amount`)."""
         return {
-            written: function.build
+            written: _remembering(written, function)
             for written, function in self.functions.items()
             if function.natural and function.build is not None
         }
