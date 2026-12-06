@@ -39,6 +39,13 @@ def unwrap_spine(key: exp.Expr) -> exp.Expr:
 WINDOW_ONLY = (exp.Lag, exp.Lead, exp.FirstValue, exp.LastValue, exp.NthValue)
 
 
+def reads_all_rows(node: exp.Expr) -> bool:
+    """Whether `node` has a window function: its value for one row depends
+    on the other rows of the query. (`prior(x)` and the `running_*` helpers
+    are windows already, or made one by a later pass.)"""
+    return node.find(exp.Window, *WINDOW_ONLY) is not None
+
+
 def has_aggregate(node: exp.Expr) -> bool:
     """Whether `node` computes an aggregate of its own query's rows: an
     aggregate function that is not a window's and not inside a subquery."""

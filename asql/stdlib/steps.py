@@ -21,6 +21,7 @@ from asql.dialect.staging import (
     expression_list,
     is_plain_star_projection,
     passthrough_cte_name,
+    reads_all_rows,
 )
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
@@ -510,6 +511,10 @@ def replace(p: ASQLParser, query: exp.Query) -> exp.Query:
 
         if not p._match(TokenType.COMMA):
             break
+
+    if any(reads_all_rows(value) for _, value in replace_pairs):
+        # `limit 2 replace a with sum(a) over ()`: the sum of the two rows.
+        query = p.stage_for(query, "window")
 
     expressions: list[exp.Expr] = list(query.expressions)
     star = next((e for e in expressions if isinstance(e, exp.Star)), None)

@@ -862,19 +862,6 @@ COMPLETES: dict[Key, str] = {
 XFAIL: dict[Key, str] = {
     # <known>
     (
-        "best 2 by id",
-        "replace val with running_sum(val) over (order by id)",
-    ): "different rows",
-    (
-        "best 2 by id",
-        "replace val with sum(val) over (partition by grp)",
-    ): "different rows",
-    (
-        "by_id()",
-        "best 2 by id",
-        "replace val with sum(val) over (partition by grp)",
-    ): "different rows",
-    (
         "dense rank by -id as dr{n}",
         "spine by d, grp (sum(val) as val, min(id) as id)",
         "limit 3",
@@ -889,31 +876,12 @@ XFAIL: dict[Key, str] = {
         "order by -abs(val), id",
     ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
     (
-        "highest 2 by id",
-        "replace val with running_sum(val) over (order by id)",
-    ): "different rows",
-    (
-        "highest 2 by id",
-        "replace val with sum(val) over (partition by grp)",
-    ): "different rows",
-    (
         "join (from u pivot count(*) by label values ('A', 'B') group by g) as u{n} on grp = u{n}.g",
         "group by grp",
     ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
-    ("limit 3", "replace val with sum(val) over (partition by grp)"): "different rows",
     ("limit 50%", "offset 2"): "different rows",
     ("offset 2", "limit 50%"): "different rows",
-    (
-        "offset 2",
-        "replace val with running_sum(val) over (order by id)",
-    ): "different rows",
-    ("offset 2", "replace val with sum(val) over (partition by grp)"): "different rows",
     ("order by -val, id", "offset 2", "limit 50%"): "different rows",
-    (
-        "order by -val, id",
-        "offset 2",
-        "replace val with running_sum(val) over (order by id)",
-    ): "different rows",
     ("order by val desc nulls last, id", "offset 2", "limit 50%"): "different rows",
     (
         "pivot (sum(w) for kind in ('x', 'y'))",
@@ -1009,14 +977,6 @@ XFAIL: dict[Key, str] = {
         "spine by d, grp (sum(val) as val, min(id) as id)",
         "spine by d, grp (sum(val) as val, min(id) as id)",
     ): "the second form is refused (ERR-SPINE-OUTSIDE-GROUP-BY: error[ERR-SPINE-OUTSIDE-GROUP-BY]: spine(...) marks a ",
-    (
-        "top 2 by id",
-        "replace val with running_sum(val) over (order by id)",
-    ): "different rows",
-    (
-        "top 2 by id",
-        "replace val with sum(val) over (partition by grp)",
-    ): "different rows",
     (
         "top 2 by id",
         "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
@@ -1417,6 +1377,32 @@ class TestSelectDistinctAfterALimit:
     def test_without_a_limit_it_is_one_select(self) -> None:
         assert asql.transpile("from dup where x > 1 select distinct g") == [
             "SELECT DISTINCT g FROM dup WHERE x > 1"
+        ]
+
+
+class TestReplaceWithAWindowFunction:
+    """`replace` sets output columns, each from one row, so it may follow a
+    `limit` on the same SELECT. With a window function it reads all the
+    rows so far, as `extend` and `select` do."""
+
+    @pytest.mark.parametrize(
+        ("steps", "expected"),
+        [
+            # Was SUM(x) OVER () ... LIMIT 2: the sum of the five rows.
+            ("order by x limit 2 replace x with sum(x) over ()", [(3,), (3,)]),
+            ("order by x offset 3 replace x with sum(x) over ()", [(9,), (9,)]),
+            ("order by x limit 2 replace x with running_sum(x)", [(1,), (3,)]),
+            ("distinct replace x with count(*) over ()", [(5,)] * 5),
+        ],
+    )
+    def test_reads_the_rows_so_far(
+        self, dup: duckdb.DuckDBPyConnection, steps: str, expected: list[t.Any]
+    ) -> None:
+        assert _rows(dup, f"from a {steps}") == expected
+
+    def test_a_row_wise_replace_still_folds(self) -> None:
+        assert asql.transpile("from a order by x limit 2 replace x with x * 2") == [
+            "SELECT * EXCLUDE (x), x * 2 AS x FROM a ORDER BY a.x NULLS FIRST LIMIT 2"
         ]
 
 
