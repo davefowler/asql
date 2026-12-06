@@ -559,7 +559,6 @@ def sample(p: ASQLParser, query: exp.Select) -> exp.Query:
 
     assert p._prev is not None  # _match(NUMBER) returned True: token consumed
     n = exp.Literal.number(p._prev.text)
-    end_stage_order(query)  # a sample is drawn in no order
     percent = p._match(TokenType.MOD)
 
     # `order by a sample 2` samples the ordered rows: on the same SELECT the
@@ -573,6 +572,7 @@ def sample(p: ASQLParser, query: exp.Select) -> exp.Query:
         or (percent and "source" in clauses(query))
     ):
         query = p.close_stage(query, ordered=False)
+    end_stage_order(query)  # a sample is drawn in no order
 
     if percent:
         # A filter and a per-row sample commute, so the table is sampled in
@@ -734,10 +734,10 @@ def recurse(p: ASQLParser, query: exp.Query) -> exp.Query:
     if not p._match(TokenType.R_PAREN):
         p.raise_coded(dx.UNCLOSED, closer=")", opened="`recurse(`")
 
-    end_stage_order(query)  # the rows of a walk come in no order
     if query.args.get("limit") or query.args.get("offset"):
-        # the walk is over the rows kept
+        # the walk is over the rows kept (in their order: the stage keeps it)
         query = p.close_stage(query, ordered=False)
+    end_stage_order(query)  # the rows of a walk come in no order
     source = _recursion_source(query)
     where = query.args.get("where")
     earlier = query.args.get("with_")
@@ -806,6 +806,25 @@ def recurse(p: ASQLParser, query: exp.Query) -> exp.Query:
 # Registrations
 # =============================================================================
 
+
+def _ends_the_order(
+    parse: t.Callable[[ASQLParser, t.Any], exp.Query | None],
+) -> t.Callable[[ASQLParser, t.Any], exp.Query | None]:
+    """A step whose rows are in no order (a sample is drawn in none, a walk
+    returns its rows in none), though it declares no part that ends one:
+    the SELECT it returns is marked so (`staging.ORDER_ENDED`), and the
+    parser does not look for an order to keep there."""
+
+    def parsed(p: ASQLParser, query: t.Any) -> exp.Query | None:
+        result = parse(p, query)
+        if result is not None:
+            end_stage_order(result)
+        return result
+
+    parsed.__doc__ = parse.__doc__
+    return parsed
+
+
 plugin.step(
     "EXTEND",
     writes=("window",),
@@ -870,7 +889,7 @@ plugin.step(
     starts_with=lambda p: bool(p._next and p._next.token_type == TokenType.NUMBER),
     doc="Random rows: `sample 100` for a count, `sample 10%` for a share.",
     example="from events sample 100",
-)(sample)
+)(_ends_the_order(sample))
 
 plugin.step(
     "PER",
@@ -919,7 +938,7 @@ plugin.step(
     doc="Walk a hierarchy down from the rows so far: "
     "`recurse(parent_key [, max_depth])`; adds a `_level` column.",
     example="from employees where id = 1 recurse(manager_id)",
-)(recurse)
+)(_ends_the_order(recurse))
 # spine by month(date) ( aggregates ): group by, with gaps filled
 plugin.step(
     "SPINE",

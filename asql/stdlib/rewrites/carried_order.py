@@ -93,18 +93,23 @@ def _give(reader: exp.Select, ctx: Context, done: set[int]) -> None:
     if staging.stage_order(stage) is not None:
         _give(stage, ctx, done)
     try:
-        keys = staging.stage_keys(stage)
+        keys = staging.stage_keys(stage, ctx.schema)
+        staging.positions_kept(reader, ctx.schema)
     except staging.OrderNotKept as refused:
         from asql.stdlib.diagnostics.syntax import ORDER_NOT_KEPT
 
+        # The parser refuses these where the step is written; a tree built
+        # another way is refused here, naming the last step that wrote on
+        # the reader.
+        step = reader.meta.get(staging.LAST_STEP, "step")
         written = refused.key.sql(dialect="asql")
         raise ASQLCompilationError.from_code(
             ORDER_NOT_KEPT,
             node=refused.key,
-            step="step",
+            step=step,
             key=written,
             why=refused.why,
-            remedy=refused.remedy.format(key=written, step="step"),
+            remedy=refused.remedy.format(key=written, step=step),
         ) from None
     if not keys:
         return
@@ -166,6 +171,7 @@ def hide_carried_helpers(ast: exp.Expr, ctx: Context) -> exp.Expr:
     """Leave the helper columns `give_carried_orders` added out of what
     each SELECT returns (see the module docstring)."""
     target = ctx.target or ""
+    schema = ctx.schema
     for select in list(ast.find_all(exp.Select)):
         order = select.args.get("order")
         names: list[str] = []
@@ -180,7 +186,7 @@ def hide_carried_helpers(ast: exp.Expr, ctx: Context) -> exp.Expr:
             names = [*names, *(name for name in hidden if name not in names)]
             keys = keys or ", ".join(hidden)
         if names:
-            _hide(select, names, qualifier, keys, target)
+            _hide(select, names, qualifier, keys, target, schema)
     return ast
 
 
@@ -204,6 +210,7 @@ def _hide(
     qualifier: str | None,
     keys: str,
     target: str,
+    schema: t.Any,
 ) -> None:
     expressions: list[exp.Expr] = []
     for projection in select.expressions:
@@ -215,7 +222,7 @@ def _hide(
         if not supports_column_exclude(target) and not any(
             star.args.get(arg) for arg in ("except_", "except", "replace", "rename")
         ):
-            listed = _listed(select, projection, names)
+            listed = _listed(select, projection, names, schema)
         if listed is not None:
             expressions.extend(listed)
             continue
@@ -233,65 +240,17 @@ def _hide(
 
 
 def _listed(
-    select: exp.Select, projection: exp.Expr, hidden: list[str]
+    select: exp.Select, projection: exp.Expr, hidden: list[str], schema: t.Any
 ) -> list[exp.Expr] | None:
     """The columns of the `*` `projection` but the `hidden` ones, by name,
-    when the statement names them all; else None."""
+    when the statement (or the schema) names them all; else None."""
     table = projection.table if isinstance(projection, exp.Column) else None
-    relation = _relation(select, table)
-    names = _relation_names(select, relation) if relation is not None else None
+    relation = staging.relation_of(select, table)
+    names = (
+        staging.relation_names(select, relation, schema)
+        if relation is not None
+        else None
+    )
     if names is None or len(set(names)) != len(names):
         return None
     return [exp.column(name, table=table) for name in names if name not in hidden]
-
-
-def _relation(select: exp.Select, table: str | None) -> exp.Expr | None:
-    from_ = select.args.get("from_")
-    relations = [from_.this] if from_ is not None else []
-    joins = [join.this for join in select.args.get("joins") or []]
-    if table is None:
-        return relations[0] if relations and not joins else None
-    return next(
-        (each for each in [*relations, *joins] if each.alias_or_name == table), None
-    )
-
-
-def _relation_names(select: exp.Select, relation: exp.Expr) -> list[str] | None:
-    """The names of the columns `relation`, a source of `select`, has: a
-    subquery's or a stage's, as far as their projections say."""
-    if isinstance(relation, exp.Subquery) and isinstance(relation.this, exp.Select):
-        return _output_names(relation.this)
-    if isinstance(relation, exp.Table) and not relation.db:
-        stage = staging.find_stage(select, relation.name)
-        return _output_names(stage) if stage is not None else None
-    return None
-
-
-def _output_names(select: exp.Select) -> list[str] | None:
-    names: list[str] = []
-    for projection in select.expressions:
-        star = (
-            projection
-            if isinstance(projection, exp.Star)
-            else projection.this
-            if isinstance(projection, exp.Column)
-            and isinstance(projection.this, exp.Star)
-            else None
-        )
-        if star is None:
-            if not projection.alias_or_name:
-                return None
-            names.append(projection.alias_or_name)
-            continue
-        table = projection.table if isinstance(projection, exp.Column) else None
-        relation = _relation(select, table)
-        inner = _relation_names(select, relation) if relation is not None else None
-        if inner is None:
-            return None
-        gone = {
-            each.name
-            for each in star.args.get("except_") or star.args.get("except") or []
-        }
-        renamed = {each.this.name: each.alias for each in star.args.get("rename") or []}
-        names.extend(renamed.get(name, name) for name in inner if name not in gone)
-    return names

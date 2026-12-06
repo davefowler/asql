@@ -252,9 +252,13 @@ takes its place. A step never sees that ordering: the parser only notes on
 the `SELECT` which stage it reads in order, and the `ORDER BY` (with a column
 added to the stage when the rows no longer have a key by its name) is written
 once the whole query is parsed. A step that returns another `SELECT` keeps
-the order when that `SELECT` reads the query it was given (`select * from
-(query) as w`); one that reads anything else is refused with
-`ERR-ORDER-NOT-KEPT`, since the `order by` before it would be lost.
+the order when that `SELECT` reads the query it was given as its `FROM`
+(`select * from (query) as w`), unless it is a `SELECT DISTINCT` whose
+columns do not hold the key. One that reads the query some other way
+(joined beside another table, or `distinct` without the key) is refused
+with `ERR-ORDER-NOT-KEPT`, since the `order by` before it would be lost.
+One that does not read the query at all (`select 1 as one`) returns rows
+that have no order to keep.
 
 The table is `asql.dialect.staging.STAGE_BEFORE`; ASQL's own steps are
 registered with it. `writes=()` is for a step that writes none of these or

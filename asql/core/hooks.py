@@ -227,8 +227,10 @@ class StepDef:
       (`asql.dialect.staging.undeclared_stage_before`). The ordering of a
       stage the query reads is not on the SELECT a step is handed (it is
       written at the compile stage); a step that returns another SELECT
-      keeps it only by reading the query it was given, else
-      ERR-ORDER-NOT-KEPT. `reads_output=False` is its
+      keeps it by reading the query it was given as its FROM (and, for a
+      SELECT DISTINCT, holding the key); one that reads it some other way
+      is ERR-ORDER-NOT-KEPT, and one that does not read it at all has no
+      order to keep. `reads_output=False` is its
       word that it completes the SELECT it follows (staged after an ORDER
       BY or a DISTINCT only), `after_limit=True` that it may follow a
       `limit` or `offset`.

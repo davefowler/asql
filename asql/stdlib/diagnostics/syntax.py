@@ -152,8 +152,12 @@ ORDER_NOT_KEPT = plugin.diagnostic(
         "created_at limit 5 where ...`: another column would change which "
         "rows are equal), for a key that reads a column the select leaves "
         "out together with an alias of a window function, an aggregate or "
-        "another alias, nor after a plugin's step that returns rows it did "
-        "not read from the ones it was given."
+        "another alias, for a position (`order by 2`) under a `*` whose "
+        "columns are not known when a step gives the rows other columns "
+        "(name the column, or pass a `schema=`), nor after a plugin's step "
+        "that reads the rows it was given in a way that loses their order "
+        "(beside other rows, or `distinct` rows without the key). A plugin "
+        "step that returns rows it did not read at all has no order to keep."
     ),
 )
 
