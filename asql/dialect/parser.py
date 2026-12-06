@@ -1462,6 +1462,15 @@ class ASQLParser(Parser):
         projection = list(query.expressions)
         result = t.cast("exp.Query | None", step.parse(self, query))
         if (
+            result is not None
+            and transform_name not in ("LIMIT", "OFFSET")
+            and (result.args.get("limit") or result.args.get("offset"))
+        ):
+            # `limit N offset M` is a pair when one follows the other. After
+            # any other step (`limit 3 select a offset 2`, a plugin's
+            # `top 2 by x offset 1`) the second reads the rows the first kept.
+            result.meta[staging.PAGED_BY_STEP] = True
+        if (
             order is not None
             and result is query
             and query.args.get("order") is order

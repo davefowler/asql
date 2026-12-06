@@ -145,7 +145,7 @@ def limit(p: ASQLParser, query: exp.Query) -> exp.Query:
     limit_ = p._parse_limit(skip_limit_token=True)
     if limit_ is None:
         p.raise_coded(dx.MISSING_NUMBER, after="limit")
-    if query.args.get("limit"):
+    if query.args.get("limit") or query.meta.get(staging.PAGED_BY_STEP):
         query = _stage_in_order(p, query, "limit")
     return query.limit(limit_, copy=False)
 
@@ -154,7 +154,7 @@ def offset(p: ASQLParser, query: exp.Query) -> exp.Query:
     """`offset N`. With the `limit` before or after it, it is SQL's pair
     (skip N, then keep); a second offset skips rows of what the first left."""
     number = _number(p, "offset")
-    if query.args.get("offset"):
+    if query.args.get("offset") or query.meta.get(staging.PAGED_BY_STEP):
         query = _stage_in_order(p, query, "offset")
     return query.offset(number, copy=False)
 

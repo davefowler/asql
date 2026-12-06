@@ -233,17 +233,19 @@ of them cannot be merged past what the `SELECT` already has:
 | `"qualify"` | filters on windows the `SELECT` already computes | `limit`, `offset` |
 | `"distinct"` | drops duplicate rows | `limit`, `offset` |
 | `"order"` | sorts | `limit`, `offset` |
-| `"limit"`, `"offset"` | keeps or skips rows | nothing |
+| `"limit"`, `"offset"` | keeps or skips rows | `limit`, `offset` |
 | `"source"` | pivots or samples the `FROM` | anything |
 
 The table is `asql.dialect.staging.STAGE_BEFORE`; ASQL's own steps are
 registered with it. `writes=()` is for a step that writes none of these or
 closes the stage itself (`p.close_stage`, `p.stage_for`).
 
-Two older flags stage a step that declares no `writes`: with `reads_output`
-(the default) it is staged after a `group by`, a projection or a
-keep-one-per-group, and without `after_limit=True` after a `limit` or
-`offset`.
+A step that declares no `writes` is given a stage of its own after any
+other step: whatever it does, it reads the rows so far. Two older flags
+narrow that. `reads_output=False` says the step completes the `SELECT` it
+follows (it is still staged after an `order by` or a `distinct`), and
+`after_limit=True` that it may follow a `limit` or `offset`. Prefer
+`writes`.
 
 A step's keyword is reserved where a step can start, and a table may still
 have a column of that name. Two more arguments say where the word is the

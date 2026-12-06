@@ -241,10 +241,11 @@ STAGE_BEFORE: t.Final[t.Mapping[str, frozenset[str]]] = {
     # A second ordering replaces the first; on one SELECT it would be
     # appended to it.
     "order": _PAGED | {"order"},
-    # Another step's own limit or offset. (`limit` and `offset` themselves
-    # are SQL's pair, and stage themselves: see asql/stdlib/pipeline.py.)
-    "limit": frozenset(),
-    "offset": frozenset(),
+    # A step's own limit or offset reads the rows a limit before it kept.
+    # (`limit` and `offset` themselves are SQL's pair, declare neither and
+    # stage themselves: see asql/stdlib/pipeline.py.)
+    "limit": _PAGED,
+    "offset": _PAGED,
     # The FROM itself, pivoted or unpivoted: it reads the rows of everything
     # the SELECT has.
     "source": frozenset({*_CLAUSES, "projection", "source"}),
@@ -264,14 +265,22 @@ def stage_before(query: exp.Query, writes: t.Iterable[str]) -> frozenset[str]:
 def undeclared_stage_before(
     query: exp.Query, reads_output: bool, after_limit: bool
 ) -> frozenset[str]:
-    """`stage_before` for a step that declares no `writes`, by the two flags
-    it has instead."""
-    blocking: set[str] = set()
+    """`stage_before` for a step that declares no `writes`.
+
+    What it writes is not known, so it is given a stage of its own after
+    anything at all: that is right whatever it does. `reads_output=False`
+    is the step's word that it completes the SELECT it follows, and
+    `after_limit=True` that it may follow a limit; an ORDER BY or a DISTINCT
+    is still closed first, since a step that sorts would add its keys to the
+    ones there.
+    """
+    present = clauses(query)
     if reads_output:
-        blocking |= {"group", "having", "projection", "qualify"}
+        return present - _PAGED if after_limit else present
+    blocking = {"order", "distinct"}
     if not after_limit:
         blocking |= _PAGED
-    return clauses(query) & blocking
+    return present & blocking
 
 
 def complete_bare_group(query: exp.Query) -> None:
@@ -299,6 +308,10 @@ def select_all(table: exp.Expr) -> exp.Select:
 # query.meta key: "block" once an aggregate block fixed the grouped projection, "bare"
 # for a `group by k` still awaiting its select, "selected" after that select.
 GROUP_STAGE = "asql_group_stage"
+
+# query.meta key: a step other than `limit` and `offset` ran since the LIMIT
+# or OFFSET was written (or wrote it), so it is no half of a pair any more.
+PAGED_BY_STEP = "asql_paged_by_step"
 
 # query.meta key set on the pass-through `SELECT * FROM name` that `stash as name`
 # leaves behind, so a following top-level `from` can start a new pipeline over it.

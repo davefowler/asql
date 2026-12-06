@@ -204,7 +204,7 @@ class TestSteps:
             key = exp.Ordered(this=p._parse_column(), desc=True)
             return query.order_by(key, copy=False).limit(n, copy=False)
 
-        @plugin.step("keep")
+        @plugin.step("keep", writes=("where",))
         def keep(p, query):  # keep positive amount  →  where amount > 0
             p._match_text_seq("POSITIVE")
             return query.where(
@@ -227,7 +227,7 @@ class TestSteps:
         )
 
     def test_step_that_reads_output_is_staged_after_a_group(self):
-        # The default: `keep` filters the grouped rows, from a CTE.
+        # `keep` writes a WHERE: it filters the grouped rows, from a CTE.
         sql = self.compile(
             "from orders group by region ( sum(amount) as revenue ) keep positive revenue"
         )

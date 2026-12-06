@@ -86,15 +86,20 @@ def con() -> duckdb.DuckDBPyConnection:
 top = asql.Plugin("top")
 
 
-@top.step("top", reads_output=False)
 def _top(p: t.Any, query: exp.Select) -> exp.Select:  # top 2 by id
-    n = p.expect(p._parse_number(), "a number", after="top")
-    p.expect_word("by", after=f"top {n.name}")
+    n = p.expect(p._parse_number(), "a number", after=p._prev.text)
+    p.expect_word("by", after=f"{n.name}")
     key = p.expect(p._parse_column(), "a column", after="by")
     return query.order_by(exp.Ordered(this=key, desc=True), copy=False).limit(
         n, copy=False
     )
 
+
+# The same step three times: saying nothing of what it does, saying it in
+# the older flag, and declaring what it writes.
+top.step("top")(_top)
+top.step("highest", reads_output=False)(_top)
+top.step("best", writes=("order", "limit"))(_top)
 
 PLUGINS = (top,)
 REGISTRY = ASQL.with_plugins(PLUGINS).REGISTRY
@@ -158,6 +163,8 @@ INSTANCES: dict[str, tuple[str, ...]] = {
     "RECURSE": ("recurse(parent_id)",),
     "SPINE": ("spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",),
     "TOP": ("top 2 by id",),
+    "HIGHEST": ("highest 2 by id",),
+    "BEST": ("best 2 by id",),
 }
 
 # A step that completes an earlier one and has no staged form of its own:
@@ -174,11 +181,22 @@ RANDOM_ORDER = frozenset({"SAMPLE"})
 PAGING = frozenset({"LIMIT", "OFFSET"})
 # `recurse` with no `where` before it starts from every row and returns a
 # row once for each ancestor it has: rows alike but for `_level`, which tie
-# in every ordering used here. A step after it that depends on the order of
+# in every ordering used here. `unpivot` returns each row once a column. A step after it that depends on the order of
 # rows (numbering, keeping one per group, paging) may differ between forms.
-REPEATS_ROWS = frozenset({"RECURSE"})
+REPEATS_ROWS = frozenset({"RECURSE", "UNPIVOT"})
 ORDER_SENSITIVE = frozenset(
-    {"PER", "NUMBER", "DEDUPLICATE", "QUALIFY", "LIMIT", "OFFSET", "TOP", "SELECT"}
+    {
+        "PER",
+        "NUMBER",
+        "DEDUPLICATE",
+        "QUALIFY",
+        "LIMIT",
+        "OFFSET",
+        "TOP",
+        "HIGHEST",
+        "BEST",
+        "SELECT",
+    }
 )
 
 # The spellings that order the rows, and the columns they order by. A result
@@ -189,6 +207,8 @@ ORDERING: dict[str, tuple[str, ...]] = {
     "order by id": ("id",),
     "order by -val, id": ("val", "id"),
     "top 2 by id": ("id",),
+    "highest 2 by id": ("id",),
+    "best 2 by id": ("id",),
 }
 
 
@@ -510,6 +530,10 @@ _QUALIFY = "qualify row_number() over (partition by grp order by -val, id) = 1"
 _GROUP = "group by grp (sum(val) as val, min(id) as id)"
 _AGGREGATES = "select sum(val) as val, min(id) as id, max(grp) as grp"
 _SPINE = "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)"
+_GROUP_SELECT = (
+    "`group by k select ...` is one construct: the `select` is the "
+    "projection of the grouping (and `select *` of one is SQL's own error)"
+)
 _PIVOT_KEYS = "`pivot ... group by keys` is one construct: the keys of the pivot"
 
 BY_DESIGN: dict[Key, str] = {
@@ -518,6 +542,11 @@ BY_DESIGN: dict[Key, str] = {
     ("where grp = 'a' or id > 6", "recurse(parent_id)"): _RECURSE_START,
     ("select grp", "order by id"): _ORDER_COMPLETES,
     ("select grp", "order by -val, id"): _ORDER_COMPLETES,
+    # A plugin's step that sorts, and says it completes the SELECT.
+    ("select grp", "highest 2 by id"): _ORDER_COMPLETES,
+    ("select grp", "best 2 by id"): _ORDER_COMPLETES,
+    ("group by grp", _AGGREGATES): _GROUP_SELECT,
+    ("group by grp", "select * |"): _GROUP_SELECT,
     ("select grp", _QUALIFY): _QUALIFY_COMPLETES,
     ("select id, grp, 100 - val as val", _QUALIFY): _QUALIFY_COMPLETES,
     ("replace val with 100 - val", _QUALIFY): _QUALIFY_COMPLETES,
@@ -530,44 +559,6 @@ BY_DESIGN: dict[Key, str] = {
 # Compiler bugs that are known and open. Strict: a fix has to remove the entry.
 XFAIL: dict[Key, str] = {
     # <known>
-    (
-        "group by grp",
-        "select * |",
-    ): 'the folded form is rejected (Binder Error: column "id" must appear in the GROUP BY clause or must be part of a',
-    (
-        "group by grp",
-        "select sum(val) as val, min(id) as id, max(grp) as grp",
-    ): 'the staged form is rejected (Binder Error: Referenced column "val" not found in FROM clause!)',
-    (
-        "group by grp",
-        "select sum(val) as val, min(id) as id, max(grp) as grp",
-        "replace val with 100 - val",
-    ): 'the staged form is rejected (Binder Error: Referenced column "val" not found in FROM clause!)',
-    ("number by -val, id as rn{n}", "top 2 by id", "offset 2"): "different rows",
-    ("order by -val, id", "top 2 by id"): "different rows",
-    (
-        "order by -val, id",
-        "top 2 by id",
-        "& u as u{n} on grp = u{n}.g",
-    ): "different rows",
-    ("order by id", "number by -val, id as rn{n}", "top 2 by id"): "different rows",
-    ("order by id", "top 2 by id"): "different rows",
-    (
-        "recurse(parent_id)",
-        "group by grp",
-        "select * |",
-    ): 'the folded form is rejected (Binder Error: column "id" must appear in the GROUP BY clause or must be part of a',
-    (
-        "right join u as u{n} on grp = u{n}.g",
-        "group by grp",
-        "select sum(val) as val, min(id) as id, max(grp) as grp",
-    ): 'the staged form is rejected (Binder Error: Referenced column "val" not found in FROM clause!)',
-    (
-        "select grp",
-        "top 2 by id",
-    ): 'the staged form is rejected (Binder Error: Referenced column "id" not found in FROM clause!)',
-    ("top 2 by id", "offset 2"): "different rows",
-    ("top 2 by id", "offset 2", "explode tags as tag{n}"): "different rows",
     # </known>
 }
 
@@ -869,6 +860,48 @@ class TestStarAfterAJoinHasEverySource:
             "g",
             "name",
         ]
+
+
+class TestAPluginStepReadsTheRowsSoFar:
+    """A step from a plugin wrote onto the SELECT whatever was there."""
+
+    @pytest.mark.parametrize("step", ["top", "highest", "best"])
+    def test_after_an_order_by(self, dup: duckdb.DuckDBPyConnection, step: str) -> None:
+        # Was ORDER BY g, x DESC LIMIT 2: the two lowest of `g`.
+        query = f"from dup order by g, x {step} 2 by x select x"
+        assert _rows(dup, query, plugins=PLUGINS) == [(2,), (3,)]
+
+    @pytest.mark.parametrize("step", ["top", "highest", "best"])
+    def test_an_offset_after_it_skips_rows_it_kept(
+        self, dup: duckdb.DuckDBPyConnection, step: str
+    ) -> None:
+        # Was LIMIT 2 OFFSET 1: two rows, from the second on.
+        query = f"from dup select distinct x {step} 2 by x offset 1"
+        assert _rows(dup, query, plugins=PLUGINS) == [(2,)]
+
+    @pytest.mark.parametrize("step", ["top", "best"])
+    def test_after_a_limit(self, dup: duckdb.DuckDBPyConnection, step: str) -> None:
+        # `query.limit()` would replace the limit that was there.
+        query = f"from dup select distinct x order by x limit 2 {step} 5 by x"
+        assert _rows(dup, query, plugins=PLUGINS) == [(1,), (2,)]
+
+    def test_limit_and_offset_pair_only_side_by_side(
+        self, dup: duckdb.DuckDBPyConnection
+    ) -> None:
+        # Was SELECT x ... LIMIT 2 OFFSET 1: two rows.
+        query = "from dup select distinct x order by x limit 2 select x offset 1"
+        assert _rows(dup, query) == [(2,)]
+        pair = "from dup select distinct x order by x limit 2 offset 1"
+        assert _rows(dup, pair) == [(2,), (3,)]
+
+    def test_a_step_that_declares_nothing_reads_a_stage(self) -> None:
+        (sql,) = asql.transpile("from dup where x > 1 top 2 by x", plugins=PLUGINS)
+        assert sql == (
+            "WITH __tmp1 AS (SELECT * FROM dup WHERE x > 1) "
+            "SELECT * FROM __tmp1 ORDER BY x DESC LIMIT 2"
+        )
+        (sql,) = asql.transpile("from dup where x > 1 best 2 by x", plugins=PLUGINS)
+        assert sql == "SELECT * FROM dup WHERE x > 1 ORDER BY x DESC LIMIT 2"
 
 
 def test_a_group_by_without_a_block_closed_into_a_stage_has_its_keys(
