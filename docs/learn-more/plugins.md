@@ -410,13 +410,18 @@ the same SQL. What the plain clauses say differently from the query
 elsewhere is the same in both and does not count against you. If the two
 differ, a step is the reason: `ERR-STEP-NOT-WRITTEN` if one with no `print`
 hook ran, `ERR-STEP-PRINT-HOOK` otherwise (the hook wrote text that reads
-as something else). If there are no plain clauses to compare with (what
-your step built has none that read as the query, as a DISTINCT ON), the
-error is `ERR-STEP-NOT-VERIFIED`: the text could not be checked, which is
-not to say the hook is wrong. A `print` hook that returns an empty text
-raises `ERR-STEP-PRINT-HOOK` too; `None` is how it leaves a node to another
-step.
-The query is never written as another query. An exception your step or
+as something else). If the step's text cannot be held to anything (what
+your step built has no plain clauses that read, as a DISTINCT ON, or they
+read as another query too), the error is `ERR-STEP-NOT-VERIFIED`: the text
+could not be checked, which is not to say the hook is wrong; write the
+query without the step, or keep it in SQL. A `print` hook that returns an
+empty text raises `ERR-STEP-PRINT-HOOK` too; `None` is how it leaves a node
+to another step.
+A spelling never changes what the plain form of the query would have
+meant: where the two differ, the plain clauses are written, or the query is
+refused. (What the plain clauses themselves say differently, a `= NULL`
+read as a null test, is written as it is, with or without your step.) An
+exception your step or
 hook raises while the text is read again is not a mismatch: it reaches you
 as it is.
 
