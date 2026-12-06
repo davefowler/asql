@@ -172,7 +172,9 @@ UNCHANGED = [
         "GROUP BY region ORDER BY region NULLS FIRST), __tmp2 AS (SELECT *, "
         "COALESCE(SUM(revenue) OVER (ORDER BY region NULLS FIRST ROWS BETWEEN "
         "UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS total FROM __tmp1 "
-        "ORDER BY region NULLS FIRST) SELECT * FROM __tmp2",
+        "ORDER BY region NULLS FIRST) SELECT * FROM __tmp2 "
+        # the stage `extend` closes has no order: it is given again
+        "ORDER BY region NULLS FIRST",
     ),
 ]
 

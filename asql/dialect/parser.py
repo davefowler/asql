@@ -48,6 +48,7 @@ from asql.core.hooks import (
     OperatorDef,
     StepDef,
     arguments_checked,
+    is_aggregate,
     takes_dialect,
 )
 from asql.core.passes import run_passes
@@ -64,7 +65,6 @@ from asql.dialect import staging
 from asql.dialect.staging import (
     GROUP_STAGE,
     STASHED,
-    is_plain_star_projection,
     select_all,
     unwrap_spine,
 )
@@ -98,6 +98,7 @@ class ASQLParser(Parser):
     What steps and syntax layers (asql/stdlib, plugins) call besides
     sqlglot's own methods has no underscore: `raise_coded`, `coded_error`,
     `expect`, `expect_word`, `unexpected`, `setting`, `close_stage`,
+    `stage_for`, `pivots_as_steps`,
     `aggregate_block` / `in_aggregate_block`, `step_end`, `parse_within`,
     `parse_step_expression`, `parse_step_projections`, `word_starts_step`,
     `starts_join_step`, `parenthesis_ends_step`,
@@ -200,15 +201,225 @@ class ASQLParser(Parser):
                 after=f"`{after}`",
             )
 
-    def close_stage(self, query: exp.Query, name: str | None = None) -> exp.Select:
+    def close_stage(
+        self, query: exp.Query, name: str | None = None, ordered: bool = True
+    ) -> exp.Select:
         """Close the query so far into a CTE and return `select * from` it.
 
         What a step does to read the rows of the steps before it when the
         query cannot take the step as it is (a `where` after a `limit`). The
         CTE is named `name`, or `__tmpN`.
+
+        A stage has no order of its own, so when the query was sorted the
+        ordering is given again on the query that reads it (marked
+        `staging.CARRIED_ORDER`): `order by x limit 3 where y > 1` is still
+        in the order of `x`. It has to be the ordering the stage sorted by:
+
+        - a key that is the same read against the stage's output (the column
+          itself, or the alias the key named) is repeated by name;
+        - a key of input columns the output does not hold under their names
+          (`order by x select -x as x`, `order by t.id` over a join) is
+          computed in the stage as a column of its own (`_o`, or `_o2`, ...:
+          a name the query does not have), and the reading query leaves
+          that column out and sorts by it;
+        - where neither can be done the query is refused
+          (`ERR-ORDER-NOT-KEPT`).
+
+        A random order is not given again: it would be drawn a second time.
+        `ordered=False` is for a step that ends the order (a grouping, a
+        sort of its own): nothing is carried, and nothing refused.
         """
         alias = t.cast("exp.TableAlias | None", name)  # sqlglot takes the name
-        return self._build_pipe_cte(query, [exp.Star()], alias)
+        staging.complete_bare_group(query)
+        order = query.args.get("order")
+        if (
+            not ordered
+            or order is None
+            or not isinstance(query, exp.Select)
+            or order.find(exp.Rand)
+        ):
+            return self._build_pipe_cte(query, [exp.Star()], alias)
+        # What the query returns, before the columns it is only sorted by.
+        projections = list(query.expressions)
+        helpers = list(order.meta.get(staging.CARRIED_HELPERS, ()))
+        reads_input = bool(order.meta.get(staging.ORDER_BEFORE_PROJECTION))
+        readings = [
+            staging.output_reading(query, ordered_.this, reads_input)
+            for ordered_ in order.expressions
+        ]
+        if name is not None and (helpers or any(each != "name" for each in readings)):
+            # A stage the user named has the columns the user gave it, and
+            # no other: the order of its rows ends there when they do not
+            # have the keys.
+            return self._build_pipe_cte(query, [exp.Star()], alias)
+        if helpers:
+            staging.show_helpers(query, helpers)
+            readings = [
+                staging.output_reading(query, ordered_.this, reads_input)
+                for ordered_ in order.expressions
+            ]
+        outside = exp.Order(expressions=[each.copy() for each in order.expressions])
+        outside.meta[staging.CARRIED_ORDER] = True
+        for column in outside.find_all(exp.Column):
+            column.set("table", None)
+        for kept in outside.expressions:
+            # `order by 2` counts the columns of the select it was written
+            # on; the reading query may be given others. By name it is the
+            # same column there. (Under a `*` the names are not known, and
+            # the position stays: the reading query starts as that `*`.)
+            position = kept.this
+            if isinstance(position, exp.Literal) and position.is_int:
+                index = int(position.name) - 1
+                before = projections[: index + 1]
+                if len(before) == index + 1 and not any(
+                    each.is_star for each in before
+                ):
+                    if before[index].alias_or_name:
+                        kept.set("this", staging.output_column(before[index]))
+        if not helpers and all(reading == "name" for reading in readings):
+            staged = self._build_pipe_cte(query, [exp.Star()], alias)
+            staged.set("order", outside)
+            self._closed_in_step = staged
+            return staged
+
+        def refuse(key: exp.Expr, why: str) -> t.NoReturn:
+            self.raise_coded(
+                dx.ORDER_NOT_KEPT,
+                error=ASQLCompilationError,
+                step=self._step_word,
+                key=key.sql(dialect=self.dialect),
+                why=why,
+            )
+
+        keys = [each.this for each in order.expressions]
+        for index, reading in enumerate(readings):
+            if reading is None:
+                # `select x * 2 as y order by y + x`: carried as what it is
+                # of the rows read, `x * 2 + x`.
+                of_input = staging.key_of_input(query, keys[index])
+                if of_input is None:
+                    refuse(
+                        keys[index],
+                        "it reads a column the select leaves out and an alias "
+                        "that is no expression of one row",
+                    )
+                keys[index], readings[index] = of_input, "carry"
+        distinct = query.args.get("distinct")
+        if "carry" in readings and distinct is not None and not distinct.args.get("on"):
+            first = order.expressions[readings.index("carry")].this
+            refuse(first, "the `distinct` rows do not have it")
+
+        carried: list[exp.Expr] = []
+        shown = list(query.expressions)
+        for key, kept, reading in zip(keys, outside.expressions, readings, strict=True):
+            if reading == "carry":
+                # A name nothing in the query reads or outputs, so far or (it
+                # is in the tree once added) for the next key.
+                # Under a `*` the stage has columns no one named here, and
+                # without a schema one of them could be `_o`: there the name
+                # is one of the compiler's own, as `__tmp1` is.
+                base = "__o" if any(each.is_star for each in shown) else "_o"
+                helper = staging.helper_name(query, base, self.setting("schema"))
+                carried.append(staging.carried_key(key, helper))
+                helpers.append(helper)
+                kept.set("this", exp.column(helper))
+                query.set("expressions", [*carried, *shown])
+        # The carried keys are marked: alias reuse does not offer them to the
+        # projections after them, nor read a name in them as an earlier alias.
+        staged = self._build_pipe_cte(query, [exp.Star()], alias)
+        if all(
+            not projection.is_star and projection.alias_or_name
+            for projection in projections
+        ):
+            staged.set(
+                "expressions", [staging.output_column(each) for each in projections]
+            )
+        else:
+            # The columns of a `*` have no list to repeat: all but the keys.
+            names = [exp.column(name) for name in helpers]
+            star = exp.Star(except_=names)
+            # For the message, should the target need the columns listed.
+            star.meta[staging.CARRIED_HELPERS] = ", ".join(
+                each.this.sql(dialect=self.dialect) for each in order.expressions
+            )
+            staged.set("expressions", [star])
+        outside.meta[staging.CARRIED_HELPERS] = helpers
+        staged.set("order", outside)
+        self._closed_in_step = staged
+        return staged
+
+    # The SELECT the last `close_stage` gave an ordering to carry.
+    _closed_in_step: exp.Select | None = None
+
+    def order_needs_a_helper(self, query: exp.Query) -> bool:
+        """Whether the query that reads `query` as a stage can be given its
+        ordering only through a column added to the stage for it (see
+        `close_stage`): a stage the user names is not given one."""
+        order = query.args.get("order")
+        if order is None or not isinstance(query, exp.Select) or order.find(exp.Rand):
+            return False
+        reads_input = bool(order.meta.get(staging.ORDER_BEFORE_PROJECTION))
+        return bool(order.meta.get(staging.CARRIED_HELPERS)) or any(
+            staging.output_reading(query, each.this, reads_input) != "name"
+            for each in order.expressions
+        )
+
+    # The step being parsed, as the user wrote its keyword: for a message.
+    _step_word = "step"
+
+    def stage_for(self, query: exp.Query, *writes: str) -> exp.Query:
+        """`query`, closed into a stage first if a step that writes these
+        parts of a SELECT cannot be merged into it (the names and the rule
+        are `asql.dialect.staging.STAGE_BEFORE`).
+
+        For a step that finds out what it writes while it parses: a `select`
+        with an aggregate in it. A step that sorts or groups ("order",
+        "group", "source": `staging.ENDS_ORDER`) takes the place of an
+        ordering carried from a stage before it.
+        """
+        ends_order = bool(staging.ENDS_ORDER.intersection(writes))
+        if ends_order:
+            staging.take_carried_order(query)
+        if staging.stage_before(query, writes):
+            return self.close_stage(query, ordered=not ends_order)
+        return query
+
+    @contextlib.contextmanager
+    def pivots_as_steps(self) -> t.Iterator[None]:
+        """While a table is parsed inside this, a `pivot` or `unpivot` after
+        it is not read as part of the table: it is left to start a step."""
+        before, self._pivots_are_steps = self._pivots_are_steps, True
+        try:
+            yield
+        finally:
+            self._pivots_are_steps = before
+
+    _pivots_are_steps = False
+
+    @contextlib.contextmanager
+    def _nested_query(self) -> t.Iterator[None]:
+        """A query inside another starts with none of what the parser holds
+        about the place the outer one was at: `join (from b pivot ...) as b`
+        is inside `pivots_as_steps`, and the pivot is the inner query's."""
+        before = (self._pivots_are_steps, self._one_pivot)
+        self._pivots_are_steps = self._one_pivot = False
+        try:
+            yield
+        finally:
+            self._pivots_are_steps, self._one_pivot = before
+
+    # While the FROM of a pipeline is parsed: `from t unpivot ... pivot ...`
+    # is the table with its first pivot, and the second is the next step,
+    # over the rows of the first (SQL reads both with the table).
+    _one_pivot = False
+
+    def _parse_pivots(self) -> list[exp.Pivot] | None:
+        if self._pivots_are_steps:
+            return None
+        if self._one_pivot:
+            pivot = self._parse_pivot()
+            return [pivot] if pivot else None
+        return super()._parse_pivots()
 
     @contextlib.contextmanager
     def aggregate_block(self) -> t.Iterator[None]:
@@ -401,6 +612,10 @@ class ASQLParser(Parser):
 
         # Check if current token is a transform keyword
         if self._curr and self._curr.text.upper() in self.RESERVED_STEP_WORDS:
+            return None
+        # `from t unpivot ... pivot ...`: the second pivot is the next step,
+        # not the name of the first.
+        if self._curr and self._curr.token_type in (TokenType.PIVOT, TokenType.UNPIVOT):
             return None
         return super()._parse_table_alias(alias_tokens)
 
@@ -607,6 +822,11 @@ class ASQLParser(Parser):
                 after=operation.__name__.lower(),
             )
 
+        # The rows of a set operation have no order, and SQL takes no ORDER
+        # BY on a side of one: an ordering carried for a stage ends here.
+        for side_query in (this, expression):
+            if isinstance(side_query, exp.Expr):
+                staging.take_carried_order(side_query)
         combined = self.expression(
             operation(
                 this=this,
@@ -656,6 +876,8 @@ class ASQLParser(Parser):
     # from asql/stdlib/steps.py. A step is found by its token type when it
     # has one (WHERE, `&`), else by its word.
     STEPS: t.ClassVar[dict[str, StepDef]]
+    # The steps a query defined with `def name() = ...`, on the instance.
+    DEFINED_STEPS: frozenset[str] = frozenset()
     TOKEN_STEPS: t.ClassVar[dict[TokenType, StepDef]]
     WORD_STEPS: t.ClassVar[frozenset[str]]
     # Step words are never read as a table alias (`from orders sample 10`).
@@ -1108,10 +1330,9 @@ class ASQLParser(Parser):
 
         # The call itself changes nothing; the steps it expands to stage
         # themselves against the query.
-        step = StepDef(
-            keyword=upper, parse=expand, reads_output=False, after_limit=True
-        )
+        step = StepDef(keyword=upper, parse=expand, writes=())
         self.STEPS = {**self.STEPS, upper: step}  # type: ignore[misc]
+        self.DEFINED_STEPS = self.DEFINED_STEPS | {upper}
         self.WORD_STEPS = self.WORD_STEPS | {upper}  # type: ignore[misc]
         self.RESERVED_STEP_WORDS = self.RESERVED_STEP_WORDS | {upper}  # type: ignore[misc]
 
@@ -1166,7 +1387,7 @@ class ASQLParser(Parser):
                 # expression is checked.
                 key_expr: exp.Expr = group_expr
                 for node in key_expr.walk(prune=lambda n: isinstance(n, exp.Select)):
-                    if isinstance(node, exp.AggFunc):
+                    if is_aggregate(node):
                         aggregate = node.sql(dialect="duckdb")
                         raise ASQLSyntaxError.at_node(
                             dx.AGGREGATE_IN_GROUP_BY,
@@ -1408,39 +1629,63 @@ class ASQLParser(Parser):
         and raises.
         """
         step = self.STEPS[transform_name]
-        if query.args.get("group") and step.reads_output:
-            stage = query.meta.get(GROUP_STAGE)
-            if stage == "bare" and _reads_a_pivot(query):
-                # `pivot ... group by k`: the pivot makes the columns, so
-                # the grouped rows are complete without a `select`.
-                query = self._build_pipe_cte(query, [exp.Star()])
-            elif stage == "bare" and transform_name == "SELECT":
-                query.meta[GROUP_STAGE] = "selected"
-            elif stage == "bare":
-                self.raise_coded(
-                    dx.STEP_AFTER_BARE_GROUP,
-                    self._prev,
-                    ASQLCompilationError,
-                    step=transform_name.lower(),
-                )
-            else:
-                query = self._build_pipe_cte(query, [exp.Star()])
-        elif (
-            query.args.get("limit") or query.args.get("offset")
-        ) and not step.after_limit:
+        self._step_word = (self._prev.text if self._prev else transform_name).lower()
+        # A step that sorts, or whose rows are groups, takes the place of an
+        # ordering the query only carries for the stage it reads.
+        ends_order = step.writes is not None and bool(
+            staging.ENDS_ORDER.intersection(step.writes)
+        )
+        if ends_order:
+            staging.take_carried_order(query)
+        blocking = (
+            staging.stage_before(query, step.writes)
+            if step.writes is not None
+            else staging.undeclared_stage_before(
+                query, step.reads_output, step.after_limit
+            )
+        )
+        # A `group by k` without a block awaits its `select`. (Not after a
+        # pivot: the pivot makes the columns, so the grouped rows are
+        # complete as they are.)
+        bare = query.meta.get(GROUP_STAGE) == "bare" and not staging.reads_a_pivot(
+            query
+        )
+        if bare and "group" in blocking and transform_name == "SELECT":
+            query.meta[GROUP_STAGE] = "selected"
+        elif bare and "group" in blocking:
+            self.raise_coded(
+                dx.STEP_AFTER_BARE_GROUP,
+                self._prev,
+                ASQLCompilationError,
+                step=transform_name.lower(),
+            )
+        elif blocking:
             # `limit 10 where x = 1` filters the ten rows, not the table.
-            query = self._build_pipe_cte(query, [exp.Star()])
-        elif not is_plain_star_projection(query) and step.reads_output:
-            # An earlier select (or except/rename/replace) fixed the
-            # projection; this step reads it.
-            query = self._build_pipe_cte(query, [exp.Star()])
-        elif query.args.get("qualify") and step.reads_output:
-            # `per user first by -ts where ...` filters the rows the dedupe
-            # kept; on the same SELECT the WHERE would run before QUALIFY.
-            query = self._build_pipe_cte(query, [exp.Star()])
-        order = query.args.get("order")
+            query = self.close_stage(query, ordered=not ends_order)
+        # A step that does not say what it writes is handed the query without
+        # the ordering it carries (a `top 5 by x` would add its key to it),
+        # and the ordering is put back if the step left the rows in it.
+        held = staging.take_carried_order(query) if step.writes is None else None
+        order = held or query.args.get("order")
         projection = list(query.expressions)
+        self._closed_in_step = None
         result = t.cast("exp.Query | None", step.parse(self, query))
+        closed = t.cast("exp.Select | None", self._closed_in_step)
+        if held is not None and result is not None:
+            staging.give_back_order(result, held)
+        if result is not None:
+            staging.hide_helpers(result)
+        if (
+            result is not None
+            and transform_name not in ("LIMIT", "OFFSET")
+            # A `def` step is its body, spliced in: no step of its own.
+            and transform_name not in self.DEFINED_STEPS
+            and (result.args.get("limit") or result.args.get("offset"))
+        ):
+            # `limit N offset M` is a pair when one follows the other. After
+            # any other step (`limit 3 select a offset 2`, a plugin's
+            # `top 2 by x offset 1`) the second reads the rows the first kept.
+            result.meta[staging.PAGED_BY_STEP] = True
         if (
             order is not None
             and result is query
@@ -1449,6 +1694,17 @@ class ASQLParser(Parser):
             and query.expressions != projection
         ):
             order.meta[staging.ORDER_BEFORE_PROJECTION] = True
+        elif (
+            result is not None
+            and result is closed
+            and staging.carried_order(result) is not None
+            and not result.args.get("group")
+            and not staging.is_plain_star_projection(result)
+        ):
+            # The step closed the stage itself and then wrote the columns
+            # (`limit 2 replace x with running_sum(x)`): the ordering it
+            # was given is of the stage's rows.
+            result.args["order"].meta[staging.ORDER_BEFORE_PROJECTION] = True
         return result
 
     # sqlglot reads these clauses of a SELECT in whatever order they come.
@@ -1518,9 +1774,10 @@ class ASQLParser(Parser):
         return self._parse_asql_trailing_transforms(parsed)
 
     def _parse_wrapped_select(self, table: bool = False) -> exp.Expr | None:
-        if self._curr and self._curr.token_type == TokenType.FROM:
-            return self._parse_query(nested=True)
-        return super()._parse_wrapped_select(table=table)
+        with self._nested_query():
+            if self._curr and self._curr.token_type == TokenType.FROM:
+                return self._parse_query(nested=True)
+            return super()._parse_wrapped_select(table=table)
 
     def _parse_select_query(
         self,
@@ -1537,9 +1794,10 @@ class ASQLParser(Parser):
             and self._curr
             and self._curr.token_type == TokenType.FROM
         ):
-            return self._parse_query(
-                nested=True, parse_set_operation=parse_set_operation
-            )
+            with self._nested_query():
+                return self._parse_query(
+                    nested=True, parse_set_operation=parse_set_operation
+                )
         return super()._parse_select_query(
             nested=nested,
             table=table,
@@ -1569,7 +1827,11 @@ class ASQLParser(Parser):
         with_ = self._parse_with()
 
         # Parse FROM clause
-        from_ = self._parse_from()
+        self._one_pivot = True
+        try:
+            from_ = self._parse_from()
+        finally:
+            self._one_pivot = False
         if not from_:
             # Not a FROM-first ASQL query; let the base parser handle it via _parse_statement fallback.
             self._retreat(start_index)
@@ -1602,16 +1864,7 @@ class ASQLParser(Parser):
                 return None
             query = result
 
-        if query.meta.get(GROUP_STAGE) == "bare" and not query.find(exp.Pivot):
-            # `group by a` with nothing reading it: the distinct keys. (After
-            # a pivot the keys are the pivot's own, set by its pass.)
-            group = query.args["group"]
-            query.select(
-                *(unwrap_spine(key).copy() for key in group.expressions),
-                append=False,
-                copy=False,
-            )
-            query.meta[GROUP_STAGE] = "selected"
+        staging.complete_bare_group(query)
 
         following = self._parse_pipeline_after_stash(
             query, nested=nested, parse_set_operation=parse_set_operation
@@ -1956,7 +2209,10 @@ class ASQLParser(Parser):
             query.meta.get(STASHED)
             and self._curr
             and self._curr.token_type == TokenType.FROM
-            and staging.passthrough_cte_name(query) is not None
+            and (
+                staging.passthrough_cte_name(query) is not None
+                or query.meta.get(staging.STASHED_AS_IS) == query.sql()
+            )
         ):
             return None
         next_query = self._parse_query(
@@ -1978,6 +2234,9 @@ class ASQLParser(Parser):
     ) -> exp.Select:
         """Never reuse an auto CTE name a `stash as __tmpN` already took, and
         keep the WITH recursive when it was (sqlglot builds a new one)."""
+        # `group by k stash as s`: the stage holds the keys, as the query
+        # would if it ended there.
+        staging.complete_bare_group(query)
         with_ = query.args.get("with_")
         recursive = bool(with_ and with_.args.get("recursive"))
         if alias_cte is None:
@@ -2259,11 +2518,6 @@ class ASQLParser(Parser):
         )
         built.meta.pop(ARGUMENTS_CHECKED_META, None)
         return built
-
-
-def _reads_a_pivot(query: exp.Query) -> bool:
-    source = query.args.get("from_")
-    return source is not None and bool(source.this.args.get("pivots"))
 
 
 def _layer(fn: t.Callable[..., t.Any], inner: t.Callable[..., t.Any]) -> t.Any:

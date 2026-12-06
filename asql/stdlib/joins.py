@@ -29,7 +29,11 @@ def join(p: ASQLParser, query: exp.Select, kind: str = "INNER") -> exp.Select:
     (`& other on ...`) included; `on user_id` alone is the foreign-key
     shorthand, expanded once the schema is known.
     """
-    this = p._parse_table()
+    # `join b pivot ...`: the pivot is the next step, over the joined rows.
+    # (Read with the table, as SQL has it, it would pivot `b` alone on some
+    # targets and the whole join on others.)
+    with p.pivots_as_steps():
+        this = p._parse_table()
     if not this:
         return query
 

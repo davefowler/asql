@@ -204,7 +204,7 @@ class TestSteps:
             key = exp.Ordered(this=p._parse_column(), desc=True)
             return query.order_by(key, copy=False).limit(n, copy=False)
 
-        @plugin.step("keep")
+        @plugin.step("keep", writes=("where",))
         def keep(p, query):  # keep positive amount  →  where amount > 0
             p._match_text_seq("POSITIVE")
             return query.where(
@@ -218,6 +218,36 @@ class TestSteps:
         (sql,) = asql.transpile(query, plugins=[self._plugin()])
         return sql
 
+    @pytest.mark.parametrize("writes", [("wher",), "where", ("where", 3)])
+    def test_writes_is_checked_when_the_step_is_registered(self, writes):
+        # Was a KeyError: 'wher' (or 'w') when a query used the step.
+        plugin = asql.Plugin("typo")
+        with pytest.raises(ValueError, match=r"writes.*'group'.*'where'"):
+            plugin.step("typo", writes=writes)(lambda p, query: query)
+
+    def test_the_names_writes_takes_are_the_table_s(self):
+        from asql.core.hooks import WRITES
+        from asql.dialect.staging import STAGE_BEFORE
+
+        assert set(STAGE_BEFORE) == WRITES
+
+    def test_the_documented_staging_table_is_the_table(self):
+        import re
+        from pathlib import Path
+
+        from asql.dialect.staging import STAGE_BEFORE
+
+        page = Path(__file__).parent.parent / "docs" / "learn-more" / "plugins.md"
+        documented = {}
+        for line in page.read_text().splitlines():
+            cells = [cell.strip() for cell in line.strip("|").split("|")]
+            names = re.findall(r'`"(\w+)"`', cells[0])
+            if line.startswith('| `"') and len(cells) == 3:
+                for name in names:
+                    documented[name] = frozenset(re.findall(r"`(\w+)`", cells[2]))
+        assert documented == dict(STAGE_BEFORE)
+        assert "`distinct_on`" in page.read_text()
+
     def test_step_completes_the_select_it_follows(self):
         assert self.compile(
             "from orders group by region ( sum(amount) as revenue ) top 5 by revenue"
@@ -227,7 +257,7 @@ class TestSteps:
         )
 
     def test_step_that_reads_output_is_staged_after_a_group(self):
-        # The default: `keep` filters the grouped rows, from a CTE.
+        # `keep` writes a WHERE: it filters the grouped rows, from a CTE.
         sql = self.compile(
             "from orders group by region ( sum(amount) as revenue ) keep positive revenue"
         )
@@ -881,6 +911,192 @@ def _word_steps() -> asql.Plugin:
 WORD_STEPS = _word_steps()
 
 
+def _udaf() -> asql.Plugin:
+    plugin = asql.Plugin("udaf")
+
+    # A warehouse's own aggregate: nothing sqlglot knows to be one.
+    @plugin.function(aggregate=True)
+    def my_agg(x):
+        return exp.Anonymous(this="MY_AGG", expressions=[x])
+
+    return plugin
+
+
+_ITEMS = "from orders & order_items on orders.order_id = order_items.order_id "
+_MOST = "(from orders select max(cost))"
+
+
+def _without_parentheses(outcome: str) -> str:
+    """An outcome with the parentheses a plugin function puts around an
+    argument taken out; an error code as it is."""
+    if outcome.startswith(("ERR-", "WARN-")):
+        return outcome
+    tree = sqlglot.parse_one(outcome, read="duckdb")
+    return tree.transform(
+        lambda node: node.this if isinstance(node, exp.Paren) else node
+    ).sql("duckdb")
+
+
+class TestADeclaredAggregateIsOneEverywhere:
+    """Every pass that asks "is this an aggregate" gives a function declared
+    `aggregate=True` the answer it gives `stddev`, an aggregate sqlglot
+    knows and no pass has a rule of its own for. The passes used to test
+    the node's class (`exp.AggFunc`), which an `exp.Anonymous` is not."""
+
+    @staticmethod
+    def _outcome(query: str, function: str, write: str, schema: bool) -> str:
+        from tests.execution.test_execution import _fanout_schema
+
+        try:
+            (sql,) = asql.transpile(
+                query.replace("AGG(", f"{function}("),
+                write=write,
+                plugins=[_udaf()],
+                schema=_fanout_schema() if schema else None,
+            )
+        except asql.errors.ASQLError as error:
+            return str(error.code)
+        return sql.replace(function.upper(), "AGG").replace(function, "AGG")
+
+    @pytest.mark.parametrize(
+        ("query", "write", "schema"),
+        [
+            # Each of these differs from the built-in without the helper
+            # (`is_aggregate` answering for `exp.AggFunc` alone).
+            # (a) alias reuse: an alias read inside an aggregate, on a target
+            # without lateral aliases
+            ("from orders select cost as c, AGG(c) as total", "postgres", False),
+            # (e) spine: a key read inside an aggregate is the table's
+            # column, not the spine's
+            (
+                "from orders spine by month(created_at) (AGG(month(created_at)) as m)",
+                "duckdb",
+                False,
+            ),
+            (
+                f"from orders select cost as c, AGG(c + {_MOST}) as total",
+                "postgres",
+                False,
+            ),
+            # (b) fan-out: the one side's aggregate over a join that repeats
+            # its rows is protected, or refused where it cannot be
+            (_ITEMS + "select AGG(orders.shipping_cost) as ship", "duckdb", True),
+            (
+                _ITEMS
+                + "group by orders.customer_id (AGG(orders.shipping_cost) as ship)",
+                "duckdb",
+                True,
+            ),
+            (
+                _ITEMS + "group by orders.customer_id (AGG(orders.shipping_cost) as "
+                "ship, AGG(order_items.quantity) as q)",
+                "duckdb",
+                True,
+            ),
+            (
+                _ITEMS + "group by orders.customer_id (AGG(order_items.quantity) as q)",
+                "duckdb",
+                True,
+            ),
+            (
+                _ITEMS
+                + "group by order_items.product_id (AGG(orders.shipping_cost) as ship)",
+                "duckdb",
+                True,
+            ),
+            (
+                _ITEMS + f"select AGG(orders.shipping_cost + {_MOST}) as ship",
+                "duckdb",
+                True,
+            ),
+            # (c) where it may be written, and what it reads
+            ("from orders group by AGG(cost)", "duckdb", False),
+            ("from orders limit 3 select AGG(cost) as total", "duckdb", False),
+            ("from orders order by cost select AGG(cost) as total", "duckdb", False),
+            ("from orders offset 2 select AGG(cost) as total", "duckdb", False),
+            # (d) an argument with an aggregate of its own in it (a scalar
+            # subquery's) is still the argument of one aggregate call
+            (f"from orders group by AGG(cost + {_MOST})", "duckdb", False),
+            (
+                f"from orders limit 3 select AGG(cost + {_MOST}) as total",
+                "duckdb",
+                False,
+            ),
+            (
+                f"from orders order by cost select AGG(cost + {_MOST}) as total",
+                "duckdb",
+                False,
+            ),
+            (
+                f"from orders limit 3 select AGG(case when cost > {_MOST} then 1 end) "
+                "as total",
+                "duckdb",
+                False,
+            ),
+        ],
+    )
+    def test_as_a_built_in_aggregate(self, query: str, write: str, schema: bool):
+        declared = self._outcome(query, "my_agg", write, schema)
+        built_in = self._outcome(query, "stddev", write, schema)
+        assert _without_parentheses(declared) == _without_parentheses(built_in)
+
+    def test_an_expansion_made_of_aggregates_is_its_parts(self):
+        # `(sum(r) - sum(c)) / sum(r)` is not one aggregate call: the sums
+        # are, and each is found as one (here, by the alias pass).
+        plugin = asql.Plugin("margin")
+
+        @plugin.function(aggregate=True)
+        def margin(revenue, cost):
+            return exp.Div(
+                this=exp.paren(
+                    exp.Sub(this=exp.Sum(this=revenue), expression=exp.Sum(this=cost))
+                ),
+                expression=exp.Sum(this=revenue.copy()),
+            )
+
+        (sql,) = asql.transpile(
+            "from orders select cost as c, margin(c, c) as m",
+            write="postgres",
+            plugins=[plugin],
+        )
+        # The alias is read inside each sum, as inside a built-in one: no
+        # stage for `c`, as an aggregate that hid its parts would need.
+        assert "WITH" not in sql
+        assert sql.count("SUM(cost)") == 3
+
+    def test_what_those_are(self):
+        # So that the comparison above is not of two wrong answers.
+        outcome = self._outcome
+        assert outcome("from orders group by AGG(cost)", "my_agg", "duckdb", False) == (
+            "ERR-AGGREGATE-IN-GROUP-BY"
+        )
+        assert (
+            outcome(
+                "from orders select cost as c, AGG(c) as total",
+                "my_agg",
+                "postgres",
+                False,
+            )
+            == "SELECT cost AS c, AGG(cost) AS total FROM orders"
+        )
+        assert (
+            outcome(
+                _ITEMS + "group by orders.customer_id (AGG(orders.shipping_cost) as "
+                "ship, AGG(order_items.quantity) as q)",
+                "my_agg",
+                "duckdb",
+                True,
+            )
+            == "ERR-FANOUT-UNPROTECTED"
+        )
+        assert "SELECT DISTINCT order_items.order_id" in outcome(
+            _ITEMS + "select AGG(orders.shipping_cost) as ship",
+            "my_agg",
+            "duckdb",
+            True,
+        )
+
+
 class TestWordStepStarts:
     def _compile(self, query: str) -> str:
         (sql,) = asql.transpile(query, plugins=[WORD_STEPS])
@@ -971,6 +1187,8 @@ PARSER_SURFACE = (
     "unexpected",
     "setting",
     "close_stage",
+    "stage_for",
+    "pivots_as_steps",
     "aggregate_block",
     "in_aggregate_block",
     "step_end",

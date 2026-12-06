@@ -46,7 +46,7 @@ from asql.core.macros import nested_too_deeply
 from asql.core.provenance import DEFINITIONS_META, SETTINGS_META, origin_of
 from asql.dialect import ASQL
 from asql.dialect.generator import ASQLGenerator, trunc_sql
-from asql.dialect.staging import AUTO_CTE_RE, ORDER_BEFORE_PROJECTION
+from asql.dialect.staging import AUTO_CTE_RE, ORDER_BEFORE_PROJECTION, written_order
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 from asql.functions import (
@@ -660,7 +660,7 @@ class VisualASQLGenerator(Generator):
 
         # ORDER BY written before the select: its names are input columns,
         # so it stays before the select in the steps.
-        order = expression.args.get("order")
+        order = written_order(expression)
         if sample_stage and not sample_stage.get("per"):
             order = None  # ORDER BY RANDOM() LIMIT N belong to the sample stage
         order_first = order is not None and bool(

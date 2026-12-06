@@ -250,10 +250,18 @@ def test_window_order_is_not_guessed_when_its_column_is_gone() -> None:
         ASQLCompilationError, match="ERR-WINDOW-ORDER-COLUMN-DROPPED"
     ) as raised:
         transpile(
-            "from orders order by created_at select id, amount "
+            "from (from orders order by created_at select id, amount) "
             "select id, running_sum(amount) as total"
         )
     assert "created_at" in str(raised.value)
+    # In one pipeline the stage carries the key, and the window runs in it.
+    sql = transpile(
+        "from orders order by created_at select id, amount "
+        "select id, running_sum(amount) as total",
+        dialect="duckdb",
+    )
+    assert "OVER (ORDER BY _o NULLS FIRST" in sql
+    assert sql.endswith("FROM __tmp2 ORDER BY _o NULLS FIRST")
 
 
 def test_grouped_running_total_runs_in_order() -> None:

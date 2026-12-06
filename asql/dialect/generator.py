@@ -13,6 +13,7 @@ from sqlglot.optimizer.scope import find_all_in_scope
 from sqlglot.transforms import eliminate_window_clause
 
 from asql.core.diagnostics import Declared, DiagnosticDef
+from asql.core.hooks import has_aggregates
 from asql.core.macros import nested_too_deeply
 from asql.dialect.staging import ORDER_BEFORE_PROJECTION
 from asql.errors import ASQLCompilationError
@@ -737,7 +738,7 @@ class ASQLGenerator(Generator):
                     dx.SQL_ALL_SHORTHAND,
                     value,
                 )
-            if not value.find(exp.AggFunc):
+            if not has_aggregates(value):
                 keys.append(self.sql(value))
         return keys
 
@@ -838,7 +839,7 @@ class ASQLGenerator(Generator):
         plain = not (
             select.args.get("group")
             or select.args.get("having")
-            or any(p.find(exp.Window, exp.AggFunc) for p in select.expressions)
+            or any(p.find(exp.Window) or has_aggregates(p) for p in select.expressions)
         )
         if plain and not any(
             not column.table and column.name.lower() in computed for column in read

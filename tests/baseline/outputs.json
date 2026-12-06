@@ -2861,22 +2861,22 @@
  },
  "order_before_select_shadowed_window": {
   "duckdb": [
-   "SELECT id, amount AS CREATED_AT, LAG(id, 1) OVER (ORDER BY orders.created_at NULLS FIRST) AS p FROM orders ORDER BY orders.created_at NULLS FIRST LIMIT 5"
+   "WITH __tmp1 AS (SELECT * FROM orders ORDER BY created_at NULLS FIRST LIMIT 5) SELECT id, amount AS CREATED_AT, LAG(id, 1) OVER (ORDER BY __tmp1.created_at NULLS FIRST) AS p FROM __tmp1 ORDER BY __tmp1.created_at NULLS FIRST"
   ],
   "postgres": [
-   "SELECT id, amount AS CREATED_AT, LAG(id, 1) OVER (ORDER BY orders.created_at NULLS FIRST) AS p FROM orders ORDER BY orders.created_at NULLS FIRST LIMIT 5"
+   "WITH __tmp1 AS (SELECT * FROM orders ORDER BY created_at NULLS FIRST LIMIT 5) SELECT id, amount AS CREATED_AT, LAG(id, 1) OVER (ORDER BY __tmp1.created_at NULLS FIRST) AS p FROM __tmp1 ORDER BY __tmp1.created_at NULLS FIRST"
   ],
   "snowflake": [
-   "SELECT id, amount AS CREATED_AT, LAG(id, 1) OVER (ORDER BY orders.created_at NULLS FIRST) AS p FROM orders ORDER BY orders.created_at NULLS FIRST LIMIT 5"
+   "WITH __tmp1 AS (SELECT * FROM orders ORDER BY created_at NULLS FIRST LIMIT 5) SELECT id, amount AS CREATED_AT, LAG(id, 1) OVER (ORDER BY __tmp1.created_at NULLS FIRST) AS p FROM __tmp1 ORDER BY __tmp1.created_at NULLS FIRST"
   ],
   "bigquery": [
-   "SELECT id, amount AS CREATED_AT, LAG(id, 1) OVER (ORDER BY orders.created_at) AS p FROM orders ORDER BY orders.created_at LIMIT 5"
+   "WITH __tmp1 AS (SELECT * FROM orders ORDER BY created_at LIMIT 5) SELECT id, amount AS CREATED_AT, LAG(id, 1) OVER (ORDER BY __tmp1.created_at) AS p FROM __tmp1 ORDER BY __tmp1.created_at"
   ],
   "mysql": [
-   "SELECT id, amount AS CREATED_AT, LAG(id, 1) OVER (ORDER BY orders.created_at) AS p FROM orders ORDER BY orders.created_at LIMIT 5"
+   "WITH __tmp1 AS (SELECT * FROM orders ORDER BY created_at LIMIT 5) SELECT id, amount AS CREATED_AT, LAG(id, 1) OVER (ORDER BY __tmp1.created_at) AS p FROM __tmp1 ORDER BY __tmp1.created_at"
   ],
   "asql<-duckdb": [
-   "from orders\nselect id, amount AS CREATED_AT, LAG(id, 1) OVER (ORDER BY orders.created_at) AS p\norder by orders.created_at\nlimit 5"
+   "from orders\norder by created_at\nlimit 5 stash as __tmp1\n\nfrom __tmp1\nselect id, amount AS CREATED_AT, LAG(id, 1) OVER (ORDER BY __tmp1.created_at) AS p\norder by __tmp1.created_at"
   ]
  },
  "order_before_replace_shadowed": {
@@ -9391,22 +9391,22 @@
  },
  "docs:syntax/window-functions.md#8": {
   "duckdb": [
-   "WITH __tmp1 AS (SELECT DATE_TRUNC('DAY', created_at) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date ORDER BY date NULLS FIRST), __tmp2 AS (SELECT *, COALESCE(SUM(daily_revenue) OVER (ORDER BY date NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY date NULLS FIRST) SELECT * FROM __tmp2"
+   "WITH __tmp1 AS (SELECT DATE_TRUNC('DAY', created_at) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date ORDER BY date NULLS FIRST), __tmp2 AS (SELECT *, COALESCE(SUM(daily_revenue) OVER (ORDER BY date NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY date NULLS FIRST) SELECT * FROM __tmp2 ORDER BY date NULLS FIRST"
   ],
   "postgres": [
-   "WITH __tmp1 AS (SELECT DATE_TRUNC('DAY', created_at) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date ORDER BY date NULLS FIRST), __tmp2 AS (SELECT *, COALESCE(SUM(daily_revenue) OVER (ORDER BY date NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY date NULLS FIRST) SELECT * FROM __tmp2"
+   "WITH __tmp1 AS (SELECT DATE_TRUNC('DAY', created_at) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date ORDER BY date NULLS FIRST), __tmp2 AS (SELECT *, COALESCE(SUM(daily_revenue) OVER (ORDER BY date NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY date NULLS FIRST) SELECT * FROM __tmp2 ORDER BY date NULLS FIRST"
   ],
   "snowflake": [
-   "WITH __tmp1 AS (SELECT DATE_TRUNC('DAY', created_at) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date ORDER BY date NULLS FIRST), __tmp2 AS (SELECT *, COALESCE(SUM(daily_revenue) OVER (ORDER BY date NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY date NULLS FIRST) SELECT * FROM __tmp2"
+   "WITH __tmp1 AS (SELECT DATE_TRUNC('DAY', created_at) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date ORDER BY date NULLS FIRST), __tmp2 AS (SELECT *, COALESCE(SUM(daily_revenue) OVER (ORDER BY date NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY date NULLS FIRST) SELECT * FROM __tmp2 ORDER BY date NULLS FIRST"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (SELECT DATE_TRUNC(created_at, DAY) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date ORDER BY date), __tmp2 AS (SELECT *, COALESCE(SUM(daily_revenue) OVER (ORDER BY date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY date) SELECT * FROM __tmp2"
+   "WITH __tmp1 AS (SELECT DATE_TRUNC(created_at, DAY) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date ORDER BY date), __tmp2 AS (SELECT *, COALESCE(SUM(daily_revenue) OVER (ORDER BY date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY date) SELECT * FROM __tmp2 ORDER BY date"
   ],
   "mysql": [
-   "WITH __tmp1 AS (SELECT DATE(created_at) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date ORDER BY date), __tmp2 AS (SELECT *, COALESCE(SUM(daily_revenue) OVER (ORDER BY date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY date) SELECT * FROM __tmp2"
+   "WITH __tmp1 AS (SELECT DATE(created_at) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date ORDER BY date), __tmp2 AS (SELECT *, COALESCE(SUM(daily_revenue) OVER (ORDER BY date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY date) SELECT * FROM __tmp2 ORDER BY date"
   ],
   "asql<-duckdb": [
-   "from orders\ngroup by date\nselect day(created_at) AS date, SUM(amount) AS daily_revenue\norder by date stash as __tmp1\n\nfrom __tmp1\nselect *, SUM(daily_revenue) OVER (ORDER BY date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) ?? 0 AS cumulative_revenue\norder by date stash as __tmp2\n\nfrom __tmp2"
+   "from orders\ngroup by date\nselect day(created_at) AS date, SUM(amount) AS daily_revenue\norder by date stash as __tmp1\n\nfrom __tmp1\nselect *, SUM(daily_revenue) OVER (ORDER BY date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) ?? 0 AS cumulative_revenue\norder by date stash as __tmp2\n\nfrom __tmp2\norder by date"
   ]
  },
  "docs:tutorial.md#1": {

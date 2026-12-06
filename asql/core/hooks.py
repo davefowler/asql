@@ -42,8 +42,78 @@ def arguments_checked(node: exp.Expr) -> exp.Expr:
     return node
 
 
-# On a node a function declared `aggregate=True` built.
+# On a node a function declared `aggregate=True` built: "call" when the
+# node is one aggregate call, "parts" when it is an expression made of
+# sqlglot aggregates (see `declare_aggregate`).
 AGGREGATE_META = "asql_aggregate"
+
+
+def declare_aggregate(built: exp.Expr, args: t.Sequence[t.Any]) -> exp.Expr:
+    """Mark what a function declared `aggregate=True` built from `args`.
+
+    Decided here, where the arguments can still be told from what the
+    function wrote around them: `exp.Anonymous("MY_AGG", [x])` is one
+    aggregate call whatever `x` is (`my_agg(cost + (from t select max(c)))`
+    has an aggregate in its argument, not in itself), and
+    `(sum(r) - sum(c)) / sum(r)` is an expression whose parts are aggregates.
+    """
+    given = [arg for arg in args if isinstance(arg, exp.Expr)]
+
+    def own(node: exp.Expr) -> t.Iterator[exp.Expr]:
+        # The nodes of `node` the function wrote: not an argument (the node
+        # it was given, or a copy of it), nor anything in one.
+        if any(node is arg or node == arg for arg in given):
+            return
+        yield node
+        for child in node.iter_expressions():
+            yield from own(child)
+
+    made_of_aggregates = any(isinstance(node, exp.AggFunc) for node in own(built))
+    built.meta[AGGREGATE_META] = "parts" if made_of_aggregates else "call"
+    return built
+
+
+def is_declared_aggregate(node: exp.Expr) -> bool:
+    """Whether a function declared `aggregate=True` built `node`, be it one
+    aggregate call or an expression of several (what names it: its call)."""
+    meta = node._meta
+    return bool(meta and meta.get(AGGREGATE_META))
+
+
+def is_aggregate(node: exp.Expr) -> bool:
+    """Whether `node` is an aggregate call: the one answer for every pass.
+
+    It is a sqlglot `AggFunc`, or what a function registered `aggregate=True`
+    built when the function wrote no `AggFunc` of its own
+    (`exp.Anonymous("MY_AGG", ...)`, a warehouse's own aggregate). A declared
+    expansion made of sqlglot aggregates (`(sum(r) - sum(c)) / sum(r)`) is
+    not one aggregate: its parts are, and they are found as such.
+    """
+    if isinstance(node, exp.AggFunc):
+        return True
+    meta = node._meta
+    return meta is not None and meta.get(AGGREGATE_META) == "call"
+
+
+def find_aggregates(node: exp.Expr) -> t.Iterator[exp.Expr]:
+    """The aggregate calls in `node`, itself included (see `is_aggregate`)."""
+    return (found for found in node.walk() if is_aggregate(found))
+
+
+def has_aggregates(node: exp.Expr) -> bool:
+    """Whether there is an aggregate call anywhere in `node`."""
+    return next(find_aggregates(node), None) is not None
+
+
+def aggregate_above(node: exp.Expr, *also: type[exp.Expr]) -> exp.Expr | None:
+    """The nearest ancestor of `node` that is an aggregate call, or one of
+    the classes in `also`."""
+    parent = node.parent
+    while parent is not None:
+        if is_aggregate(parent) or (also and isinstance(parent, also)):
+            return parent
+        parent = parent.parent
+    return None
 
 
 def takes_dialect(build: Builder) -> bool:
@@ -114,6 +184,26 @@ class FunctionDef:
         return (self.name, *self.aliases)
 
 
+# The parts of a SELECT a step can say it writes (`StepDef.writes`). What
+# each one is staged after is ASQL's to say: `asql.dialect.staging.STAGE_BEFORE`.
+WRITES: t.Final = frozenset(
+    {
+        "where",
+        "joins",
+        "group",
+        "window",
+        "projection",
+        "having",
+        "qualify",
+        "distinct",
+        "order",
+        "limit",
+        "offset",
+        "source",
+    }
+)
+
+
 @dataclass(frozen=True)
 class StepDef:
     """A pipeline step: `keyword ...` after a source.
@@ -123,13 +213,23 @@ class StepDef:
 
     How the step is staged against the query built so far:
 
-    - `reads_output` (default): the step reads the previous step's rows as a
-      table. After an aggregate block or a projection, that query is closed
-      into a CTE first, so `where` filters the grouped rows and not the input.
-      False for steps that complete the current SELECT (`order by`, `limit`).
-    - `after_limit`: the step may attach to a SELECT that already has
-      `limit`/`offset` (a projection, or more paging). Any other step after a
-      `limit` reads the limited rows from a CTE.
+    - `writes`: the parts of the SELECT the step writes, in the names of
+      `asql.dialect.staging.STAGE_BEFORE` ("source", "where", "joins",
+      "group", "window", "projection", "having", "qualify", "distinct",
+      "order", "limit", "offset"). A step reads the rows of the step before it, so
+      where the SELECT already has something those parts cannot be merged
+      past (a `where` after a `limit`), the query is closed into a stage
+      first and the step gets `select * from` it. `()` for a step that
+      writes none of them, or that stages the query itself
+      (`parser.stage_for`, `parser.close_stage`).
+    - A step without `writes` (None) is given a stage of its own after
+      anything but a join and a `where`
+      (`asql.dialect.staging.undeclared_stage_before`), and is handed the
+      query without an ordering carried from a stage before it, which it
+      gets back unless it sorted or grouped. `reads_output=False` is its
+      word that it completes the SELECT it follows (staged after an ORDER
+      BY or a DISTINCT only), `after_limit=True` that it may follow a
+      `limit` or `offset`.
     - `trailing`: the step may also follow a SELECT-first SQL query.
 
     `token`: the keyword is a SQL keyword token (WHERE, `&`), recognized by
@@ -155,6 +255,22 @@ class StepDef:
 
     keyword: str
     parse: t.Callable[[t.Any, t.Any], t.Any]
+    writes: tuple[str, ...] | None = None
+
+    def __post_init__(self) -> None:
+        writes: t.Any = self.writes
+        if writes is None:
+            return
+        # A str would be read as its letters.
+        if isinstance(writes, str) or not all(
+            isinstance(part, str) and part in WRITES for part in writes
+        ):
+            names = ", ".join(repr(name) for name in sorted(WRITES))
+            raise ValueError(
+                f"step {self.keyword.lower()!r}: writes={writes!r} is not a "
+                f"tuple of the parts of a SELECT a step can write: {names}"
+            )
+
     reads_output: bool = True
     after_limit: bool = False
     trailing: bool = False

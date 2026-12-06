@@ -211,6 +211,17 @@ class TestPagingAfterKeepOnePerGroupOverAJoin:
         )
         assert _xs(joined, query, dialect) == [8, 6]
 
+    @pytest.mark.parametrize("dialect", ["postgres", "mysql"])
+    @pytest.mark.parametrize(
+        "steps",
+        ["order by customers.id", "order by -customers.id, orders.id"],
+    )
+    def test_without_a_limit_the_order_is_the_result_s_too(self, dialect, steps):
+        # An ORDER BY left in the subquery orders nothing a database has to
+        # return: only DuckDB happened to keep it.
+        sql = asql.transpile(self.JOIN + steps, write=dialect)[0]
+        assert "ORDER BY" in sql[sql.rindex("_w = 1") :]
+
     def test_a_dropped_key_keeps_order_and_limit_together(self, con):
         # Ordered by a column the projection drops: order and limit are both
         # outside, the key carried out under a name the projection lacks.
@@ -328,16 +339,15 @@ class TestSecondLimitOrdersByWhatTheFirstDid:
     @pytest.mark.parametrize(
         "query",
         [
-            # No column list to write outside the stage.
-            "from orders join customers on orders.customer = customers.name "
-            "order by customers.id limit 3 limit 2",
-            "from n order by -x select x * 2 limit 3 limit 2",
-            # Another column would change what DISTINCT or the grouping keeps.
-            "from n order by -x select distinct x % 3 as y limit 3 limit 2",
-            "from n group by x % 3 as k (# as c) order by -max(x) limit 3 limit 2",
-            # One key reads an alias and a column the select does not output.
-            "from n select x * 2 as y order by y + x limit 3 limit 2",
-            "from n select x * 2 as y order by y + x offset 3 offset 2",
+            # Another column would change what DISTINCT keeps. (Written
+            # before the `select distinct`, the ordering ends there: see
+            # TestDistinctRowsWithoutTheKeyTheyWereSortedBy.)
+            "from n select distinct x % 3 as y order by -x limit 3 limit 2",
+            # One key reads a column the select does not output and an alias
+            # that is no expression of one row.
+            "from n select row_number() over (order by x) as y order by y + x "
+            "limit 3 limit 2",
+            "from n select x * 2 as y, y + 1 as z order by z + x offset 3 offset 2",
         ],
     )
     def test_an_order_that_cannot_be_kept_is_refused(self, query):
@@ -345,6 +355,48 @@ class TestSecondLimitOrdersByWhatTheFirstDid:
             asql.transpile(query, write="duckdb")
         assert error.value.code == "ERR-ORDER-NOT-KEPT"
         assert "after the `select`" in str(error.value)
+
+    @pytest.mark.parametrize(
+        ("query", "expected"),
+        [
+            # A key of one table of a join, whose `*` has no list to repeat
+            # outside the stage: all its columns but the key carried.
+            (
+                "from orders join customers on orders.customer = customers.name "
+                "order by customers.id, orders.id limit 3 limit 2 select customer, seq",
+                [("c", 1), ("c", 2)],
+            ),
+            (
+                "from orders join customers on orders.customer = customers.name "
+                "order by -customers.id, -orders.id limit 3 limit 2 select customer, seq",
+                [("d", 2), ("d", 1)],
+            ),
+            # A column without a name beside it.
+            ("from n order by -x select x * 2 limit 3 limit 2", [(40,), (38,)]),
+            # An alias and a column the select leaves out, in one key: the
+            # alias is what it stands for.
+            (
+                "from n select x * 2 as y order by -(y + x) limit 3 limit 2",
+                [(40,), (38,)],
+            ),
+            (
+                "from n select x * 2 as y order by -(y + x) offset 3 offset 2 limit 1",
+                [(30,)],
+            ),
+            # An aggregate the block does not name: one more of the group's.
+            (
+                "from n group by x % 3 as k (# as c) order by -max(x) limit 3 limit 2",
+                [(2, 7), (1, 7)],
+            ),
+        ],
+    )
+    def test_a_key_that_was_refused_is_carried(self, con, query, expected):
+        # customers.id runs against the order of the names.
+        con.sql(
+            "create table customers as select * from (values "
+            "(30, 'a'), (20, 'b'), (10, 'c'), (40, 'd')) t(id, name)"
+        )
+        assert con.sql(_sql(query)).fetchall() == expected
 
 
 @pytest.fixture
