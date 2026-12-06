@@ -9,6 +9,12 @@ CASES: dict[str, dict[str, object]] = {
     "ERR-WINDOW-NEEDS-ORDER": {
         "sql": "from sales select day, running_sum(amount) as total",
     },
+    "ERR-WINDOW-ORDER-COLUMN-DROPPED": {
+        "sql": (
+            "from sales order by day select region, amount "
+            "select region, running_sum(amount) as total"
+        ),
+    },
     "ERR-WINDOW-ORDERED-BY-ITSELF": {
         "sql": "from sales select day, running_sum(amount) as total order by total",
     },

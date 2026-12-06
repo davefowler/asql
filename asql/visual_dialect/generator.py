@@ -46,7 +46,7 @@ from asql.core.macros import nested_too_deeply
 from asql.core.provenance import DEFINITIONS_META, SETTINGS_META, origin_of
 from asql.dialect import ASQL
 from asql.dialect.generator import ASQLGenerator, trunc_sql
-from asql.dialect.staging import AUTO_CTE_RE
+from asql.dialect.staging import AUTO_CTE_RE, ORDER_BEFORE_PROJECTION
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 from asql.functions import (
@@ -58,6 +58,7 @@ from asql.functions import (
 from asql.json_schema import name_sql, quote_identifier
 from asql.stdlib import operators as stdlib_operators
 from asql.stdlib.diagnostics.visual import STAR_MODIFIER
+from asql.stdlib.rewrites.pivot_group_by import PIVOTED
 
 # Spellings for the ASQL text carried in the JSON. Function style keeps every
 # spelling a call the ASQL parser reads back to the same node (`COALESCE(a, b)`
@@ -657,6 +658,17 @@ class VisualASQLGenerator(Generator):
                 transform["comments"] = comments
             transforms.append(transform)
 
+        # ORDER BY written before the select: its names are input columns,
+        # so it stays before the select in the steps.
+        order = expression.args.get("order")
+        if sample_stage and not sample_stage.get("per"):
+            order = None  # ORDER BY RANDOM() LIMIT N belong to the sample stage
+        order_first = order is not None and bool(
+            order.meta.get(ORDER_BEFORE_PROJECTION)
+        )
+        if order is not None and order_first:
+            transforms.append(self._order_transform(order, current_columns))
+
         # GROUP BY - columns change to dimensions + aggregates
         if group := expression.args.get("group"):
             group_transforms = self._group_by_transforms(expression, group)
@@ -718,17 +730,8 @@ class VisualASQLGenerator(Generator):
             )
 
         # ORDER BY - columns unchanged
-        if (order := expression.args.get("order")) and not (
-            sample_stage and not sample_stage.get("per")
-        ):
-            transform = {
-                "type": "order_by",
-                "expressions": self._extract_order_columns(order),
-                "output_columns": current_columns.copy(),
-            }
-            if comments := self._take_comments(order):
-                transform["comments"] = comments
-            transforms.append(transform)
+        if order is not None and not order_first:
+            transforms.append(self._order_transform(order, current_columns))
 
         # LIMIT / OFFSET - columns unchanged
         for key in ("limit", "offset"):
@@ -800,6 +803,18 @@ class VisualASQLGenerator(Generator):
             return None
         return {"size": size, "per": None}
 
+    def _order_transform(
+        self, order: exp.Order, columns: list[t.Any]
+    ) -> dict[str, t.Any]:
+        transform: dict[str, t.Any] = {
+            "type": "order_by",
+            "expressions": self._extract_order_columns(order),
+            "output_columns": columns.copy(),
+        }
+        if comments := self._take_comments(order):
+            transform["comments"] = comments
+        return transform
+
     def _unfold_pivot(
         self, table_expr: exp.Expr
     ) -> tuple[exp.Expr, list[dict[str, t.Any]]] | None:
@@ -830,9 +845,15 @@ class VisualASQLGenerator(Generator):
             or not isinstance(inner, exp.Select)
             or set(inner.args) - {"expressions", "from_"}
             or not inner.args.get("from_")
-            or not isinstance(inner.args["from_"].this, exp.Table)
             or not all(self._is_plain_column(c) for c in inner.expressions)
         ):
+            return None
+        pivoted: exp.Expr = inner.args["from_"].this
+        if isinstance(pivoted, exp.Subquery) and pivoted.alias == PIVOTED:
+            # `from (query) pivot ... group by k`: the query, as written.
+            pivoted = pivoted.copy()
+            pivoted.set("alias", None)
+        elif not isinstance(pivoted, exp.Table):
             return None
         pivot_columns = {
             c.name
@@ -846,7 +867,7 @@ class VisualASQLGenerator(Generator):
         ]
         if not keys:
             return None
-        return inner.args["from_"].this, [
+        return pivoted, [
             transform,
             {"type": "group_by", "dimensions": keys, "aggregates": []},
         ]

@@ -22,5 +22,7 @@ If `asql` is missing: `uv tool install git+https://github.com/davefowler/asql`
 Check every query before you show it: `asql check query.asql --to DIALECT`.
 An error names what is wrong and has a `Fix:` line; do what it says.
 
-More, only when the task needs it: `asql skill functions` (every function
+More, only when the task needs it: `asql skill patterns` (worked examples:
+running totals, a row for every period, pivot, subqueries, set operations,
+sums across joins), `asql skill steps` and `asql skill functions` (each one
 with an example), `asql skill diagnostics` (every error and warning code).

@@ -85,7 +85,7 @@
       "patterns": [
         {
           "name": "keyword.control.asql",
-          "match": "(?i)\\b(deduplicate|distinct|group\\s+by|order\\s+by|explode|qualify|recurse|replace|except|extend|having|number|offset|rename|sample|select|cross|dense|limit|right|spine|stash|where|from|full|join|left|rank|per)\\b"
+          "match": "(?i)\\b(deduplicate|distinct|group\\s+by|order\\s+by|explode|qualify|recurse|replace|unpivot|except|extend|having|number|offset|rename|sample|select|cross|dense|limit|pivot|right|spine|stash|where|from|full|join|left|rank|per)\\b"
         }
       ]
     },

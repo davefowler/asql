@@ -384,6 +384,27 @@ SQL that ASQL cannot spell. Converting SQL to ASQL met a clause ASQL has no synt
 - Message: now() takes no arguments, and was given {arguments}
 - Fix: Write `now()`; for a moment in the past write `7 days ago`.
 
+### ERR-ORDER-BEFORE-SELECT-NAMES-OUTPUT
+
+An `order by` names a column that a later step defines. Steps run in the order they are written, so an `order by` orders the rows of the steps before it and its names are their columns. `from orders order by -total select region, amount * 2 as total` asks for an ordering by `total` before `total` exists. With a schema ASQL knows the table has no such column and says so.
+
+- Message: `order by {key}` is written before the step that defines `{key}`, and the rows it orders have no column `{key}`
+- Fix: Move the `order by` after the `select` (or the step that names `{key}`): `... select ..., ... as {key} order by {key}`.
+
+### ERR-ORDER-DIRECTION-TWICE
+
+An ordering column has its direction twice. The ordering of `per ... first by`, `last by`, `rank by`, `number by`, `dense rank by` and `deduplicate ... order by` takes a direction as a `-` before the column or as `desc` / `asc` after it. With both, `-amount desc` could mean descending said twice or the reverse of descending, so it is not read as either.
+
+- Message: `-{column} {word}` gives the direction of the ordering twice: `-` before the column and `{word}` after it
+- Fix: Write `-{column}` or `{column} desc` for the largest first, `{column}` or `{column} asc` for the smallest first.
+
+### ERR-ORDER-KEY-NEEDS-TABLE
+
+An `order by` before a `select` names a column of one of several tables. An `order by` written before a `select` orders by a column of the rows read, also when the select gives that name to another column. To keep the two apart in SQL the column is written with its table. With a join and no schema that says which table has the column, or with the column in more than one table, ASQL asks for the table.
+
+- Message: `order by {key}` is written before a step that names an output `{key}`, and the query reads {tables}: which table's `{key}` it orders by cannot be told
+- Fix: Write the table before the column (`order by <table>.{key}`) to order by that table's column, or move the `order by` after the `select` to order by the output named `{key}`.
+
 ### ERR-ORDER-POSITION-AFTER-STAR
 
 `order by <number>` counts across `*` where a window needs the ordering. A running or rolling window, `prior()` and `next()` without their own `over (order by ...)` are ordered by the expression the query's `order by` names. A position is looked up in the select list as written, and `*` there stands for however many columns the table has, so a position at or after it could be any of them, or the window itself.
@@ -587,6 +608,13 @@ A step after the limit of a set operation. In `from a union all from b limit 2 w
 - Message: `{clause}` comes after the limit of a set operation
 - Fix: Put the set operation in parentheses and continue after it (`from (... union all ...) limit 2 {clause} ...`), or move `{clause}` before the limit if it belongs to the last query.
 
+### ERR-STEP-WORD-OR-COLUMN
+
+A word reads as a function's column or as the next step. A function may be written without parentheses (`max amount`), and a column may have the name of a step. A step word after such a function is its column wherever a step does not start: `max sample` is `max(sample)`, and `order by month` followed by `sample 10` is the column `month` and a step. `stash as name` is the one step that starts the way an aliased column ends, so ASQL asks which was meant.
+
+- Message: `{function} {word} as ...` reads two ways: `{function}({word})` under an alias, or the column `{function}` and then a `{word}` step
+- Fix: Write `{function}({word})` to call the function on the column `{word}`, or `{function} | {word} as ...` to start the step.
+
 ### ERR-SYNTAX
 
 The query cannot be read. The parser stopped at a token it could not fit into the query, and no more specific code describes the mistake. The message is the parser's own; the position is the token it stopped at, and `error.context` shows the query text around it.
@@ -673,10 +701,17 @@ SET names a setting ASQL does not have. `SET name = value;` before a query sets 
 
 ### ERR-WINDOW-NEEDS-ORDER
 
-A running, rolling or prior/next window has no ordering. A running total, a rolling average and `prior()` / `next()` depend on the order of the rows. ASQL takes it from the query's `order by` unless the function has its own `over (order by ...)`. Without either the database may read the rows in any order, and the result would look plausible and change from run to run.
+A running, rolling or prior/next window has no ordering. A running total, a rolling average and `prior()` / `next()` depend on the order of the rows. ASQL takes it from the `order by` of the step the function is in, or of the rows that step reads (`group by ... order by month` and then `extend running_sum(revenue)`), unless the function has its own `over (order by ...)`. Without any of these the database may read the rows in any order, and the result would look plausible and change from run to run.
 
 - Message: {function} needs an ordering, and the query has no `order by`
-- Fix: Add `order by` to the query, or write an explicit `over (order by ...)` on the function.
+- Fix: Add an `order by` step before or after the step that holds the function, or write an explicit `over (order by ...)` on the function.
+
+### ERR-WINDOW-ORDER-COLUMN-DROPPED
+
+The ordering a window needs is by a column a later step dropped. A running or rolling window and `prior()` / `next()` take the ordering of the rows they read. When an `order by` is followed by a `select`, `except` or `group by` that leaves the ordering column out, or by a step that puts another column under its name (`replace created_at with amount`), and the window comes a step after that, the column is gone from the rows it reads. The step that holds the window may itself drop or rename over the column: the ordering was written for the rows before it.
+
+- Message: {function} needs an ordering, and the `order by {order}` before it is by a column that is not in the rows the function reads: a step since then left it out or gave its name to another column
+- Fix: Keep `{order}` up to the step before the one that holds the function, move the `order by` to just before that step, or write an explicit `over (order by ...)` on the function.
 
 ### ERR-WINDOW-ORDERED-BY-ITSELF
 
@@ -700,6 +735,13 @@ COUNT(*) beside a join that multiplies rows. `#` or `count(*)` in a query that j
 
 - Message: COUNT(*) counts joined rows at the current grain, and this join can multiply rows
 - Fix: Use COUNT(<table>.<column>) or COUNT(DISTINCT ...) to count entities; keep COUNT(*) if joined rows are what you mean to count.
+
+### WARN-ORDER-READS-INPUT-COLUMN
+
+An `order by` before a `select` reads the input column, not the output of that name. `from orders order by created_at select id, amount as created_at` has two columns called `created_at`: the one the table has and the one the select makes. Steps run in the order written, so the ordering is by the table's. Without a schema ASQL cannot check that the table has such a column, and tells you which one it took.
+
+- Message: `order by {key}` is written before the step that names an output `{key}`: the ordering reads the input column `{key}`, not the output named `{key}`
+- Fix: Move the `order by` after the `select` to order by the output named `{key}`; leave it where it is to order by the input column.
 
 ### WARN-RELATIVE-DATE-TYPE-UNKNOWN
 

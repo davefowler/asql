@@ -232,7 +232,7 @@ def test_prior_and_next_take_the_query_ordering() -> None:
 
 
 def test_prior_without_an_ordering_raises() -> None:
-    with pytest.raises(ASQLCompilationError, match="prior\\(\\) needs an ordering"):
+    with pytest.raises(ASQLCompilationError, match="`prior\\(\\)` needs an ordering"):
         asql.transpile(
             "from sales select revenue, prior(revenue) as prev", write="duckdb"
         )

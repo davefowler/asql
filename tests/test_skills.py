@@ -58,17 +58,51 @@ def test_every_asql_block_compiles(name):
     blocks = _FENCE.findall(skills.render(name))
     if name == "asql":
         assert len(blocks) >= 2
+    # The patterns page shows `pivot`, which Postgres has no form of.
+    target = "duckdb" if name == "patterns" else "postgres"
     for block in blocks:
-        assert asql.compile(block, write="postgres").sql
+        assert asql.compile(block, write=target).sql
 
 
-def test_core_page_has_every_step_and_operator():
-    page = skills.render("asql")
+def test_core_page_names_every_step_and_operator():
+    """The core page has the steps most queries use with what they do, and
+    the name of every other; the steps page has them all with an example."""
+    page, steps = skills.render("asql"), skills.render("steps")
     for step in REGISTRY.describe()["steps"]:
-        assert f"| `{step['keyword']}` |" in page
-        assert step["doc"] in page
+        assert f"`{step['keyword']}`" in page
+        assert f"| `{step['keyword']}` |" in steps
+        assert step["doc"] in steps
+        assert step["example"] in steps
+    for keyword in ("where", "select", "group by", "spine", "join", "pivot"):
+        assert f"| `{keyword}` |" in page
     for operator in REGISTRY.operators:
         assert f"{operator.spelling} " in page
+
+
+def test_core_page_points_to_every_other_page():
+    page = skills.render("asql")
+    for name in skills.PAGES:
+        if name != "asql":
+            assert f"`asql skill {name}`" in page
+
+
+def test_patterns_page_examples_run_on_the_playground_tables():
+    """The examples name real playground tables where there is one, and the
+    column names `pivot` is said to make are the ones DuckDB makes."""
+    import duckdb
+
+    connection = duckdb.connect()
+    connection.execute(
+        "create table sales as select * from (values ('north', 'web', 1.0), "
+        "('north', 'store', 2.0), ('south', 'web', 5.0)) as t(region, channel, amount)"
+    )
+    page = skills.render("patterns")
+    pivot = next(b for b in _FENCE.findall(page) if "pivot" in b)
+    result = connection.execute(asql.compile(pivot, write="duckdb").sql[0])
+    columns = [column[0] for column in result.description]
+    assert columns == ["region", "web_sum_amount", "store_sum_amount"]
+    assert all(f"`{column}`" in page for column in columns[1:])
+    assert sorted(result.fetchall()) == [("north", 1.0, 2.0), ("south", 5.0, None)]
 
 
 def test_functions_page_has_every_function_with_its_example():
@@ -95,6 +129,7 @@ def test_diagnostics_page_has_every_code_with_its_fix():
         ("SKILL.md.j2", '{{ steps("where", "no_such_step") }}'),
         ("SKILL.md.j2", '{{ names("month", "no_such_function") }}'),
         ("SKILL.md.j2", '{{ functions("no_such_function") }}'),
+        ("SKILL.md.j2", '{{ step_names("where", "no_such_step") }}'),
     ],
 )
 def test_a_name_the_registry_lacks_fails_the_render(page, call, tmp_path, monkeypatch):

@@ -44,7 +44,15 @@ from events
   per user_id, event_type last by timestamp
 ```
 
-The `-` prefix means descending order.
+The `-` prefix means descending order (`order_date desc` is the same). More
+ordering columns follow after commas, in `first by`, `last by`, `number by`,
+`rank by` and `deduplicate ... order by` alike; the usual second one breaks
+ties:
+
+```asql
+from orders
+  per customer_id first by -order_date, -id
+```
 
 ## Row Numbering
 
@@ -315,7 +323,17 @@ from orders
 ```
 
 The `order by` belongs to the `select` that holds the running function: it is
-the order the total accumulates in, and the order of the result.
+the order the total accumulates in, and the order of the result. It may also
+come first, on the grouped rows the function reads:
+
+```asql-play
+from orders
+  group by day(created_at) as date (
+    sum(amount) as daily_revenue
+  )
+  order by date
+  extend running_sum(daily_revenue) as cumulative_revenue
+```
 
 ## Next Steps
 

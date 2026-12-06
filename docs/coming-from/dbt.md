@@ -160,9 +160,9 @@ Converts to lowercase, replaces non-alphanumeric characters with hyphens, and tr
 
 **Not implemented yet**. (This is a plausible future convenience wrapper for schema-aligned unions.)
 
-### `safe_cast()` → (future) `::type?` (and defaults with `??`)
+### `safe_cast()` → `try_cast()` (and defaults with `??`)
 
-Safe casts are **not implemented yet**. For now, use dialect-specific SQL (`TRY_CAST`, `SAFE_CAST`) directly.
+The `::type?` form is **not implemented yet**. Write `try_cast(value as integer)`. It compiles to `TRY_CAST` on DuckDB and `SAFE_CAST` on BigQuery. On PostgreSQL and Snowflake it is a plain `CAST` today, which fails on a value that does not convert.
 
 ### `coalesce()` → `??`
 

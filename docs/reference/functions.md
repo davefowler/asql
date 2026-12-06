@@ -520,7 +520,7 @@ Explicit type conversion.
 value::INTEGER              -- Cast to integer
 value::DATE                 -- Cast to date
 value::TIMESTAMP            -- Cast to timestamp
-value::INTEGER?             -- Safe cast (NULL on failure)
+try_cast(value as INTEGER)  -- Safe cast (NULL on failure)
 ```
 
 ---

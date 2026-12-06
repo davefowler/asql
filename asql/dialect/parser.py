@@ -1218,7 +1218,11 @@ class ASQLParser(Parser):
         step = self.STEPS[transform_name]
         if query.args.get("group") and step.reads_output:
             stage = query.meta.get(GROUP_STAGE)
-            if stage == "bare" and transform_name == "SELECT":
+            if stage == "bare" and _reads_a_pivot(query):
+                # `pivot ... group by k`: the pivot makes the columns, so
+                # the grouped rows are complete without a `select`.
+                query = self._build_pipe_cte(query, [exp.Star()])
+            elif stage == "bare" and transform_name == "SELECT":
                 query.meta[GROUP_STAGE] = "selected"
             elif stage == "bare":
                 self.raise_coded(
@@ -1242,7 +1246,18 @@ class ASQLParser(Parser):
             # `per user first by -ts where ...` filters the rows the dedupe
             # kept; on the same SELECT the WHERE would run before QUALIFY.
             query = self._build_pipe_cte(query, [exp.Star()])
-        return t.cast("exp.Query | None", step.parse(self, query))
+        order = query.args.get("order")
+        projection = list(query.expressions)
+        result = t.cast("exp.Query | None", step.parse(self, query))
+        if (
+            order is not None
+            and result is query
+            and query.args.get("order") is order
+            and not query.args.get("group")
+            and query.expressions != projection
+        ):
+            order.meta[staging.ORDER_BEFORE_PROJECTION] = True
+        return result
 
     # sqlglot reads these clauses of a SELECT in whatever order they come.
     _ROW_LIMITS = frozenset({TokenType.LIMIT, TokenType.OFFSET, TokenType.FETCH})
@@ -1554,6 +1569,7 @@ class ASQLParser(Parser):
                     (
                         self._is_transform_boundary_token(tok.token_type, tok.text)
                         and self._ranking_keyword_starts_step(i)
+                        and not self._is_natural_function_column(i)
                     )
                     or (stop_at_join and self._starts_join_step(i))
                 )
@@ -1625,6 +1641,10 @@ class ASQLParser(Parser):
             if not expression:
                 break
             expressions.append(expression)
+            if self._index > end_index:
+                # The word the scan took for the next step was a column
+                # (`max sample, a`): the list ends at the step after it.
+                end_index = self._boundary_from_here()
 
             if not self._match(TokenType.COMMA):
                 break
@@ -1643,6 +1663,17 @@ class ASQLParser(Parser):
 
         self._reject_leftover_tokens(end_index)
         return expressions
+
+    def _boundary_from_here(self) -> int:
+        """The index of the next step, which may be the current token."""
+        if self._index >= self._tokens_size:
+            return self._index
+        current = self._tokens[self._index]
+        if self._is_transform_boundary_token(
+            current.token_type, current.text
+        ) and self._ranking_keyword_starts_step(self._index):
+            return self._index
+        return self._find_transform_boundary_index()
 
     def _reject_leftover_tokens(self, end_index: int) -> None:
         """Raise if a payload parse stopped before the next pipeline step.
@@ -1881,23 +1912,157 @@ class ASQLParser(Parser):
         build = self.NATURAL_FUNCTIONS.get(self._curr.text.upper())
         if not build:
             return None
+        function = self._curr
         self._advance()
 
-        if self._curr and self._curr.text.lower() == "of":
+        of = bool(self._curr and self._curr.text.lower() == "of")
+        if of:
             self._advance()
 
-        if self._is_natural_argument():
+        if self._is_natural_argument(function, of):
             column_expr = self._parse_column()
             if column_expr:
                 return self._call_builder(build, [column_expr])
         self._retreat(start_index)
         return None
 
-    def _is_natural_argument(self) -> bool:
+    def _is_natural_argument(self, function: Token, of: bool) -> bool:
+        """The word after a paren-free function's name is its argument.
+
+        A step word is one too (`max sample`, `month extend`: columns may be
+        named so) unless a step starts there: `order by month` and then
+        `extend revenue * 2 as doubled` is the column `month` and a step.
+        """
         token = self._curr
-        if not token or token.token_type != TokenType.VAR:
+        if not token or token.token_type in (TokenType.IDENTIFIER, TokenType.STRING):
             return False
-        return token.text.lower() not in self._NOT_AN_ARGUMENT
+        word = token.text.upper()
+        if word not in self.WORD_STEPS:
+            return (
+                token.token_type == TokenType.VAR
+                and token.text.lower() not in self._NOT_AN_ARGUMENT
+            )
+        if not self._word_starts_step(self._index):
+            return True
+        if (
+            word == "STASH"
+            and not of
+            and not self._in_aggregate_block
+            and not self._paren_depth_at(self._index)
+        ):
+            # `max stash as v`: `max(stash)` with an alias, or the column
+            # `max` and then `stash as v`. Both are queries.
+            raise self.coded_error(
+                dx.STEP_WORD_OR_COLUMN,
+                token=token,
+                function=function.text,
+                word=token.text,
+            )
+        # `sum of` has to have an argument, and no step starts inside a block.
+        return of or word == "STASH"
+
+    def _paren_depth_at(self, index: int) -> int:
+        """How many parentheses are open before the token at `index`."""
+        depth = 0
+        for token in self._tokens[:index]:
+            if token.token_type == TokenType.L_PAREN:
+                depth += 1
+            elif token.token_type == TokenType.R_PAREN:
+                depth -= 1
+        return depth
+
+    # What follows a step word when it starts its step; for the others, the
+    # start of an operand (`extend total * 2 as double`, `per customer_id ...`).
+    _STEP_STARTS_WITH: t.ClassVar[dict[str, tuple[str, ...]]] = {
+        "DEDUPLICATE": ("BY",),
+        "DENSE": ("RANK", "BY"),
+        "NUMBER": ("BY",),
+        "RANK": ("BY",),
+        "SPINE": ("BY",),
+        "STASH": ("AS",),
+    }
+    _OPERAND_START = frozenset(
+        {
+            TokenType.VAR,
+            TokenType.IDENTIFIER,
+            TokenType.NUMBER,
+            TokenType.STRING,
+            TokenType.L_PAREN,
+        }
+    )
+
+    def _word_starts_step(self, i: int) -> bool:
+        """The step word at `i` is followed by what its step starts with, so
+        it is the step and not a column of that name."""
+        tokens = self._tokens
+        word = tokens[i].text.upper()
+        following = self._STEP_STARTS_WITH.get(word)
+        if following is not None:
+            texts = [
+                token.text.upper() for token in tokens[i + 1 : i + 1 + len(following)]
+            ]
+            return texts == list(following)
+        if i + 1 >= len(tokens):
+            return False
+        after = tokens[i + 1]
+        if word == "SAMPLE":
+            return after.token_type == TokenType.NUMBER
+        if word == "RECURSE":
+            # `recurse(parent_id)`; `group by month recurse (sum(x) as s)`,
+            # with a space, is a key and its aggregate block.
+            return after.token_type == TokenType.L_PAREN and (
+                tokens[i].end + 1 == after.start
+                or not self._parenthesis_ends_the_step(i + 1)
+            )
+        if after.token_type not in self._OPERAND_START:
+            return False
+        if after.token_type == TokenType.L_PAREN:
+            # `group by month extend (sum(x) as s)`: a parenthesis that ends
+            # the step is its aggregate block; `extend (a + b) as c` goes on.
+            return not self._parenthesis_ends_the_step(i + 1)
+        if after.token_type != TokenType.VAR:
+            return True
+        text = after.text.upper()
+        if text.lower() in self._NOT_AN_ARGUMENT or any(
+            text == operator.words[0] for operator in self.INFIX_OPERATORS
+        ):
+            return False
+        # `max extend rename a as b`: the word after is itself a step.
+        return not (text in self.WORD_STEPS and self._word_starts_step(i + 1))
+
+    def _parenthesis_ends_the_step(self, opening: int) -> bool:
+        """After the `)` that closes the `(` at `opening` comes the next step,
+        a closing parenthesis or the end of the query."""
+        tokens, depth = self._tokens, 0
+        for i in range(opening, len(tokens)):
+            kind = tokens[i].token_type
+            depth += (kind == TokenType.L_PAREN) - (kind == TokenType.R_PAREN)
+            if depth == 0:
+                if i + 1 >= len(tokens):
+                    return True
+                following = tokens[i + 1]
+                return (
+                    following.token_type == TokenType.R_PAREN
+                    or self._is_transform_boundary_token(
+                        following.token_type, following.text
+                    )
+                )
+        return False
+
+    def _is_natural_function_column(self, i: int) -> bool:
+        """The step word at `i` follows a paren-free function's name and no
+        step starts there, so it is that function's column (`max sample`)."""
+        tokens = self._tokens
+        name = i - 1
+        if name > self._index and tokens[name].text.lower() == "of":
+            name -= 1
+        return (
+            name >= self._index
+            and tokens[name].token_type == TokenType.VAR
+            and tokens[name].text.upper() in self.NATURAL_FUNCTIONS
+            and tokens[i].text.upper() in self.WORD_STEPS
+            and not self._word_starts_step(i)
+        )
 
     def _call_builder(
         self, build: t.Callable[..., exp.Expr], args: list[exp.Expr]
@@ -1906,6 +2071,11 @@ class ASQLParser(Parser):
         if takes_dialect(build):
             return build(args, dialect=self.dialect)
         return build(args)
+
+
+def _reads_a_pivot(query: exp.Query) -> bool:
+    source = query.args.get("from_")
+    return source is not None and bool(source.this.args.get("pivots"))
 
 
 def _layer(fn: t.Callable[..., t.Any], inner: t.Callable[..., t.Any]) -> t.Any:

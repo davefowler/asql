@@ -16,6 +16,10 @@ CASES: dict[str, dict[str, object]] = {
     "ERR-MISSING-KEYWORD": {"sql": "from orders explode tags tag"},
     "ERR-MISSING-NUMBER": {"sql": "from orders offset x"},
     "ERR-MISSING-OPEN-PAREN": {"sql": "from employees recurse manager_id"},
+    "ERR-ORDER-DIRECTION-TWICE": {
+        "sql": "from orders per customer_id first by -created_at desc"
+    },
+    "ERR-STEP-WORD-OR-COLUMN": {"sql": "from orders select max stash as top"},
     "ERR-UNCLOSED-QUOTE": {"sql": "from orders where status = 'paid"},
     "ERR-UNCLOSED": {"sql": "from orders select first(a order by b"},
     "ERR-UNEXPECTED-TOKEN": {"sql": "from orders where x = 1 foo bar"},

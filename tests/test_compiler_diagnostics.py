@@ -215,7 +215,7 @@ def test_unsafe_join_error_points_at_the_join() -> None:
 def test_prior_without_an_ordering() -> None:
     error = _error("from sales select day, prior(amount) as before")
     assert error.code == "ERR-WINDOW-NEEDS-ORDER"
-    assert error.message.startswith("prior() needs an ordering")
+    assert error.message.startswith("`prior()` needs an ordering")
 
 
 def test_ordering_by_the_position_of_the_window_itself() -> None:

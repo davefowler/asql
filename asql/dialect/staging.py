@@ -64,6 +64,11 @@ GROUP_STAGE = "asql_group_stage"
 # leaves behind, so a following top-level `from` can start a new pipeline over it.
 STASHED = "asql_stashed"
 
+# Order.meta key: the `order by` was written before a step that set the
+# projection of the same SELECT (`order by created_at select amount as
+# created_at`), so its names are columns of the rows read, never the aliases.
+ORDER_BEFORE_PROJECTION = "asql_order_before_projection"
+
 # Names the pipe parser gives the stages it closes itself.
 AUTO_CTE_RE = re.compile(r"__tmp\d+")
 

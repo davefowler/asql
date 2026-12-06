@@ -19,6 +19,7 @@ from asql.dialect.staging import (
     except_columns,
     expression_list,
     is_plain_star_projection,
+    passthrough_cte_name,
 )
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
@@ -161,10 +162,11 @@ def _per_qualify(
             keyword="by",
             after="`per ... last`" if reverse_order else "`per ... first`",
         )
-    order_expr, order_desc = _order_column(p)
+    ordering = _order_columns(p)
     if reverse_order:
-        order_desc = not order_desc
-    return _keep_first_row(p, query, partition_cols, order_expr, order_desc)
+        for ordered in ordering:
+            ordered.set("desc", not ordered.args.get("desc"))
+    return _keep_first_row(p, query, partition_cols, ordering)
 
 
 def _per_window(
@@ -181,28 +183,40 @@ def _per_window(
     """
     if not p._match_text_seq("BY"):
         p.raise_coded(dx.MISSING_KEYWORD, keyword="by", after=f"`per ... {written}`")
-    order_expr, order_desc = _order_column(p)
+    ordering = _order_columns(p)
     alias = _alias_after_as(p)
     return _add_window(
-        p,
-        query,
-        expr_class,
-        partition_cols,
-        order_expr,
-        order_desc,
-        alias or default_alias,
+        p, query, expr_class, partition_cols, ordering, alias or default_alias
     )
 
 
-def _order_column(p: ASQLParser) -> tuple[exp.Expr, bool]:
-    """Parse order column with optional - prefix for DESC."""
-    order_desc = False
-    if p._match(TokenType.DASH):
-        order_desc = True
-    order_expr = p._parse_column()
-    if order_expr is None:
-        p.raise_coded(dx.MISSING_EXPRESSION, what="a column to order by", after="by")
-    return t.cast(exp.Expr, order_expr), order_desc
+def _order_columns(p: ASQLParser) -> list[exp.Ordered]:
+    """The ordering of a ranking step: `-col`, `col desc`, and more of them
+    after commas (`first by -order_date, -id`)."""
+    ordering: list[exp.Ordered] = []
+    while True:
+        dashed = descending = bool(p._match(TokenType.DASH))
+        column = p._parse_column()
+        if column is None:
+            p.raise_coded(
+                dx.MISSING_EXPRESSION,
+                what="a column to order by",
+                after="`,`" if ordering else "by",
+            )
+        word = p._curr
+        if p._match(TokenType.DESC) or p._match(TokenType.ASC):
+            if dashed:
+                # `-col desc`: descending said twice, or `-(col desc)`.
+                raise p.coded_error(
+                    dx.ORDER_DIRECTION_TWICE,
+                    token=word,
+                    column=column.sql(dialect="asql"),
+                    word=word.text.lower(),
+                )
+            descending = word.token_type == TokenType.DESC
+        ordering.append(exp.Ordered(this=column, desc=descending))
+        if not p._match(TokenType.COMMA):
+            return ordering
 
 
 def _alias_after_as(p: ASQLParser) -> str | None:
@@ -217,16 +231,14 @@ def _keep_first_row(
     p: ASQLParser,
     query: exp.Query,
     partition_cols: list[exp.Expr],
-    order_expr: exp.Expr,
-    order_desc: bool,
+    ordering: list[exp.Ordered],
 ) -> exp.Query:
     """Add QUALIFY ROW_NUMBER() OVER (...) = 1 to query."""
     # Build window: ROW_NUMBER() OVER (PARTITION BY ... ORDER BY ...)
-    order = exp.Ordered(this=order_expr, desc=order_desc)
     row_num = exp.Window(
         this=exp.RowNumber(),
         partition_by=partition_cols,
-        order=exp.Order(expressions=[order]),
+        order=exp.Order(expressions=ordering),
     )
 
     # QUALIFY ROW_NUMBER() = 1
@@ -241,17 +253,15 @@ def _add_window(
     query: exp.Query,
     window_func: type[exp.Func],
     partition_cols: list[exp.Expr],
-    order_expr: exp.Expr,
-    order_desc: bool,
+    ordering: list[exp.Ordered],
     alias: str,
 ) -> exp.Query:
     """Add a window function to the SELECT list."""
     # Build window: func() OVER (PARTITION BY ... ORDER BY ...)
-    order = exp.Ordered(this=order_expr, desc=order_desc)
     window = exp.Window(
         this=window_func(),
         partition_by=partition_cols,
-        order=exp.Order(expressions=[order]),
+        order=exp.Order(expressions=ordering),
     )
 
     # Add as aliased column to SELECT
@@ -271,12 +281,11 @@ def _rank_step(
     if not p._match_text_seq("BY"):
         return None
 
-    order_expr, order_desc = _order_column(p)
+    ordering = _order_columns(p)
     alias = _alias_after_as(p)
 
     # Build window: func() OVER (ORDER BY ...)
-    order = exp.Ordered(this=order_expr, desc=order_desc)
-    window = exp.Window(this=window_func(), order=exp.Order(expressions=[order]))
+    window = exp.Window(this=window_func(), order=exp.Order(expressions=ordering))
 
     # Add as aliased column to SELECT
     aliased = exp.Alias(this=window, alias=exp.to_identifier(alias or default_alias))
@@ -325,10 +334,8 @@ def deduplicate(p: ASQLParser, query: exp.Query) -> exp.Query:
         )
 
     # Parse order expression with optional - prefix
-    order_expr, order_desc = _order_column(p)
-
-    # Same as: per <cols> first by <order_col>
-    return _keep_first_row(p, query, partition_cols, order_expr, order_desc)
+    # Same as: per <cols> first by <order_cols>
+    return _keep_first_row(p, query, partition_cols, _order_columns(p))
 
 
 def spine_by(p: ASQLParser, query: exp.Select) -> exp.Select:
@@ -353,11 +360,54 @@ def spine_by(p: ASQLParser, query: exp.Select) -> exp.Select:
     return grouping._project(query, marked, aggregates)
 
 
+def pivot(p: ASQLParser, query: exp.Query) -> exp.Query:
+    """`pivot agg by col values (...)` and `unpivot a, b into name, value`
+    after other steps.
+
+    Straight after `from table` the pivot is read with the table, as SQL
+    has it. Here the rows so far become a stage and the pivot reads that:
+
+        WITH __tmp1 AS (... joins, filters ...) SELECT * FROM __tmp1 PIVOT(...)
+    """
+    p._retreat(p._index - 1)  # `_parse_pivot` starts at the keyword
+    keyword = p._curr.text.lower() if p._curr else "pivot"
+    node = p._parse_pivot()
+    if node is None:
+        p.raise_coded(dx.MISSING_EXPRESSION, what="what to pivot", after=keyword)
+    if passthrough_cte_name(query) is None:
+        query = p._build_pipe_cte(query=query, expressions=[exp.Star()])
+    query.args["from_"].this.set("pivots", [node])
+    return query
+
+
+def _except_is_set_operation(p: ASQLParser) -> bool:
+    """`except` with a query after it (`except from b select x`, `except
+    all ...`, `except (...)`) is the set operation, as `union` and
+    `intersect` are; with column names after it, it drops them."""
+    following = p._tokens[p._index + 1 :]
+    if following and following[0].token_type in (TokenType.ALL, TokenType.DISTINCT):
+        return True
+    # `except (from ...)` and `except ((from ...))`, not `except (a, b)`.
+    first = next(
+        (token for token in following if token.token_type != TokenType.L_PAREN), None
+    )
+    return first is not None and first.token_type in (
+        TokenType.FROM,
+        TokenType.SELECT,
+        TokenType.WITH,
+    )
+
+
 def except_(p: ASQLParser, query: exp.Query) -> exp.Query:
     """Parse EXCEPT column operator."""
     # EXCEPT col1, col2 - exclude columns
+    wrapped = p._match(TokenType.L_PAREN)  # `except (a, b)`, as SQL has it
     columns = p._parse_csv(p._parse_column)
-    if not columns:
+    if wrapped:
+        p._match_r_paren()
+    # Anything but a column name would be left out of the list, and the
+    # query would compile with the column still there.
+    if not columns or not all(isinstance(c, exp.Column) and c.name for c in columns):
         p.raise_coded(dx.MISSING_NAME, what="one or more column names", after="except")
 
     # In maintainer-style dialects, prefer mutating the query projection in-place
@@ -711,11 +761,29 @@ plugin.step(
     example="from posts explode tags as tag",
 )(explode)
 
+plugin.step(
+    "PIVOT",
+    token=TokenType.PIVOT,
+    doc="Rows to columns, one per listed value: `pivot aggregate by col values "
+    "('a', 'b')`, then `group by` the columns that stay as rows.",
+    example=(
+        "from sales pivot sum(amount) by channel values ('web', 'store') "
+        "group by region"
+    ),
+)(pivot)
+plugin.step(
+    "UNPIVOT",
+    token=TokenType.UNPIVOT,
+    doc="Columns to rows: `unpivot jan, feb into month, amount`.",
+    example="from quarterly_metrics unpivot q1, q2, q3, q4 into quarter, value",
+)(pivot)
+
 # Column operators adjust the projection in place, so they may follow a limit
 # and may trail a SELECT-first query.
 plugin.step(
     "EXCEPT",
     token=TokenType.EXCEPT,
+    guard=lambda p: not _except_is_set_operation(p),
     after_limit=True,
     trailing=True,
     doc="Drop the named columns and keep the rest.",
@@ -745,8 +813,9 @@ plugin.step(
 
 plugin.step(
     "PER",
-    doc="Within each group of rows: `per keys first by -col` keeps one row per "
-    "group; `per keys number by col` (or `rank by`) numbers them.",
+    doc="Within each group of rows: `per keys first by -col, -id` keeps one row "
+    "per group (the second column breaks ties); `per keys number by col` (or "
+    "`rank by`) numbers them.",
     example="from orders per customer_id first by -created_at",
 )(per)
 plugin.step(

@@ -18,15 +18,21 @@ from asql.stdlib.diagnostics.grouping import (
     PIVOT_GROUP_WITH_AGGREGATES,
 )
 
+# The name a parenthesized pivot source gets under the key subquery.
+PIVOTED = "_pivoted"
+
 
 def apply_pivot_group_by(stmt: exp.Expr) -> exp.Expr:
     """Fold a trailing GROUP BY on a pivoted source into the pivot's source."""
     for select in list(stmt.find_all(exp.Select)):
         group = select.args.get("group")
         from_ = select.args.get("from_")
-        if group is None or from_ is None or not isinstance(from_.this, exp.Table):
+        if group is None or from_ is None:
             continue
+        # A table, or a parenthesized query: `from (from a & b ...) pivot ...`.
         table = from_.this
+        if not isinstance(table, (exp.Table, exp.Subquery)):
+            continue
         pivots = table.args.get("pivots") or []
         if not pivots or any(p.args.get("unpivot") for p in pivots):
             continue
@@ -53,6 +59,8 @@ def apply_pivot_group_by(stmt: exp.Expr) -> exp.Expr:
 
         source = table.copy()
         source.set("pivots", None)
+        if isinstance(source, exp.Subquery) and not source.alias:
+            source.set("alias", exp.TableAlias(this=exp.to_identifier(PIVOTED)))
         inner = exp.select(*needed.values()).from_(source)
         table.replace(exp.Subquery(this=inner, pivots=[p.copy() for p in pivots]))
         select.set("group", None)

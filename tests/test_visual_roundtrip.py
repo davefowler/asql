@@ -229,6 +229,79 @@ CASES: list[tuple[str, str]] = [
         'from orders pivot sum(amount) by status values ("pending", "shipped") group by customer_id',
     ),
     ("unpivot", "from quarterly_metrics unpivot q1, q2, q3, q4 into quarter, value"),
+    # pivot / unpivot after a step, and of a parenthesized source
+    (
+        "pivot_after_where",
+        "from orders where amount > 0 "
+        'pivot sum(amount) by status values ("pending", "shipped") group by customer_id',
+    ),
+    (
+        "pivot_after_select",
+        "from orders select customer_id, status, amount "
+        'pivot sum(amount) by status values ("pending", "shipped") group by customer_id',
+    ),
+    (
+        "pivot_after_join",
+        "from orders & customers on orders.customer_id = customers.id "
+        'pivot # by status values ("pending", "shipped") group by region',
+    ),
+    (
+        "pivot_after_limit",
+        "from orders order by -amount limit 10 "
+        'pivot # by status values ("pending", "shipped") group by customer_id',
+    ),
+    (
+        "pivot_then_steps",
+        'from orders pivot # by status values ("pending", "shipped") '
+        "group by customer_id where pending_num > 0 select customer_id",
+    ),
+    (
+        "pivot_parenthesized_source",
+        "from (from orders & customers on orders.customer_id = customers.id "
+        "select customers.region, orders.status) "
+        'pivot # by status values ("pending", "shipped") group by region',
+    ),
+    (
+        "unpivot_after_where",
+        "from quarterly_metrics where region = 'north' "
+        "unpivot q1, q2 into quarter, value",
+    ),
+    (
+        "unpivot_after_join",
+        "from quarterly_metrics & regions on quarterly_metrics.region_id = regions.id "
+        "unpivot q1, q2 into quarter, value",
+    ),
+    # an `order by` before a select that gives its key's name to another column
+    (
+        "order_before_select_shadowed",
+        "from orders order by created_at select id, amount as created_at",
+    ),
+    (
+        "order_before_select_shadowed_window",
+        "from orders order by created_at limit 5 "
+        "select id, amount as CREATED_AT, prior(id) as p",
+    ),
+    (
+        "order_before_replace_shadowed",
+        "from orders order by created_at replace created_at with amount",
+    ),
+    (
+        "order_inherited_shadowed",
+        "from orders select id, amount, created_at order by created_at "
+        "select id, amount as created_at, prior(id) as p",
+    ),
+    # several ordering columns in a ranking step
+    ("per_first_two_keys", "from orders per customer_id first by -order_date, -id"),
+    ("per_last_two_keys", "from orders per customer_id last by order_date, id"),
+    ("per_first_desc_word", "from orders per customer_id first by order_date desc, id"),
+    ("per_rank_two_keys", "from orders per customer_id rank by -amount, id as r"),
+    ("rank_two_keys", "from orders rank by -amount, id as r"),
+    ("number_two_keys", "from orders number by -order_date, id as n"),
+    ("dense_rank_two_keys", "from orders dense rank by -amount, -id as r"),
+    (
+        "deduplicate_two_keys",
+        "from orders deduplicate by customer_id order by -order_date, -id",
+    ),
     ("multi_statement", "from a where x = 1;\nfrom b where y = 2"),
     (
         "def_expression",

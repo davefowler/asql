@@ -291,6 +291,42 @@ def count_shorthand(p: ASQLParser, token: Token | None = None) -> exp.Expr:
     return count
 
 
+def _starts_call(p: ASQLParser) -> bool:
+    """A function call is next: `try_cast(`, `nullif(`. The name may be a
+    keyword token of its own (`left`, `replace`)."""
+    return bool(
+        p._curr
+        and p._next
+        and p._next.token_type == TokenType.L_PAREN
+        and p._curr.token_type != TokenType.L_PAREN
+        and p._curr.text[:1].isalpha()
+        # `name (` with a space is a group key and its aggregate block.
+        and p._curr.end + 1 == p._next.start
+    )
+
+
+def _starts_a_step(p: ASQLParser) -> bool:
+    """The current word is a step word where its step starts (`sample 10`)."""
+    return bool(
+        p._curr
+        and p._curr.text.upper() in p.WORD_STEPS
+        and p._word_starts_step(p._index)
+        # No step starts inside an aggregate block: `(# stash as n)`.
+        and not p._in_aggregate_block
+    )
+
+
+def _column_named_like_a_step(p: ASQLParser) -> bool:
+    """`number`, `rename` and `replace` are tokens of their own; where no
+    step starts they are column names like any other word."""
+    return bool(
+        p._curr
+        and p._curr.token_type not in (TokenType.VAR, TokenType.STRING)
+        and p._curr.text.upper() in p.WORD_STEPS
+        and not p._word_starts_step(p._index)
+    )
+
+
 def _count_shorthand(p: ASQLParser) -> exp.Expr:
     """Parse ASQL # count shorthand (called after # is consumed).
 
@@ -308,7 +344,11 @@ def _count_shorthand(p: ASQLParser) -> exp.Expr:
         # We now have ## - parse the column for distinct count
         if p._advance_past_count_star():
             return exp.Count(this=exp.Distinct(expressions=[exp.Star()]))
-        if p._curr and p._curr.token_type in (TokenType.VAR, TokenType.IDENTIFIER):
+        if p._curr and (
+            p._curr.token_type in (TokenType.VAR, TokenType.IDENTIFIER)
+            or _starts_call(p)
+            or _column_named_like_a_step(p)
+        ):
             return exp.Count(this=exp.Distinct(expressions=[p._parse_column()]))
         p.raise_coded(dx.MISSING_EXPRESSION, what="a column", after="##")
 
@@ -328,9 +368,10 @@ def _count_shorthand(p: ASQLParser) -> exp.Expr:
             p._match(TokenType.R_PAREN)
             return exp.Count(this=col)
 
-    # #`quoted name` and #table.column are column counts, never an entity
+    # #`quoted name`, #table.column and #f(x) are column counts, never an entity
     if p._curr and (
         p._curr.token_type == TokenType.IDENTIFIER
+        or _starts_call(p)
         or (
             p._curr.token_type == TokenType.VAR
             and p._next
@@ -340,7 +381,9 @@ def _count_shorthand(p: ASQLParser) -> exp.Expr:
         return exp.Count(this=p._parse_column())
 
     # #col or # col → COUNT(col) - single hash followed by identifier
-    if p._curr and p._curr.token_type == TokenType.VAR:
+    if p._curr and (
+        p._curr.token_type == TokenType.VAR or _column_named_like_a_step(p)
+    ):
         # Check if this is a SQL keyword that should trigger standalone # → COUNT(*)
         sql_keywords = {
             "as",
@@ -366,9 +409,8 @@ def _count_shorthand(p: ASQLParser) -> exp.Expr:
             "except",
             "intersect",
             "with",
-            "stash",
         }
-        if p._curr.text.lower() not in sql_keywords:
+        if p._curr.text.lower() not in sql_keywords and not _starts_a_step(p):
             col_name = p._curr.text
             p._advance()
             column = exp.Column(this=exp.to_identifier(col_name))

@@ -112,7 +112,7 @@ _parse("comprehensions", lambda ast, ctx: comprehension.expand_comprehensions(as
 # any pass that wraps the query in CTEs.
 _compile(
     "window_order",
-    lambda ast, ctx: window_order.resolve_running_window_order(ast),
+    lambda ast, ctx: window_order.resolve_running_window_order(ast, ctx),
     before=["spine", "alias_reuse"],
 )
 # Metric names and `relationship.attribute`; the joins it adds must be

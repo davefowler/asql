@@ -1,4 +1,4 @@
-"""Pipeline steps: `recurse`, and the `# name` count."""
+"""Pipeline steps: `recurse`, the `# name` count, and an `order by` before a `select`."""
 
 from asql.stdlib.diagnostics import plugin
 
@@ -81,5 +81,68 @@ COUNT_ENTITY_NO_KEY = plugin.diagnostic(
         "references it, found from the schema's relationships or the "
         "`<table>_id` naming convention. This error means the schema gives "
         "none of them."
+    ),
+)
+
+ORDER_NAMES_OUTPUT = plugin.diagnostic(
+    "ERR-ORDER-BEFORE-SELECT-NAMES-OUTPUT",
+    title="An `order by` names a column that a later step defines",
+    message=(
+        "`order by {key}` is written before the step that defines `{key}`, "
+        "and the rows it orders have no column `{key}`"
+    ),
+    fix=(
+        "Move the `order by` after the `select` (or the step that names "
+        "`{key}`): `... select ..., ... as {key} order by {key}`."
+    ),
+    doc=(
+        "Steps run in the order they are written, so an `order by` orders "
+        "the rows of the steps before it and its names are their columns. "
+        "`from orders order by -total select region, amount * 2 as total` "
+        "asks for an ordering by `total` before `total` exists. With a "
+        "schema ASQL knows the table has no such column and says so."
+    ),
+)
+
+ORDER_KEY_NEEDS_TABLE = plugin.diagnostic(
+    "ERR-ORDER-KEY-NEEDS-TABLE",
+    title="An `order by` before a `select` names a column of one of several tables",
+    message=(
+        "`order by {key}` is written before a step that names an output "
+        "`{key}`, and the query reads {tables}: which table's `{key}` it "
+        "orders by cannot be told"
+    ),
+    fix=(
+        "Write the table before the column (`order by <table>.{key}`) to "
+        "order by that table's column, or move the `order by` after the "
+        "`select` to order by the output named `{key}`."
+    ),
+    doc=(
+        "An `order by` written before a `select` orders by a column of the "
+        "rows read, also when the select gives that name to another column. "
+        "To keep the two apart in SQL the column is written with its table. "
+        "With a join and no schema that says which table has the column, or "
+        "with the column in more than one table, ASQL asks for the table."
+    ),
+)
+
+ORDER_READS_INPUT_COLUMN = plugin.diagnostic(
+    "WARN-ORDER-READS-INPUT-COLUMN",
+    title="An `order by` before a `select` reads the input column, not the output of that name",
+    message=(
+        "`order by {key}` is written before the step that names an output "
+        "`{key}`: the ordering reads the input column `{key}`, not the "
+        "output named `{key}`"
+    ),
+    fix=(
+        "Move the `order by` after the `select` to order by the output "
+        "named `{key}`; leave it where it is to order by the input column."
+    ),
+    doc=(
+        "`from orders order by created_at select id, amount as created_at` "
+        "has two columns called `created_at`: the one the table has and the "
+        "one the select makes. Steps run in the order written, so the "
+        "ordering is by the table's. Without a schema ASQL cannot check that "
+        "the table has such a column, and tells you which one it took."
     ),
 )

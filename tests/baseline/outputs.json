@@ -2591,6 +2591,370 @@
    "from quarterly_metrics UNPIVOT(value FOR quarter IN (q1, q2, q3, q4))"
   ]
  },
+ "pivot_after_where": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT * FROM orders WHERE amount > 0) SELECT * FROM (SELECT customer_id, amount, status FROM __tmp1) PIVOT(SUM(amount) AS sum_amount FOR status IN ('pending', 'shipped'))"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT * FROM orders WHERE amount > 0) SELECT * FROM (SELECT customer_id, amount, status FROM __tmp1) PIVOT(SUM(amount) AS sum_amount FOR status IN ('pending', 'shipped'))"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT * FROM orders WHERE amount > 0) SELECT * FROM (SELECT customer_id, amount, status FROM __tmp1) PIVOT(SUM(amount) AS sum_amount FOR status IN ('pending', 'shipped'))"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from orders\nwhere amount > 0 stash as __tmp1\n\nfrom (from __tmp1\nselect customer_id, amount, status) PIVOT(SUM(amount) AS sum_amount FOR status IN ('pending', 'shipped'))"
+  ]
+ },
+ "pivot_after_select": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT customer_id, status, amount FROM orders) SELECT * FROM (SELECT customer_id, amount, status FROM __tmp1) PIVOT(SUM(amount) AS sum_amount FOR status IN ('pending', 'shipped'))"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT customer_id, status, amount FROM orders) SELECT * FROM (SELECT customer_id, amount, status FROM __tmp1) PIVOT(SUM(amount) AS sum_amount FOR status IN ('pending', 'shipped'))"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT customer_id, status, amount FROM orders) SELECT * FROM (SELECT customer_id, amount, status FROM __tmp1) PIVOT(SUM(amount) AS sum_amount FOR status IN ('pending', 'shipped'))"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from orders\nselect customer_id, status, amount stash as __tmp1\n\nfrom (from __tmp1\nselect customer_id, amount, status) PIVOT(SUM(amount) AS sum_amount FOR status IN ('pending', 'shipped'))"
+  ]
+ },
+ "pivot_after_join": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT orders.*, customers.* FROM orders INNER JOIN customers ON orders.customer_id = customers.id) SELECT * FROM (SELECT region, status FROM __tmp1) PIVOT(COUNT(*) AS num FOR status IN ('pending', 'shipped'))"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT orders.*, customers.* FROM orders INNER JOIN customers ON orders.customer_id = customers.id) SELECT * FROM (SELECT region, status FROM __tmp1) PIVOT(COUNT(*) AS num FOR status IN ('pending', 'shipped'))"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT orders.*, customers.* FROM orders INNER JOIN customers ON orders.customer_id = customers.id) SELECT * FROM (SELECT region, status FROM __tmp1) PIVOT(COUNT(*) AS num FOR status IN ('pending', 'shipped'))"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from orders\n& customers on orders.customer_id = customers.id\nselect orders.*, customers.* stash as __tmp1\n\nfrom (from __tmp1\nselect region, status) PIVOT(# AS num FOR status IN ('pending', 'shipped'))"
+  ]
+ },
+ "pivot_after_limit": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT * FROM orders ORDER BY amount DESC LIMIT 10) SELECT * FROM (SELECT customer_id, status FROM __tmp1) PIVOT(COUNT(*) AS num FOR status IN ('pending', 'shipped'))"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT * FROM orders ORDER BY amount DESC NULLS LAST LIMIT 10) SELECT * FROM (SELECT customer_id, status FROM __tmp1) PIVOT(COUNT(*) AS num FOR status IN ('pending', 'shipped'))"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT * FROM orders ORDER BY amount DESC LIMIT 10) SELECT * FROM (SELECT customer_id, status FROM __tmp1) PIVOT(COUNT(*) AS num FOR status IN ('pending', 'shipped'))"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from orders\norder by -amount\nlimit 10 stash as __tmp1\n\nfrom (from __tmp1\nselect customer_id, status) PIVOT(# AS num FOR status IN ('pending', 'shipped'))"
+  ]
+ },
+ "pivot_then_steps": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT * FROM (SELECT customer_id, status FROM orders) PIVOT(COUNT(*) AS num FOR status IN ('pending', 'shipped'))) SELECT customer_id FROM __tmp1 WHERE pending_num > 0"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT * FROM (SELECT customer_id, status FROM orders) PIVOT(COUNT(*) AS num FOR status IN ('pending', 'shipped'))) SELECT customer_id FROM __tmp1 WHERE pending_num > 0"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT * FROM (SELECT customer_id, status FROM orders) PIVOT(COUNT(*) AS num FOR status IN ('pending', 'shipped'))) SELECT customer_id FROM __tmp1 WHERE pending_num > 0"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from (from orders\nselect customer_id, status) PIVOT(# AS num FOR status IN ('pending', 'shipped')) stash as __tmp1\n\nfrom __tmp1\nwhere pending_num > 0\nselect customer_id"
+  ]
+ },
+ "pivot_parenthesized_source": {
+  "duckdb": [
+   "SELECT * FROM (SELECT region, status FROM (SELECT customers.region, orders.status FROM orders INNER JOIN customers ON orders.customer_id = customers.id) AS _pivoted) PIVOT(COUNT(*) AS num FOR status IN ('pending', 'shipped'))"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT * FROM (SELECT region, status FROM (SELECT customers.region, orders.status FROM orders INNER JOIN customers ON orders.customer_id = customers.id) AS _pivoted) PIVOT(COUNT(*) AS num FOR status IN ('pending', 'shipped'))"
+  ],
+  "bigquery": [
+   "SELECT * FROM (SELECT region, status FROM (SELECT customers.region, orders.status FROM orders INNER JOIN customers ON orders.customer_id = customers.id) AS _pivoted) PIVOT(COUNT(*) AS num FOR status IN ('pending', 'shipped'))"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from (from (from orders\n& customers on orders.customer_id = customers.id\nselect customers.region, orders.status) AS _pivoted\nselect region, status) PIVOT(# AS num FOR status IN ('pending', 'shipped'))"
+  ]
+ },
+ "unpivot_after_where": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT * FROM quarterly_metrics WHERE region = 'north') SELECT * FROM __tmp1 UNPIVOT(value FOR quarter IN (q1, q2))"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT * FROM quarterly_metrics WHERE region = 'north') SELECT * FROM __tmp1 UNPIVOT(value FOR quarter IN (q1, q2))"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT * FROM quarterly_metrics WHERE region = 'north') SELECT * FROM __tmp1 UNPIVOT(value FOR quarter IN (q1, q2))"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from quarterly_metrics\nwhere region = 'north' stash as __tmp1\n\nfrom __tmp1 UNPIVOT(value FOR quarter IN (q1, q2))"
+  ]
+ },
+ "unpivot_after_join": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT quarterly_metrics.*, regions.* FROM quarterly_metrics INNER JOIN regions ON quarterly_metrics.region_id = regions.id) SELECT * FROM __tmp1 UNPIVOT(value FOR quarter IN (q1, q2))"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT quarterly_metrics.*, regions.* FROM quarterly_metrics INNER JOIN regions ON quarterly_metrics.region_id = regions.id) SELECT * FROM __tmp1 UNPIVOT(value FOR quarter IN (q1, q2))"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT quarterly_metrics.*, regions.* FROM quarterly_metrics INNER JOIN regions ON quarterly_metrics.region_id = regions.id) SELECT * FROM __tmp1 UNPIVOT(value FOR quarter IN (q1, q2))"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from quarterly_metrics\n& regions on quarterly_metrics.region_id = regions.id\nselect quarterly_metrics.*, regions.* stash as __tmp1\n\nfrom __tmp1 UNPIVOT(value FOR quarter IN (q1, q2))"
+  ]
+ },
+ "order_before_select_shadowed": {
+  "duckdb": [
+   "SELECT id, amount AS created_at FROM orders ORDER BY orders.created_at NULLS FIRST"
+  ],
+  "postgres": [
+   "SELECT id, amount AS created_at FROM orders ORDER BY orders.created_at NULLS FIRST"
+  ],
+  "snowflake": [
+   "SELECT id, amount AS created_at FROM orders ORDER BY orders.created_at NULLS FIRST"
+  ],
+  "bigquery": [
+   "SELECT id, amount AS created_at FROM orders ORDER BY orders.created_at"
+  ],
+  "mysql": [
+   "SELECT id, amount AS created_at FROM orders ORDER BY orders.created_at"
+  ],
+  "asql<-duckdb": [
+   "from orders\nselect id, amount AS created_at\norder by orders.created_at"
+  ]
+ },
+ "order_before_select_shadowed_window": {
+  "duckdb": [
+   "SELECT id, amount AS CREATED_AT, LAG(id, 1) OVER (ORDER BY orders.created_at NULLS FIRST) AS p FROM orders ORDER BY orders.created_at NULLS FIRST LIMIT 5"
+  ],
+  "postgres": [
+   "SELECT id, amount AS CREATED_AT, LAG(id, 1) OVER (ORDER BY orders.created_at NULLS FIRST) AS p FROM orders ORDER BY orders.created_at NULLS FIRST LIMIT 5"
+  ],
+  "snowflake": [
+   "SELECT id, amount AS CREATED_AT, LAG(id, 1) OVER (ORDER BY orders.created_at NULLS FIRST) AS p FROM orders ORDER BY orders.created_at NULLS FIRST LIMIT 5"
+  ],
+  "bigquery": [
+   "SELECT id, amount AS CREATED_AT, LAG(id, 1) OVER (ORDER BY orders.created_at) AS p FROM orders ORDER BY orders.created_at LIMIT 5"
+  ],
+  "mysql": [
+   "SELECT id, amount AS CREATED_AT, LAG(id, 1) OVER (ORDER BY orders.created_at) AS p FROM orders ORDER BY orders.created_at LIMIT 5"
+  ],
+  "asql<-duckdb": [
+   "from orders\nselect id, amount AS CREATED_AT, LAG(id, 1) OVER (ORDER BY orders.created_at) AS p\norder by orders.created_at\nlimit 5"
+  ]
+ },
+ "order_before_replace_shadowed": {
+  "duckdb": [
+   "SELECT * EXCLUDE (created_at), amount AS created_at FROM orders ORDER BY orders.created_at NULLS FIRST"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT * EXCLUDE (created_at), amount AS created_at FROM orders ORDER BY orders.created_at NULLS FIRST"
+  ],
+  "bigquery": [
+   "SELECT * EXCEPT (created_at), amount AS created_at FROM orders ORDER BY orders.created_at"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from orders\nselect * EXCEPT (created_at), amount AS created_at\norder by orders.created_at"
+  ]
+ },
+ "order_inherited_shadowed": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT id, amount, created_at FROM orders ORDER BY created_at NULLS FIRST) SELECT id, amount AS created_at, LAG(id, 1) OVER (ORDER BY __tmp1.created_at NULLS FIRST) AS p FROM __tmp1 ORDER BY __tmp1.created_at NULLS FIRST"
+  ],
+  "postgres": [
+   "WITH __tmp1 AS (SELECT id, amount, created_at FROM orders ORDER BY created_at NULLS FIRST) SELECT id, amount AS created_at, LAG(id, 1) OVER (ORDER BY __tmp1.created_at NULLS FIRST) AS p FROM __tmp1 ORDER BY __tmp1.created_at NULLS FIRST"
+  ],
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT id, amount, created_at FROM orders ORDER BY created_at NULLS FIRST) SELECT id, amount AS created_at, LAG(id, 1) OVER (ORDER BY __tmp1.created_at NULLS FIRST) AS p FROM __tmp1 ORDER BY __tmp1.created_at NULLS FIRST"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT id, amount, created_at FROM orders ORDER BY created_at) SELECT id, amount AS created_at, LAG(id, 1) OVER (ORDER BY __tmp1.created_at) AS p FROM __tmp1 ORDER BY __tmp1.created_at"
+  ],
+  "mysql": [
+   "WITH __tmp1 AS (SELECT id, amount, created_at FROM orders ORDER BY created_at) SELECT id, amount AS created_at, LAG(id, 1) OVER (ORDER BY __tmp1.created_at) AS p FROM __tmp1 ORDER BY __tmp1.created_at"
+  ],
+  "asql<-duckdb": [
+   "from orders\nselect id, amount, created_at\norder by created_at stash as __tmp1\n\nfrom __tmp1\nselect id, amount AS created_at, LAG(id, 1) OVER (ORDER BY __tmp1.created_at) AS p\norder by __tmp1.created_at"
+  ]
+ },
+ "per_first_two_keys": {
+  "duckdb": [
+   "SELECT * FROM orders QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC, id DESC) = 1"
+  ],
+  "postgres": [
+   "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC NULLS LAST, id DESC NULLS LAST) AS _w FROM orders) AS _t WHERE _w = 1"
+  ],
+  "snowflake": [
+   "SELECT * FROM orders QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC NULLS LAST, id DESC NULLS LAST) = 1"
+  ],
+  "bigquery": [
+   "SELECT * FROM orders QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC, id DESC) = 1"
+  ],
+  "mysql": [
+   "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC, id DESC) AS _w FROM orders) AS _t WHERE _w = 1"
+  ],
+  "asql<-duckdb": [
+   "from orders\nqualify ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY -order_date, -id) = 1"
+  ]
+ },
+ "per_last_two_keys": {
+  "duckdb": [
+   "SELECT * FROM orders QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC, id DESC) = 1"
+  ],
+  "postgres": [
+   "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC NULLS LAST, id DESC NULLS LAST) AS _w FROM orders) AS _t WHERE _w = 1"
+  ],
+  "snowflake": [
+   "SELECT * FROM orders QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC NULLS LAST, id DESC NULLS LAST) = 1"
+  ],
+  "bigquery": [
+   "SELECT * FROM orders QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC, id DESC) = 1"
+  ],
+  "mysql": [
+   "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC, id DESC) AS _w FROM orders) AS _t WHERE _w = 1"
+  ],
+  "asql<-duckdb": [
+   "from orders\nqualify ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY -order_date, -id) = 1"
+  ]
+ },
+ "per_first_desc_word": {
+  "duckdb": [
+   "SELECT * FROM orders QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC, id ASC) = 1"
+  ],
+  "postgres": [
+   "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC NULLS LAST, id ASC) AS _w FROM orders) AS _t WHERE _w = 1"
+  ],
+  "snowflake": [
+   "SELECT * FROM orders QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC NULLS LAST, id ASC) = 1"
+  ],
+  "bigquery": [
+   "SELECT * FROM orders QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC, id ASC NULLS LAST) = 1"
+  ],
+  "mysql": [
+   "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC, CASE WHEN id IS NULL THEN 1 ELSE 0 END, id ASC) AS _w FROM orders) AS _t WHERE _w = 1"
+  ],
+  "asql<-duckdb": [
+   "from orders\nqualify ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY -order_date, id nulls last) = 1"
+  ]
+ },
+ "per_rank_two_keys": {
+  "duckdb": [
+   "SELECT *, RANK() OVER (PARTITION BY customer_id ORDER BY amount DESC, id ASC) AS r FROM orders"
+  ],
+  "postgres": [
+   "SELECT *, RANK() OVER (PARTITION BY customer_id ORDER BY amount DESC NULLS LAST, id ASC) AS r FROM orders"
+  ],
+  "snowflake": [
+   "SELECT *, RANK() OVER (PARTITION BY customer_id ORDER BY amount DESC NULLS LAST, id ASC) AS r FROM orders"
+  ],
+  "bigquery": [
+   "SELECT *, RANK() OVER (PARTITION BY customer_id ORDER BY amount DESC, id ASC NULLS LAST) AS r FROM orders"
+  ],
+  "mysql": [
+   "SELECT *, RANK() OVER (PARTITION BY customer_id ORDER BY amount DESC, CASE WHEN id IS NULL THEN 1 ELSE 0 END, id ASC) AS r FROM orders"
+  ],
+  "asql<-duckdb": [
+   "from orders\nselect *, RANK() OVER (PARTITION BY customer_id ORDER BY -amount, id nulls last) AS r"
+  ]
+ },
+ "rank_two_keys": {
+  "duckdb": [
+   "SELECT *, RANK() OVER (ORDER BY amount DESC, id ASC) AS r FROM orders"
+  ],
+  "postgres": [
+   "SELECT *, RANK() OVER (ORDER BY amount DESC NULLS LAST, id ASC) AS r FROM orders"
+  ],
+  "snowflake": [
+   "SELECT *, RANK() OVER (ORDER BY amount DESC NULLS LAST, id ASC) AS r FROM orders"
+  ],
+  "bigquery": [
+   "SELECT *, RANK() OVER (ORDER BY amount DESC, id ASC NULLS LAST) AS r FROM orders"
+  ],
+  "mysql": [
+   "SELECT *, RANK() OVER (ORDER BY amount DESC, CASE WHEN id IS NULL THEN 1 ELSE 0 END, id ASC) AS r FROM orders"
+  ],
+  "asql<-duckdb": [
+   "from orders\nselect *, RANK() OVER (ORDER BY -amount, id nulls last) AS r"
+  ]
+ },
+ "number_two_keys": {
+  "duckdb": [
+   "SELECT *, ROW_NUMBER() OVER (ORDER BY order_date DESC, id ASC) AS n FROM orders"
+  ],
+  "postgres": [
+   "SELECT *, ROW_NUMBER() OVER (ORDER BY order_date DESC NULLS LAST, id ASC) AS n FROM orders"
+  ],
+  "snowflake": [
+   "SELECT *, ROW_NUMBER() OVER (ORDER BY order_date DESC NULLS LAST, id ASC) AS n FROM orders"
+  ],
+  "bigquery": [
+   "SELECT *, ROW_NUMBER() OVER (ORDER BY order_date DESC, id ASC NULLS LAST) AS n FROM orders"
+  ],
+  "mysql": [
+   "SELECT *, ROW_NUMBER() OVER (ORDER BY order_date DESC, CASE WHEN id IS NULL THEN 1 ELSE 0 END, id ASC) AS n FROM orders"
+  ],
+  "asql<-duckdb": [
+   "from orders\nselect *, ROW_NUMBER() OVER (ORDER BY -order_date, id nulls last) AS n"
+  ]
+ },
+ "dense_rank_two_keys": {
+  "duckdb": [
+   "SELECT *, DENSE_RANK() OVER (ORDER BY amount DESC, id DESC) AS r FROM orders"
+  ],
+  "postgres": [
+   "SELECT *, DENSE_RANK() OVER (ORDER BY amount DESC NULLS LAST, id DESC NULLS LAST) AS r FROM orders"
+  ],
+  "snowflake": [
+   "SELECT *, DENSE_RANK() OVER (ORDER BY amount DESC NULLS LAST, id DESC NULLS LAST) AS r FROM orders"
+  ],
+  "bigquery": [
+   "SELECT *, DENSE_RANK() OVER (ORDER BY amount DESC, id DESC) AS r FROM orders"
+  ],
+  "mysql": [
+   "SELECT *, DENSE_RANK() OVER (ORDER BY amount DESC, id DESC) AS r FROM orders"
+  ],
+  "asql<-duckdb": [
+   "from orders\nselect *, DENSE_RANK() OVER (ORDER BY -amount, -id) AS r"
+  ]
+ },
+ "deduplicate_two_keys": {
+  "duckdb": [
+   "SELECT * FROM orders QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC, id DESC) = 1"
+  ],
+  "postgres": [
+   "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC NULLS LAST, id DESC NULLS LAST) AS _w FROM orders) AS _t WHERE _w = 1"
+  ],
+  "snowflake": [
+   "SELECT * FROM orders QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC NULLS LAST, id DESC NULLS LAST) = 1"
+  ],
+  "bigquery": [
+   "SELECT * FROM orders QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC, id DESC) = 1"
+  ],
+  "mysql": [
+   "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC, id DESC) AS _w FROM orders) AS _t WHERE _w = 1"
+  ],
+  "asql<-duckdb": [
+   "from orders\nqualify ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY -order_date, -id) = 1"
+  ]
+ },
  "multi_statement": {
   "duckdb": [
    "SELECT * FROM a WHERE x = 1",
@@ -2821,6 +3185,166 @@
   ],
   "asql<-duckdb": [
    "from (from orders\nwhere amount > 100) AS big_orders\nselect (amount - cost) AS n"
+  ]
+ },
+ "call_under_contains": {
+  "duckdb": [
+   "SELECT id FROM t WHERE TRIM(REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-', 'g'), '-') LIKE '%1%'"
+  ],
+  "postgres": [
+   "SELECT id FROM t WHERE TRIM(BOTH '-' FROM REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-', 'g')) LIKE '%1%'"
+  ],
+  "snowflake": [
+   "SELECT id FROM t WHERE TRIM(REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-'), '-') LIKE '%1%'"
+  ],
+  "bigquery": [
+   "SELECT id FROM t WHERE TRIM(REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-'), '-') LIKE '%1%'"
+  ],
+  "mysql": [
+   "SELECT id FROM t WHERE TRIM(BOTH '-' FROM REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-')) LIKE '%1%'"
+  ],
+  "asql<-duckdb": [
+   "from t\nwhere TRIM(REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-', 'g'), '-') LIKE '%1%'\nselect id"
+  ]
+ },
+ "call_under_starts_with": {
+  "duckdb": [
+   "SELECT id FROM t WHERE TRIM(REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-', 'g'), '-') LIKE 'a%'"
+  ],
+  "postgres": [
+   "SELECT id FROM t WHERE TRIM(BOTH '-' FROM REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-', 'g')) LIKE 'a%'"
+  ],
+  "snowflake": [
+   "SELECT id FROM t WHERE TRIM(REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-'), '-') LIKE 'a%'"
+  ],
+  "bigquery": [
+   "SELECT id FROM t WHERE TRIM(REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-'), '-') LIKE 'a%'"
+  ],
+  "mysql": [
+   "SELECT id FROM t WHERE TRIM(BOTH '-' FROM REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-')) LIKE 'a%'"
+  ],
+  "asql<-duckdb": [
+   "from t\nwhere TRIM(REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-', 'g'), '-') LIKE 'a%'\nselect id"
+  ]
+ },
+ "call_under_ends_with": {
+  "duckdb": [
+   "SELECT * FROM t WHERE UPPER(TRIM(REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-', 'g'), '-')) LIKE '%Z'"
+  ],
+  "postgres": [
+   "SELECT * FROM t WHERE UPPER(TRIM(BOTH '-' FROM REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-', 'g'))) LIKE '%Z'"
+  ],
+  "snowflake": [
+   "SELECT * FROM t WHERE UPPER(TRIM(REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-'), '-')) LIKE '%Z'"
+  ],
+  "bigquery": [
+   "SELECT * FROM t WHERE UPPER(TRIM(REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-'), '-')) LIKE '%Z'"
+  ],
+  "mysql": [
+   "SELECT * FROM t WHERE UPPER(TRIM(BOTH '-' FROM REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-'))) LIKE '%Z'"
+  ],
+  "asql<-duckdb": [
+   "from t\nwhere UPPER(TRIM(REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-', 'g'), '-')) LIKE '%Z'"
+  ]
+ },
+ "days_since_under_contains": {
+  "duckdb": [
+   "SELECT * FROM t WHERE DATE_DIFF('DAY', d, CURRENT_TIMESTAMP) LIKE '%1%'"
+  ],
+  "postgres": [
+   "SELECT * FROM t WHERE CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(d AS TIMESTAMP)) / 86400 AS BIGINT) LIKE '%1%'"
+  ],
+  "snowflake": [
+   "SELECT * FROM t WHERE DATEDIFF(DAY, d, CURRENT_TIMESTAMP()) LIKE '%1%'"
+  ],
+  "bigquery": [
+   "SELECT * FROM t WHERE DATE_DIFF(CURRENT_TIMESTAMP(), d, DAY) LIKE '%1%'"
+  ],
+  "mysql": [
+   "SELECT * FROM t WHERE DATEDIFF(CURRENT_TIMESTAMP(), d) LIKE '%1%'"
+  ],
+  "asql<-duckdb": [
+   "from t\nwhere DATEDIFF(CURRENT_TIMESTAMP(), d, DAY) LIKE '%1%'"
+  ]
+ },
+ "def_call_under_contains": {
+  "duckdb": [
+   "SELECT id FROM t WHERE (a * 2) LIKE '%1%'"
+  ],
+  "postgres": [
+   "SELECT id FROM t WHERE (a * 2) LIKE '%1%'"
+  ],
+  "snowflake": [
+   "SELECT id FROM t WHERE (a * 2) LIKE '%1%'"
+  ],
+  "bigquery": [
+   "SELECT id FROM t WHERE (a * 2) LIKE '%1%'"
+  ],
+  "mysql": [
+   "SELECT id FROM t WHERE (a * 2) LIKE '%1%'"
+  ],
+  "asql<-duckdb": [
+   "from t\nwhere (a * 2) LIKE '%1%'\nselect id"
+  ]
+ },
+ "def_call_under_starts_with": {
+  "duckdb": [
+   "SELECT * FROM t WHERE (a * 2) LIKE '1%' AND (b * 2) LIKE '%0'"
+  ],
+  "postgres": [
+   "SELECT * FROM t WHERE (a * 2) LIKE '1%' AND (b * 2) LIKE '%0'"
+  ],
+  "snowflake": [
+   "SELECT * FROM t WHERE (a * 2) LIKE '1%' AND (b * 2) LIKE '%0'"
+  ],
+  "bigquery": [
+   "SELECT * FROM t WHERE (a * 2) LIKE '1%' AND (b * 2) LIKE '%0'"
+  ],
+  "mysql": [
+   "SELECT * FROM t WHERE (a * 2) LIKE '1%' AND (b * 2) LIKE '%0'"
+  ],
+  "asql<-duckdb": [
+   "from t\nwhere (a * 2) LIKE '1%' AND (b * 2) LIKE '%0'"
+  ]
+ },
+ "def_around_over_shorthand": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT cohort, d, SUM(x) AS x FROM t GROUP BY cohort, d) SELECT cohort, d, COALESCE(SUM(x) OVER (PARTITION BY cohort ORDER BY d NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS r FROM __tmp1 ORDER BY d NULLS FIRST"
+  ],
+  "postgres": [
+   "WITH __tmp1 AS (SELECT cohort, d, SUM(x) AS x FROM t GROUP BY cohort, d) SELECT cohort, d, COALESCE(SUM(x) OVER (PARTITION BY cohort ORDER BY d NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS r FROM __tmp1 ORDER BY d NULLS FIRST"
+  ],
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT cohort, d, SUM(x) AS x FROM t GROUP BY cohort, d) SELECT cohort, d, COALESCE(SUM(x) OVER (PARTITION BY cohort ORDER BY d NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS r FROM __tmp1 ORDER BY d NULLS FIRST"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT cohort, d, SUM(x) AS x FROM t GROUP BY cohort, d) SELECT cohort, d, COALESCE(SUM(x) OVER (PARTITION BY cohort ORDER BY d ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS r FROM __tmp1 ORDER BY d"
+  ],
+  "mysql": [
+   "WITH __tmp1 AS (SELECT cohort, d, SUM(x) AS x FROM t GROUP BY cohort, d) SELECT cohort, d, COALESCE(SUM(x) OVER (PARTITION BY cohort ORDER BY d ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS r FROM __tmp1 ORDER BY d"
+  ],
+  "asql<-duckdb": [
+   "from t\ngroup by cohort, d\nselect cohort, d, SUM(x) AS x stash as __tmp1\n\nfrom __tmp1\nselect cohort, d, SUM(x) OVER (PARTITION BY cohort ORDER BY d ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) ?? 0 AS r\norder by d"
+  ]
+ },
+ "over_shorthand_on_a_call": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT cohort, d, SUM(x) AS x FROM t GROUP BY cohort, d) SELECT cohort, d, COALESCE(SUM(x) OVER (PARTITION BY cohort ORDER BY d NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS r FROM __tmp1 ORDER BY d NULLS FIRST"
+  ],
+  "postgres": [
+   "WITH __tmp1 AS (SELECT cohort, d, SUM(x) AS x FROM t GROUP BY cohort, d) SELECT cohort, d, COALESCE(SUM(x) OVER (PARTITION BY cohort ORDER BY d NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS r FROM __tmp1 ORDER BY d NULLS FIRST"
+  ],
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT cohort, d, SUM(x) AS x FROM t GROUP BY cohort, d) SELECT cohort, d, COALESCE(SUM(x) OVER (PARTITION BY cohort ORDER BY d NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS r FROM __tmp1 ORDER BY d NULLS FIRST"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT cohort, d, SUM(x) AS x FROM t GROUP BY cohort, d) SELECT cohort, d, COALESCE(SUM(x) OVER (PARTITION BY cohort ORDER BY d ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS r FROM __tmp1 ORDER BY d"
+  ],
+  "mysql": [
+   "WITH __tmp1 AS (SELECT cohort, d, SUM(x) AS x FROM t GROUP BY cohort, d) SELECT cohort, d, COALESCE(SUM(x) OVER (PARTITION BY cohort ORDER BY d ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS r FROM __tmp1 ORDER BY d"
+  ],
+  "asql<-duckdb": [
+   "from t\ngroup by cohort, d\nselect cohort, d, SUM(x) AS x stash as __tmp1\n\nfrom __tmp1\nselect cohort, d, SUM(x) OVER (PARTITION BY cohort ORDER BY d ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) ?? 0 AS r\norder by d"
   ]
  },
  "def_body_nested_calls": {
@@ -8683,6 +9207,26 @@
   ],
   "asql<-duckdb": [
    "from orders\ngroup by date\nselect day(created_at) AS date, SUM(amount) AS daily_revenue stash as __tmp1\n\nfrom __tmp1\nselect date, daily_revenue, SUM(daily_revenue) OVER (ORDER BY date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) ?? 0 AS cumulative_revenue\norder by date"
+  ]
+ },
+ "docs:syntax/window-functions.md#8": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT DATE_TRUNC('DAY', created_at) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date ORDER BY date NULLS FIRST), __tmp2 AS (SELECT *, COALESCE(SUM(daily_revenue) OVER (ORDER BY date NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY date NULLS FIRST) SELECT * FROM __tmp2"
+  ],
+  "postgres": [
+   "WITH __tmp1 AS (SELECT DATE_TRUNC('DAY', created_at) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date ORDER BY date NULLS FIRST), __tmp2 AS (SELECT *, COALESCE(SUM(daily_revenue) OVER (ORDER BY date NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY date NULLS FIRST) SELECT * FROM __tmp2"
+  ],
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT DATE_TRUNC('DAY', created_at) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date ORDER BY date NULLS FIRST), __tmp2 AS (SELECT *, COALESCE(SUM(daily_revenue) OVER (ORDER BY date NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY date NULLS FIRST) SELECT * FROM __tmp2"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT DATE_TRUNC(created_at, DAY) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date ORDER BY date), __tmp2 AS (SELECT *, COALESCE(SUM(daily_revenue) OVER (ORDER BY date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY date) SELECT * FROM __tmp2"
+  ],
+  "mysql": [
+   "WITH __tmp1 AS (SELECT DATE(created_at) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date ORDER BY date), __tmp2 AS (SELECT *, COALESCE(SUM(daily_revenue) OVER (ORDER BY date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY date) SELECT * FROM __tmp2"
+  ],
+  "asql<-duckdb": [
+   "from orders\ngroup by date\nselect day(created_at) AS date, SUM(amount) AS daily_revenue\norder by date stash as __tmp1\n\nfrom __tmp1\nselect *, SUM(daily_revenue) OVER (ORDER BY date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) ?? 0 AS cumulative_revenue\norder by date stash as __tmp2\n\nfrom __tmp2"
   ]
  },
  "docs:tutorial.md#1": {
