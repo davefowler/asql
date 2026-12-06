@@ -475,6 +475,13 @@ first/last in an aggregate block with several ordering keys. Inside an aggregate
 - Message: recurse needs a table to walk, not a subquery, a sampled or a pivoted table
 - Fix: Name it first with `stash as` (`from (...) stash as nodes from nodes where id = 1 recurse(parent_id)`).
 
+### ERR-RECURSE-OVER-RECURSE
+
+`recurse` over the rows of another `recurse`. Each row a `recurse` returns says how many steps below a starting row it was found, in `_level`. A second `recurse` over those rows would write a second `_level` beside the first, which no database accepts in one table, and which of the two a later step means could not be told.
+
+- Message: recurse adds a `_level` column, and the rows it would walk are those of a `recurse` already: they have one
+- Fix: Give the first level another name, and the rows one, before walking again (`... recurse(parent_id) rename _level as depth stash as walked recurse(parent_id)`), or drop it the same way with `except _level`.
+
 ### ERR-RELATIONSHIP-ALIAS-CLASH
 
 A table alias has the name of a relationship. `buyer.country` reads the `country` attribute through the `buyer` relationship of the graph. A table joined under the alias `buyer` makes the same text mean a column of that table, and ASQL does not guess which was meant.

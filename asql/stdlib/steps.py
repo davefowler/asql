@@ -28,7 +28,11 @@ from asql.expressions import Spine
 from asql.functions import SAMPLE_META
 from asql.stdlib import grouping
 from asql.stdlib.diagnostics import syntax as dx
-from asql.stdlib.diagnostics.steps import RECURSE_AFTER_STEP, RECURSE_NEEDS_TABLE
+from asql.stdlib.diagnostics.steps import (
+    RECURSE_AFTER_STEP,
+    RECURSE_NEEDS_TABLE,
+    RECURSE_OVER_RECURSE,
+)
 
 if t.TYPE_CHECKING:
     from asql.dialect.parser import ASQLParser
@@ -653,6 +657,33 @@ def _recursion_source(query: exp.Query) -> exp.Table:
     return source
 
 
+# CTE.meta key: the CTE is the walk of a `recurse`; its rows have `_level`.
+_WALKED = "asql_recursed"
+
+
+def _walked_already(name: str, stages: exp.With | None) -> bool:
+    """Whether the stage called `name` is the walk of a `recurse`, or hands
+    one on as it is (`recurse(k) stash as s`)."""
+    by_name = {cte.alias: cte for cte in stages.expressions} if stages else {}
+    seen: set[str] = set()
+    while name in by_name and name not in seen:
+        seen.add(name)
+        cte = by_name[name]
+        if cte.meta.get(_WALKED):
+            return True
+        body = cte.this
+        source = body.args.get("from_")
+        if not (
+            isinstance(body, exp.Select)
+            and is_plain_star_projection(body)
+            and source is not None
+            and isinstance(source.this, exp.Table)
+        ):
+            return False
+        name = source.this.name
+    return False
+
+
 def _recurse_starts(p: ASQLParser) -> bool:
     """`recurse(parent_id)`; `group by month recurse (sum(x) as s)`, with a
     space, is a key named `recurse` and its aggregate block."""
@@ -706,6 +737,8 @@ def recurse(p: ASQLParser, query: exp.Query) -> exp.Query:
     source = _recursion_source(query)
     where = query.args.get("where")
     earlier = query.args.get("with_")
+    if _walked_already(source.name, earlier):
+        raise ASQLCompilationError.from_code(RECURSE_OVER_RECURSE)
 
     taken = {cte.alias for cte in earlier.expressions} if earlier else set()
     cte_name = f"_recurse_{source.name}"
@@ -755,6 +788,7 @@ def recurse(p: ASQLParser, query: exp.Query) -> exp.Query:
     cte_expr = exp.CTE(
         this=cte_body, alias=exp.TableAlias(this=exp.to_identifier(cte_name))
     )
+    cte_expr.meta[_WALKED] = True
 
     # Final query: SELECT * FROM cte_name, after the stages already there
     new_query = exp.select("*").from_(cte_name, copy=False)

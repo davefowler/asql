@@ -751,6 +751,7 @@ Key = tuple[str, ...]  # the step texts, `{n}` unfilled
 DECLINES: dict[str, str] = {
     "ERR-RECURSE-AFTER-STEP": "`recurse` walks a table, not the rows of a step",
     "ERR-RECURSE-NEEDS-TABLE": "`recurse` walks a table, not the rows of a step",
+    "ERR-RECURSE-OVER-RECURSE": "the rows of a `recurse` have a `_level` already",
     "ERR-STAR-COLUMN-NEEDS-TABLE": (
         "`except`, `rename` and `replace` after a join ask which table the column is in"
     ),
@@ -884,27 +885,6 @@ XFAIL: dict[Key, str] = {
         "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
         "skip2()",
     ): "different rows",
-    (
-        "recurse(parent_id)",
-        "recurse(parent_id)",
-    ): "folded form: the database rejects the SQL",
-    (
-        "recurse(parent_id)",
-        "recurse(parent_id)",
-        "per grp last by id",
-    ): "folded form: the database rejects the SQL",
-    (
-        "recurse(parent_id)",
-        "recurse(parent_id, 2)",
-    ): "folded form: the database rejects the SQL",
-    (
-        "recurse(parent_id, 2)",
-        "recurse(parent_id)",
-    ): "folded form: the database rejects the SQL",
-    (
-        "recurse(parent_id, 2)",
-        "recurse(parent_id, 2)",
-    ): "folded form: the database rejects the SQL",
     ("replace val with 100 - val", "order by -abs(val), id"): "different order",
     ("select id, grp, 100 - val as val", "order by -abs(val), id"): "different order",
     (
@@ -1630,3 +1610,30 @@ def test_every_case_compiles_or_is_refused(dialect: str) -> None:
             if kind == "crashed":
                 crashed.append(f"{query}\n    {detail}")
     assert not crashed, f"{len(crashed)} on {dialect}:\n" + "\n".join(crashed[:40])
+
+
+class TestRecurseOverARecurse:
+    """The rows of a `recurse` have a `_level`; a second walk over them would
+    write another beside it (DuckDB: duplicate column name)."""
+
+    @pytest.mark.parametrize(
+        "steps",
+        [
+            "recurse(parent_id) recurse(parent_id)",
+            "recurse(parent_id) stash as s recurse(parent_id)",
+        ],
+    )
+    def test_is_refused(self, steps: str) -> None:
+        with pytest.raises(ASQLError) as error:
+            asql.transpile(f"from t {steps}")
+        assert error.value.code == "ERR-RECURSE-OVER-RECURSE"
+
+    def test_runs_once_the_first_level_has_another_name(
+        self, con: duckdb.DuckDBPyConnection
+    ) -> None:
+        query = (
+            "from t recurse(parent_id) rename _level as depth stash as walked "
+            "recurse(parent_id)"
+        )
+        relation = con.sql(asql.transpile(query)[0])
+        assert {"depth", "_level"} <= set(relation.columns)
