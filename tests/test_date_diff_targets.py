@@ -715,3 +715,73 @@ class TestRedshiftReturnsAnInteger:
         # DATEDIFF returns BIGINT; the month correction is integer arithmetic.
         sql = _compile(f"datediff(e, s, {unit})", "redshift")
         assert "DOUBLE PRECISION" not in sql
+
+
+OTHER_UNITS = sorted(date_differences.OTHER_UNITS)
+
+
+class TestUnitsLeftToTheTarget:
+    """A unit ASQL does not define keeps the unit: it is never dropped."""
+
+    @pytest.mark.parametrize("unit", OTHER_UNITS)
+    def test_mysql_keeps_the_unit(self, unit: str) -> None:
+        # sqlglot's MySQL DATEDIFF(a, b) is days whatever the unit.
+        assert _expression(f"datediff(e, s, {unit.lower()})", "mysql") == (
+            f"TIMESTAMPDIFF({unit}, s, e)"
+        )
+
+    @pytest.mark.parametrize("write", [t for t in TARGETS if t != "mysql"])
+    @pytest.mark.parametrize("unit", OTHER_UNITS)
+    def test_the_other_targets_get_sqlglots_own(self, unit: str, write: str) -> None:
+        node = exp.DateDiff(
+            this=exp.column("e"), expression=exp.column("s"), unit=exp.var(unit)
+        )
+        try:
+            theirs = node.sql(dialect=write, unsupported_level=sqlglot.ErrorLevel.RAISE)
+        except sqlglot.errors.UnsupportedError:
+            with pytest.raises(ASQLDialectError):
+                _expression(f"datediff(e, s, {unit.lower()})", write)
+            return
+        assert _expression(f"datediff(e, s, {unit.lower()})", write) == theirs
+
+    def test_quarter_boundaries_read_from_duckdb_on_mysql(self) -> None:
+        text = asql.transpile(
+            "SELECT datediff('quarter', s, e) AS n FROM t", read="duckdb", write="asql"
+        )[0]
+        sql = asql.transpile(text, write="mysql")[0]
+        assert "TIMESTAMPDIFF(QUARTER, " in sql
+        assert "DATEDIFF(" not in sql.replace("TIMESTAMPDIFF(", "")
+
+    def test_one_list_of_units(self) -> None:
+        assert date_diff.UNITS is date_differences.DATE_DIFF_UNITS
+
+
+class TestNestingIsBounded:
+    """A month or year difference writes its operands several times, so one
+    inside another multiplies: two deep compiles, three is refused."""
+
+    TWO = "datediff(e, datediff(e, s, month) > 1 ? s : f, month)"
+    THREE = (
+        "datediff(e, datediff(e, datediff(e, s, year) > 1 ? s : f, month) > 1 "
+        "? s : f, month)"
+    )
+
+    @pytest.mark.parametrize("write", TARGETS)
+    def test_two_deep_compiles(self, write: str) -> None:
+        sqlglot.parse_one(_compile(self.TWO, write), read=write)
+
+    @pytest.mark.parametrize("write", REPEATING)
+    def test_three_deep_is_refused(self, write: str) -> None:
+        with pytest.raises(ASQLDialectError, match="in an earlier step") as raised:
+            _compile(self.THREE, write)
+        assert "inside one another" in str(raised.value)
+
+    def test_mysql_writes_each_once_at_any_depth(self) -> None:
+        assert len(_compile(self.THREE, "mysql")) < 300
+
+    def test_units_written_once_do_not_count(self) -> None:
+        deep = "datediff(e, s, day)"
+        for _ in range(6):
+            deep = f"datediff(e, {deep} > 1 ? s : f, hour)"
+        for write in TARGETS:
+            assert len(_compile(deep, write)) < 3000

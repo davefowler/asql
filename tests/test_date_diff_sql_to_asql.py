@@ -251,6 +251,8 @@ DOCUMENTED: list[tuple[str, str, int]] = [
         "TIMESTAMP'2021-03-28 11:59:59')",
         0,
     ),
+    ("databricks", "datediff(DATE'2009-07-31', DATE'2009-07-30')", 1),
+    ("databricks", "datediff(DATE'2009-07-30', DATE'2009-07-31')", -1),
     ("spark", "datediff('2009-07-31', '2009-07-30')", 1),
     ("spark", "datediff('2009-07-30', '2009-07-31')", -1),
 ]
@@ -303,20 +305,19 @@ def _differences() -> list[tuple[str, str]]:
 
 @pytest.mark.parametrize(("read", "call"), _differences())
 def test_no_dialect_is_assumed(read: str, call: str) -> None:
-    """A dialect in SOURCES prints by its entry; any other is refused or kept
-    as the function it wrote, never read as ASQL's own difference."""
+    """A dialect in SOURCES prints by its entry; any other is refused, never
+    read as ASQL's own difference."""
     node = sqlglot.parse_one(f"SELECT {call}", read=read).selects[0]
     date_differences.mark_source_differences(node, read)
     what = date_differences.counts(node)
-    if what is None and isinstance(node, exp.DateDiff):
+    if what is None:
         with pytest.raises(ASQLCompilationError, match="no ASQL spelling"):
             _to_asql(read, call)
         return
     text = _to_asql(read, call)
-    if what is None:
-        # Kept under its own name: ASQL does not read it as a datediff.
-        assert "DATEDIFF(" not in text.replace("TIMESTAMPDIFF(", "")
-    elif what == WHOLE:
+    assert "TIMESTAMPDIFF" not in text
+    assert "DATETIME_DIFF" not in text
+    if what == WHOLE:
         assert "DATEDIFF(" in text
         assert "month(" not in text
         assert "day(" not in text
@@ -356,10 +357,16 @@ def test_plain_sqlglot_goes_by_its_own_flag_or_refuses() -> None:
         )
 
 
-def test_databricks_days_do_not_say_which_form_was_written() -> None:
-    for call in ("DATEDIFF(e, s)", "DATEDIFF(DAY, s, e)"):
-        with pytest.raises(ASQLCompilationError, match="no ASQL spelling"):
-            _to_asql("databricks", call)
+def test_databricks_days_with_no_positions_are_refused() -> None:
+    # Which form was written is read from where the operands stand in the
+    # SQL; a tree built without positions does not say.
+    node = exp.DateDiff(
+        this=exp.column("e"), expression=exp.column("s"), unit=exp.var("DAY")
+    )
+    date_differences.mark_source_differences(node, "databricks")
+    assert date_differences.counts(node) is None
+    with pytest.raises(ASQLCompilationError, match="no ASQL spelling"):
+        node.sql(dialect="asql")
 
 
 def test_databricks_month_is_whole_units(con: duckdb.DuckDBPyConnection) -> None:
@@ -445,12 +452,18 @@ def test_a_unit_spelling_reads_as_its_unit(
         pytest.skip("this dialect reads the spelling as another date part")
     whole = SOURCES[read].with_unit == WHOLE
     if unit == "WEEK" and not whole:
-        with pytest.raises(ASQLCompilationError, match="counts week boundaries"):
-            _to_asql(read, call(spelling))
-        return
-    if read == "databricks" and unit == "DAY":
-        with pytest.raises(ASQLCompilationError, match="no ASQL spelling"):
-            _to_asql(read, call(spelling))
+        if SOURCES[read].week is None:
+            with pytest.raises(ASQLCompilationError, match="counts week boundaries"):
+                _to_asql(read, call(spelling))
+        elif read == "duckdb":
+            # sqlglot reads spellings DuckDB itself does not take (`wk`).
+            assert _round_trip(con, read, call(spelling)) == _run(
+                con, f"SELECT {call('week')} FROM t ORDER BY i"
+            )
+        else:
+            assert f"week_{SOURCES[read].week.lower()}(" in _to_asql(
+                read, call(spelling)
+            )
         return
     if whole:
         assert _round_trip(con, read, call(spelling)) == _whole(con, unit)
@@ -502,10 +515,10 @@ def test_bigquery_week_starting_another_day_says_so() -> None:
 @pytest.mark.parametrize(
     ("read", "expression"),
     [
-        ("duckdb", "date_diff('week', s, e)"),
-        ("duckdb", "date_diff('weeks', s, e)"),
         ("snowflake", "DATEDIFF(week, s, e)"),
-        ("tsql", "DATEDIFF(wk, s, e)"),
+        ("snowflake", "DATEDIFF(wk, s, e)"),
+        ("redshift", "DATEDIFF(week, s, e)"),
+        ("clickhouse", "dateDiff('week', s, e)"),
     ],
 )
 def test_a_week_with_no_stated_start_is_refused(read: str, expression: str) -> None:
@@ -565,3 +578,92 @@ def test_asql_differences_print_as_they_were_written(written: str) -> None:
         assert asql.transpile(text, write=target) == asql.transpile(
             f"from t select {written} as n", write=target
         )
+
+
+# --- second review ------------------------------------------------------------
+
+
+def test_mysql_timestampdiff_is_the_whole_unit_difference(
+    con: duckdb.DuckDBPyConnection,
+) -> None:
+    text = _to_asql("mysql", "TIMESTAMPDIFF(MONTH, s, e)")
+    assert "DATEDIFF(e, s, MONTH)" in text
+    assert "TIMESTAMPDIFF" not in text
+    assert _round_trip(con, "mysql", "TIMESTAMPDIFF(MONTH, s, e)") == _whole(
+        con, "month"
+    )
+
+
+@pytest.mark.parametrize("read", ["starrocks", "doris", "singlestore", "spark"])
+def test_a_timestampdiff_not_in_the_table_is_refused_not_reordered(read: str) -> None:
+    # It printed as `TIMESTAMPDIFF(e, s, MONTH)`: not what was written, and a
+    # different count on each target.
+    with pytest.raises(ASQLCompilationError, match="no ASQL spelling"):
+        _to_asql(read, "TIMESTAMPDIFF(MONTH, s, e)")
+
+
+def test_sql_server_weeks_start_on_sunday(con: duckdb.DuckDBPyConnection) -> None:
+    text = _to_asql("tsql", "DATEDIFF(week, s, e)")
+    assert "week_sunday(" in text
+    result = _round_trip(con, "tsql", "DATEDIFF(week, s, e)")
+    # Sat 23:00 → Sun 01:00 crosses a Sunday; Sun 22:00 → Mon 02:00 does not.
+    assert (result[1], result[3]) == (1, 0)
+
+
+WEEK_PAIRS = [
+    ("2024-03-05", "2024-03-11"),  # Tue → Mon: 6 days, a Monday crossed
+    ("2024-03-05", "2024-03-12"),
+    ("2024-03-04", "2024-03-10"),
+    ("2024-03-09 23:00:00", "2024-03-10 01:00:00"),
+    ("2024-03-10 23:00:00", "2024-03-11 01:00:00"),
+    ("2024-03-12", "2024-03-05"),
+    ("2024-03-11", "2024-03-05"),
+    ("2024-01-01 12:00:00", "2024-03-31 11:00:00"),
+    ("2023-12-25 23:59:59", "2024-01-08 00:00:00"),
+]
+
+
+@pytest.mark.parametrize("spelling", ["week", "weeks", "w"])
+def test_duckdb_weeks_are_days_over_seven(spelling: str) -> None:
+    # DuckDB's own answer, for each pair, against SQL → ASQL → SQL.
+    connection = duckdb.connect()
+    values = ", ".join(
+        f"({i}, TIMESTAMP '{s}', TIMESTAMP '{e}')"
+        for i, (s, e) in enumerate(WEEK_PAIRS)
+    )
+    connection.execute(f"CREATE TABLE t AS SELECT * FROM (VALUES {values}) v(i, s, e)")
+    call = f"date_diff('{spelling}', s, e)"
+    theirs = _run(connection, f"SELECT {call} FROM t ORDER BY i")
+    assert theirs[0] == 0  # not a count of Mondays
+    assert _round_trip(connection, "duckdb", call) == theirs
+
+
+def test_databricks_two_arguments_are_the_days_between_dates(
+    con: duckdb.DuckDBPyConnection,
+) -> None:
+    assert "DATEDIFF(day(e), day(s), DAY)" in _to_asql("databricks", "DATEDIFF(e, s)")
+    # Dates crossed, not 24-hour days: 21 hours over a midnight is 1.
+    assert _round_trip(con, "databricks", "datediff(e, s)")[:2] == [1, 1]
+    documented = asql.transpile(
+        "SELECT datediff(DATE'2009-07-31', DATE'2009-07-30') AS n",
+        read="databricks",
+        write="asql",
+    )[0]
+    assert _run(con, asql.transpile(documented, write="duckdb")[0]) == [1]
+
+
+def test_databricks_three_arguments_in_days_are_whole_days(
+    con: duckdb.DuckDBPyConnection,
+) -> None:
+    assert "DATEDIFF(e, s, DAY)" in _to_asql("databricks", "DATEDIFF(DAY, s, e)")
+    assert _round_trip(con, "databricks", "DATEDIFF(DAY, s, e)") == _whole(con, "day")
+
+
+def test_the_refusal_quotes_the_sql_as_its_dialect_writes_it() -> None:
+    with pytest.raises(ASQLCompilationError) as raised:
+        _to_asql("trino", "date_diff('month', s, e)")
+    assert "(DATE_DIFF('MONTH', s, e))" in str(raised.value)
+    with pytest.raises(ASQLCompilationError) as raised:
+        sqlglot.transpile("SELECT DATEDIFF(day, s, e) FROM t", write="asql")
+    # sqlglot's generic reading, which takes the last argument for the unit.
+    assert "(DATEDIFF(day, s, E))" in str(raised.value)

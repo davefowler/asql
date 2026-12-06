@@ -1,4 +1,4 @@
-"""Date differences: whole elapsed units on every target.
+"""Date differences: whole elapsed units on the targets in `WHOLE_UNIT_TARGETS`.
 
 `days_since(x)`, `months_until(x)` and `datediff(end, start, unit)` count the
 whole units elapsed from start to end, truncated toward zero: 36 hours is 1
@@ -35,7 +35,8 @@ ELAPSED_SECONDS = {
     "WEEK": 604800,
 }
 CALENDAR_MONTHS = {"MONTH": 1, "YEAR": 12}
-UNITS = frozenset(ELAPSED_SECONDS) | frozenset(CALENDAR_MONTHS)
+UNITS = date_differences.DATE_DIFF_UNITS
+assert frozenset(ELAPSED_SECONDS) | frozenset(CALENDAR_MONTHS) == UNITS
 
 Binary = t.Callable[[exp.Expr, exp.Expr], exp.Expr]
 Unary = t.Callable[[exp.Expr], exp.Expr]
@@ -359,51 +360,87 @@ def _why_not_repeatable(operand: exp.Expr) -> str | None:
     return None
 
 
-def _check_repeatable(unit: str, target: str, *operands: exp.Expr) -> None:
+def _repeats(unit: str, target: str) -> bool:
     """Months and years are spelled with each operand several times over
     (twice on PostgreSQL, six or seven times elsewhere; once on MySQL)."""
     if unit not in CALENDAR_MONTHS or target == "mysql":
-        return
-    if target == "postgres" and unit == "YEAR":
-        return
+        return False
+    return not (target == "postgres" and unit == "YEAR")
+
+
+# Set on the SQL of a difference that repeats its operands: how many such
+# differences stand inside one another, this one included.
+_DEPTH_META = "asql_repeated_depth"
+_MAX_DEPTH = 2
+
+
+def _check_repeatable(unit: str, target: str, *operands: exp.Expr) -> int:
+    """Refuse an operand that cannot be written more than once, or that
+    would multiply: each level of a month difference inside another's operand
+    is some seven times the SQL. Returns the depth reached."""
+    depth = 1
     for operand in operands:
         reason = _why_not_repeatable(operand)
+        written = operand.sql(dialect="asql")
         if reason is not None:
-            written = operand.sql(dialect="asql")
             raise ASQLDialectError(
                 f"A difference in {unit.lower()}s on {target} evaluates each "
                 f"value more than once, and `{written}` is {reason}. Compute "
                 f"it in an earlier step (`select ..., {written} as x`) and "
                 "take the difference of that column."
             )
+        inner = max(
+            (node.meta.get(_DEPTH_META, 0) for node in operand.walk()), default=0
+        )
+        depth = max(depth, inner + 1)
+    if depth > _MAX_DEPTH:
+        raise ASQLDialectError(
+            f"Differences in months or years inside one another, "
+            f"{depth} deep: on {target} each one writes its values several "
+            "times, so the SQL multiplies at every level. Compute the inner "
+            "difference in an earlier step (`select ..., datediff(end, start, "
+            "month) as x`) and use that column."
+        )
+    return depth
 
 
 def transform_whole_unit_differences(ast: exp.Expr, target: str) -> exp.Expr:
     """Replace each date difference in a unit ASQL defines with the target's
     SQL for the whole units elapsed. Other units (`quarter`, `millisecond`)
-    stay the target's own DATEDIFF.
+    stay the target's own difference function.
 
     Innermost first: a difference inside another's operand is rewritten
     before the outer one copies that operand into its own SQL.
     """
     for node in reversed(list(ast.find_all(exp.DateDiff))):
         unit = unit_of(node)
-        if unit not in UNITS or is_native(node):
-            continue
         end, start = node.this, node.expression
-        _check_repeatable(unit, target, end, start)
         spelled: exp.Expr | None
-        if target == "mysql":
+        depth = 0
+        if unit not in UNITS:
+            if target != "mysql" or node.args.get("unit") is None:
+                continue
+            # sqlglot's MySQL DATEDIFF(a, b) is days whatever the unit;
+            # TIMESTAMPDIFF takes one.
             spelled = _mysql(unit, end, start)
-        elif target == "postgres":
-            spelled = _postgres(unit, end, start)
+        elif is_native(node):
+            continue
         else:
-            spelled = _TARGETS[target].whole_units(unit, end, start)
+            if _repeats(unit, target):
+                depth = _check_repeatable(unit, target, end, start)
+            if target == "mysql":
+                spelled = _mysql(unit, end, start)
+            elif target == "postgres":
+                spelled = _postgres(unit, end, start)
+            else:
+                spelled = _TARGETS[target].whole_units(unit, end, start)
         if spelled is None:
             # The target's own function is the whole-unit count already.
             _native(node)
+            node.meta[_DEPTH_META] = depth
             continue
         spelled.comments = node.comments
+        spelled.meta[_DEPTH_META] = depth
         if node is ast:
             ast = spelled
         else:

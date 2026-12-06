@@ -27,6 +27,10 @@ WHOLE = "whole"  # whole units elapsed, truncated toward zero
 BOUNDARIES = "boundaries"  # unit boundaries crossed
 TARGET = "target"  # whatever the target database's own DATEDIFF counts
 UNSTATED = "unstated"  # read from a dialect whose count is not in SOURCES
+# On a difference read from another dialect: the dialect's name, and where
+# its boundary-counted weeks begin (a day's name, or DAY for days over seven).
+READ_META = "asql_read_from"
+WEEK_META = "asql_week_from"
 
 # The units ASQL defines a date difference in.
 DATE_DIFF_UNITS = frozenset(
@@ -111,9 +115,12 @@ class Source:
     two_argument: str | None = None
     # TIMESTAMPDIFF / TIMESTAMP_DIFF (sqlglot's TimestampDiff node).
     timestamp_diff: str | None = None
-    # sqlglot gives the two-argument form the unit DAY, so a DateDiff in days
-    # may be either form.
-    day_is_either: bool = False
+    # sqlglot gives the two-argument form the unit DAY: which form a DateDiff
+    # in days was is read from the order of its operands in the SQL.
+    two_argument_reads_as_day: bool = False
+    # A boundary count in weeks: the day the weeks begin on, or DAY when it
+    # is the days' count over seven. None: the SQL does not say.
+    week: str | None = None
 
 
 # Keyed by sqlglot dialect name. Each entry gives the sentence and the example
@@ -126,8 +133,10 @@ SOURCES: dict[str, Source] = {
     # boundaries between" the two values, `date_diff('hour', TIMESTAMP
     # '1992-09-30 23:59:59', TIMESTAMP '1992-10-01 01:58:00')` is 2. Its
     # date_sub, the interval "truncated to whole multiples of part" (1 for the
-    # same values), is not a DateDiff node. Executed in the tests.
-    "duckdb": Source(with_unit=BOUNDARIES),
+    # same values), is not a DateDiff node. In weeks it is not the Mondays
+    # crossed but the midnights crossed over seven (Tuesday to the next
+    # Monday is 0). All of it is executed in the tests.
+    "duckdb": Source(with_unit=BOUNDARIES, week="DAY"),
     # Snowflake DATEDIFF: "Difference calculations compare the specified date
     # or time part, not the complete date or time"; `DATEDIFF(hour,
     # '2016-01-01 01:59:59', '2016-01-01 02:00:00')` is 1, and 2015-12-31 to
@@ -147,13 +156,18 @@ SOURCES: dict[str, Source] = {
     "bigquery": Source(with_unit=BOUNDARIES, timestamp_diff=WHOLE),
     # MySQL DATEDIFF(expr1, expr2): "Only the date parts of the values are
     # used in the calculation"; `DATEDIFF('2010-11-30 23:59:59',
-    # '2010-12-31')` is -31. The reference states no rule for TIMESTAMPDIFF
-    # and its examples fit both counts, so that one is kept as written.
-    "mysql": Source(two_argument=BOUNDARIES),
+    # '2010-12-31')` is -31. For TIMESTAMPDIFF the reference states no rule
+    # and its examples fit both counts (`TIMESTAMPDIFF(MONTH, '2003-02-01',
+    # '2003-05-01')` is 3). It is read as whole units, which is what the SQL
+    # ASQL writes for MySQL relies on (`_mysql` in stdlib/targets/date_diff):
+    # one reading in both directions, argued there, not run here.
+    "mysql": Source(two_argument=BOUNDARIES, timestamp_diff=WHOLE),
     # SQL Server DATEDIFF is "the count ... of the specified datepart
     # boundaries crossed": from '2005-12-31 23:59:59.9999999' to '2006-01-01
     # 00:00:00.0000000' is 1 in year, month, day, hour, minute and second.
-    "tsql": Source(with_unit=BOUNDARIES),
+    # "DATEDIFF always uses Sunday as the first day of the week", whatever
+    # SET DATEFIRST says.
+    "tsql": Source(with_unit=BOUNDARIES, week="SUNDAY"),
     # ClickHouse dateDiff (aliases date_diff, timestampDiff): "the count of
     # the specified unit boundaries crossed"; 2021-12-29 to 2022-01-01 is 1
     # month and 1 year.
@@ -162,10 +176,15 @@ SOURCES: dict[str, Source] = {
     # timestampdiff" and "counts whole elapsed units ... with a DAY being
     # 86400 seconds": `datediff(MONTH, TIMESTAMP'2021-02-28 12:00:00',
     # TIMESTAMP'2021-03-28 11:59:59')` is 0. Its two-argument `datediff
-    # (endDate, startDate)` is "the number of days from startDate to endDate",
-    # which sqlglot reads as the same node in DAY: in days the tree does not
-    # say which was written.
-    "databricks": Source(with_unit=WHOLE, timestamp_diff=WHOLE, day_is_either=True),
+    # (endDate, startDate)` is "the number of days from startDate to endDate"
+    # of two DATE expressions: the dates crossed. sqlglot reads that as the
+    # same node in DAY (see `_written_end_first`).
+    "databricks": Source(
+        with_unit=WHOLE,
+        two_argument=BOUNDARIES,
+        timestamp_diff=WHOLE,
+        two_argument_reads_as_day=True,
+    ),
     # Spark SQL documents only `datediff(endDate, startDate)`, "the number of
     # days from startDate to endDate" for two dates (`datediff('2009-07-31',
     # '2009-07-30')` is 1). sqlglot casts both sides to DATE, and between two
@@ -184,6 +203,22 @@ def _dialect_name(read: t.Any) -> str:
     return next((name for name, c in Dialect.classes.items() if c is cls), "")
 
 
+def _first_position(node: exp.Expr) -> int | None:
+    starts = [n.meta["start"] for n in node.walk() if "start" in n.meta]
+    return min(starts) if starts else None
+
+
+def _written_end_first(node: exp.Expr) -> bool | None:
+    """Whether the end value stands before the start value in the SQL, as in
+    the two-argument `datediff(end, start)`; the three-argument form is
+    `datediff(unit, start, end)`. From the positions sqlglot's parser records
+    on names, literals and calls; None when an operand has none."""
+    end, start = _first_position(node.this), _first_position(node.expression)
+    if end is None or start is None:
+        return None
+    return end < start
+
+
 def mark_source_differences(tree: exp.Expr, read: t.Any) -> exp.Expr:
     """Mark each date difference in SQL read from `read` with what it counts
     there, and name its unit in full. One the table does not cover is marked
@@ -194,6 +229,7 @@ def mark_source_differences(tree: exp.Expr, read: t.Any) -> exp.Expr:
     for node in tree.find_all(*DIFFERENCES):
         if COUNTS_META in node.meta:
             continue
+        node.meta[READ_META] = name
         unit_node = node.args.get("unit")
         unit = None
         if unit_node is not None and not isinstance(unit_node, exp.WeekStart):
@@ -207,9 +243,15 @@ def mark_source_differences(tree: exp.Expr, read: t.Any) -> exp.Expr:
             what = source.timestamp_diff
         elif unit_node is None:
             what = source.two_argument
-        elif source.day_is_either and unit == "DAY":
-            what = None
+        elif source.two_argument_reads_as_day and unit == "DAY":
+            end_first = _written_end_first(node)
+            if end_first is None:
+                what = None
+            else:
+                what = source.two_argument if end_first else source.with_unit
         else:
             what = source.with_unit
+        if source is not None and source.week is not None:
+            node.meta[WEEK_META] = source.week
         mark(node, what or UNSTATED)
     return tree

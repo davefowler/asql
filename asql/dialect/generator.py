@@ -511,12 +511,13 @@ class ASQLGenerator(Generator):
             raise no_spelling(
                 "a date difference that is not known to count whole units "
                 "or unit boundaries "
-                f"({expression.sql(dialect='duckdb')})",
+                # As the dialect it was read from writes it; sqlglot's
+                # generic form when that is not known.
+                f"({expression.sql(dialect=expression.meta.get(date_differences.READ_META))})",
                 "`asql.transpile(sql, read=<dialect>, write='asql')` knows "
                 "what the DATEDIFF of DuckDB, Snowflake, Redshift, BigQuery, "
-                "MySQL, SQL Server, ClickHouse, Databricks and Spark counts "
-                "(not a Databricks DATEDIFF in days, whose two forms read "
-                "alike). Otherwise write `datediff(end, start, month)` for "
+                "MySQL, SQL Server, ClickHouse, Databricks and Spark counts. "
+                "Otherwise write `datediff(end, start, month)` for "
                 "the whole months elapsed, or "
                 "`datediff(month(end), month(start), month)` for the month "
                 "boundaries crossed.",
@@ -545,7 +546,13 @@ class ASQLGenerator(Generator):
                     "(`datediff(end, start, month) / 3` for quarters).",
                 )
             return self.func("DATEDIFF", end, start, plain)
+        if unit == "WEEK" and start_day is None:
+            # Where a plain WEEK begins is the source database's rule.
+            start_day = expression.meta.get(date_differences.WEEK_META)
         truncation = f"WEEK_{start_day}" if start_day else unit
+        if start_day == "DAY":
+            # DuckDB: the midnights crossed, over seven.
+            truncation = "DAY"
         if unit == "WEEK" and start_day is None:
             # A plain WEEK starts on the source database's own day
             # (Snowflake: a session parameter), which the node does not say.
@@ -578,9 +585,12 @@ class ASQLGenerator(Generator):
         )
 
     def _other_difference_sql(self, expression: exp.Func) -> str:
-        """TIMESTAMPDIFF, DATETIME_DIFF and Redshift's DATEDIFF node: as a
-        date difference when what it counts is known, else as written."""
-        if date_differences.counts(expression) is None:
+        """TIMESTAMPDIFF, DATETIME_DIFF and Redshift's DATEDIFF node, read
+        from another dialect: a date difference by what it counts there, and
+        refused when that is not known (printed by name it would swap its
+        operands and mean something else on each target). Written in ASQL it
+        is the call it was."""
+        if date_differences.COUNTS_META not in expression.meta:
             return self.function_fallback_sql(expression)
         return self.datediff_sql(expression)
 
