@@ -40,7 +40,7 @@ from orders
 
 ## Part 1: Configurable Style Settings
 
-These settings are controlled by `StyleConfig` in `asql/config.py` and affect output formatting when generating ASQL via `sqlglot.transpile(..., write='asql')`.
+These are the `style` settings declared in `asql/stdlib/settings.py` (`StyleConfig` in `asql/config.py` reads them from there, as does `style:` in `asql.config.yaml`). They affect output formatting when generating ASQL via `sqlglot.transpile(..., write='asql')`.
 
 ### Equality Operator
 
@@ -738,6 +738,6 @@ This style guide applies to **documentation and examples**. In practice:
 
 ## Related Documentation
 
-- [Configuration System](https://github.com/davefowler/asql/blob/main/asql/config.py) - StyleConfig implementation
+- [Settings](https://github.com/davefowler/asql/blob/main/asql/stdlib/settings.py) - where every setting is declared; [`asql/config.py`](https://github.com/davefowler/asql/blob/main/asql/config.py) reads the config file against them
 - [Language Specification](spec.md) - Full ASQL syntax reference
 - [Quick Start](quick_start.md) - Getting started with ASQL

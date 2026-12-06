@@ -16,6 +16,7 @@ points here; keep this file the single source of truth.
 | `just check` | `lint` then `test`: everything CI's `test` and `lint` jobs run, minus `smoke` |
 | `just review [base]` | `check`, then the diff summary against `base` (default `main`) for a reviewer |
 | `just skills` | regenerate the committed skill pages (`asql/skills/asql/`) from the registry |
+| `just generate` | regenerate every committed file that follows the registry: the editor word lists and VS Code grammar (`just vocabulary`), `asql/ui-metadata.json` (`just ui-metadata`), the settings objects' typed attributes (`just settings-fields`), the skill pages. A test fails when one is stale and names the recipe |
 | `just evals [args]` | agent evals (`evals/README.md`); `--dry-run` runs the loop without a model |
 | `just smoke` | build the wheel, install it in a clean venv, compile a query as a library and with the `asql` command, check the skill is packaged |
 | `just serve` | playground on :8011 and docs on :8012 with reload |

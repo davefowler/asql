@@ -1,0 +1,360 @@
+"""The settings objects are views over the registry: no list of their own.
+
+`CompileSettings` and `StyleConfig` (`asql/config.py`) hold the names, the
+defaults and the validation of nothing; each is read from the `Setting`s a
+plugin registered (`asql/stdlib/settings.py` for ASQL's own).
+"""
+
+from __future__ import annotations
+
+import pytest
+
+import asql
+from asql.config import PRESETS, ASQLConfig, CompileSettings, StyleConfig
+from asql.core import Context
+from asql.stdlib import REGISTRY
+
+
+def _names(group: str) -> set[str]:
+    return {name for name, s in REGISTRY.settings.items() if s.group == group}
+
+
+def _region() -> asql.Plugin:
+    plugin = asql.Plugin("region")
+    plugin.setting("region", "eu", choices=("eu", "us"))
+    plugin.setting("indent", 2, group="style")
+    return plugin
+
+
+REGION = _region()
+
+
+class TestTheViewsFollowTheRegistry:
+    @pytest.mark.parametrize(
+        ("view", "group"), [(CompileSettings, "compile"), (StyleConfig, "style")]
+    )
+    def test_every_setting_of_the_group_is_an_attribute(self, view, group):
+        settings = view()
+        assert set(view.names()) == _names(group)
+        for name in _names(group):
+            assert getattr(settings, name) == REGISTRY.settings[name].default
+
+    def test_a_setting_registered_without_a_field_is_there(self):
+        # `ignore_diagnostics` and `auto_spine` had no field in the dataclass.
+        assert CompileSettings().ignore_diagnostics == ""
+        assert CompileSettings(auto_spine=False).auto_spine is False
+
+    def test_a_name_no_setting_has_is_refused(self):
+        with pytest.raises(TypeError, match="week_strat"):
+            CompileSettings(week_strat="sunday")
+        with pytest.raises(AttributeError, match="week_strat"):
+            _ = CompileSettings().week_strat
+        with pytest.raises(AttributeError, match="week_strat"):
+            CompileSettings().week_strat = "sunday"
+        # A compile setting is not a style option, and the reverse.
+        with pytest.raises(TypeError):
+            StyleConfig(week_start="sunday")
+        assert not hasattr(StyleConfig(), "limit_keyword")
+
+    def test_a_mapping_default_is_not_shared(self):
+        one, other = CompileSettings(), CompileSettings()
+        one.alias_prefixes["count"] = "num"
+        assert other.alias_prefixes == {}
+        assert REGISTRY.settings["alias_prefixes"].default == {}
+
+    def test_a_plugin_setting_is_an_attribute(self):
+        registry = REGISTRY.extended([REGION])
+        settings = CompileSettings.from_dict({"region": "us"}, registry=registry)
+        assert settings.region == "us"
+        assert CompileSettings.from_dict({}, registry=registry).region == "eu"
+        assert StyleConfig.from_dict({}, registry=registry).indent == 2
+        # Not without the plugin.
+        assert not hasattr(CompileSettings.from_dict({"region": "us"}), "region")
+
+    def test_a_pass_reads_a_plugin_setting_from_its_context(self):
+        dialect = asql.ASQL.with_plugins([REGION])(region="us")
+        assert Context.from_dialect(dialect).compile.region == "us"
+
+    def test_equality_and_repr(self):
+        assert CompileSettings(week_start="sunday") == CompileSettings(
+            week_start="sunday"
+        )
+        assert CompileSettings(week_start="sunday") != CompileSettings()
+        assert CompileSettings(week_start="monday") == CompileSettings()
+        assert repr(CompileSettings(week_start="sunday")) == (
+            "CompileSettings(week_start='sunday')"
+        )
+
+    def test_to_dict_is_every_plain_value(self):
+        written = CompileSettings(week_start="sunday", schema=object()).to_dict()
+        assert written["week_start"] == "sunday"
+        assert written["ignore_diagnostics"] == ""
+        assert "schema" not in written  # an object, given by the program
+        assert "alias_template" not in written  # unset
+        assert set(written) <= _names("compile")
+        assert set(StyleConfig().to_dict()) == _names("style")
+
+
+class TestTheConfigFile:
+    def test_a_plugin_setting_is_read_like_asql_s_own(self):
+        config = ASQLConfig.from_dict(
+            {
+                "plugins": ["tests.test_settings_registry:REGION"],
+                "compile": {"region": "US", "week_start": "sunday"},
+                "style": {"indent": 4, "equality": "double"},
+            }
+        )
+        assert config.compile.region == "US"  # as written, until it is checked
+        assert config.compile.week_start == "sunday"
+        assert config.style.indent == 4
+        assert config.compile_kwargs() == {"region": "US", "week_start": "sunday"}
+        assert config.to_dict()["compile"]["region"] == "US"
+        assert config.to_dict()["style"]["indent"] == 4
+
+    def test_a_style_value_is_validated(self):
+        with pytest.raises(ValueError, match=r"style\.equality.*'single' or 'double'"):
+            ASQLConfig.from_dict({"style": {"equality": "triple"}})
+        with pytest.raises(ValueError, match=r"style\.indent"):
+            ASQLConfig.from_dict(
+                {
+                    "plugins": ["tests.test_settings_registry:REGION"],
+                    "style": {"indent": "wide"},
+                }
+            ).validate()
+
+    def test_a_setting_under_the_wrong_section_says_where_it_goes(self):
+        with pytest.raises(ValueError, match=r"style\.week_start.*compile\.week_start"):
+            ASQLConfig.from_dict({"style": {"week_start": "sunday"}})
+        with pytest.raises(ValueError, match=r"compile\.quotes.*style\.quotes"):
+            ASQLConfig.from_dict({"compile": {"quotes": "single"}})
+
+    def test_round_trip(self):
+        config = ASQLConfig.from_dict(
+            {"preset": "sql-compat", "compile": {"count_alias_prefix": "num"}}
+        )
+        again = ASQLConfig.from_dict(config.to_dict())
+        assert again.style == config.style and again.compile == config.compile
+        assert again.compile_kwargs() == {"alias_prefixes": {"count": "num"}}
+
+    @pytest.mark.parametrize("preset", sorted(PRESETS))
+    def test_a_preset_is_style_settings_the_registry_takes(self, preset):
+        for name, value in PRESETS[preset].items():
+            declared = REGISTRY.settings[name]
+            assert declared.group == "style"
+            assert declared.normalize(value) == value
+        assert ASQLConfig.from_preset(preset).style == StyleConfig(**PRESETS[preset])
+
+    def test_an_unknown_preset(self):
+        with pytest.raises(ValueError, match="Unknown preset: terse"):
+            ASQLConfig.from_preset("terse")
+
+
+class TestThePlaygroundForm:
+    def test_a_label_is_for_a_setting_and_a_value_the_registry_has(self):
+        from asql.playground import settings_schema as form
+
+        assert set(form._LABELS) <= set(REGISTRY.settings)
+        assert set(form._GROUPS) == {s.group for s in REGISTRY.settings.values()}
+        for name, labels in form._CHOICE_LABELS.items():
+            assert set(labels) <= set(REGISTRY.settings[name].choices), name
+
+
+class TestCopies:
+    """The settings objects and the config copy and pickle like the
+    dataclasses they were."""
+
+    OBJECTS = [
+        CompileSettings(week_start="sunday", alias_prefixes={"count": "num"}),
+        StyleConfig(quotes="single"),
+        ASQLConfig.from_dict(
+            {"preset": "sql-compat", "compile": {"count_alias_prefix": "num"}}
+        ),
+    ]
+
+    @pytest.mark.parametrize("original", OBJECTS, ids=lambda o: type(o).__name__)
+    def test_pickle_copy_and_deepcopy(self, original):
+        import copy
+        import pickle
+
+        for duplicate in (
+            pickle.loads(pickle.dumps(original)),
+            copy.copy(original),
+            copy.deepcopy(original),
+        ):
+            assert duplicate == original
+            assert duplicate is not original
+            assert duplicate.to_dict() == original.to_dict()
+
+    def test_a_copy_does_not_share_its_values(self):
+        import copy
+
+        original = CompileSettings(alias_prefixes={"count": "num"})
+        shallow, deep = copy.copy(original), copy.deepcopy(original)
+        shallow.week_start = "sunday"
+        deep.alias_prefixes["sum"] = "total"
+        assert original == CompileSettings(alias_prefixes={"count": "num"})
+
+    def test_a_view_from_a_compile_pickles(self):
+        import pickle
+
+        # Bound to the standard registry by the dialect, not by default.
+        settings = Context.from_dialect(asql.ASQL(week_start="sunday")).compile
+        assert pickle.loads(pickle.dumps(settings)).week_start == "sunday"
+
+    def test_a_view_over_plugins_pickles_with_them(self):
+        import pickle
+
+        plugin = asql.Plugin("regions")
+        plugin.setting("region", "eu")
+        plugin.define("def twice(a) = a * 2")
+        registry = REGISTRY.extended([plugin])
+        settings = CompileSettings.from_dict(
+            {"region": "us", "week_start": "sunday"}, registry=registry
+        )
+        duplicate = pickle.loads(pickle.dumps(settings))
+        assert duplicate == settings
+        assert (duplicate.region, duplicate.week_start) == ("us", "sunday")
+        # The plugin's declaration came along: its default, and no other name.
+        assert CompileSettings.from_dict({}, registry=registry).region == "eu"
+        del duplicate._values["region"]
+        assert duplicate.region == "eu"
+        with pytest.raises(AttributeError):
+            duplicate.regoin  # noqa: B018
+
+    def test_a_plugin_with_a_local_function_does_not_pickle(self):
+        import pickle
+
+        plugin = asql.Plugin("local")
+        plugin.setting("region", "eu")
+        plugin.function("same")(lambda x: x)
+        settings = CompileSettings.from_dict(
+            {"region": "us"}, registry=REGISTRY.extended([plugin])
+        )
+        # pickle may raise PicklingError or AttributeError depending on the
+        # unpickleable object; a local function raises AttributeError when
+        # pickle tries to look it up in the module's namespace
+        with pytest.raises((pickle.PicklingError, AttributeError)):
+            pickle.dumps(settings)
+
+    def test_a_schema_is_shared_not_copied(self):
+        import copy
+
+        schema = object()
+        settings = CompileSettings(schema=schema)
+        assert copy.copy(settings).schema is schema
+        assert settings.merge_with(CompileSettings()).schema is schema
+        assert CompileSettings().merge_with(settings).schema is schema
+
+
+class TestMerge:
+    def test_mappings_are_merged_and_not_shared(self):
+        base = CompileSettings(alias_prefixes={"count": "num"})
+        override = CompileSettings(alias_prefixes={"sum": "total"})
+        merged = base.merge_with(override)
+        assert merged.alias_prefixes == {"count": "num", "sum": "total"}
+        merged.alias_prefixes["avg"] = "mean"
+        assert base.alias_prefixes == {"count": "num"}
+        assert override.alias_prefixes == {"sum": "total"}
+
+    def test_the_registry_of_either_side_is_kept(self):
+        registry = REGISTRY.extended([REGION])
+        plain = CompileSettings(week_start="sunday")
+        with_plugin = CompileSettings.from_dict({}, registry=registry)
+        # An unset plugin setting reads as its default on the merged object.
+        assert plain.merge_with(with_plugin).region == "eu"
+        assert with_plugin.merge_with(plain).region == "eu"
+        assert plain.merge_with(with_plugin).week_start == "sunday"
+
+
+class TestInlineSet:
+    def test_the_per_function_form_needs_a_function(self):
+        from asql.errors import ASQLSyntaxError
+
+        (sql,) = asql.transpile(
+            "SET count_alias_prefix = 'n';\nfrom t group by a (count(b))"
+        )
+        assert "n_b" in sql
+        for key in ("_alias_prefix", "_alias_template"):
+            with pytest.raises(ASQLSyntaxError, match="ERR-UNKNOWN-SETTING"):
+                asql.transpile(f"SET {key} = 'n';\nfrom t")
+        with pytest.raises(
+            ValueError, match=r"unknown setting `compile\._alias_prefix`"
+        ):
+            ASQLConfig.from_dict({"compile": {"_alias_prefix": "n"}})
+
+
+class TestTheTypedFields:
+    """`asql/_settings_fields.py` gives the views their attribute types, so a
+    misspelt setting is a type error. It is generated from the registry."""
+
+    def test_the_committed_file_is_what_the_registry_gives(self):
+        from asql import settings_fields
+
+        assert settings_fields.FIELDS_PATH.read_text() == settings_fields.render(), (
+            "asql/_settings_fields.py is out of date: run `just settings-fields`"
+        )
+
+    def test_every_setting_is_annotated_and_none_has_a_value(self):
+        from asql import _settings_fields as fields
+
+        for view, typed, group in (
+            (CompileSettings, fields.CompileFields, "compile"),
+            (StyleConfig, fields.StyleFields, "style"),
+        ):
+            assert issubclass(view, typed)
+            assert set(typed.__annotations__) == _names(group)
+            # Annotations only: a value here would hide the view's lookup.
+            assert not [name for name in _names(group) if name in vars(typed)]
+
+    def test_annotations(self):
+        from asql import settings_fields
+
+        written = settings_fields.FIELDS_PATH.read_text().splitlines()
+        for line in (
+            'week_start: Literal["monday", "sunday"]',
+            "fanout_protection: bool",
+            "max_def_expansion: int",
+            "alias_prefixes: dict[str, str]",
+            "alias_template: str | None",
+            "schema: asql.schema.Schema | None",
+            'quotes: Literal["double", "single"]',
+        ):
+            assert f"    {line}" in written, line
+
+    def test_the_constructor_is_typed_too(self):
+        """`CompileSettings(week_strat=1)` is a type error: the generated
+        classes declare `__init__`, for type checkers only."""
+        from asql import _settings_fields as fields, settings_fields
+
+        written = settings_fields.FIELDS_PATH.read_text()
+        assert written.count("def __init__(") == 2
+        assert '        week_start: Literal["monday", "sunday"] = ...,' in written
+        assert "        *,\n" in written
+        # Nothing of it at run time: the view's own `__init__` is the one.
+        assert "__init__" not in vars(fields.CompileFields)
+        assert "__init__" not in vars(fields.StyleFields)
+
+    def test_a_plugin_says_the_type_of_its_setting(self):
+        plugin = asql.Plugin("p")
+        assert plugin.setting("region", "eu").annotation == "str"
+        assert plugin.setting("depth", 3).annotation == "int"
+        assert plugin.setting("strict", False).annotation == "bool"
+        assert plugin.setting("side", "l", choices=("l", "r")).annotation == (
+            'Literal["l", "r"]'
+        )
+        assert plugin.setting("anything").annotation == "Any"
+        assert plugin.setting("tags", annotation="list[str]").annotation == "list[str]"
+
+
+class TestAPerFunctionValueInAConfigFile:
+    def test_a_value_that_is_not_text_is_a_bad_value(self):
+        with pytest.raises(ValueError, match="expected text") as error:
+            ASQLConfig.from_dict({"compile": {"count_alias_prefix": 5}})
+        message = str(error.value)
+        assert "compile.count_alias_prefix" in message
+        assert "5" in message
+        assert "unknown setting" not in message
+
+    def test_a_name_no_setting_has_is_still_unknown(self):
+        with pytest.raises(ValueError, match="unknown setting `compile.nope_prefix`"):
+            ASQLConfig.from_dict({"compile": {"nope_prefix": 5}})

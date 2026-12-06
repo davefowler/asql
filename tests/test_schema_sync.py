@@ -1,11 +1,14 @@
 """The editor schema covers the language, and the language covers the schema.
 
-The schema is `asql/ui-metadata.json` (labels, descriptions, widgets) with the
-registry's facts laid over it by `asql.ui_schema.get_schema`.
+The schema is `asql/ui-metadata.json`, generated from the registry and the
+hand-written overlay (`asql/ui-overlay.json`) by `asql.ui_schema`;
+`tests/test_ui_metadata_generated.py` checks the generation itself.
 """
 
 import json
 from pathlib import Path
+
+import pytest
 
 from asql.ui_schema import get_schema
 
@@ -208,15 +211,14 @@ class TestOperatorsSync:
             f"Schema string ops not in parser: {extra_in_schema}"
         )
 
-    def test_string_operators_have_case_sensitivity(self):
-        """String operators should indicate case sensitivity."""
+    def test_string_operators_say_what_they_do(self):
+        """Each string operator carries its registration's description."""
         schema = get_schema()
         string_ops = schema["operators"]["string"]
 
         for op_name, op_data in string_ops.items():
-            assert "case_sensitive" in op_data, (
-                f"String operator '{op_name}' missing case_sensitive field"
-            )
+            assert op_data["description"], op_name
+            assert op_data["position"] == "infix", op_name
 
 
 class TestAggregatesSync:
@@ -340,7 +342,7 @@ class TestFunctionsSync:
         missing = registry_funcs - functions - aggregates
         assert not missing, (
             f"Registered functions missing from ui-metadata.json: {missing}\n"
-            "Add these functions to the appropriate category in asql/ui-metadata.json"
+            "Run `just ui-metadata`"
         )
 
     def test_natural_agg_funcs_in_schema(self):
@@ -363,43 +365,7 @@ class TestFunctionsSync:
         missing = natural_funcs - all_schema
         assert not missing, (
             f"Natural functions missing from ui-metadata.json: {missing}\n"
-            "Add these functions to the appropriate category in asql/ui-metadata.json"
-        )
-
-    def test_schema_functions_have_parser_support(self):
-        """All ui-metadata.json functions should be supported by the parser.
-
-        Ensures no orphaned entries in the metadata that don't actually work.
-        """
-        from asql.dialect import ASQLParser
-        from asql.stdlib import REGISTRY
-
-        # Get ASQL-specific function names
-        asql_funcs = set(REGISTRY.function_builders())
-        # FUNCTION_PARSERS contains functions with custom parsing (like BUCKET)
-        function_parsers = set(ASQLParser.FUNCTION_PARSERS.keys())
-
-        # Get schema functions marked as asql_only
-        schema = get_schema()
-        functions = schema.get("functions", {})
-
-        asql_only_funcs = set()
-        for _category, funcs in functions.items():
-            for func_name, func_data in funcs.items():
-                if func_data.get("asql_only"):
-                    asql_only_funcs.add(func_name.upper())
-                    # Also check aliases
-                    for alias in func_data.get("aliases", []):
-                        asql_only_funcs.add(alias.upper())
-
-        # All ASQL-only functions should be registered, as a builder or a parser
-        # (parser base functions like UPPER, LOWER don't need to be in registry)
-        asql_supported = asql_funcs | function_parsers
-        missing = asql_only_funcs - asql_supported
-        assert not missing, (
-            f"ui-metadata.json ASQL-only functions missing from parser: {missing}\n"
-            "Either register these in asql/stdlib/functions.py, "
-            "or remove asql_only flag"
+            "Run `just ui-metadata`"
         )
 
     def test_aggregate_aliases_documented(self):
@@ -423,18 +389,14 @@ class TestFunctionsSync:
                         f"Aggregate '{agg_name}' missing alias '{alias}' in ui-metadata.json"
                     )
 
-    def test_window_function_aliases_documented(self):
-        """Window function aliases (prior, next) should be documented."""
-        schema = get_schema()
-        window_funcs = schema.get("functions", {}).get("window", {})
+    def test_prior_and_next_are_functions_of_their_own(self):
+        """`prior` and `next` are registered functions (their offset defaults
+        to 1), listed beside SQL's `lag` and `lead`, not as names for them."""
+        window_funcs = get_schema()["functions"]["window"]
 
-        # Check lag -> prior alias
-        lag_aliases = window_funcs.get("lag", {}).get("aliases", [])
-        assert "prior" in lag_aliases, "lag function missing 'prior' alias"
-
-        # Check lead -> next alias
-        lead_aliases = window_funcs.get("lead", {}).get("aliases", [])
-        assert "next" in lead_aliases, "lead function missing 'next' alias"
+        assert {"prior", "next", "lag", "lead"} <= set(window_funcs)
+        assert "aliases" not in window_funcs["lag"]
+        assert "aliases" not in window_funcs["lead"]
 
 
 class TestSchemaStructure:
@@ -529,28 +491,15 @@ class TestRegistryIsTheSourceOfTruth:
         return entries
 
     def test_aliases_and_paren_free_forms_come_from_the_registry(self):
-        """The file does not repeat them; the schema carries the registry's."""
-        import json
-
         from asql.stdlib import REGISTRY
-        from asql.ui_schema import _SCHEMA_PATH
 
         entries = self._entries()
-        written = json.loads(_SCHEMA_PATH.read_text())
-        on_file: dict = {}
-        for functions in written["functions"].values():
-            on_file.update(functions)
-        on_file.update(written["aggregates"])
         for function in REGISTRY.describe()["functions"]:
             name = function["name"]
-            entry = entries.get(name)
-            if entry is None:
-                continue
+            entry = entries[name]
             assert entry.get("aliases", []) == function["aliases"], name
             paren_free = function["natural"] or function["spoken"]
             assert bool(entry.get("natural_syntax")) == paren_free, name
-            repeated = {"aliases", "natural_syntax"} & set(on_file.get(name, {}))
-            assert not repeated, f"{name}: {repeated} belongs to the registry"
 
     def test_every_standard_function_has_prose(self):
         """A standard function without an entry would land under "plugin"."""
@@ -590,7 +539,9 @@ class TestRegistryIsTheSourceOfTruth:
         assert added["pct"] == {
             "label": "pct",
             "description": "Share of a total, in percent.",
-            "args": [],
+            "args": ["num", "den"],
+            "returns": "any",
+            "asql_only": True,
             "aliases": ["percent"],
         }
         assert added["safe_divide"]["description"] == (
@@ -643,3 +594,178 @@ class TestRegistryIsTheSourceOfTruth:
         words = vocabulary(REGISTRY.extended([plugin]))
         assert "safe_divide" in words["functions"]
         assert {"top", "within", "range"} <= set(words["keywords"])
+
+    def test_docs_vocabulary_is_generated(self):
+        from asql.editor import DOCS_VOCABULARY_JS, vocabulary_js
+
+        assert DOCS_VOCABULARY_JS.read_text() == vocabulary_js(), (
+            "docs/static/asql-vocabulary.js is out of date: run `just vocabulary`"
+        )
+
+    @staticmethod
+    def _words_written_into(text: str) -> set[str]:
+        """The words and phrases of the language that a highlighter script
+        spells out itself, however it lays them out."""
+        import re
+
+        from asql.editor import vocabulary
+
+        words = vocabulary()
+        named = {
+            *words["functions"],
+            *words["builtins"],
+            *words["keywords"],
+            *words["grammar"],
+            *words["phrases"],
+            *(word for phrase in words["phrases"] for word in phrase.split()),
+        }
+        # CodeMirror and highlight.js style names that are also ASQL words,
+        # and the literal `null` (of `is null`).
+        styles = {"number", "def", "null"}
+        # Comments describe the language in its own words.
+        code = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+        code = "\n".join(
+            line for line in code.splitlines() if not line.lstrip().startswith("//")
+        )
+        found: set[str] = set()
+        # A quoted word or phrase, in either case: `'sum'`, `'GROUP BY'`.
+        found |= set(re.findall(r"""['"]([A-Za-z_ ]+)['"]""", code))
+        # A word as the key of a set: `{ from: true, sum: 1 }`.
+        found |= set(re.findall(r"([A-Za-z_]+)\s*:\s*(?:true|1)\b", code))
+        # A word spelled into a pattern: `/^group\s+by/`, `(sum|avg)`.
+        found |= set(
+            re.findall(r"(?<![A-Za-z_.$])([A-Za-z_]+)(?=\\+s[+*]|\|[A-Za-z(])", code)
+        )
+        found |= set(re.findall(r"(?:\\+s[+*]|[A-Za-z)]\|)([A-Za-z_]+)", code))
+        # What a regex literal spells, escapes and character classes aside:
+        # `/^group by/i`.
+        for literal in re.findall(
+            r"/(?![/*\s])((?:\\.|\[(?:\\.|[^\]\n])*\]|[^/\\\n\[])+)/[gimsuy]*", code
+        ):
+            bare = re.sub(r"\\.|\[(?:\\.|[^\]])*\]", "\x00", literal)
+            for run in re.findall(r"[A-Za-z_]+(?: [A-Za-z_]+)*", bare):
+                found |= {run, *run.split()}
+        return ({word.lower() for word in found} & named) - styles
+
+    def test_the_highlighters_keep_no_word_list_of_their_own(self):
+        """The playground's CodeMirror mode and the docs' highlight.js
+        language read their words from the vocabulary script; a name written
+        into either is a second list that will go stale."""
+        from asql.editor import DOCS_VOCABULARY_JS, VOCABULARY_JS
+
+        for script in (
+            VOCABULARY_JS.with_name("asql-mode.js"),
+            DOCS_VOCABULARY_JS.with_name("asql-lang.js"),
+        ):
+            text = script.read_text()
+            assert "ASQL_VOCABULARY" in text
+            written = self._words_written_into(text)
+            assert not written, f"{script.name} spells out {sorted(written)}"
+
+    @pytest.mark.parametrize(
+        ("added", "caught"),
+        [
+            ("const more = ['group by', 'not in'];", {"group by", "not in"}),
+            ("const more = { from: true, sum: true };", {"from", "sum"}),
+            ("const more = ['FROM', 'Sum'];", {"from", "sum"}),
+            ("if (stream.match(/^group by/i)) return 'keyword';", {"group by"}),
+            ("const more = [\n  'from',\n  'sum'\n];", {"from", "sum"}),
+            ("const more = /^(sum|avg)\\b/;", {"sum", "avg"}),
+        ],
+    )
+    def test_a_word_list_added_to_a_highlighter_is_caught(self, added, caught):
+        from asql.editor import VOCABULARY_JS
+
+        text = VOCABULARY_JS.with_name("asql-mode.js").read_text()
+        assert caught <= self._words_written_into(f"{text}\n{added}\n")
+
+    def test_vocabulary_names_every_word_once(self):
+        from asql.editor import vocabulary
+        from asql.stdlib import REGISTRY
+
+        words = vocabulary()
+        assert set(words) == {"keywords", "phrases", "functions", "grammar", "builtins"}
+        # A relative date, for each unit the syntax reads.
+        assert {"day ago", "days ago", "hours ago"} <= set(words["phrases"])
+        assert "quarters ago" not in words["phrases"]
+        # A word the registry names is not also written as a grammar word,
+        # and SQL's functions are the ones the registry does not register.
+        assert not set(words["grammar"]) & set(words["keywords"])
+        assert not set(words["builtins"]) & set(words["functions"])
+        assert {"group by", "order by", "starts with", "day of week"} <= set(
+            words["phrases"]
+        )
+        assert {"coalesce", "upper", "row_number"} <= set(words["builtins"])
+        described = REGISTRY.describe()
+        assert set(words["functions"]) == {
+            name
+            for function in described["functions"]
+            for name in (function["name"], *function["aliases"])
+        }
+
+    def test_tokenizer_keywords_are_grammar_words_or_registered_join_symbols(self):
+        """The tokenizer's table is fixed when the module is imported. What
+        it adds to sqlglot's is checked here against the registry: a word is
+        one of the grammar's, a symbol the token of a registered join step."""
+        from sqlglot.tokens import Tokenizer
+
+        from asql.dialect.tokenizer import ASQLTokenizer
+        from asql.editor import GRAMMAR_WORDS
+        from asql.stdlib import REGISTRY
+
+        added = {
+            text: token
+            for text, token in ASQLTokenizer.KEYWORDS.items()
+            if Tokenizer.KEYWORDS.get(text) is not token
+        }
+        words = {text.lower() for text in added if text.isalpha()}
+        symbols = {text for text in added if not text.isalpha()}
+        assert words <= set(GRAMMAR_WORDS)
+        step_tokens = {step.token for step in REGISTRY.steps.values() if step.token}
+        assert {added[symbol] for symbol in symbols} <= step_tokens
+        assert symbols <= {join["symbol"] for join in get_schema()["joins"].values()}
+        assert words | symbols == {"otherwise", "?&?", "&?", "?&"}
+
+    def test_name_tables_kept_for_speed_agree_with_the_registry(self):
+        """Module-level name sets that passes and printers test membership
+        in: each names registered functions, and the printer's set of unit
+        functions is the builders' table."""
+        from asql import functions
+        from asql.dialect import generator
+        from asql.stdlib import REGISTRY
+        from asql.stdlib.rewrites import spine_helpers
+
+        registered = {name.lower() for name in REGISTRY.function_builders()}
+        truncations = {name.lower() for name in functions.DATE_TRUNC_FUNCS}
+        assert truncations <= registered
+        assert {
+            name for name in truncations if not name.startswith("week_")
+        } == generator._TRUNC_UNIT_FUNCTIONS
+        # `date_trunc` is SQL's; the rest are the units a date spine can step by.
+        assert spine_helpers.DATE_TRUNC_FUNCTIONS - {"date_trunc"} <= truncations
+        assert spine_helpers.DATE_TRUNC_FUNCTIONS - {"date_trunc"} == set(
+            spine_helpers.TRUNC_TO_INTERVAL
+        )
+
+    def test_grammar_phrases_are_in_the_vocabulary(self):
+        from asql.editor import GRAMMAR_PHRASES, vocabulary
+
+        phrases = set(vocabulary()["phrases"])
+        assert set(GRAMMAR_PHRASES) <= phrases
+        assert {"not in", "is not null", "stash as", "group by"} <= phrases
+
+    def test_vscode_function_pattern_names_no_step(self):
+        """The steps pattern is tried first, so a step's word in the function
+        pattern could never match."""
+        import re
+
+        from asql.editor import vscode_grammar
+
+        repository = vscode_grammar()["repository"]
+        steps = re.compile(repository["steps"]["patterns"][0]["match"])
+        functions = repository["functions"]["patterns"][0]["match"]
+        listed = re.search(r"\\b\((.*?)\)", functions).group(1).split("|")
+        assert len(listed) > 50
+        taken = [name for name in listed if steps.fullmatch(name)]
+        assert not taken, taken
+        assert "coalesce" in listed and "days_since" in listed

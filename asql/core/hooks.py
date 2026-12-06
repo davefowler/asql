@@ -108,6 +108,15 @@ class FunctionDef:
     doc: str = ""
     # One runnable ASQL query that uses it, for the same readers.
     example: str = ""
+    # For an editor that lists functions (`asql/ui_schema.py`): the group it
+    # is filed under ("date", "window", "aggregate", ...), the name shown
+    # (default: the name, underscores as spaces), what each argument is
+    # (`("column", "window_size")`, `"labels?"` for an optional one) and the
+    # type of the result.
+    category: str = ""
+    label: str = ""
+    args: tuple[str, ...] = ()
+    returns: str = ""
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -203,6 +212,8 @@ class OperatorDef:
     doc: str = ""
     # One runnable ASQL query that uses it, for the same readers.
     example: str = ""
+    # The group an editor lists it under ("string"); "words" when not given.
+    category: str = ""
 
     @property
     def spelling(self) -> str:

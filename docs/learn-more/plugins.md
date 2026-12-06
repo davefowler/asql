@@ -463,6 +463,23 @@ say something about themselves, every setting with its default, and their
 that page; a hook with no `doc` is one they cannot know about. A syntax layer
 most of all: `_parse_unary` says nothing about what a query may now write.
 
+A visual editor lists functions by group, with their arguments. A function
+says where it goes with `category=` (`"date"`, `"string"`, `"math"`,
+`"window"`, `"aggregate"`, ...; without one it is listed under "plugin"),
+`label=` (the name shown; default: the name with spaces), `args=` (default:
+the parameter names) and `returns=`; an operator takes `category=` too:
+
+```python
+@mine.function(category="math", returns="number")
+def pct(num, den):
+    """Share of a total, in percent."""
+    return 100 * num / den
+```
+
+`asql.ui_schema.get_schema(registry)` is that listing for a registry with
+plugins in it: these registrations, over SQL's own functions and operators.
+The playground loads no plugins; its editor shows the standard language.
+
 ## The context
 
 | Member | What it is |

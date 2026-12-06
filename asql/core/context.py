@@ -95,7 +95,7 @@ class Context:
         """The settings as the `CompileSettings` object the passes take."""
         from asql.config import CompileSettings
 
-        return CompileSettings.from_dict(dict(self.settings))
+        return CompileSettings.from_dict(dict(self.settings), registry=self.registry)
 
     def now(self) -> exp.Expr:
         """The current moment, typed per the `relative_date_type` setting."""

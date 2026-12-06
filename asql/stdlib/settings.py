@@ -10,6 +10,23 @@ from asql.core.macros import DEFAULT_EXPANSION_LIMIT, EXPANSION_LIMIT_SETTING
 
 plugin = Plugin("asql.settings")
 
+# `count_alias_prefix = 'num'` is one entry of `alias_prefixes`: the flat
+# spelling of a per-function mapping, in `SET` and in the config file.
+_PER_FUNCTION = {
+    "_alias_prefix": "alias_prefixes",
+    "_alias_template": "alias_templates",
+}
+
+
+def per_function_setting(key: str) -> tuple[str, str] | None:
+    """`count_alias_prefix` → `("alias_prefixes", "count")`; None for a key
+    that is not the flat spelling of a per-function setting."""
+    for suffix, setting in _PER_FUNCTION.items():
+        if key.endswith(suffix) and len(key) > len(suffix):
+            return setting, key[: -len(suffix)]
+    return None
+
+
 # -- compile settings: change the SQL that is generated ----------------------
 
 # The SQL dialect ASQL extends for *parsing* (what SQL syntax is accepted
@@ -17,11 +34,13 @@ plugin = Plugin("asql.settings")
 plugin.setting(
     "extend_dialect",
     inline=False,
+    annotation="str | None",
     description="The SQL dialect whose syntax is accepted inside ASQL queries",
 )
 plugin.setting(
     "schema",
     inline=False,
+    annotation="asql.schema.Schema | None",
     description="Tables, columns and relationships, for join inference and column operators",
 )
 # Not settable inline: it is the host's guard against a query whose
@@ -55,16 +74,19 @@ plugin.setting(
 )
 plugin.setting(
     "alias_template",
+    annotation="str | None",
     description="Template for the names of unaliased function calls, e.g. {prefix}_{col}",
 )
 plugin.setting(
     "alias_prefixes",
     {},
+    annotation="dict[str, str]",
     description="Per-function prefixes for auto-aliases, e.g. count: num",
 )
 plugin.setting(
     "alias_templates",
     {},
+    annotation="dict[str, str]",
     description="Per-function alias templates, overriding alias_template",
 )
 # Join on the `<table>_id` convention when there is no schema.

@@ -130,6 +130,7 @@ class Plugin:
         doc: str | None = None,
         example: str = "",
         validate: t.Callable[[t.Any], t.Any] | None = None,
+        annotation: str = "",
     ) -> Setting:
         """Declare an option, readable as `ctx.get(name)` and settable with
         `SET name = value`, as a dialect keyword argument, or under
@@ -147,6 +148,9 @@ class Plugin:
                     raise ValueError("must be a month number, 1 to 12")
 
             plugin.setting("fiscal_year_start", 1, validate=month_number)
+
+        `annotation` is the Python type of the value as source text, when
+        the choices and the default do not say it (`"str | None"`).
         """
         declared = Setting(
             name=name,
@@ -158,6 +162,7 @@ class Plugin:
             description=doc if doc is not None else description,
             example=example,
             validate=validate,
+            annotation=annotation,
         )
         self.settings.append(declared)
         return declared
@@ -219,6 +224,10 @@ class Plugin:
         targets: t.Mapping[t.Any, t.Callable[..., t.Any]] | None = None,
         doc: str | None = None,
         example: str = "",
+        category: str = "",
+        label: str = "",
+        args: t.Sequence[str] | None = None,
+        returns: str = "",
     ) -> t.Callable[[F], F]: ...
     def function(
         self,
@@ -232,6 +241,10 @@ class Plugin:
         targets: t.Mapping[t.Any, t.Callable[..., t.Any]] | None = None,
         doc: str | None = None,
         example: str = "",
+        category: str = "",
+        label: str = "",
+        args: t.Sequence[str] | None = None,
+        returns: str = "",
     ) -> F | t.Callable[[F], F]:
         """Register a Python function as an ASQL function.
 
@@ -257,6 +270,10 @@ class Plugin:
             })
             def weekday_name(d):
                 return DAYNAME(d)
+
+        `category`, `label`, `args` and `returns` are for an editor that
+        lists functions (see `FunctionDef`); `args` defaults to the
+        function's parameter names.
         """
 
         written_name = fn if isinstance(fn, str) else name
@@ -279,6 +296,10 @@ class Plugin:
                     checks_arguments=True,
                     doc=summary(func, doc),
                     example=example,
+                    category=category,
+                    label=label,
+                    args=tuple(_parameter_names(func) if args is None else args),
+                    returns=returns,
                 )
             )
             return func
@@ -302,6 +323,10 @@ class Plugin:
         alias_of: str | None = None,
         doc: str = "",
         example: str = "",
+        category: str = "",
+        label: str = "",
+        args: t.Sequence[str] = (),
+        returns: str = "",
     ) -> None:
         """Register a builder that takes the raw argument list (sqlglot's
         `Parser.FUNCTIONS` protocol). `function` is the friendlier form.
@@ -324,6 +349,10 @@ class Plugin:
                 alias_of=alias_of,
                 doc=doc,
                 example=example,
+                category=category,
+                label=label,
+                args=tuple(args),
+                returns=returns,
             )
         )
 
@@ -335,6 +364,10 @@ class Plugin:
         aggregate: bool = False,
         doc: str | None = None,
         example: str = "",
+        category: str = "",
+        label: str = "",
+        args: t.Sequence[str] = (),
+        returns: str = "",
     ) -> None:
         """Register a function that parses its own arguments (sqlglot's
         `Parser.FUNCTION_PARSERS` protocol)."""
@@ -345,6 +378,10 @@ class Plugin:
                 aggregate=aggregate,
                 doc=summary(parse, doc),
                 example=example,
+                category=category,
+                label=label,
+                args=tuple(args),
+                returns=returns,
             )
         )
 
@@ -356,6 +393,9 @@ class Plugin:
         aggregate: bool = False,
         doc: str | None = None,
         example: str = "",
+        category: str = "",
+        label: str = "",
+        returns: str = "",
     ) -> None:
         """Register a template function whose body is ASQL.
 
@@ -374,6 +414,10 @@ class Plugin:
                 checks_arguments=True,
                 doc=doc if doc is not None else f"{signature} = {body}",
                 example=example,
+                category=category,
+                label=label,
+                args=tuple(params),
+                returns=returns,
             )
         )
 
@@ -452,6 +496,7 @@ class Plugin:
         targets: t.Mapping[t.Any, t.Callable[..., t.Any]] | None = None,
         doc: str | None = None,
         example: str = "",
+        category: str = "",
     ) -> t.Callable[[F], F]:
         """Register word syntax that is not a function call. `targets` is as
         for `function`: builders with the operator's operands as parameters.
@@ -481,6 +526,7 @@ class Plugin:
                     ),
                     doc=summary(func, doc),
                     example=example,
+                    category=category,
                 )
             )
             return func
@@ -633,6 +679,21 @@ def _positional_call(
         return macros.as_operand(built) if isinstance(built, exp.Expr) else built
 
     return call, wants_ctx
+
+
+def _parameter_names(func: t.Callable[..., t.Any]) -> list[str]:
+    """What a call of `func` takes, for an editor: `["num", "den", "scale?"]`
+    (`?` marks a parameter with a default, `...` any number more)."""
+    names: list[str] = []
+    for param in inspect.signature(func).parameters.values():
+        if param.name == "ctx" or param.kind is inspect.Parameter.KEYWORD_ONLY:
+            continue
+        if param.kind is inspect.Parameter.VAR_POSITIONAL:
+            names.append("...")
+        elif param.kind is not inspect.Parameter.VAR_KEYWORD:
+            optional = param.default is not inspect.Parameter.empty
+            names.append(f"{param.name}?" if optional else param.name)
+    return names
 
 
 def _positional_builder(name: str, func: t.Callable[..., t.Any]) -> Builder:
@@ -898,9 +959,14 @@ class Registry:
                 ),
                 "natural": function.natural,
                 "spoken": function.spoken,
+                "call": function.call,
                 "aggregate": function.aggregate,
                 "doc": function.doc,
                 "example": function.example,
+                "category": function.category,
+                "label": function.label,
+                "args": list(function.args),
+                "returns": function.returns,
             }
             for function in distinct
             if function.alias_of is None
@@ -924,7 +990,12 @@ class Registry:
             "operators": {
                 position: sorted(
                     (
-                        {"spelling": op.spelling, "doc": op.doc, "example": op.example}
+                        {
+                            "spelling": op.spelling,
+                            "doc": op.doc,
+                            "example": op.example,
+                            "category": op.category,
+                        }
                         for op in self.operators_at(position)
                     ),
                     key=lambda op: op["spelling"],
