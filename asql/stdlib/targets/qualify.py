@@ -20,6 +20,8 @@ import sqlglot
 from sqlglot import exp, transforms
 from sqlglot.helper import find_new_name
 
+from asql.dialect.staging import reads_output_by_name
+
 _PAGING = ("order", "limit", "offset")
 
 
@@ -31,47 +33,6 @@ def has_qualify(target: str) -> bool:
         return "QUALIFY" in probe.sql(dialect=target or None).upper()
     except (ValueError, sqlglot.errors.SqlglotError):
         return True  # an unknown target: leave the query to its generator
-
-
-def _reads_output_by_name(select: exp.Select, key: exp.Expr) -> bool:
-    """Whether `key`, an ORDER BY expression of `select`, means the same
-    read against the subquery's output: every column in it is exactly one
-    output column by its name alone.
-
-    `customers.id` after a join is not: outside the subquery there is one
-    relation, and `id` there is whichever table's comes first, or ambiguous.
-    Nor is `orders.id` under `select amount as id`, where the name is taken.
-    """
-    joined = bool(select.args.get("joins"))
-    source = select.args.get("from_")
-    source_name = source.this.alias_or_name if source is not None else ""
-    stars = [p for p in select.expressions if p.is_star]
-    named = [p for p in select.expressions if not p.is_star]
-    plain_star = len(stars) == 1 and isinstance(stars[0], exp.Star)
-    if stars and not plain_star:
-        return False  # `orders.*, customers.*`
-    for column in key.find_all(exp.Column):
-        matches = [p for p in named if p.alias_or_name == column.name]
-        if len(matches) > 1:
-            return False
-        if column.table:
-            if joined and not matches:
-                return False  # under `*`, another table may have the name
-            if matches:
-                projected = matches[0].unalias()
-                same = (
-                    isinstance(projected, exp.Column)
-                    and projected.name == column.name
-                    and projected.table in ("", column.table)
-                    and (projected.table or not joined)
-                )
-                if not same:
-                    return False
-            elif not stars or column.table != source_name:
-                return False
-        elif not matches and not stars:
-            return False  # a column the projection drops
-    return True
 
 
 def lift_paging_out_of_qualify(ast: exp.Expr, target: str) -> exp.Expr:
@@ -96,7 +57,7 @@ def lift_paging_out_of_qualify(ast: exp.Expr, target: str) -> exp.Expr:
             carried = [
                 ordered
                 for ordered in order.expressions
-                if not _reads_output_by_name(select, ordered.this)
+                if not reads_output_by_name(select, ordered.this)
             ]
             if carried and (not pages or select.args.get("distinct")):
                 # Nothing to cut, or a key that DISTINCT could not carry:

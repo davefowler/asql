@@ -81,6 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/architecture.md` is rewritten to describe the code as it is (core, standard library, pipeline parser, passes)
 
 ### Fixed
+- A second `limit` or `offset` keeps the order of the first: `order by x limit 3 limit 2` repeats the ordering on the query that reads the staged rows, when every key is an output column of the stage.
 - A `targets=` key that is a dialect alias (`"postgresql"`) now matches, and one that is not a dialect (`"bigqury"`) is a `ValueError` when the plugin registers; both were ignored silently.
 - A setting's `validate=` ran twice for a value from `asql.config.yaml` (once in `compile_kwargs()`, once in the compile), so a validator that returns another value was applied twice; it also ran on the default. It runs once for each value given, and `compile_kwargs()` returns the values as written.
 - `ERR-AGGREGATE-IN-GROUP-BY` names the function the user wrote (`group by year ( sum(x) )` was explained in terms of `date_trunc`), and a query that starts with `with ... from` is no longer told it follows a SELECT query.

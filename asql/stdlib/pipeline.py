@@ -43,6 +43,33 @@ def _number(p: ASQLParser, after: str) -> exp.Expr:
     return t.cast(exp.Expr, number)
 
 
+def _stage_in_order(p: ASQLParser, query: exp.Query) -> exp.Query:
+    """Close `query` into a stage for a second `limit` or `offset`, which
+    cuts its rows in the order it had.
+
+    A stage has no order of its own, so the ordering is repeated on the
+    query that reads it: `order by x limit 3 limit 2` is the first two of
+    the three by `x`. Not when a key cannot be named there (the projection
+    dropped it), and not a random one, which would be drawn again.
+    """
+    order = query.args.get("order")
+    staged = p.close_stage(query)
+    if (
+        order is not None
+        and isinstance(query, exp.Select)
+        and not order.find(exp.Rand)
+        and all(
+            staging.reads_output_by_name(query, ordered.this)
+            for ordered in order.expressions
+        )
+    ):
+        repeated = order.copy()
+        for column in repeated.find_all(exp.Column):
+            column.set("table", None)
+        staged.set("order", repeated)
+    return staged
+
+
 def limit(p: ASQLParser, query: exp.Query) -> exp.Query:
     """`limit N`. On a query that has a limit already it reads the rows that
     one kept, as any other step after a limit does: `limit 2 limit 10` is two
@@ -54,7 +81,7 @@ def limit(p: ASQLParser, query: exp.Query) -> exp.Query:
     if limit_ is None:
         p.raise_coded(dx.MISSING_NUMBER, after="limit")
     if query.args.get("limit"):
-        query = p.close_stage(query)
+        query = _stage_in_order(p, query)
     return query.limit(limit_, copy=False)
 
 
@@ -63,7 +90,7 @@ def offset(p: ASQLParser, query: exp.Query) -> exp.Query:
     (skip N, then keep); a second offset skips rows of what the first left."""
     number = _number(p, "offset")
     if query.args.get("offset"):
-        query = p.close_stage(query)
+        query = _stage_in_order(p, query)
     return query.offset(number, copy=False)
 
 

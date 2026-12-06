@@ -224,3 +224,45 @@ class TestPagingAfterKeepOnePerGroupOverAJoin:
         rows = con.sql(sqlglot.transpile(sql, read="postgres", write="duckdb")[0])
         assert rows.fetchall() == [("d",), ("c",)]
         assert rows.columns == ["customer"]
+
+
+class TestSecondLimitKeepsTheOrder:
+    """`order by x limit 3 limit 2` keeps the first two of the three by `x`.
+    A stage has no order of its own, so the ordering is repeated on the query
+    that reads it."""
+
+    def test_the_order_is_repeated_outside(self):
+        assert _sql("from n order by -x limit 3 limit 2") == (
+            "WITH __tmp1 AS (SELECT * FROM n ORDER BY x DESC LIMIT 3) "
+            "SELECT * FROM __tmp1 ORDER BY x DESC LIMIT 2"
+        )
+        assert _sql("from n order by n.x offset 2 offset 3") == (
+            "WITH __tmp1 AS (SELECT * FROM n ORDER BY n.x NULLS FIRST OFFSET 2) "
+            "SELECT * FROM __tmp1 ORDER BY x NULLS FIRST OFFSET 3"
+        )
+
+    @pytest.mark.parametrize(
+        ("steps", "expected"),
+        [
+            ("order by -x limit 3 limit 2", [20, 19]),
+            ("order by -x limit 5 offset 1 limit 2 offset 1", [18, 17]),
+            ("order by -x offset 2 offset 3 limit 2", [15, 14]),
+            ("select x, -x as y order by y limit 3 limit 2", [20, 19]),
+        ],
+    )
+    def test_rows(self, con, steps, expected):
+        assert _xs(con, f"from n {steps}") == expected
+
+    def test_a_key_the_stage_does_not_output_is_not_repeated(self):
+        # Nothing outside can name it; the stage's rows are read as they come.
+        sql = _sql("from n order by x select x * 2 as y limit 3 limit 2")
+        assert sql.endswith("SELECT * FROM __tmp1 LIMIT 2")
+
+    def test_a_random_order_is_not_drawn_again(self):
+        sql = _sql("from n order by random() limit 3 limit 2")
+        assert sql.endswith("SELECT * FROM __tmp1 LIMIT 2")
+
+    def test_printed_back_as_asql_it_means_the_same(self):
+        query = "from n order by -x limit 3 limit 2"
+        (printed,) = asql.transpile(query, write="asql")
+        assert sqlglot.parse_one(_sql(printed)) == sqlglot.parse_one(_sql(query))

@@ -48,6 +48,47 @@ def has_aggregate(node: exp.Expr) -> bool:
     return False
 
 
+def reads_output_by_name(select: exp.Select, key: exp.Expr) -> bool:
+    """Whether `key`, an ORDER BY expression of `select`, means the same
+    read against the output of `select` (as a subquery, or a stage): every
+    column in it is exactly one output column by its name alone.
+
+    `customers.id` after a join is not: outside the subquery there is one
+    relation, and `id` there is whichever table's comes first, or ambiguous.
+    Nor is `orders.id` under `select amount as id`, where the name is taken.
+    """
+    joined = bool(select.args.get("joins"))
+    source = select.args.get("from_")
+    source_name = source.this.alias_or_name if source is not None else ""
+    stars = [p for p in select.expressions if p.is_star]
+    named = [p for p in select.expressions if not p.is_star]
+    plain_star = len(stars) == 1 and isinstance(stars[0], exp.Star)
+    if stars and not plain_star:
+        return False  # `orders.*, customers.*`
+    for column in key.find_all(exp.Column):
+        matches = [p for p in named if p.alias_or_name == column.name]
+        if len(matches) > 1:
+            return False
+        if column.table:
+            if joined and not matches:
+                return False  # under `*`, another table may have the name
+            if matches:
+                projected = matches[0].unalias()
+                same = (
+                    isinstance(projected, exp.Column)
+                    and projected.name == column.name
+                    and projected.table in ("", column.table)
+                    and (projected.table or not joined)
+                )
+                if not same:
+                    return False
+            elif not stars or column.table != source_name:
+                return False
+        elif not matches and not stars:
+            return False  # a column the projection drops
+    return True
+
+
 def except_columns(names: set[tuple[str, str]]) -> list[exp.Column]:
     """EXCEPT list entries, qualified as written and in a stable order."""
     return [exp.column(name, table=table or None) for table, name in sorted(names)]
