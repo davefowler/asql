@@ -1220,24 +1220,24 @@ class TestFunctionsPerTarget:
         assert "per mille" in visual
         check_plugin(PER_TARGET, [query, "from t select probe(shout(d)) as p"])
 
-    def test_asql_s_own_day_of_week_is_registered_this_way(self):
+    def test_asql_s_own_day_of_week_is_sqlglots_zero_based_node(self):
+        # PR 50 spelled day of week per target with `targets=`; full-stack
+        # builds sqlglot's DayOfWeek with zero_based=True, whose generators
+        # spell it on every target. The node wins: with the per-target
+        # EXTRACT(DAYOFWEEK ...) BigQuery counted from 1.
         from asql.stdlib import REGISTRY
 
         names = {p.name for p in REGISTRY.passes}
         assert "day_of_week" not in names
         assert "day_of_week_bigquery" not in names
-        assert set(REGISTRY.functions["DAY_OF_WEEK"].targets) == {
-            "postgres",
-            "redshift",
-            "bigquery",
-        }
+        assert not REGISTRY.functions["DAY_OF_WEEK"].targets
         for query in (
             "from t select day of week d as dow",
             "from t select day_of_week(d) as dow",
             "from t select dayofweek(d) as dow",
         ):
             assert asql.transpile(query, write="bigquery") == [
-                "SELECT EXTRACT(DAYOFWEEK FROM d) AS dow FROM t"
+                "SELECT (EXTRACT(DAYOFWEEK FROM d) - 1) AS dow FROM t"
             ]
             assert asql.transpile(query, write="postgres") == [
                 "SELECT EXTRACT(DOW FROM d) AS dow FROM t"

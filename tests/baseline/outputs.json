@@ -4263,13 +4263,13 @@
    "SELECT EXTRACT(DOW FROM d) AS dow FROM t"
   ],
   "snowflake": [
-   "SELECT DAYOFWEEK(d) AS dow FROM t"
+   "SELECT (DAYOFWEEKISO(d) % 7) AS dow FROM t"
   ],
   "bigquery": [
-   "SELECT EXTRACT(DAYOFWEEK FROM d) AS dow FROM t"
+   "SELECT (EXTRACT(DAYOFWEEK FROM d) - 1) AS dow FROM t"
   ],
   "mysql": [
-   "SELECT DAYOFWEEK(d) AS dow FROM t"
+   "SELECT (DAYOFWEEK(d) - 1) AS dow FROM t"
   ],
   "asql<-duckdb": [
    "from t\nselect DAY_OF_WEEK(d) AS dow"
@@ -4283,13 +4283,13 @@
    "SELECT EXTRACT(DOW FROM d) AS dow FROM t"
   ],
   "snowflake": [
-   "SELECT DAYOFWEEK(d) AS dow FROM t"
+   "SELECT (DAYOFWEEKISO(d) % 7) AS dow FROM t"
   ],
   "bigquery": [
-   "SELECT EXTRACT(DAYOFWEEK FROM d) AS dow FROM t"
+   "SELECT (EXTRACT(DAYOFWEEK FROM d) - 1) AS dow FROM t"
   ],
   "mysql": [
-   "SELECT DAYOFWEEK(d) AS dow FROM t"
+   "SELECT (DAYOFWEEK(d) - 1) AS dow FROM t"
   ],
   "asql<-duckdb": [
    "from t\nselect DAY_OF_WEEK(d) AS dow"
@@ -4303,13 +4303,13 @@
    "SELECT EXTRACT(DOW FROM d) AS day_of_week_d, COUNT(*) AS n FROM t GROUP BY EXTRACT(DOW FROM d)"
   ],
   "snowflake": [
-   "SELECT DAYOFWEEK(d) AS day_of_week_d, COUNT(*) AS n FROM t GROUP BY DAYOFWEEK(d)"
+   "SELECT (DAYOFWEEKISO(d) % 7) AS day_of_week_d, COUNT(*) AS n FROM t GROUP BY (DAYOFWEEKISO(d) % 7)"
   ],
   "bigquery": [
-   "SELECT EXTRACT(DAYOFWEEK FROM d) AS day_of_week_d, COUNT(*) AS n FROM t GROUP BY EXTRACT(DAYOFWEEK FROM d)"
+   "SELECT (EXTRACT(DAYOFWEEK FROM d) - 1) AS day_of_week_d, COUNT(*) AS n FROM t GROUP BY (EXTRACT(DAYOFWEEK FROM d) - 1)"
   ],
   "mysql": [
-   "SELECT DAYOFWEEK(d) AS day_of_week_d, COUNT(*) AS n FROM t GROUP BY DAYOFWEEK(d)"
+   "SELECT (DAYOFWEEK(d) - 1) AS day_of_week_d, COUNT(*) AS n FROM t GROUP BY (DAYOFWEEK(d) - 1)"
   ],
   "asql<-duckdb": [
    "from t\ngroup by DAY_OF_WEEK(d)\nselect DAY_OF_WEEK(d) AS day_of_week_d, # AS n"

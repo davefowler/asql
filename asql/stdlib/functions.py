@@ -264,27 +264,6 @@ plugin.builder(
 # -- misc --------------------------------------------------------------------
 
 
-def _of_first_argument(
-    build: t.Callable[[exp.Expr], exp.Expr],
-) -> t.Callable[[list[t.Any]], exp.Expr]:
-    return lambda args: build(args[0])
-
-
-# sqlglot parses the call; registered for the targets that spell it otherwise
-# (as the `day of week d` operator is, in operators.py).
-plugin.builder(
-    "DAY_OF_WEEK",
-    exp.DayOfWeek.from_arg_list,
-    aliases=["DAYOFWEEK"],
-    targets={
-        target: _of_first_argument(f.extract_part(part))
-        for target, part in f.DAY_OF_WEEK_PARTS.items()
-    },
-    doc="Day of week of a date, as a number; also written `day of week d`.",
-    example="from orders select id, day_of_week(created_at) as weekday",
-)
-
-
 def _now(args: list[exp.Expr]) -> exp.Expr:
     if args:
         raise ASQLCompilationError.from_code(
