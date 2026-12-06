@@ -209,6 +209,13 @@ A join would inflate an aggregate. The schema says one row of a table matches ma
 - Message: Fanout: {aggregate} would count each {tables} row once per matching {many} row ({many}.{fk_column} references {one}), and the query cannot be rewritten to prevent it: {reason}
 - Fix: {advice} Write `SET fanout_protection = false;` before the query to keep the joined-row result.
 
+### ERR-HAVING-WITHOUT-GROUP
+
+A `having` with no `group by` to filter. `having` belongs to the `group by` (or `spine by`) before it and is applied to that query's groups. Written before the `group by`, after a step that closes the grouped query (`limit`, another `select`), or with no grouping at all, it has no groups to filter; it used to be printed as a HAVING all the same, which the database refused or applied to a `group by` written after it. `where` after a `group by` does what `having` does.
+
+- Message: `having` filters the groups of the `group by` it follows, and {found}
+- Fix: Write `where`: it filters the rows of the step before it, grouped or not.
+
 ### ERR-HIVE-ORDERING
 
 A Hive ordering clause. `sort by`, `cluster by` and `distribute by` are Hive clauses. Every other database's SQL has no place for them, so they would vanish from the compiled query; ASQL refuses them instead.

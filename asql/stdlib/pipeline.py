@@ -220,6 +220,26 @@ def distinct(p: ASQLParser, query: exp.Query) -> exp.Query:
     return query
 
 
+def having(p: ASQLParser, query: exp.Query) -> exp.Query:
+    """`having condition`: a filter on the groups of the `group by` this
+    SELECT has. With none there are no groups, and a HAVING printed anyway
+    would be applied to a `group by` written after it."""
+    keyword = p._prev
+    condition = staging.condition(p, "having")
+    if not query.args.get("group"):
+        raise p.coded_error(
+            dx.HAVING_WITHOUT_GROUP,
+            token=keyword,
+            error=ASQLCompilationError,
+            found=(
+                "the rows it reads are those of a stage"
+                if staging.passthrough_cte_name(query)
+                else "there is none before it"
+            ),
+        )
+    return t.cast(exp.Select, query).having(condition, copy=False)
+
+
 def stash(p: ASQLParser, query: exp.Query) -> exp.Query:
     """Parse STASH AS clause for CTEs."""
     if not p._match(TokenType.ALIAS):  # AS
@@ -350,7 +370,7 @@ _clause("GROUP BY", TokenType.GROUP_BY, grouping.group_by, writes=("group",))
 _clause(
     "HAVING",
     TokenType.HAVING,
-    lambda p, q: q.having(staging.condition(p, "having"), copy=False),
+    having,
     writes=("having",),
 )
 _clause(

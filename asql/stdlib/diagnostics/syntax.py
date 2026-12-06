@@ -531,6 +531,22 @@ STEP_AFTER_BARE_GROUP = plugin.diagnostic(
     ),
 )
 
+HAVING_WITHOUT_GROUP = plugin.diagnostic(
+    "ERR-HAVING-WITHOUT-GROUP",
+    title="A `having` with no `group by` to filter",
+    message="`having` filters the groups of the `group by` it follows, and {found}",
+    fix="Write `where`: it filters the rows of the step before it, grouped or not.",
+    doc=(
+        "`having` belongs to the `group by` (or `spine by`) before it and "
+        "is applied to that query's groups. Written before the `group by`, "
+        "after a step that closes the grouped query (`limit`, another "
+        "`select`), or with no grouping at all, it has no groups to filter; "
+        "it used to be printed as a HAVING all the same, which the database "
+        "refused or applied to a `group by` written after it. `where` after "
+        "a `group by` does what `having` does."
+    ),
+)
+
 CLOSED_STAGE_REFERENCE = plugin.diagnostic(
     "ERR-CLOSED-STAGE-REFERENCE",
     title="A name from before a stage boundary",

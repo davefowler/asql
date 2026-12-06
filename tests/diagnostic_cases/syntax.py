@@ -66,6 +66,9 @@ CASES: dict[str, dict[str, object]] = {
     },
     "ERR-SETTING-NOT-INLINE": {"sql": "SET max_def_expansion = 0; from orders"},
     "ERR-DEF-STEP-CYCLE": {"sql": _STEP_CYCLE},
+    "ERR-HAVING-WITHOUT-GROUP": {
+        "sql": "from orders having amount > 5 group by region (sum(amount) as amount)"
+    },
     "ERR-STEP-AFTER-BARE-GROUP": {
         "sql": "from orders group by region where amount > 5"
     },

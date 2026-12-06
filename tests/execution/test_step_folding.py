@@ -450,6 +450,10 @@ DECLINES: dict[str, str] = {
         "a second `limit` or `offset` cannot be given the ordering of the first"
     ),
     "ERR-STEP-AFTER-BARE-GROUP": "a `group by` without a block awaits its `select`",
+    "ERR-HAVING-WITHOUT-GROUP": (
+        "`having` belongs to the `group by` before it: a stage of the user's "
+        "between the two takes it away, and is refused"
+    ),
     "ERR-PIVOT-GROUP-WITH-AGGREGATES": "`pivot ... group by` takes keys only",
     "ERR-PIVOT-GROUP-KEY-NOT-COLUMN": "`pivot ... group by` takes columns only",
 }
@@ -924,15 +928,6 @@ XFAIL: dict[Key, str] = {
     ): 'the staged form is rejected (Binder Error: Referenced column "id" not found in FROM clause!)',
     (
         "select sum(val) as val, min(id) as id, max(grp) as grp",
-        "having val > 25",
-    ): "the staged form is rejected (Binder Error: column val must appear in the GROUP BY clause or be used in an aggr",
-    (
-        "select sum(val) as val, min(id) as id, max(grp) as grp",
-        "having val > 25",
-        "deduplicate by grp order by -val, -id",
-    ): "the staged form is rejected (Binder Error: column val must appear in the GROUP BY clause or be used in an aggr",
-    (
-        "select sum(val) as val, min(id) as id, max(grp) as grp",
         "pivot sum(w) by kind values ('x', 'y')",
         "sample 100%",
     ): 'invalid: Parser Error: syntax error at or near "TABLESAMPLE"',
@@ -1316,6 +1311,28 @@ class TestSelectOfAllTheRows:
         assert asql.transpile("from dup group by g select g, count(*) as n") == [
             "SELECT g, COUNT(*) AS n FROM dup GROUP BY g"
         ]
+
+
+class TestHavingBelongsToItsGroupBy:
+    @pytest.mark.parametrize(
+        "query",
+        [
+            # Was applied to the groups of the `group by` after it.
+            "from dup having x > 1 group by g (sum(x) as x)",
+            "from dup having x > 1",
+            "from dup where x > 0 having x > 1",
+            # The limit closed the grouped query.
+            "from dup group by g (sum(x) as x) limit 1 having x > 1",
+        ],
+    )
+    def test_a_having_with_no_group_by_is_refused(self, query: str) -> None:
+        with pytest.raises(ASQLError) as refused:
+            asql.transpile(query)
+        assert refused.value.code == "ERR-HAVING-WITHOUT-GROUP"
+
+    def test_after_its_group_by(self, dup: duckdb.DuckDBPyConnection) -> None:
+        query = "from dup group by g (sum(x) as x) order by g having x > 3"
+        assert _rows(dup, query) == [("a", 4)]
 
 
 # =============================================================================

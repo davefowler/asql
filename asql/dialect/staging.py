@@ -229,8 +229,9 @@ STAGE_BEFORE: t.Final[t.Mapping[str, frozenset[str]]] = {
     # The output columns, each computed from one row. It may follow a limit:
     # it changes the columns, not the rows kept.
     "projection": frozenset({"group", "having", "qualify", "projection", "distinct"}),
-    # A filter on the groups of the GROUP BY of this SELECT.
-    "having": _PAGED,
+    # A filter on the groups of the GROUP BY of this SELECT, which HAVING
+    # applies before the windows and QUALIFY.
+    "having": _PAGED | {"qualify"},
     # QUALIFY completes the SELECT it follows, as in SQL: its windows read
     # the rows that SELECT read. A second one filters the rows the first
     # kept, and DISTINCT comes after both.
