@@ -53,7 +53,13 @@ for _name, _build in f.DATE_TRUNC_FUNCS.items():
 # -- day_of_week(x): the call form of `day of week x` -------------------------
 # 0 is Sunday. sqlglot's own DAY_OF_WEEK builder counts from 1.
 
-plugin.builder("DAY_OF_WEEK", build_dayofweek_zero_based, aliases=["DAYOFWEEK"])
+plugin.builder(
+    "DAY_OF_WEEK",
+    build_dayofweek_zero_based,
+    aliases=["DAYOFWEEK"],
+    doc="The day of the week of a date, as a number: 0 is Sunday, 6 Saturday.",
+    example="from orders select id, day_of_week(created_at) as weekday",
+)
 
 # -- date differences: days_since(x), months_until(x), ... -------------------
 # Plural is the name, singular an alias; `days since x` works too.
