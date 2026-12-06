@@ -38,7 +38,7 @@ from sqlglot.parser import Parser
 from sqlglot.tokens import TokenType
 
 from asql.core.macros import nested_too_deeply
-from asql.core.steps import NAME_SLOT, lines as step_lines
+from asql.core.steps import NAME_SLOT, RAW_TRANSFORM, lines as step_lines
 from asql.dialect.tokenizer import ASQLTokenizer
 from asql.errors import ASQLCompilationError
 from asql.stdlib.diagnostics import visual as dx
@@ -311,8 +311,15 @@ def _transforms_to_asql_lines(
         first_line = len(lines)
         step = steps.get(kind) if isinstance(kind, str) else None
         if step is not None and step.from_json is not None:
+            if step.shape is not None and (lacks := step.shape.missing(transform)):
+                raise ASQLCompilationError.from_code(
+                    dx.JSON_MISSING_OPERAND,
+                    type=repr(kind),
+                    operand=lacks[0],
+                    step=f"{step.keyword.lower()} {step.shape.text}",
+                )
             written = step_lines(step.from_json(transform, _READER))
-        elif kind == "raw":
+        elif kind == RAW_TRANSFORM:
             written = [str(transform.get("asql", "")).strip()]
         else:
             raise ASQLCompilationError.from_code(

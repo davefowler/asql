@@ -49,6 +49,23 @@ JSON_UNKNOWN_TYPE = plugin.diagnostic(
     ),
 )
 
+JSON_MISSING_OPERAND = plugin.diagnostic(
+    "ERR-JSON-MISSING-OPERAND",
+    title="A transform in the visual JSON lacks part of its step",
+    message=(
+        "The {type} transform in the visual JSON has no `{operand}`; the "
+        "step is written `{step}`"
+    ),
+    fix="Give the transform `{operand}`, as text.",
+    doc=(
+        "A plugin's step registered with a `shape` is kept in the visual "
+        "JSON as a transform that holds each operand of the step as text. "
+        "One without an operand the step requires has no step to be read "
+        "back as: writing the rest would print a step that does not parse, "
+        "or another step."
+    ),
+)
+
 STAR_MODIFIER = plugin.diagnostic(
     "ERR-STAR-MODIFIER",
     title="`* REPLACE` or `* RENAME` in SQL read into the visual form",

@@ -208,7 +208,7 @@ def _compile(
     # `sqlglot.transpile(read=ASQL, write=VisualASQL)` gives the same.
     to_asql = _writes_asql(write)
     registry: Registry = asql_dialect.REGISTRY
-    if to_asql and isinstance(write, str):
+    if to_asql:
         # Written with the plugins the query was read with: their steps
         # say how they are written.
         write = _writer(write, registry)
@@ -326,18 +326,21 @@ def _reads_asql(read: str | Dialect | type[Dialect] | None) -> bool:
     return isinstance(parser_class, type) and issubclass(parser_class, ASQLParser)
 
 
-def _writer(write: str, registry: Registry) -> type[Dialect]:
-    """The ASQL dialect named `write` (text or visual), with the plugins of
-    `registry`."""
-    from asql.dialect import ASQL
-    from asql.visual_dialect import VisualASQL, VisualASQLGenerator
-
+def _writer(write: str | Dialect | type[Dialect], registry: Registry) -> Dialect:
+    """The ASQL dialect `write` names (text or visual; a name, a class or
+    an instance), with the plugins of `registry` and the settings `write`
+    carries (`"asql, equality=double"`, `ASQL(equality="double")`)."""
     named = Dialect.get_or_raise(write)
-    visual = issubclass(named.generator_class, VisualASQLGenerator)
-    base: t.Any = VisualASQL if visual else ASQL
-    if not isinstance(named, base) or named.settings != base().settings:
-        return type(named)  # a dialect of the caller's, or one with settings
-    return t.cast("type[Dialect]", base.with_plugins(registry.plugins))
+    with_plugins = getattr(type(named), "with_plugins", None)
+    if with_plugins is None:
+        return named
+    extended = with_plugins(registry.plugins)
+    if extended is type(named):
+        return named
+    # The same settings, taken as they stand: checked when `named` was made.
+    writer: Dialect = extended()
+    writer.settings.update(named.settings)
+    return writer
 
 
 def _writes_asql(write: str | Dialect | type[Dialect] | None) -> bool:

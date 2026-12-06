@@ -272,6 +272,13 @@ A joined subquery has no condition. ASQL infers a join condition from the schema
 - Message: Cannot infer the join condition for a subquery: it has no `on`
 - Fix: Write the condition, e.g. `& (from users ...) as u on u.id = orders.user_id`.
 
+### ERR-JSON-MISSING-OPERAND
+
+A transform in the visual JSON lacks part of its step. A plugin's step registered with a `shape` is kept in the visual JSON as a transform that holds each operand of the step as text. One without an operand the step requires has no step to be read back as: writing the rest would print a step that does not parse, or another step.
+
+- Message: The {type} transform in the visual JSON has no `{operand}`; the step is written `{step}`
+- Fix: Give the transform `{operand}`, as text.
+
 ### ERR-JSON-NO-PIPELINE
 
 Visual JSON with no pipeline. Visual ASQL JSON is a pipeline object, or a list of pipeline objects for a query of several statements. An empty list holds nothing to compile. (An empty object is a pipeline without a source: `ERR-JSON-NO-SOURCE`.)
@@ -617,10 +624,10 @@ A step after the limit of a set operation. In `from a union all from b limit 2 w
 
 ### ERR-STEP-NOT-WRITTEN
 
-A step that does not say how it is written back. Printing a query as ASQL, or as the visual editor's JSON, writes each step the way its registration says. A step registered without a `print` hook is written as the text it was parsed from, and that holds only while the text says all the step did. It does not when the step added to a clause another step wrote, when a later step changed what it built, or when the step came out of a `def` and has no text in the query. Writing the clauses it expanded to instead could print a query that reads differently, so the conversion stops.
+A step that does not say how it is written back. Printing a query as ASQL, or as the visual editor's JSON, writes each step the way its registration says. A step registered without a `print` hook is written as the text it was parsed from, and that holds only while the text says all the step did. It does not when the step added to a clause another step wrote, when a later step changed what it built, when the step came out of a `def` or calls one in its operands (the text without the `def` says something else), or when it closed the stage before it and its text cannot be put where that stage ends. Writing the step's text all the same would print a query that reads differently, so the conversion stops.
 
 - Message: Cannot write the step `{step}` back: {why}
-- Fix: Give the step a `print` hook where it is registered (`plugin.step(..., print=...)`), which writes it from the query as it stands.
+- Fix: In the query: put `{step}` in a stage of its own (`stash as <name>` before it and a new `from <name>`, and the same after it when a later step adds to what it wrote), and call no `def` in it. In the plugin: give the step a `print` hook where it is registered (`plugin.step(..., print=...)`), which writes it from the query as it stands.
 
 ### ERR-STEP-WORD-OR-COLUMN
 

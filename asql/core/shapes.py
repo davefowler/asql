@@ -13,7 +13,8 @@ into the visual JSON as a transform of its own, `{"type": "top", "n": "5",
 "key": "-revenue"}`, which reads back.
 
 A shape is words, operands `<name:kind>` and optional groups `[...]`, each
-group starting with a word. The kinds:
+group starting with a word. The kinds (`expressions` is the standard
+library's, `asql/stdlib/shapes.py`: its `as` is ASQL's):
 
     expression    one expression                 amount * 2
     expressions   expressions with aliases       amount * 2 as double, tax
@@ -32,16 +33,6 @@ import typing as t
 from dataclasses import dataclass
 
 from sqlglot import exp
-from sqlglot.tokens import TokenType
-
-
-def _aliased(p: t.Any) -> exp.Expr | None:
-    """`expression [as name]`."""
-    value = p._parse_assignment()
-    if value is not None and p._match(TokenType.ALIAS):
-        name = p.expect(p._parse_id_var(), "a name", after="as")
-        return exp.Alias(this=value, alias=name)
-    return t.cast("exp.Expr | None", value)
 
 
 @dataclass(frozen=True)
@@ -56,7 +47,6 @@ class Kind:
 
 KINDS: dict[str, Kind] = {
     "expression": Kind(lambda p: p._parse_assignment(), "an expression"),
-    "expressions": Kind(_aliased, "one or more expressions", several=True),
     "column": Kind(lambda p: p._parse_column(), "a column"),
     "columns": Kind(lambda p: p._parse_column(), "one or more columns", several=True),
     "ordered": Kind(lambda p: p._parse_ordered(), "a column to order by"),
@@ -77,6 +67,13 @@ class Operand:
 @dataclass(frozen=True)
 class Optional:
     parts: tuple[str | Operand, ...]
+
+
+def kind(name: str, read: t.Callable[[t.Any], t.Any], what: str, several: bool) -> None:
+    """Add a kind of operand. The language's own are added by its standard
+    library (`asql/stdlib/shapes.py`): what an operand is written as is
+    syntax, and this module has none."""
+    KINDS[name] = Kind(read, what, several)
 
 
 Part = str | Operand | Optional
@@ -191,6 +188,14 @@ class Shape:
             else:
                 texts[operand.name] = w.sql(value)
         return texts
+
+    def missing(self, texts: t.Mapping[str, t.Any]) -> list[str]:
+        """The operands outside every `[...]` that `texts` has nothing for."""
+        return [
+            part.name
+            for part in self.parts
+            if isinstance(part, Operand) and texts.get(part.name) in (None, "", [])
+        ]
 
     def spell(self, keyword: str, texts: t.Mapping[str, t.Any]) -> str:
         """The step as ASQL, from its operands' texts (as `texts` gives them,

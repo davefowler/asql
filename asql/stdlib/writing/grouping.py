@@ -240,11 +240,11 @@ def _aggregate_text(aggregate: dict[str, t.Any], r: t.Any) -> str:
 
 
 def _from_json(transform: dict[str, t.Any], r: t.Any) -> list[str]:
-    dimensions = transform.get("dimensions", [])
+    dimensions = transform.get("dimensions") or []
     if not dimensions:
         return []
     keys = ", ".join(_dimension(dim, r) for dim in dimensions)
-    aggregates = [_aggregate_text(a, r) for a in transform.get("aggregates", [])]
+    aggregates = [_aggregate_text(a, r) for a in (transform.get("aggregates") or [])]
     if not aggregates:
         return [f"group by {keys}"]
     return [f"group by {keys} (", "  " + ",\n    ".join(aggregates), ")"]

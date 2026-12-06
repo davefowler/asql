@@ -3,6 +3,21 @@
 from __future__ import annotations
 
 import json
+import typing as t
+
+from sqlglot import exp
+
+from asql import Plugin
+
+
+def _a_shape_step() -> Plugin:
+    plugin = Plugin("top")
+
+    @plugin.step("top", shape="<n:number> by <key:ordering>", reads_output=False)
+    def top(p: t.Any, query: exp.Query, n: exp.Expr, key: list[exp.Expr]) -> exp.Query:
+        return query.order_by(*key, copy=False).limit(n, copy=False)
+
+    return plugin
 
 
 def _json(query: object) -> dict[str, object]:
@@ -15,6 +30,13 @@ CASES: dict[str, dict[str, object]] = {
     "ERR-JSON-UNKNOWN-TYPE": _json(
         {"from": {"table": "orders"}, "transforms": [{"type": "cohort"}]}
     ),
+    # `top <n> by <key>` without its key.
+    "ERR-JSON-MISSING-OPERAND": {
+        **_json(
+            {"from": {"table": "orders"}, "transforms": [{"type": "top", "n": "5"}]}
+        ),
+        "plugins": [_a_shape_step()],
+    },
     "ERR-STAR-MODIFIER": {
         "sql": "SELECT * REPLACE (a + 1 AS a) FROM t",
         "read": "duckdb",

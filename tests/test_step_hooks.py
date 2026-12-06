@@ -528,3 +528,120 @@ class TestALaterStepChangedWhatAHooklessStepBuilt:
             asql.transpile(query, write=write, plugins=[self._plugin()])
         assert raised.value.code == "ERR-STEP-NOT-WRITTEN"
         assert "a later step changed" in str(raised.value)
+
+
+class TestWhatIsGivenAsWrite:
+    """`write` names the output: the settings it carries are kept, and a
+    plugin's steps are written by their hooks, however it is given."""
+
+    QUERY = "from t where a = 1 group by b (# as n)"
+
+    def test_settings_in_the_name_are_kept(self) -> None:
+        write = "asql, equality=double, count=function"
+        (text,) = asql.transpile(self.QUERY, write=write)
+        assert text == sqlglot.transpile(self.QUERY, read="asql", write=write)[0]
+        assert "a == 1" in text and "COUNT(*)" in text
+
+    def test_settings_of_an_instance_are_kept(self) -> None:
+        (text,) = asql.transpile(self.QUERY, write=ASQL(equality="double"))
+        assert "a == 1" in text
+
+    def test_settings_are_kept_with_plugins(self) -> None:
+        (text,) = asql.transpile(
+            self.QUERY + " top 3 by n",
+            write="asql, equality=double",
+            plugins=[_top()],
+        )
+        assert "a == 1" in text and text.endswith("top 3 by n")
+
+    @pytest.mark.parametrize(
+        "write",
+        [ASQL, ASQL(), "asql", asql.VisualASQL, asql.VisualASQL(), "visual_asql"],
+        ids=["class", "instance", "name", "visual class", "visual instance", "visual"],
+    )
+    def test_a_plugin_step_is_written_by_its_hooks(self, write: t.Any) -> None:
+        plugin = _docs_plugin()
+        query = "def best(n) = top n by -revenue\nfrom orders recent 7 best(3)"
+        (written,) = asql.transpile(query, write=write, plugins=[plugin])
+        if written.startswith("["):
+            kinds = [s["type"] for p in json.loads(written) for s in p["transforms"]]
+            assert kinds == ["recent", "top"]
+        else:
+            assert written.endswith("from orders\nrecent 7\ntop 3 by -revenue")
+
+
+class TestRawIsNoStep:
+    """`raw` is the JSON's own: text the form does not model."""
+
+    def test_a_step_cannot_read_raw_transforms(self) -> None:
+        with pytest.raises(ValueError, match="`raw`"):
+            Plugin("p").step("mine", json="raw", from_json=lambda transform, r: "x")
+
+    def test_a_step_cannot_be_named_raw_with_a_shape(self) -> None:
+        # A shape's transform type is the step's name.
+        with pytest.raises(ValueError, match="`raw`"):
+            Plugin("p").step("raw", shape="<n:number>")
+
+
+class TestJSONFieldsThatAreNull:
+    @pytest.mark.parametrize(
+        "transform",
+        [
+            {"type": "except", "columns": None},
+            {"type": "rename", "mappings": None},
+            {"type": "replace", "columns": None},
+            {"type": "extend", "columns": None},
+            {"type": "select", "columns": None},
+            {"type": "order_by", "columns": None},
+            {"type": "group_by", "dimensions": None, "aggregates": None},
+            {"type": "unpivot", "columns": None, "name": "n", "value": "v"},
+            {"type": "pivot", "aggregate": "sum(a)", "column": "c", "values": None},
+        ],
+        ids=lambda transform: transform["type"],
+    )
+    def test_are_empty(self, transform: dict[str, t.Any]) -> None:
+        # As a missing field is, never a TypeError.
+        without = {k: v for k, v in transform.items() if v is not None}
+        assert json_to_asql(
+            [{"from": {"table": "t"}, "transforms": [transform]}]
+        ) == json_to_asql([{"from": {"table": "t"}, "transforms": [without]}])
+
+
+class TestAShapeTransformWithoutAnOperand:
+    def test_is_a_coded_error_that_names_it(self) -> None:
+        registry = ASQL.with_plugins([_top()]).REGISTRY
+        pipeline = {"from": {"table": "t"}, "transforms": [{"type": "top", "n": "5"}]}
+        with pytest.raises(ASQLCompilationError) as raised:
+            json_to_asql([pipeline], registry)
+        assert raised.value.code == "ERR-JSON-MISSING-OPERAND"
+        assert "`key`" in str(raised.value) and "top" in str(raised.value)
+
+    def test_an_optional_one_may_be_missing(self) -> None:
+        registry = ASQL.with_plugins([_top()]).REGISTRY
+        transform = {"type": "top", "n": "5", "key": ["-a"]}
+        text = json_to_asql(
+            [{"from": {"table": "t"}, "transforms": [transform]}], registry
+        )
+        assert text.split() == ["from", "t", "top", "5", "by", "-a"]
+
+
+def test_core_shapes_know_no_alias_grammar() -> None:
+    # `expr [as name]` is ASQL's; the kind that reads it is the standard
+    # library's (asql/stdlib/shapes.py).
+    import asql.core.shapes as core_shapes
+
+    source = Path(core_shapes.__file__).read_text()
+    assert "TokenType" not in source and "ALIAS" not in source
+    assert "expressions" in core_shapes.KINDS
+
+
+def test_the_refusal_tells_the_query_author_what_to_do() -> None:
+    with pytest.raises(ASQLCompilationError) as raised:
+        asql.transpile(
+            "from orders order by region newest created_at",
+            write="asql",
+            plugins=[_newest()],
+        )
+    fix = raised.value.diagnostic.fix  # type: ignore[union-attr]
+    assert "print" in fix  # the plugin's author
+    assert "own" in fix and "stash" in fix  # whoever wrote the query

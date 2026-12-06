@@ -291,7 +291,7 @@ def _pivot_text(transform: dict[str, t.Any], r: t.Any) -> str:
 
 
 def _unpivot_text(transform: dict[str, t.Any], r: t.Any) -> str:
-    columns = [r.name(entry_name(c)) for c in transform.get("columns", [])]
+    columns = [r.name(entry_name(c)) for c in (transform.get("columns") or [])]
     name = r.alias(str(transform.get("name", "name")))
     value = r.alias(str(transform.get("value", "value")))
     return f"unpivot {', '.join(columns)} into {name}, {value}"

@@ -39,6 +39,7 @@ from asql.core.passes import order_passes
 from asql.core.provenance import remember_call
 from asql.core.settings import Group, Setting
 from asql.core.shapes import Shape
+from asql.core.steps import RAW_TRANSFORM
 from asql.core.targets import (
     TargetBuilder,
     building,
@@ -444,6 +445,12 @@ class Plugin:
             raise ValueError(
                 f"step {keyword.lower()!r}: `json` names the transform type "
                 "`from_json` reads back; give both or neither"
+            )
+        if json == RAW_TRANSFORM:
+            raise ValueError(
+                f"step {keyword.lower()!r}: `raw` is the transform that holds "
+                "ASQL text as it is, and no step's to read; give `json` "
+                "another type"
             )
 
         if isinstance(starts_with, str):

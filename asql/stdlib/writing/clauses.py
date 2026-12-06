@@ -170,7 +170,7 @@ def columns_text(columns: list[t.Any], r: t.Any) -> list[str]:
 
 
 def _select_text(transform: dict[str, t.Any], r: t.Any) -> list[str]:
-    columns = transform.get("columns", [])
+    columns = transform.get("columns") or []
     return [f"select {', '.join(columns_text(columns, r))}"] if columns else []
 
 
@@ -364,7 +364,7 @@ def ordered_text(key: dict[str, t.Any], r: t.Any) -> str:
 
 
 def _order_text(transform: dict[str, t.Any], r: t.Any) -> list[str]:
-    keys = [ordered_text(key, r) for key in transform.get("expressions", [])]
+    keys = [ordered_text(key, r) for key in (transform.get("expressions") or [])]
     return [f"order by {', '.join(keys)}"] if keys else []
 
 

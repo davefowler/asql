@@ -64,6 +64,9 @@ _LISTS = frozenset({"pivots", "joins"})
 SOURCE_SLOTS = frozenset({"sample", "pivots"})
 # The stage's name, when it is the body of a CTE: `stash as name`.
 NAME_SLOT = "name"
+# The transform type of the visual JSON that is ASQL text as it is: what a
+# step without a transform of its own is carried as. No step reads it.
+RAW_TRANSFORM = "raw"
 
 
 class StepNotWritten(Exception):
