@@ -723,7 +723,10 @@ def parse_to_visual(request: VisualParseRequest) -> dict[str, t.Any]:
         dialect = ASQL(**checked_settings(request.settings), schema=schema)
         ast = single_statement(sqlglot.parse(asql_text, dialect=dialect), "ASQL")
         # dict() only re-types the mapping to sqlglot's invariant dict[str, object]
-        generator = VisualASQLGenerator(schema=MappingSchema(schema=dict(tables)))
+        # The dialect: what the generator wrote is read back with its settings.
+        generator = VisualASQLGenerator(
+            dialect=dialect, schema=MappingSchema(schema=dict(tables))
+        )
         query_json = json.loads(generator.generate(ast))
     except ASQLSyntaxError as e:
         return error_response(e, "Syntax error", success=False)

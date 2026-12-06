@@ -44,21 +44,25 @@ from sqlglot.schema import MappingSchema
 from asql.core import Registry
 from asql.core.macros import nested_too_deeply
 from asql.core.provenance import DEFINITIONS_META, SETTINGS_META, origin_of
-from asql.dialect import ASQL
-from asql.dialect.generator import ASQLGenerator, trunc_sql
-from asql.dialect.staging import AUTO_CTE_RE, ORDER_BEFORE_PROJECTION
+from asql.core.steps import SOURCE_SLOTS, Stage, StepNotWritten
+from asql.dialect import ASQL, reads_back
+from asql.dialect.generator import (
+    ASQLGenerator,
+    continued_stage,
+    printed_lines,
+    step_not_written,
+    trunc_sql,
+)
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 from asql.functions import (
     ALIAS_FUNC_META,
     OVER_META,
-    SAMPLE_META,
     unit_function_arg,
 )
 from asql.json_schema import name_sql, quote_identifier
-from asql.stdlib import operators as stdlib_operators
+from asql.stdlib import REGISTRY, operators as stdlib_operators
 from asql.stdlib.diagnostics.visual import STAR_MODIFIER
-from asql.stdlib.rewrites.pivot_group_by import PIVOTED
 
 # Spellings for the ASQL text carried in the JSON. Function style keeps every
 # spelling a call the ASQL parser reads back to the same node (`COALESCE(a, b)`
@@ -134,11 +138,24 @@ class _TextGenerator(ASQLGenerator):
     which nests inside parentheses where the pipeline form does not.
     """
 
+    # After `SELECT *` ASQL reads EXCEPT as the step or the set operation;
+    # EXCLUDE it reads in both statement shapes.
+    STAR_EXCEPT = "EXCLUDE"
+    # The JSON it is part of is what is read back.
+    READS_BACK = False
+
     select_sql = Generator.select_sql
     with_sql = Generator.with_sql
     from_sql = Generator.from_sql
     join_sql = Generator.join_sql
-    ordered_sql = Generator.ordered_sql
+
+    def ordered_sql(self, expression: exp.Ordered) -> str:
+        # SQL's `key [DESC]`. ASQL reads a leading `-` on a key as
+        # descending, in the SQL it reads too.
+        if self.sql(expression, "this").startswith("-"):
+            expression = expression.copy()
+            expression.set("this", exp.Paren(this=expression.this))
+        return Generator.ordered_sql(self, expression)
 
     def if_sql(self, expression: exp.If) -> str:
         # IF(c, a, b) parses back to exp.If; CASE WHEN would come back as exp.Case,
@@ -227,6 +244,11 @@ _TextGenerator.TRANSFORMS = {**ASQLGenerator.TRANSFORMS, **_TEXT_TRANSFORMS}
 class VisualASQLGenerator(Generator):
     """Generator that outputs JSON array of pipelines with column tracking."""
 
+    # The steps, and how each is written as transforms (`to_json` hooks).
+    REGISTRY: t.ClassVar[Registry] = REGISTRY
+    # An identifier as a name slot holds it: what the hooks spell names with.
+    name_part = staticmethod(_name_part)
+
     # Prints the ASQL text the JSON carries; a plugin-aware subclass swaps it.
     TEXT_GENERATOR: t.ClassVar[type[ASQLGenerator]] = _TextGenerator
 
@@ -237,24 +259,16 @@ class VisualASQLGenerator(Generator):
         text_generator = type(
             "_TextGenerator",
             (_TextGenerator,),
-            {"TRANSFORMS": {**spellings, **_TEXT_TRANSFORMS}},
+            {
+                "TRANSFORMS": {**spellings, **_TEXT_TRANSFORMS},
+                "REGISTRY": registry,
+            },
         )
-        return type(cls.__name__, (cls,), {"TEXT_GENERATOR": text_generator})
-
-    # Declarative mappings per .cursorrules - use dicts instead of elif chains
-    _SIDE_JOIN_MAP: t.ClassVar[dict[str, str]] = {
-        "LEFT": "left",
-        "RIGHT": "right",
-        "FULL": "full",
-    }
-
-    _KIND_JOIN_MAP: t.ClassVar[dict[str, str]] = {
-        "CROSS": "cross",
-        "INNER": "inner",
-        "LEFT": "left",
-        "RIGHT": "right",
-        "FULL": "full",
-    }
+        return type(
+            cls.__name__,
+            (cls,),
+            {"TEXT_GENERATOR": text_generator, "REGISTRY": registry},
+        )
 
     _BINARY_OP_MAP: t.ClassVar[dict[type[exp.Expr], str]] = {
         exp.EQ: "=",
@@ -285,9 +299,13 @@ class VisualASQLGenerator(Generator):
         self._schema = schema
         # ids of the nodes whose comments a transform already carries
         self._commented: set[int] = set()
+        # table → the columns the pipeline being written reads from it
+        self._inferred: dict[str, list[dict[str, t.Any]]] = {}
         self._text_generator = self.TEXT_GENERATOR(
             dialect=_TEXT_DIALECT, comments=False
         )
+        # What was written by a step's spelling (`asql.dialect.reads_back`).
+        self._spelled = reads_back.Spelled()
 
     def generate(self, expression: exp.Expr, copy: bool = True) -> str:
         """Generate JSON string from AST - always outputs array format."""
@@ -298,10 +316,26 @@ class VisualASQLGenerator(Generator):
             raise nested_too_deeply() from None
 
     def _generate(self, expression: exp.Expr, copy: bool) -> str:
-        definitions = expression.meta.get(DEFINITIONS_META)
-        settings = expression.meta.get(SETTINGS_META)
+        """The JSON for `expression`. Where a step is written by its
+        spelling, the JSON is read back as ASQL and compared with
+        `expression` before it is returned (`asql.dialect.reads_back`)."""
+        from asql.json_schema import json_to_asql
+
         if copy:
             expression = expression.copy()
+        return reads_back.checked(
+            expression,
+            lambda: self._written(expression),
+            lambda written: json_to_asql(json.loads(written), self.REGISTRY),
+            self._spelled,
+            self.dialect,
+            self.REGISTRY,
+            with_settings=False,
+        )
+
+    def _written(self, expression: exp.Expr) -> str:
+        definitions = expression.meta.get(DEFINITIONS_META)
+        settings = expression.meta.get(SETTINGS_META)
 
         # Build JSON structure (always an array)
         self._commented = set()
@@ -329,15 +363,15 @@ class VisualASQLGenerator(Generator):
     # Text helpers
     # ------------------------------------------------------------------
 
-    def _text(self, expr: exp.Expr) -> str:
+    def text(self, expr: exp.Expr) -> str:
         """ASQL text for a node, as pasted verbatim by json_to_asql."""
         return self._text_generator.generate(expr, copy=False).strip()
 
-    def _raw(self, expr: exp.Expr) -> dict[str, t.Any]:
-        return {"type": "raw", "asql": self._text(expr)}
+    def raw(self, expr: exp.Expr) -> dict[str, t.Any]:
+        return {"type": "raw", "asql": self.text(expr)}
 
     @staticmethod
-    def _is_plain_column(expr: exp.Expr) -> TypeGuard[exp.Column]:
+    def is_plain_column(expr: exp.Expr) -> TypeGuard[exp.Column]:
         """A column reference json_to_asql can emit from its name alone."""
         if not (
             isinstance(expr, exp.Column)
@@ -352,14 +386,14 @@ class VisualASQLGenerator(Generator):
         )
 
     @staticmethod
-    def _column_name(column: exp.Column) -> str:
+    def column_name(column: exp.Column) -> str:
         """Name-slot spelling of a plain column: `col` or `t.col`."""
         name = _name_part(column.this) or column.name
         table = column.args.get("table")
         return f"{_name_part(table) or table.name}.{name}" if table else name
 
     @staticmethod
-    def _alias_name(node: exp.Expr) -> str:
+    def alias_name(node: exp.Expr) -> str:
         """Name-slot spelling of a node's alias: quoted here when it was
         written quoted and json_to_asql would not quote it by itself."""
         alias = node.args.get("alias")
@@ -369,11 +403,11 @@ class VisualASQLGenerator(Generator):
             return _name_part(alias) or alias.name
         return str(node.alias)
 
-    def _name_or_text(self, expr: exp.Expr) -> str:
+    def name_or_text(self, expr: exp.Expr) -> str:
         """Raw name for a plain column, ASQL text for anything else."""
-        if self._is_plain_column(expr):
-            return self._column_name(expr)
-        return self._text(expr)
+        if self.is_plain_column(expr):
+            return self.column_name(expr)
+        return self.text(expr)
 
     # ------------------------------------------------------------------
     # Pipelines
@@ -401,12 +435,15 @@ class VisualASQLGenerator(Generator):
                 cte_query = cte.this
                 if isinstance(cte_query, exp.Select):
                     pipeline = self._build_single_pipeline(
-                        cte_query, cte_name, frozenset(known_ctes)
+                        cte_query,
+                        cte_name,
+                        frozenset(known_ctes),
+                        self._continues(cte_query, pipelines),
                     )
                 else:
                     pipeline = self._raw_pipeline(cte_query)
-                pipeline["name"] = self._alias_name(cte)
-                pipelines.append(pipeline)
+                pipeline["name"] = self.alias_name(cte)
+                self._add_pipeline(pipelines, pipeline)
                 known_ctes.add(cte_name)
 
         # Handle set operations (UNION, INTERSECT, EXCEPT)
@@ -423,14 +460,44 @@ class VisualASQLGenerator(Generator):
                     expression = annotate_types(expression, schema=self._schema)
 
             pipeline = self._build_single_pipeline(
-                expression, None, frozenset(known_ctes)
+                expression,
+                None,
+                frozenset(known_ctes),
+                self._continues(expression, pipelines),
             )
             pipeline["name"] = None  # Final output pipeline
-            pipelines.append(pipeline)
+            self._add_pipeline(pipelines, pipeline)
         else:
             pipelines.append(self._raw_pipeline(expression))
 
         return pipelines
+
+    def _continues(self, select: exp.Select, pipelines: list[dict[str, t.Any]]) -> bool:
+        """Whether `select` is more steps of the last pipeline: the step
+        that wrote it closed that stage itself (`continued_stage`), and the
+        pipeline has transforms to add to."""
+        return bool(
+            pipelines
+            and not pipelines[-1].get("raw")
+            and continued_stage(select, self.REGISTRY) is not None
+        )
+
+    @staticmethod
+    def _add_pipeline(
+        pipelines: list[dict[str, t.Any]], pipeline: dict[str, t.Any]
+    ) -> None:
+        """Add `pipeline`, or its transforms to the one it continues."""
+        if not pipeline.pop("continues", False):
+            pipelines.append(pipeline)
+            return
+        last = pipelines[-1]
+        for transform in pipeline["transforms"]:
+            last["transforms"].append(
+                {**transform, "id": f"t{len(last['transforms'])}"}
+            )
+        last["name"] = pipeline["name"]
+        if pipeline.get("comments"):
+            last["comments"] = [*last.get("comments", []), *pipeline["comments"]]
 
     def _raw_pipeline(
         self, expression: exp.Expr, with_emitted: bool = True
@@ -451,7 +518,7 @@ class VisualASQLGenerator(Generator):
             with_ = expression.args["with_"]
             body = expression.copy()
             body.set("with_", None)
-        text = self._text(body)
+        text = self.text(body)
         pipeline: dict[str, t.Any] = {
             "name": None,
             "from": {"table": "", "raw": text, "output_columns": []},
@@ -538,230 +605,107 @@ class VisualASQLGenerator(Generator):
         expression: exp.Select,
         cte_name: str | None = None,
         known_ctes: frozenset[str] = frozenset(),
+        continues: bool = False,
     ) -> dict[str, t.Any]:
         """Build JSON representation of a single SELECT query.
 
         ``cte_name`` is the CTE this SELECT is the body of, if any; a parser
         generated name (`__tmpN`) marks a stage the pipeline closed itself.
         ``known_ctes`` are the CTEs defined before it in the statement.
+        ``continues``: its transforms go on the pipeline before it
+        (`_continues`); the result says so under "continues".
         """
-        unsupported_args = [
-            key
+        if any(
+            value and key not in _SUPPORTED_SELECT_ARGS
             for key, value in expression.args.items()
-            if value and key not in _SUPPORTED_SELECT_ARGS
-        ]
-        distinct = expression.args.get("distinct")
-        if unsupported_args or (distinct and distinct.args.get("on")):
+        ):
             return self._raw_pipeline(expression)
-
-        result: dict[str, t.Any] = {"name": None, "from": None, "transforms": []}
-        current_columns: list[dict[str, t.Any]] = []
-        transforms: list[dict[str, t.Any]] = result["transforms"]
-
-        # Pre-extract column references from the query for fallback when no schema
-        inferred_columns_by_table = self._extract_columns_from_query(expression)
-
-        # Comments on the SELECT itself head the pipeline; each clause takes
-        # its own below, and what is left over joins these at the end.
-        pipeline_comments = self._take_comments(expression, own=True)
-
-        # FROM clause (uses 'from_' because 'from' is a Python keyword)
         from_clause = expression.args.get("from_")
         if from_clause is None:
             # SELECT without FROM (`SELECT 1 AS a`): nothing to pipeline from.
             return self._raw_pipeline(expression)
 
-        table_expr = from_clause.this
-        # `from t explode a as x` hangs its join on the table; a second
-        # `explode` step lands on the SELECT. They are one list of joins.
-        joins: list[exp.Join] = list(expression.args.get("joins") or [])
-        if isinstance(table_expr, exp.Table) and table_expr.args.get("joins"):
-            joins = [*table_expr.args["joins"], *joins]
-            join_comments = [self._take_comments(join) for join in joins]
-            from_comments = self._take_comments(from_clause)
-            table_expr = table_expr.copy()
-            table_expr.set("joins", None)
-        else:
-            join_comments = [self._take_comments(join) for join in joins]
-            from_comments = self._take_comments(from_clause)
+        stage = Stage(expression, self.REGISTRY, name=cte_name, known=known_ctes)
+        stage.continues = continues
+        stage.skip = self._spelled.skip(stage.id)
+        stage.as_built = self._spelled.as_built
+        # Column references in the query: the columns of a table no schema has.
+        self._inferred = self._extract_columns_from_query(expression)
 
-        # Check if this is a multi-table query (has JOINs)
-        has_joins = bool(joins)
+        # Comments on the SELECT itself head the pipeline; each step takes
+        # its own below, and what is left over joins these at the end. A
+        # join on the source is inside the FROM clause, so its comments are
+        # taken first.
+        pipeline_comments = self._take_comments(expression, own=True)
+        pieces = stage.pieces()
+        join_comments = {
+            id(node): self._take_comments(node)
+            for slot, node in pieces
+            if slot == "joins"
+        }
 
-        sample_transform: dict[str, t.Any] | None = None
-        pivot_transforms: list[dict[str, t.Any]] = []
-        pivoted = self._unfold_pivot(table_expr)
-        if pivoted is not None:
-            table_expr, pivot_transforms = pivoted
-        if self._is_plain_table(table_expr):
-            table_name = self._get_table_name(table_expr)
-            table_alias = self._get_alias(table_expr)
-            # Only qualify column names if there are joins (to avoid ambiguity)
-            table_cols = self._get_table_columns(table_name, qualify=has_joins)
-
-            # If no schema columns, use inferred columns from query
-            if not table_cols:
-                table_cols = self._inferred_columns(
-                    inferred_columns_by_table, table_name, table_alias
-                )
-
-            current_columns = table_cols.copy()
-
+        # A step found on the source (a pivot over a subquery) says what
+        # the source is, so those are read before it is written.
+        on_source: list[dict[str, t.Any]] = []
+        for slot, node in pieces:
+            if slot in SOURCE_SLOTS:
+                on_source += self._step_transforms(stage, slot, node) or []
+        source = stage.source_left()
+        has_joins = any(slot == "joins" for slot, _ in pieces)
+        result: dict[str, t.Any] = {"name": None, "from": None, "transforms": []}
+        if continues:
+            result["continues"] = True
+        current_columns: list[dict[str, t.Any]] = []
+        if source is not None and self.is_plain_table(source):
+            table_name = self.table_name(source)
+            table_alias = self.table_alias(source)
+            # Qualified only with joins, where a name alone may be ambiguous.
+            current_columns = self.columns_of(table_name, table_alias, has_joins)
             result["from"] = {
                 "table": table_name,
                 "alias": table_alias if table_alias != table_name else None,
-                "output_columns": table_cols,
+                "output_columns": current_columns.copy(),
             }
-            sample_transform = self._sample_transform(table_expr)
         else:
-            # Subquery, pivot, table function, ...: keep the source verbatim.
+            # Subquery, table function, a sample no step spells, ...: the
+            # source stays text.
             result["from"] = {
                 "table": "",
-                "raw": self._text(table_expr),
+                "raw": self.text(source) if source is not None else "",
                 "alias": None,
                 "output_columns": [],
             }
-        if from_comments:
+        if from_comments := self._take_comments(from_clause):
             result["from"]["comments"] = from_comments
 
-        if sample_transform:
-            sample_transform["output_columns"] = current_columns.copy()
-            transforms.append(sample_transform)
-        for transform in pivot_transforms:
+        transforms: list[dict[str, t.Any]] = result["transforms"]
+        for transform in on_source:
             transform["output_columns"] = current_columns.copy()
             transforms.append(transform)
 
-        # `sample N` / `sample N per col` desugar into ORDER BY RANDOM() LIMIT N
-        # or a QUALIFY; the parser left the written form behind.
-        sample_stage = self._sample_stage(expression)
-
-        # JOINs - accumulate columns
-        for join, comments in zip(joins, join_comments, strict=True):
-            join_transform = self._join_transform(join, inferred_columns_by_table)
-            if join_transform is None:
+        for slot, node in pieces:
+            if slot in SOURCE_SLOTS or stage.is_taken(node):
+                continue
+            stage.touched = []
+            found = self._step_transforms(stage, slot, node)
+            if found is None:
                 return self._raw_pipeline(expression)
-            transform = join_transform
-            if transform["type"] == "join":
-                current_columns.extend(transform.pop("_columns"))
-            transform["output_columns"] = current_columns.copy()
-            if comments:
-                transform["comments"] = comments
-            transforms.append(transform)
-
-        # WHERE - columns unchanged
-        if where := expression.args.get("where"):
-            transform = {
-                "type": "where",
-                "condition": self._expression_to_json(where.this),
-                "output_columns": current_columns.copy(),
-            }
-            if comments := self._take_comments(where):
-                transform["comments"] = comments
-            transforms.append(transform)
-
-        # ORDER BY written before the select: its names are input columns,
-        # so it stays before the select in the steps.
-        order = expression.args.get("order")
-        if sample_stage and not sample_stage.get("per"):
-            order = None  # ORDER BY RANDOM() LIMIT N belong to the sample stage
-        order_first = order is not None and bool(
-            order.meta.get(ORDER_BEFORE_PROJECTION)
-        )
-        if order is not None and order_first:
-            transforms.append(self._order_transform(order, current_columns))
-
-        # GROUP BY - columns change to dimensions + aggregates
-        if group := expression.args.get("group"):
-            group_transforms = self._group_by_transforms(expression, group)
-            if group_transforms is None:
-                return self._raw_pipeline(expression)
-            for transform in group_transforms:
-                current_columns = transform.pop("_columns")
-                transform["output_columns"] = current_columns.copy()
-                transforms.append(transform)
-            # The keys and the aggregates are one step in the text.
-            if comments := self._take_comments(group, *expression.expressions):
-                group_transforms[0]["comments"] = comments
-
-        # SELECT - explicit columns (only if not SELECT *)
-        else:
-            select_transforms = self._select_transforms(
-                expression, cte_name, known_ctes
-            )
-            if select_transforms is None:
-                return self._raw_pipeline(expression)
-            for transform in select_transforms:
+            for transform in found:
                 if "_columns" in transform:
                     current_columns = transform.pop("_columns")
+                current_columns = current_columns + transform.pop("_more_columns", [])
                 transform["output_columns"] = current_columns.copy()
                 transforms.append(transform)
-            if select_transforms and (
-                comments := self._take_comments(*expression.expressions)
-            ):
-                select_transforms[0]["comments"] = comments
-
-        if distinct:
-            transform = {"type": "distinct", "output_columns": current_columns.copy()}
-            if comments := self._take_comments(distinct):
-                transform["comments"] = comments
-            transforms.append(transform)
-
-        # HAVING / QUALIFY - columns unchanged
-        for key in ("having", "qualify"):
-            if key == "qualify" and sample_stage and sample_stage.get("per"):
-                continue
-            if clause := expression.args.get(key):
-                transform = {
-                    "type": key,
-                    "condition": self._expression_to_json(clause.this),
-                    "output_columns": current_columns.copy(),
-                }
-                if comments := self._take_comments(clause):
-                    transform["comments"] = comments
-                transforms.append(transform)
-
-        if sample_stage and not sample_stage.get("per"):
-            # ORDER BY RANDOM() LIMIT N belong to the sample stage
-            transforms.append(
-                {
-                    "type": "sample",
-                    "size": sample_stage["size"],
-                    "output_columns": current_columns.copy(),
-                }
+            # One step in the text, however many nodes it was read from.
+            comments = join_comments.get(id(node)) or self._take_comments(
+                *stage.touched
             )
-
-        # ORDER BY - columns unchanged
-        if order is not None and not order_first:
-            transforms.append(self._order_transform(order, current_columns))
-
-        # LIMIT / OFFSET - columns unchanged
-        for key in ("limit", "offset"):
-            if key == "limit" and sample_stage and not sample_stage.get("per"):
-                continue
-            if clause := expression.args.get(key):
-                count_transform = self._count_transform(key, clause)
-                if count_transform is None:
-                    return self._raw_pipeline(expression)
-                transform = count_transform
-                transform["output_columns"] = current_columns.copy()
-                if comments := self._take_comments(clause):
-                    transform["comments"] = comments
-                transforms.append(transform)
-
-        if sample_stage and sample_stage.get("per"):
-            transforms.append(
-                {
-                    "type": "sample",
-                    "size": sample_stage["size"],
-                    "per": sample_stage["per"],
-                    "output_columns": current_columns.copy(),
-                }
-            )
+            if found and comments:
+                found[0]["comments"] = comments
 
         for index, transform in enumerate(transforms):
-            transform["id"] = f"t{index}"
             # id first keeps the JSON readable
-            transforms[index] = {"id": transform.pop("id"), **transform}
+            transforms[index] = {"id": f"t{index}", **transform}
 
         # Comments on nodes no transform printed (a clause folded into
         # `sample`, the select list of a bare `group by`) stay with the pipeline.
@@ -771,154 +715,57 @@ class VisualASQLGenerator(Generator):
 
         return result
 
+    def _step_transforms(
+        self, stage: Stage, slot: str, node: exp.Expr
+    ) -> list[dict[str, t.Any]] | None:
+        """The step that `node`, in `slot` of `stage`, is, as transforms.
+
+        The registry says which step (`asql.core.steps`), and the step's
+        `to_json` hook how it is written. A step without one is carried as
+        the ASQL its `print` hook writes, or as the text it was parsed
+        from, in a `raw` transform. None: the pipeline form has nothing
+        for what is there.
+        """
+        origin = stage.unwritten(slot, node)
+        if origin is not None:
+            try:
+                text = stage.replay(origin, self._text_generator)
+            except StepNotWritten as error:
+                raise step_not_written(error, node) from None
+            step = self.REGISTRY.steps.get(origin.keyword)
+            self._spelled.note(stage.id, step, origin.keyword)
+            if step is None or step.shape is None or origin.args is None:
+                return [{"type": "raw", "asql": text}]
+            # A step with a shape: a transform of its own, operands as text.
+            operands = step.shape.texts(origin.args, self._text_generator)
+            return [{"type": step.json, **operands}]
+        stage.take_node(node)
+        for step in stage.steps_for(slot, node):
+            written: t.Any
+            if step.to_json is not None:
+                written = step.to_json(stage, node, self)
+            elif step.print is not None:
+                printed = step.print(stage, node, self._text_generator)
+                written = None
+                if printed is not None:
+                    text = "\n".join(printed_lines(step, printed, node))
+                    written = {"type": "raw", "asql": text}
+            else:
+                continue
+            if written is not None:
+                self._spelled.note(stage.id, step, step.keyword)
+                return [written] if isinstance(written, dict) else list(written)
+        if slot in SOURCE_SLOTS:
+            stage.release(node)  # stays on the source, as text
+            return []
+        return None
+
     # ------------------------------------------------------------------
     # FROM / JOIN
     # ------------------------------------------------------------------
 
-    def _sample_stage(self, select: exp.Select) -> dict[str, t.Any] | None:
-        """The `sample` the parser desugared this SELECT from, if its shape held."""
-        meta = select.meta.get(SAMPLE_META)
-        if not meta:
-            return None
-        size = str(meta.get("size"))
-        per = meta.get("per")
-        if per is not None:
-            qualify = select.args.get("qualify")
-            condition = qualify.this if qualify else None
-            if not (
-                isinstance(condition, exp.LTE)
-                and isinstance(condition.this, exp.Window)
-                and isinstance(condition.this.this, exp.RowNumber)
-                and condition.expression == exp.Literal.number(size)
-            ):
-                return None
-            return {"size": size, "per": self._name_or_text(per)}
-        order = select.args.get("order")
-        limit = select.args.get("limit")
-        if not (
-            order
-            and [type(o.this) for o in order.expressions] == [exp.Rand]
-            and limit
-            and limit.expression == exp.Literal.number(size)
-        ):
-            return None
-        return {"size": size, "per": None}
-
-    def _order_transform(
-        self, order: exp.Order, columns: list[t.Any]
-    ) -> dict[str, t.Any]:
-        transform: dict[str, t.Any] = {
-            "type": "order_by",
-            "expressions": self._extract_order_columns(order),
-            "output_columns": columns.copy(),
-        }
-        if comments := self._take_comments(order):
-            transform["comments"] = comments
-        return transform
-
-    def _unfold_pivot(
-        self, table_expr: exp.Expr
-    ) -> tuple[exp.Expr, list[dict[str, t.Any]]] | None:
-        """`pivot`/`unpivot` stages back out of a pivoted FROM source.
-
-        `pivot agg by col values (...) group by k` is parsed as
-        `(SELECT k, <pivot columns> FROM t) PIVOT(...)`; `unpivot` and a
-        pivot without keys sit directly on the table.
-        """
-        if not isinstance(table_expr, (exp.Table, exp.Subquery)):
-            return None
-        pivots = table_expr.args.get("pivots") or []
-        if len(pivots) != 1:
-            return None
-        pivot = pivots[0]
-        transform = self._pivot_transform(pivot)
-        if transform is None:
-            return None
-
-        if isinstance(table_expr, exp.Table):
-            source = table_expr.copy()
-            source.set("pivots", None)
-            return source, [transform]
-
-        inner = table_expr.this
-        if (
-            table_expr.alias
-            or not isinstance(inner, exp.Select)
-            or set(inner.args) - {"expressions", "from_"}
-            or not inner.args.get("from_")
-            or not all(self._is_plain_column(c) for c in inner.expressions)
-        ):
-            return None
-        pivoted: exp.Expr = inner.args["from_"].this
-        if isinstance(pivoted, exp.Subquery) and pivoted.alias == PIVOTED:
-            # `from (query) pivot ... group by k`: the query, as written.
-            pivoted = pivoted.copy()
-            pivoted.set("alias", None)
-        elif not isinstance(pivoted, exp.Table):
-            return None
-        pivot_columns = {
-            c.name
-            for node in [*pivot.expressions, *pivot.args.get("fields", [])]
-            for c in node.find_all(exp.Column)
-        }
-        keys = [
-            self._column_name(c)
-            for c in inner.expressions
-            if c.name not in pivot_columns
-        ]
-        if not keys:
-            return None
-        return pivoted, [
-            transform,
-            {"type": "group_by", "dimensions": keys, "aggregates": []},
-        ]
-
-    def _pivot_transform(self, pivot: exp.Pivot) -> dict[str, t.Any] | None:
-        extras = {
-            key
-            for key, value in pivot.args.items()
-            if value and key not in ("expressions", "fields", "unpivot")
-        }
-        fields = pivot.args.get("fields") or []
-        if extras or len(pivot.expressions) != 1 or len(fields) != 1:
-            return None
-        field = fields[0]
-        if pivot.args.get("unpivot"):
-            # UNPIVOT(value FOR name IN (c1, c2))
-            value = pivot.expressions[0]
-            if not (
-                isinstance(value, exp.Identifier)
-                and isinstance(field, exp.In)
-                and isinstance(field.this, exp.Identifier)
-                and all(self._is_plain_column(c) for c in field.expressions)
-            ):
-                return None
-            return {
-                "type": "unpivot",
-                "columns": [self._column_name(c) for c in field.expressions],
-                "name": _name_part(field.this) or field.this.name,
-                "value": _name_part(value) or value.name,
-            }
-        aggregate = pivot.expressions[0]
-        if isinstance(aggregate, exp.Alias):
-            aggregate = aggregate.this  # the parser's auto alias
-        if isinstance(field, exp.In):
-            column, values = field.this, list(field.expressions)
-            if set(field.args) - {"this", "expressions"}:
-                return None
-        else:
-            column, values = field, []
-        if not self._is_plain_column(column):
-            return None
-        return {
-            "type": "pivot",
-            "aggregate": self._text(aggregate),
-            "column": self._column_name(column),
-            "values": [self._expression_to_json(v) for v in values],
-        }
-
     @staticmethod
-    def _is_plain_table(table_expr: exp.Expr) -> bool:
+    def is_plain_table(table_expr: exp.Expr) -> bool:
         """A table reference `from.table` + `alias` can carry."""
         if not isinstance(table_expr, exp.Table):
             return False
@@ -936,43 +783,14 @@ class VisualASQLGenerator(Generator):
         extras = {
             key
             for key, value in table_expr.args.items()
-            if value and key not in ("this", "db", "catalog", "alias", "sample")
+            if value and key not in ("this", "db", "catalog", "alias")
         }
         if extras:
             return False
         alias = table_expr.args.get("alias")
-        if alias and alias.args.get("columns"):
-            return False
-        sample = table_expr.args.get("sample")
-        return sample is None or VisualASQLGenerator._percent_sample(sample) is not None
+        return not (alias and alias.args.get("columns"))
 
-    @staticmethod
-    def _percent_sample(sample: exp.TableSample) -> str | None:
-        """`sample 10%` is the only table sample the pipeline form spells.
-
-        It reads back as BERNOULLI, so a sample with another method, or with
-        none (the engine's default, SYSTEM on some), keeps its SQL text.
-        """
-        extras = {
-            key
-            for key, value in sample.args.items()
-            if value and key not in ("percent", "method")
-        }
-        percent = sample.args.get("percent")
-        method = sample.args.get("method")
-        if extras or not isinstance(percent, exp.Literal) or not percent.is_number:
-            return None
-        if not method or str(method).upper() != "BERNOULLI":
-            return None
-        return f"{percent.this}%"
-
-    def _sample_transform(self, table_expr: exp.Table) -> dict[str, t.Any] | None:
-        sample = table_expr.args.get("sample")
-        if sample is None:
-            return None
-        return {"type": "sample", "size": self._percent_sample(sample)}
-
-    def _get_table_name(self, table_expr: exp.Expr) -> str:
+    def table_name(self, table_expr: exp.Expr) -> str:
         """Fully qualified table name (`catalog.schema.table`) for a name slot."""
         if isinstance(table_expr, exp.Table):
             parts = [
@@ -992,22 +810,23 @@ class VisualASQLGenerator(Generator):
             return str(table_expr.name)
         return str(table_expr)
 
-    def _get_alias(self, table_expr: exp.Expr) -> str | None:
+    def table_alias(self, table_expr: exp.Expr) -> str | None:
         """Extract alias from table expression."""
         if isinstance(table_expr, exp.Table) and table_expr.alias:
-            return self._alias_name(table_expr)
+            return self.alias_name(table_expr)
         return None
 
-    def _inferred_columns(
-        self,
-        inferred_columns_by_table: dict[str, list[dict[str, t.Any]]],
-        table_name: str,
-        table_alias: str | None,
+    def columns_of(
+        self, table_name: str, table_alias: str | None, qualify: bool = True
     ) -> list[dict[str, t.Any]]:
-        """Columns referenced in the query for a table (by name or alias)."""
-        cols = list(inferred_columns_by_table.get(table_name, []))
+        """A table's columns: the schema's, or without one those the query
+        reads from it (by name or alias)."""
+        known = self._get_table_columns(table_name, qualify=qualify)
+        if known:
+            return known
+        cols = list(self._inferred.get(table_name, []))
         if table_alias and table_alias != table_name:
-            cols = cols + inferred_columns_by_table.get(table_alias, [])
+            cols = cols + self._inferred.get(table_alias, [])
         seen: set[str] = set()
         unique_cols = []
         for col in cols:
@@ -1015,79 +834,6 @@ class VisualASQLGenerator(Generator):
                 seen.add(col["name"])
                 unique_cols.append(col)
         return unique_cols
-
-    def _join_transform(
-        self,
-        join: exp.Join,
-        inferred_columns_by_table: dict[str, list[dict[str, t.Any]]],
-    ) -> dict[str, t.Any] | None:
-        """join / explode transform, or None when the join has no pipeline form."""
-        join_table_expr = join.this
-
-        extras = {
-            key
-            for key, value in join.args.items()
-            if value and key not in ("this", "on", "kind", "side")
-        }
-        kind = (join.args.get("kind") or "").upper()
-        side = (join.args.get("side") or "").upper()
-        known_join = (not kind or kind in self._KIND_JOIN_MAP) and (
-            not side or side in self._SIDE_JOIN_MAP
-        )
-
-        transform: dict[str, t.Any]
-        if (
-            isinstance(join_table_expr, exp.Unnest)
-            and kind == "CROSS"
-            and not side
-            and not extras
-            and join.args.get("on") is None
-            and len(join_table_expr.expressions) == 1
-            and join_table_expr.alias
-            and not join_table_expr.args.get("offset")
-            and [
-                column.name
-                for column in (
-                    join_table_expr.args.get("alias") or exp.TableAlias()
-                ).columns
-            ]
-            == [join_table_expr.alias]
-        ):
-            # `explode tags as tag`: the alias names the element, `tag(tag)`
-            transform = {
-                "type": "explode",
-                "column": self._name_or_text(join_table_expr.expressions[0]),
-                "alias": self._alias_name(join_table_expr),
-            }
-        elif (
-            self._is_plain_table(join_table_expr)
-            and not join_table_expr.args.get("sample")
-            and known_join
-            and not extras
-        ):
-            join_table = self._get_table_name(join_table_expr)
-            join_alias = self._get_alias(join_table_expr)
-            join_cols = self._get_table_columns(join_table)
-            if not join_cols:
-                join_cols = self._inferred_columns(
-                    inferred_columns_by_table, join_table, join_alias
-                )
-            condition = None
-            if on_clause := join.args.get("on"):
-                condition = self._expression_to_json(on_clause)
-            transform = {
-                "type": "join",
-                "join_type": self._get_join_type(join),
-                "table": join_table,
-                "alias": join_alias if join_alias != join_table else None,
-                "condition": condition,
-                "_columns": join_cols,
-            }
-        else:
-            # Subquery joins, USING, lateral, semi/anti joins, ...: the pipeline
-            # parser has no spelling for them, so the whole SELECT goes raw.
-            return None
-        return transform
 
     def _take_comments(
         self,
@@ -1165,7 +911,7 @@ class VisualASQLGenerator(Generator):
         from_table_name: str | None = None
         if from_clause := expression.args.get("from_"):
             if table_expr := from_clause.this:
-                from_table_name = self._get_table_name(table_expr)
+                from_table_name = self.table_name(table_expr)
 
         # Count tables to determine if single or multi-table query
         table_count = 1 if from_table_name else 0
@@ -1201,26 +947,11 @@ class VisualASQLGenerator(Generator):
 
         return columns_by_table
 
-    def _get_join_type(self, join: exp.Join) -> str:
-        """Extract join type from Join expression using declarative dict lookup."""
-        kind = join.args.get("kind", "")
-        side = join.args.get("side", "")
-
-        if side:
-            if join_type := self._SIDE_JOIN_MAP.get(side.upper()):
-                return join_type
-
-        if kind:
-            if join_type := self._KIND_JOIN_MAP.get(kind.upper()):
-                return join_type
-
-        return "inner"
-
     # ------------------------------------------------------------------
     # Expressions
     # ------------------------------------------------------------------
 
-    def _expression_to_json(self, expr: exp.Expr | None) -> dict[str, t.Any]:
+    def expression(self, expr: exp.Expr | None) -> dict[str, t.Any]:
         """Convert SQLGlot expression to JSON representation."""
         if expr is None:
             return {"type": "null"}
@@ -1229,14 +960,14 @@ class VisualASQLGenerator(Generator):
             return {
                 "type": "function",
                 "name": written,
-                "args": [self._expression_to_json(unit_function_arg(expr))],
+                "args": [self.expression(unit_function_arg(expr))],
             }
         origin = origin_of(expr)
         if origin and origin.kind == "call":
             node: dict[str, t.Any] = {
                 "type": "function",
                 "name": origin.name,
-                "args": [self._expression_to_json(arg) for arg in origin.args],
+                "args": [self.expression(arg) for arg in origin.args],
             }
             if expr.meta.get(OVER_META):
                 node["over"] = {"type": "column", "name": expr.meta[OVER_META]}
@@ -1244,10 +975,10 @@ class VisualASQLGenerator(Generator):
         if origin and origin.name not in _JSON_OPERATORS:
             # A word operator the JSON has no node type for (a plugin's):
             # carried as the ASQL text that was written.
-            return self._raw(expr)
+            return self.raw(expr)
         if isinstance(expr, exp.Column):
-            if not self._is_plain_column(expr):
-                return self._raw(expr)
+            if not self.is_plain_column(expr):
+                return self.raw(expr)
             result: dict[str, t.Any] = {
                 "type": "column",
                 "name": _name_part(expr.this) or expr.name,
@@ -1271,7 +1002,7 @@ class VisualASQLGenerator(Generator):
                 if str(typed_value) != str(value):
                     # 1e5, 007, ...: keep the written form rather than a value
                     # whose spelling would change the SQL.
-                    return self._raw(expr)
+                    return self.raw(expr)
             else:
                 data_type = "string"
                 typed_value = value
@@ -1288,13 +1019,13 @@ class VisualASQLGenerator(Generator):
             return {"type": "star"}
 
         if isinstance(expr, exp.Paren):
-            return {"type": "paren", "expression": self._expression_to_json(expr.this)}
+            return {"type": "paren", "expression": self.expression(expr.this)}
 
         if isinstance(expr, exp.Neg):
             return {
                 "type": "unary_op",
                 "operator": "-",
-                "operand": self._expression_to_json(expr.this),
+                "operand": self.expression(expr.this),
             }
 
         # Comparison, logical and arithmetic operators
@@ -1303,8 +1034,8 @@ class VisualASQLGenerator(Generator):
             return {
                 "type": "binary",
                 "op": op,
-                "left": self._expression_to_json(expr.this),
-                "right": self._expression_to_json(expr.expression),
+                "left": self.expression(expr.this),
+                "right": self.expression(expr.expression),
             }
 
         if isinstance(expr, exp.Not):
@@ -1312,7 +1043,7 @@ class VisualASQLGenerator(Generator):
             if isinstance(inner, exp.In) and self._in_values(inner) is not None:
                 return {
                     "type": "not_in",
-                    "operand": self._expression_to_json(inner.this),
+                    "operand": self.expression(inner.this),
                     "values": self._in_values(inner),
                 }
             if isinstance(inner, exp.Is) and isinstance(inner.expression, exp.Null):
@@ -1320,23 +1051,23 @@ class VisualASQLGenerator(Generator):
             return {
                 "type": "unary_op",
                 "operator": "not",
-                "operand": self._expression_to_json(inner),
+                "operand": self.expression(inner),
             }
 
         # IS NULL / IS NOT NULL
         if isinstance(expr, exp.Is):
             if isinstance(expr.expression, exp.Null):
                 return self._null_check(expr, negate=bool(expr.args.get("negate")))
-            return self._raw(expr)
+            return self.raw(expr)
 
         # IN operator
         if isinstance(expr, exp.In):
             values = self._in_values(expr)
             if values is None:
-                return self._raw(expr)
+                return self.raw(expr)
             return {
                 "type": "in",
-                "operand": self._expression_to_json(expr.this),
+                "operand": self.expression(expr.this),
                 "values": values,
             }
 
@@ -1347,17 +1078,17 @@ class VisualASQLGenerator(Generator):
         if isinstance(expr, exp.RegexpLike):
             return {
                 "type": "matches",
-                "operand": self._expression_to_json(expr.this),
-                "pattern": self._expression_to_json(expr.expression),
+                "operand": self.expression(expr.this),
+                "pattern": self.expression(expr.expression),
             }
 
         # BETWEEN operator
         if isinstance(expr, exp.Between) and not expr.args.get("symmetric"):
             return {
                 "type": "between",
-                "operand": self._expression_to_json(expr.this),
-                "low": self._expression_to_json(expr.args.get("low")),
-                "high": self._expression_to_json(expr.args.get("high")),
+                "operand": self.expression(expr.this),
+                "low": self.expression(expr.args.get("low")),
+                "high": self.expression(expr.args.get("high")),
             }
 
         # Function calls
@@ -1367,13 +1098,13 @@ class VisualASQLGenerator(Generator):
                 return function_json
 
         # Fallback: ASQL text, reproduced verbatim by json_to_asql
-        return self._raw(expr)
+        return self.raw(expr)
 
     def _null_check(self, expr: exp.Is, negate: bool) -> dict[str, t.Any]:
         return {
             "type": "null_check",
             "operator": "is not null" if negate else "is null",
-            "operand": self._expression_to_json(expr.this),
+            "operand": self.expression(expr.this),
         }
 
     def _in_values(self, expr: exp.In) -> list[dict[str, t.Any]] | None:
@@ -1385,7 +1116,7 @@ class VisualASQLGenerator(Generator):
         }
         if extras or not expr.expressions:
             return None
-        return [self._expression_to_json(e) for e in expr.expressions]
+        return [self.expression(e) for e in expr.expressions]
 
     def _like_json(self, expr: exp.Like | exp.ILike) -> dict[str, t.Any]:
         origin = origin_of(expr, "infix")
@@ -1396,13 +1127,13 @@ class VisualASQLGenerator(Generator):
             if value is not None:
                 return {
                     "type": node_type,
-                    "operand": self._expression_to_json(expr.this),
-                    "value": self._expression_to_json(value),
+                    "operand": self.expression(expr.this),
+                    "value": self.expression(value),
                 }
         result: dict[str, t.Any] = {
             "type": "ilike" if isinstance(expr, exp.ILike) else "like",
-            "operand": self._expression_to_json(expr.this),
-            "pattern": self._expression_to_json(expr.expression),
+            "operand": self.expression(expr.this),
+            "pattern": self.expression(expr.expression),
         }
         if expr.args.get("negate"):
             result["negate"] = True
@@ -1464,7 +1195,7 @@ class VisualASQLGenerator(Generator):
                 return {
                     "type": "function",
                     "name": "count",
-                    "args": [self._expression_to_json(this.expressions[0])],
+                    "args": [self.expression(this.expressions[0])],
                     "distinct": True,
                 }
 
@@ -1484,92 +1215,17 @@ class VisualASQLGenerator(Generator):
         name = expr.name if isinstance(expr, exp.Anonymous) else expr.sql_name()
         if not name:
             return None
-        candidate = f"{name}({', '.join(self._text(arg) for arg in args)})"
-        if candidate != self._text(expr):
+        candidate = f"{name}({', '.join(self.text(arg) for arg in args)})"
+        if candidate != self.text(expr):
             return None
         return {
             "type": "function",
             "name": name,
-            "args": [self._expression_to_json(arg) for arg in args],
+            "args": [self.expression(arg) for arg in args],
         }
-
-    # ------------------------------------------------------------------
-    # SELECT / column operators / EXTEND
-    # ------------------------------------------------------------------
-
-    def _select_transforms(
-        self, select: exp.Select, cte_name: str | None, known_ctes: frozenset[str]
-    ) -> list[dict[str, t.Any]] | None:
-        """Transforms for the projection of a SELECT without GROUP BY.
-
-        Returns None when the projection has no pipeline spelling.
-        """
-        exprs = list(select.expressions)
-        if not exprs:
-            return []
-        star = exprs[0] if isinstance(exprs[0], exp.Star) else None
-        if star is not None:
-            if any(isinstance(e, exp.Star) for e in exprs[1:]):
-                return None
-            others = exprs[1:]
-            if star.args.get("replace") or star.args.get("rename"):
-                return None
-            if not all(isinstance(e, exp.Alias) for e in others):
-                return None
-            aliases = t.cast(list[exp.Alias], others)
-            except_cols = star.args.get("except_") or []
-            if not except_cols:
-                if not aliases:
-                    return []  # plain SELECT *
-                if cte_name and AUTO_CTE_RE.fullmatch(cte_name):
-                    return [self._extend_transform(aliases)]  # `extend` stage
-                from_ = select.args.get("from_")
-                source = from_.this if from_ else None
-                if not (
-                    isinstance(source, exp.Table)
-                    and not source.db
-                    and source.name in known_ctes
-                ):
-                    # Over a base table the parser would turn `select *, x as y`
-                    # into `* EXCLUDE (y), x AS y`; only a stage whose columns
-                    # it knows keeps the plain star. Keep the SELECT verbatim.
-                    return None
-                # `select *, expr as alias` in place
-                star_columns: list[dict[str, t.Any]] = [{"name": "*"}] + [
-                    self._aliased_column(alias) for alias in aliases
-                ]
-                return [
-                    {
-                        "type": "select",
-                        "columns": star_columns,
-                        "_columns": star_columns,
-                    }
-                ]
-            if not all(self._is_plain_column(c) and not c.table for c in except_cols):
-                return None
-            return self._column_op_transforms(
-                {c.name: self._column_name(c) for c in except_cols}, aliases
-            )
-
-        columns = self._select_columns(exprs)
-        if columns is None:
-            return None
-        transform: dict[str, t.Any] = {
-            "type": "select",
-            "columns": [
-                {
-                    key: value
-                    for key, value in c.items()
-                    if key in ("name", "expression", "source")
-                }
-                for c in columns
-            ],
-            "_columns": columns,
-        }
-        return [transform]
 
     @staticmethod
-    def _alias_fits(alias: exp.Alias) -> bool:
+    def alias_fits(alias: exp.Alias) -> bool:
         """Can a name slot hold this alias? Not an unquoted keyword
         (`a as case`): json_to_asql would quote it."""
         identifier = alias.args.get("alias")
@@ -1577,333 +1233,10 @@ class VisualASQLGenerator(Generator):
             isinstance(identifier, exp.Identifier) and _name_part(identifier) is None
         )
 
-    def _aliased_column(self, alias: exp.Alias) -> dict[str, t.Any]:
+    def aliased_column(self, alias: exp.Alias) -> dict[str, t.Any]:
         """Column entry for `expr as name`; an alias that does not fit a name
         slot stays in the expression text."""
-        if not self._alias_fits(alias):
-            text = self._text(alias)
+        if not self.alias_fits(alias):
+            text = self.text(alias)
             return {"name": text, "expression": text}
-        return {"name": self._alias_name(alias), "expression": self._text(alias.this)}
-
-    def _extend_transform(self, aliases: list[exp.Alias]) -> dict[str, t.Any]:
-        columns = [self._aliased_column(alias) for alias in aliases]
-        return {"type": "extend", "columns": columns}
-
-    def _column_op_transforms(
-        self, except_names: dict[str, str], aliases: list[exp.Alias]
-    ) -> list[dict[str, t.Any]] | None:
-        """Decompose `* EXCLUDE (...), a AS b, f(c) AS c` into except/rename/replace.
-
-        The parser merges those stages into one projection (excluded names
-        sorted, aliases in stage order), so emitting them in alias order
-        rebuilds the same projection. ``except_names`` maps each excluded
-        column to its name-slot spelling.
-        """
-        consumed: set[str] = set()
-        ops: list[tuple[str, dict[str, t.Any]]] = []
-        for alias in aliases:
-            source = alias.this
-            new_name = alias.alias
-            if (
-                self._is_plain_column(source)
-                and not source.table
-                and source.name in except_names
-                and source.name not in consumed
-                and source.name != new_name
-            ):
-                ops.append(
-                    (
-                        "rename",
-                        {
-                            "from": except_names[source.name],
-                            "to": self._alias_name(alias),
-                        },
-                    )
-                )
-                consumed.add(source.name)
-            elif new_name in except_names and new_name not in consumed:
-                ops.append(
-                    (
-                        "replace",
-                        {
-                            "name": except_names[new_name],
-                            "expression": self._text(source),
-                        },
-                    )
-                )
-                consumed.add(new_name)
-            else:
-                return None
-
-        transforms: list[dict[str, t.Any]] = []
-        leftover = [
-            spelled for name, spelled in except_names.items() if name not in consumed
-        ]
-        if leftover:
-            transforms.append({"type": "except", "columns": leftover})
-        for kind, entry in ops:
-            if transforms and transforms[-1]["type"] == kind:
-                key = "mappings" if kind == "rename" else "columns"
-                transforms[-1][key].append(entry)
-            elif kind == "rename":
-                transforms.append({"type": "rename", "mappings": [entry]})
-            else:
-                transforms.append({"type": "replace", "columns": [entry]})
-        return transforms
-
-    def _select_columns(self, exprs: list[exp.Expr]) -> list[dict[str, t.Any]] | None:
-        """Column entries for an explicit projection (no bare *)."""
-        columns = []
-        for expr in exprs:
-            if isinstance(expr, exp.Star):
-                return None
-            if isinstance(expr, exp.Alias):
-                col_info: dict[str, t.Any] = self._aliased_column(expr)
-                if hasattr(expr, "type") and expr.type:
-                    col_info["type"] = str(expr.type)
-                columns.append(col_info)
-            elif isinstance(expr, exp.Column) and (
-                isinstance(expr.this, exp.Star) or expr.name == "*"
-            ):
-                # orders.* keeps its table; json_to_asql pastes the expression.
-                columns.append({"name": "*", "expression": self._text(expr)})
-            elif self._is_plain_column(expr):
-                col_info = {"name": _name_part(expr.this) or expr.name}
-                if table := expr.args.get("table"):
-                    # json_to_asql writes t.col
-                    col_info["source"] = _name_part(table) or table.name
-                if hasattr(expr, "type") and expr.type:
-                    col_info["type"] = str(expr.type)
-                columns.append(col_info)
-            else:
-                text = self._text(expr)
-                columns.append({"name": text, "expression": text})
-        return columns
-
-    # ------------------------------------------------------------------
-    # GROUP BY
-    # ------------------------------------------------------------------
-
-    def _group_by_transforms(
-        self, select: exp.Select, group: exp.Group
-    ) -> list[dict[str, t.Any]] | None:
-        """group_by transform (+ a select transform when the projection is not
-        `dimensions, aggregates`), or None when GROUP BY has no pipeline form."""
-        extras = {
-            key for key, value in group.args.items() if value and key != "expressions"
-        }
-        if extras:
-            return None
-
-        dims: list[t.Any] = []
-        dim_columns: list[dict[str, t.Any]] = []
-        for expr in group.expressions:
-            if self._is_plain_column(expr):
-                dims.append(self._column_name(expr))
-                dim_info: dict[str, t.Any] = {"name": expr.name}
-                if expr.table:
-                    dim_info["source"] = expr.table
-                if hasattr(expr, "type") and expr.type:
-                    dim_info["type"] = str(expr.type)
-                dim_columns.append(dim_info)
-            elif isinstance(expr, exp.Alias) and not self._alias_fits(expr):
-                dims.append({"expression": self._text(expr), "alias": None})
-                dim_columns.append({"name": expr.alias})
-            elif isinstance(expr, exp.Alias):
-                dims.append(
-                    {
-                        "expression": self._text(expr.this),
-                        "alias": self._alias_name(expr),
-                    }
-                )
-                dim_columns.append({"name": expr.alias})
-            else:
-                dims.append({"expression": self._text(expr), "alias": None})
-                dim_columns.append({"name": self._projected_name(select, expr)})
-
-        select_exprs = list(select.expressions)
-        if [type(e) for e in select_exprs] == [exp.Star]:
-            # bare `group by k`: the projection is still *
-            return [
-                {
-                    "type": "group_by",
-                    "dimensions": dims,
-                    "aggregates": [],
-                    "_columns": dim_columns,
-                }
-            ]
-
-        n_dims = len(group.expressions)
-        leading = select_exprs[:n_dims]
-        rest = select_exprs[n_dims:]
-        if len(leading) == n_dims and all(
-            self._matches_dim(e, g)
-            for e, g in zip(leading, group.expressions, strict=True)
-        ):
-            aggregates = []
-            agg_columns = []
-            for expr in rest:
-                aggregates.append(self._aggregate_json(expr))
-                agg_columns.append(
-                    {
-                        "name": aggregates[-1].get("alias")
-                        or aggregates[-1]["expression"]
-                    }
-                )
-            if aggregates:
-                return [
-                    {
-                        "type": "group_by",
-                        "dimensions": dims,
-                        "aggregates": aggregates,
-                        "_columns": dim_columns + agg_columns,
-                    }
-                ]
-
-        # Projection that is not `dims, aggs`: `group by k` then an explicit select
-        columns = self._select_columns(select_exprs)
-        if columns is None:
-            return None
-        return [
-            {
-                "type": "group_by",
-                "dimensions": dims,
-                "aggregates": [],
-                "_columns": dim_columns,
-            },
-            {
-                "type": "select",
-                "columns": [
-                    {
-                        key: value
-                        for key, value in c.items()
-                        if key in ("name", "expression", "source")
-                    }
-                    for c in columns
-                ],
-                "_columns": columns,
-            },
-        ]
-
-    def _projected_name(self, select: exp.Select, dim: exp.Expr) -> str:
-        """Output name of a computed dimension (its alias in the projection)."""
-        for expr in select.expressions:
-            if isinstance(expr, exp.Alias) and self._matches_dim(expr, dim):
-                return expr.alias
-        return self._text(dim)
-
-    def _matches_dim(self, select_expr: exp.Expr, dim: exp.Expr) -> bool:
-        """Does a projection entry re-select this GROUP BY key?"""
-        if isinstance(dim, exp.Alias):
-            return select_expr == dim or (
-                isinstance(select_expr, exp.Alias)
-                and select_expr.alias == dim.alias
-                and self._matches_dim(select_expr.this, dim.this)
-            )
-        dim_core = dim.this if isinstance(dim, Spine) else dim
-        core = select_expr.this if isinstance(select_expr, exp.Alias) else select_expr
-        if core in (dim, dim_core):
-            return True
-        # `week(x)`: the key carries an unresolved WeekStart, the projection the
-        # resolved one; both spell the same.
-        return self._text(core) == self._text(dim_core)
-
-    def _aggregate_json(self, expr: exp.Expr) -> dict[str, t.Any]:
-        """Aggregate entry: structured for `agg(column)`, expression text otherwise."""
-        if isinstance(expr, exp.Alias) and not self._alias_fits(expr):
-            return {"expression": self._text(expr), "alias": None}
-        alias = self._alias_name(expr) if isinstance(expr, exp.Alias) else None
-        core = expr.this if isinstance(expr, exp.Alias) else expr
-        if isinstance(core, exp.AggFunc):
-            this = core.this
-            distinct = False
-            if (
-                isinstance(core, exp.Count)
-                and isinstance(this, exp.Distinct)
-                and len(this.expressions) == 1
-            ):
-                this, distinct = this.expressions[0], True
-            if this is None or isinstance(this, exp.Star):
-                column: str | None = "*"
-            elif self._is_plain_column(this):
-                column = self._column_name(this)
-            else:
-                column = None
-            if column is not None:
-                function = core.sql_name().lower()
-                spelled = (
-                    f"{core.sql_name()}({'DISTINCT ' if distinct else ''}"
-                    f"{self._text(this) if column != '*' else '*'})"
-                )
-                if spelled == self._text(core):
-                    entry: dict[str, t.Any] = {
-                        "function": function,
-                        "column": column,
-                        "alias": alias,
-                    }
-                    if distinct:
-                        entry["distinct"] = True
-                    return entry
-        return {"expression": self._text(core), "alias": alias}
-
-    # ------------------------------------------------------------------
-    # ORDER BY / LIMIT / OFFSET
-    # ------------------------------------------------------------------
-
-    def _extract_order_columns(self, order: exp.Order) -> list[dict[str, t.Any]]:
-        """Extract order by expressions."""
-        expressions = []
-        for ordered in order.expressions:
-            if not isinstance(ordered, exp.Ordered):
-                expressions.append(self._raw(ordered))
-                continue
-            key = ordered.this
-            desc = bool(ordered.args.get("desc"))
-            entry: dict[str, t.Any]
-            if self._is_plain_column(key):
-                entry = {"column": self._column_name(key)}
-            else:
-                entry = {"expression": self._text(key)}
-            entry["direction"] = "desc" if desc else "asc"
-            # `-col` reads back as nulls last and plain `col` as nulls first;
-            # only spell out the other combinations.
-            nulls_first = ordered.args.get("nulls_first")
-            if desc and nulls_first is True:
-                entry["nulls"] = "first"
-            elif not desc and nulls_first is False:
-                entry["nulls"] = "last"
-            if ordered.args.get("explicit") or ordered.args.get("with_fill"):
-                entry = self._raw(ordered)
-            expressions.append(entry)
-
-        return expressions
-
-    def _count_transform(self, key: str, clause: exp.Expr) -> dict[str, t.Any] | None:
-        """limit/offset transform; a non-integer count keeps its expression.
-
-        None when the clause is more than a count (`FETCH FIRST n ROWS WITH
-        TIES`, `LIMIT n BY k`): the pipeline has no step for it.
-        """
-        if not isinstance(clause, (exp.Limit, exp.Offset)):
-            return None  # exp.Fetch sits in the `limit` slot too
-        percent = False
-        for name, value in clause.args.items():
-            if name in ("expression", "this") or not value:
-                continue
-            if name != "limit_options" or key != "limit":
-                return None
-            if value.args.get("rows") or value.args.get("with_ties"):
-                return None
-            percent = bool(value.args.get("percent"))
-        if clause.expression is None:
-            return None
-        transform: dict[str, t.Any] = {"type": key, "count": None}
-        value = clause.expression
-        if isinstance(value, exp.Literal) and value.is_number:
-            with contextlib.suppress(ValueError):
-                transform["count"] = int(value.this)
-        if transform["count"] is None:
-            transform["expression"] = self._text(value)
-        if percent:
-            transform["percent"] = True  # `limit 10 percent`
-        return transform
+        return {"name": self.alias_name(alias), "expression": self.text(alias.this)}

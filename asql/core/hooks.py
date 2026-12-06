@@ -22,6 +22,7 @@ from sqlglot import exp
 
 if t.TYPE_CHECKING:
     from asql.core.context import Context
+    from asql.core.shapes import Shape
 
 # A builder is build(args), or build(args, dialect) when it has a `dialect`
 # parameter. (sqlglot finds out by calling build(args) and retrying with the
@@ -160,6 +161,31 @@ class StepDef:
       with an operand (`extend total * 2 as double`).
 
     `followed_by("BY")` makes a check from words.
+
+    How the step is written back, as ASQL text and as the visual editor's
+    JSON (`asql.core.steps` has the model: a stage, its slots, and how the
+    step of each slot is found):
+
+    - `print(stage, node, writer)`: the step as ASQL, one string or a list
+      of lines; None to leave the node to another step. `writer.sql(x)`
+      prints an expression. Without it the step is written as the text it
+      was parsed from, and refused (`ERR-STEP-NOT-WRITTEN`) where that text
+      would not say all that is there.
+    - `to_json(stage, node, writer)`: the step as transforms of the visual
+      JSON, one dict or a list; None when the form has none for what is
+      there. Without it the JSON carries the `print`ed text in a `raw`
+      transform, which reads back as it is.
+    - `json` and `from_json(transform, reader)`: the transform type this
+      step reads back, and the ASQL text for one.
+    - `slot`: the part of a stage the step's result is found in when
+      nothing says which step wrote it (SQL read from another dialect).
+      With `recognise(stage, node)`, the step is asked whether what is
+      there is its own; without, it is the slot's own step (`where` for a
+      WHERE), and a registry holds one such step per slot.
+    - `shape`: parsing, `print` and the JSON from one description, for a
+      step that is words and operands in a fixed order
+      (`asql.core.shapes`). `parse(parser, query, **operands)` then only
+      builds the query.
     """
 
     keyword: str
@@ -174,6 +200,30 @@ class StepDef:
     doc: str = ""
     # One runnable ASQL query that uses it, for the same readers.
     example: str = ""
+    # Writing the step back (see above).
+    slot: str | tuple[str, ...] | None = None
+    recognise: t.Callable[[t.Any, t.Any], bool] | None = None
+    print: t.Callable[[t.Any, t.Any, t.Any], str | t.Sequence[str] | None] | None = None
+    json: str | None = None
+    to_json: t.Callable[[t.Any, t.Any, t.Any], t.Any] | None = None
+    from_json: t.Callable[[dict[str, t.Any], t.Any], str | t.Sequence[str]] | None = (
+        None
+    )
+
+    # What follows the keyword, when it is words and operands in a fixed
+    # order: `parse` is then called with the operands by name.
+    shape: Shape | None = None
+
+    @property
+    def slots(self) -> tuple[str, ...]:
+        if self.slot is None:
+            return ()
+        return (self.slot,) if isinstance(self.slot, str) else tuple(self.slot)
+
+    @property
+    def written(self) -> bool:
+        """Whether the registration says how the step is written back."""
+        return self.print is not None or self.to_json is not None
 
 
 def followed_by(*words: str) -> t.Callable[[t.Any], bool]:

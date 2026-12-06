@@ -35,7 +35,7 @@ from sqlglot import exp
 from sqlglot.parser import Parser
 from sqlglot.tokens import Token, TokenType
 
-from asql.core import REMOVE, Context, Registry, macros
+from asql.core import REMOVE, Context, Registry, macros, steps as stage_steps
 from asql.core.diagnostics import (
     DEFINITION_RECURSION,
     SPAN_META,
@@ -54,16 +54,19 @@ from asql.core.passes import run_passes
 from asql.core.provenance import (
     DEFINITIONS_META,
     SETTINGS_META,
+    STATEMENT_META,
     origin_of,
     remember,
     remember_call,
 )
 from asql.core.settings import SettingError
+from asql.core.shapes import kept
 from asql.core.targets import building
 from asql.dialect import staging
 from asql.dialect.staging import (
     GROUP_STAGE,
     STASHED,
+    folded,
     is_plain_star_projection,
     select_all,
     unwrap_spine,
@@ -486,30 +489,38 @@ class ASQLParser(Parser):
         if not star_expr:
             return
 
-        except_names: list[str] = []
+        except_names: list[exp.Identifier] = []
         for select_expression in select_expressions:
-            alias = select_expression.alias
-            if not alias:
+            alias = select_expression.args.get("alias")
+            if not isinstance(select_expression, exp.Alias) or not alias:
                 continue
             if source_columns is not None:
-                overrides = alias in source_columns
+                overrides = alias.name in source_columns
             else:
                 # Columns unknown: `upper(name) as name` reads the column it
                 # replaces; `1 as flag` adds one (excluding a column that does
                 # not exist is an error on every engine).
                 overrides = any(
-                    column.name == alias and not column.table
+                    folded(column) == folded(alias) and not column.table
                     for column in select_expression.find_all(exp.Column)
                 )
-            if overrides:
+            if overrides and folded(alias) not in {folded(a) for a in except_names}:
                 except_names.append(alias)
 
         if not except_names:
             return
 
+        # Beside the exclusions already written on the star.
+        written = list(star_expr.args.get("except_") or [])
+        excluded = {folded(column) for column in written}
         star_expr.set(
             "except_",
-            [exp.Column(this=exp.to_identifier(name)) for name in except_names],
+            written
+            + [
+                exp.Column(this=alias.copy())
+                for alias in except_names
+                if folded(alias) not in excluded
+            ],
         )
 
     # Where the set operation being read by `parse_set_operation` started,
@@ -695,6 +706,7 @@ class ASQLParser(Parser):
 
     def _parse_statement(self) -> exp.Expr | None:
         self._chunk_has_definition = False
+        self._plugin_steps: list[str] = []
         while self._at_definition():
             with macros.expansion_scope(self.dialect):
                 self._parse_definition()
@@ -720,6 +732,7 @@ class ASQLParser(Parser):
                 statement.meta[DEFINITIONS_META] = list(self._definitions)
             if self._settings_written:
                 statement.meta[SETTINGS_META] = list(self._settings_written)
+            statement.meta[STATEMENT_META] = tuple(self._plugin_steps)
         return statement
 
     # ------------------------------------------------------------------
@@ -735,6 +748,11 @@ class ASQLParser(Parser):
         # What the plugins' own `def` blocks define is there from the start.
         self.__dict__.update(self._shared_definitions)
         self._definitions: list[str] = []
+        # How many times a `def` of this query was called so far: a step
+        # whose operands call one is not its own text (`_step_text`).
+        self._definition_calls = 0
+        # The plugins' steps that ran for the statement being read.
+        self._plugin_steps = []
         # The SET statements read so far: (definitions before it, its text).
         self._settings_written: list[tuple[int, str]] = []
         self._chunk_has_definition = False
@@ -946,6 +964,7 @@ class ASQLParser(Parser):
             if dialect is None:
                 raise TypeError(f"{name}() needs the dialect")
             macros.note_levels(dialect, levels[0])
+            self._definition_calls += 1
             expanded = macros.expand(name, params, body, args, dialect)
             return remember_call(name, args, arguments_checked(expanded))
 
@@ -1110,7 +1129,9 @@ class ASQLParser(Parser):
         A body may use another step definition anywhere, also one defined
         after it, so two can use each other; that would be spliced in
         forever. `_expansions` holds the spliced bodies so far, as
-        [name, start index, end index].
+        [name, start index, end index, the call as written]. The last is
+        there for a `def` of a plugin called in the query's own text: who
+        reads the query back has that `def` (see `_step_text`).
         """
         inside = [e for e in self._expansions if e[1] <= call < e[2]]
         if any(entry[0] == name for entry in inside):
@@ -1118,7 +1139,12 @@ class ASQLParser(Parser):
             self.raise_coded(dx.DEF_STEP_CYCLE, error=ASQLCompilationError, chain=chain)
         for entry in inside:
             entry[2] += size - (last - call)
-        self._expansions = [*inside, [name, call, call + size]]
+        written = None
+        if not inside and name.upper() in self._shared_definitions.get("STEPS", ()):
+            written = self.sql[
+                self._tokens[call].start : self._tokens[last - 1].end + 1
+            ]
+        self._expansions = [*inside, [name, call, call + size, written]]
 
     def _statement_is_from_first(self, first: int) -> bool:
         """The statement whose first token is at index `first` starts with
@@ -1428,7 +1454,26 @@ class ASQLParser(Parser):
             query = self._build_pipe_cte(query, [exp.Star()])
         order = query.args.get("order")
         projection = list(query.expressions)
-        result = t.cast("exp.Query | None", step.parse(self, query))
+        keyword_at = self._index - 1
+        calls = self._definition_calls
+        before = stage_steps.snapshot(query)
+        # A step with a shape has its operands read for it.
+        operands = step.shape.read(self, step.keyword) if step.shape else None
+        result = t.cast("exp.Query | None", step.parse(self, query, **(operands or {})))
+        if transform_name in self.REGISTRY.steps:
+            own = self.REGISTRY.steps[transform_name]
+            if REGISTRY.steps.get(transform_name) is not own:
+                self._plugin_steps.append(transform_name)
+            # What the step filled says it was written as this step, for
+            # the printers (a `def`'s steps record themselves as they run).
+            stage_steps.record_step(
+                transform_name,
+                self._step_text(keyword_at, calls),
+                query,
+                before,
+                result,
+                kept(operands) if operands is not None else None,
+            )
         if (
             order is not None
             and result is query
@@ -1438,6 +1483,30 @@ class ASQLParser(Parser):
         ):
             order.meta[staging.ORDER_BEFORE_PROJECTION] = True
         return result
+
+    def _step_text(self, keyword_at: int, calls: int) -> str | None:
+        """The source text of the step whose keyword is token `keyword_at`
+        and whose last token was just consumed.
+
+        None where the text alone is not the step: out of a `def`'s body,
+        its tokens are not a stretch of the query; and with a `def` called
+        in its operands (`calls`: how many were called before it), the text
+        without the `def` names a function nobody has.
+
+        A step that is the whole body of a plugin's `def` is the call to
+        it, as written: `fresh()` for `def fresh() = newest created_at`.
+        """
+        if self._definition_calls != calls:
+            return None
+        for _, start, end, written in self._expansions:
+            if start <= keyword_at < end:
+                whole = keyword_at == start and self._index == end
+                return t.cast("str | None", written) if whole else None
+        first, last = self._tokens[keyword_at], self._prev
+        if last.end < first.start:
+            return None
+        text = self.sql[first.start : last.end + 1]
+        return text if text.upper().startswith(first.text.upper()) else None
 
     # sqlglot reads these clauses of a SELECT in whatever order they come.
     _ROW_LIMITS = frozenset({TokenType.LIMIT, TokenType.OFFSET, TokenType.FETCH})
@@ -1920,8 +1989,8 @@ class ASQLParser(Parser):
             unnest = exp.Unnest(
                 expressions=[array_expr],
                 alias=exp.TableAlias(
-                    this=exp.to_identifier(alias.name),
-                    columns=[exp.to_identifier(alias.name)],
+                    this=alias.copy(),
+                    columns=[alias.copy()],
                 ),
             )
             join = exp.Join(this=unnest, kind="CROSS")

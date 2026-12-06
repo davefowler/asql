@@ -149,17 +149,20 @@ def compile(
 
         from asql.json_schema import json_to_asql
 
-        sql = json_to_asql(json.loads(sql))
         # With the plugins the visual dialect was given. A visual dialect
         # checks no value itself: what an instance holds is as given, and
         # is given here, once, under whatever this call gives.
         if isinstance(read, str) or read is None:
             read = "asql"
+            reader: t.Any = ASQL
         else:
             if isinstance(read, Dialect):
                 kwargs = {**read.settings, **kwargs}
             visual: t.Any = read if isinstance(read, type) else type(read)
-            read = visual.ASQL_DIALECT
+            read = reader = visual.ASQL_DIALECT
+        # A plugin's steps read their own transforms back.
+        registry = _with_plugins(reader, plugins).REGISTRY
+        sql = json_to_asql(json.loads(sql), registry)
 
     # Every stage (parser transforms included) expects a Schema, never a dict.
     if isinstance(schema, dict):
@@ -230,6 +233,8 @@ def _compile(
     sql: str, asql_dialect: t.Any, write: t.Any, pretty: bool
 ) -> CompileResult:
     """Parse ASQL, run the compile-stage passes, print for `write`."""
+    # As given, before any inline SET: what the query is read with.
+    read_with = dict(asql_dialect.settings)
     try:
         asts = sqlglot.parse(sql, dialect=asql_dialect)
     except (ParseError, TokenError) as error:
@@ -241,6 +246,12 @@ def _compile(
     # `sqlglot.transpile(read=ASQL, write=VisualASQL)` gives the same.
     to_asql = _writes_asql(write)
     registry: Registry = asql_dialect.REGISTRY
+    if to_asql:
+        # Written with the plugins the query was read with: their steps
+        # say how they are written.
+        write = _writer(write, registry)
+        # A writer reads what it wrote to check it, as the query was read.
+        write.reads_with = read_with
 
     # Refuse a bad ignore_diagnostics whether or not anything is compiled.
     ignored_codes(asql_dialect.settings.get("ignore_diagnostics"), registry.diagnostics)
@@ -353,6 +364,21 @@ def _reads_asql(read: str | Dialect | type[Dialect] | None) -> bool:
     dialect_class = read if isinstance(read, type) else type(read)
     parser_class = getattr(dialect_class, "parser_class", None)
     return isinstance(parser_class, type) and issubclass(parser_class, ASQLParser)
+
+
+def _writer(write: str | Dialect | type[Dialect], registry: Registry) -> Dialect:
+    """The ASQL dialect `write` names (text or visual; a name, a class or
+    an instance), with the plugins of `registry` and the settings `write`
+    carries (`"asql, equality=double"`, `ASQL(equality="double")`)."""
+    named = Dialect.get_or_raise(write)
+    with_plugins = getattr(type(named), "with_plugins", None)
+    if with_plugins is None:
+        return named
+    # A new instance, for this call (the caller's is left as it is), with
+    # the same settings, taken as they stand: checked when `named` was made.
+    writer: Dialect = with_plugins(registry.plugins)()
+    writer.settings.update(named.settings)
+    return writer
 
 
 def _writes_asql(write: str | Dialect | type[Dialect] | None) -> bool:

@@ -51,11 +51,11 @@ def apply_pivot_group_by(stmt: exp.Expr) -> exp.Expr:
 
         needed: dict[str, exp.Column] = {}
         for column in keys:
-            needed.setdefault(column.name, exp.column(column.name))
+            needed.setdefault(column.name, exp.Column(this=column.this.copy()))
         for pivot in pivots:
             for node in [*pivot.expressions, *pivot.args.get("fields", [])]:
                 for column in node.find_all(exp.Column):
-                    needed.setdefault(column.name, exp.column(column.name))
+                    needed.setdefault(column.name, exp.Column(this=column.this.copy()))
 
         source = table.copy()
         source.set("pivots", None)

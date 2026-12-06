@@ -8,6 +8,9 @@ Prints, in milliseconds:
 - first compile: the first `asql.transpile` after the import;
 - steady state: the mean per query over the playground examples, compiled
   for DuckDB `--rounds` times, with and without a plugin;
+- written back: the same queries written as ASQL and as the visual JSON, and
+  their DuckDB SQL read and written as ASQL (a writer reads what it wrote
+  where a step is written by its spelling: `asql.dialect.reads_back`);
 - with_plugins: `ASQL.with_plugins([plugin])` the first time (the dialect is
   built) and after (it is looked up);
 - plugin defs: the per-query cost of a plugin that carries `def` statements.
@@ -89,6 +92,30 @@ def _steady(queries: list[str], rounds: int, **kwargs: object) -> float:
     return statistics.median(per_round) * 1000
 
 
+def _from_sql(queries: list[str], rounds: int) -> float:
+    """The DuckDB SQL of `queries`, read as SQL and written as ASQL."""
+    import sqlglot
+
+    import asql
+    from asql.errors import ASQLError
+
+    statements = []
+    for query in queries:
+        for sql in asql.transpile(query, infer_join_keys=True):
+            try:
+                sqlglot.transpile(sql, read="duckdb", write="asql")
+            except ASQLError:  # SQL that ASQL has no spelling for
+                continue
+            statements.append(sql)
+    per_round = []
+    for _ in range(rounds):
+        started = time.perf_counter()
+        for sql in statements:
+            sqlglot.transpile(sql, read="duckdb", write="asql")
+        per_round.append((time.perf_counter() - started) / len(statements))
+    return statistics.median(per_round) * 1000
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--rounds", type=int, default=5)
@@ -114,6 +141,10 @@ def main() -> None:
     queries = _compilable(_queries(), infer_join_keys=True)
     plain = _steady(queries, rounds, infer_join_keys=True)
     print(f"steady state, {len(queries)} queries     {plain:8.3f} ms/query")
+    for write in ("asql", "visual_asql"):
+        written = _steady(queries, rounds, infer_join_keys=True, write=write)
+        print(f"written as {write:<18} {written:8.3f} ms/query")
+    print(f"SQL written as asql          {_from_sql(queries, rounds):8.3f} ms/query")
 
     plugin = asql.Plugin("bench")
     plugin.macro("half(a)", "a / 2")

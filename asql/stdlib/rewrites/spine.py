@@ -414,7 +414,9 @@ def _rewire_to_spines(stmt: exp.Select, spine_keys: list[_SpineKey]) -> None:
         if spine is None:
             return g
         ref = ref_by_sql[spine.this.sql()].copy()
-        return exp.alias_(ref, g.alias) if isinstance(g, exp.Alias) else ref
+        if isinstance(g, exp.Alias):
+            return exp.alias_(ref, g.args["alias"].copy())
+        return ref
 
     group.set("expressions", [_key(g) for g in group.expressions])
 
@@ -423,9 +425,14 @@ def _rewire_to_spines(stmt: exp.Select, spine_keys: list[_SpineKey]) -> None:
         top_ref = ref_by_sql.get(projection.sql())
         if top_ref is not None:
             # A bare key column keeps its output name rather than the spine's.
-            name = projection.alias_or_name
+            # Its name as written, quoted or not.
+            name: exp.Expr | None = projection.args.get("alias")
+            if name is None and isinstance(projection, exp.Column):
+                name = projection.this
             projections[position] = (
-                exp.alias_(top_ref.copy(), name) if name else top_ref.copy()
+                exp.alias_(top_ref.copy(), name.copy())
+                if isinstance(name, exp.Identifier)
+                else top_ref.copy()
             )
             continue
         for node in list(projection.find_all(exp.Expr)):

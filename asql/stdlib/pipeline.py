@@ -20,6 +20,11 @@ from asql.dialect.staging import AUTO_CTE_RE, STASHED
 from asql.errors import ASQLCompilationError
 from asql.stdlib import grouping, joins
 from asql.stdlib.diagnostics import syntax as dx
+from asql.stdlib.writing import (
+    clauses,
+    grouping as written_grouping,
+    joins as written_joins,
+)
 
 if t.TYPE_CHECKING:
     from asql.dialect.parser import ASQLParser
@@ -217,17 +222,16 @@ def stash(p: ASQLParser, query: exp.Query) -> exp.Query:
     # Pass the alias name as a string, not TableAlias, so that the staging
     # creates a proper Table node in FROM (not TableAlias). This is needed for
     # eliminate_ctes to correctly handle the CTE reference.
-    alias_name = alias.name
+    # As SQL text: the name keeps the quotes it was written with.
+    alias_name = alias.sql(comments=False)
     passthrough = staging.passthrough_cte_name(query)
     if passthrough is not None and AUTO_CTE_RE.fullmatch(passthrough):
         # `extend x as y stash as foo`: the extend already closed its stage
         # into __tmpN, so name that CTE instead of chaining `foo AS (SELECT *
         # FROM __tmpN)` behind it.
         with_ = query.args["with_"]
-        with_.expressions[-1].set(
-            "alias", exp.TableAlias(this=exp.to_identifier(alias_name))
-        )
-        query.args["from_"].this.set("this", exp.to_identifier(alias_name))
+        with_.expressions[-1].set("alias", exp.TableAlias(this=alias.copy()))
+        query.args["from_"].this.set("this", alias.copy())
         stashed: exp.Query = query
     else:
         stashed = p.close_stage(query, alias_name)
@@ -307,9 +311,34 @@ _DOCS: dict[str, tuple[str, str]] = {
 }
 
 
+# keyword → how the clause is written back, as ASQL and as the visual JSON
+# (`asql/stdlib/writing/`). A join is one kind of clause under every word and
+# symbol: `join` is the one found where nothing says which was written.
+_WRITTEN: dict[str, dict[str, t.Any]] = {
+    "WHERE": clauses.WHERE,
+    "DISTINCT": clauses.DISTINCT,
+    "SELECT": clauses.SELECT,
+    "GROUP BY": written_grouping.GROUP_BY,
+    "HAVING": clauses.HAVING,
+    "QUALIFY": clauses.QUALIFY,
+    "ORDER BY": clauses.ORDER_BY,
+    "LIMIT": clauses.LIMIT,
+    "OFFSET": clauses.OFFSET,
+    "JOIN": written_joins.JOIN,
+    **dict.fromkeys(
+        ("LEFT", "RIGHT", "FULL", "CROSS", "ASQL_INNER_JOIN", "ASQL_QMARK_JOIN")
+        + ("ASQL_FULL_JOIN", "ASQL_CROSS_JOIN"),
+        written_joins.JOIN_WORD,
+    ),
+}
+
+
 def _clause(keyword: str, token: TokenType, parse: Step, **staging: t.Any) -> None:
     doc, example = _DOCS.get(keyword, (None, ""))
-    plugin.step(keyword, token=token, doc=doc, example=example, **staging)(parse)
+    written = _WRITTEN.get(keyword, {})
+    plugin.step(keyword, token=token, doc=doc, example=example, **staging, **written)(
+        parse
+    )
 
 
 # -- rows ---------------------------------------------------------------------
@@ -421,4 +450,5 @@ plugin.step(
     doc="`stash as name`: name the query so far as a CTE, to read it again later.",
     example="from users where is_active stash as active_users "
     "group by country (# as users)",
+    **clauses.STASH,
 )(stash)

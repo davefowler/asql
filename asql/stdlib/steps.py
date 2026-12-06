@@ -27,6 +27,7 @@ from asql.functions import SAMPLE_META
 from asql.stdlib import grouping
 from asql.stdlib.diagnostics import syntax as dx
 from asql.stdlib.diagnostics.steps import RECURSE_AFTER_STEP, RECURSE_NEEDS_TABLE
+from asql.stdlib.writing import columns, grouping as written_grouping, joins, sugar
 
 if t.TYPE_CHECKING:
     from asql.dialect.parser import ASQLParser
@@ -82,8 +83,8 @@ def explode(p: ASQLParser, query: exp.Select) -> exp.Select:
         # The name is the element's: with only a table alias, DuckDB reads
         # `tag` as the row (a struct) and Snowflake has no such column.
         alias=exp.TableAlias(
-            this=exp.to_identifier(alias.name),
-            columns=[exp.to_identifier(alias.name)],
+            this=alias.copy(),
+            columns=[alias.copy()],
         ),
     )
 
@@ -216,11 +217,11 @@ def _order_columns(p: ASQLParser) -> list[exp.Ordered]:
             return ordering
 
 
-def _alias_after_as(p: ASQLParser) -> str | None:
-    """Parse optional AS alias."""
+def _alias_after_as(p: ASQLParser) -> exp.Identifier | None:
+    """Parse optional AS alias, as written (quoted or not)."""
     if p._match(TokenType.ALIAS):
         alias_expr = p._parse_id_var()
-        return alias_expr.this if alias_expr else None
+        return alias_expr if isinstance(alias_expr, exp.Identifier) else None
     return None
 
 
@@ -251,7 +252,7 @@ def _add_window(
     window_func: type[exp.Func],
     partition_cols: list[exp.Expr],
     ordering: list[exp.Ordered],
-    alias: str,
+    alias: str | exp.Identifier,
 ) -> exp.Query:
     """Add a window function to the SELECT list."""
     # Build window: func() OVER (PARTITION BY ... ORDER BY ...)
@@ -416,13 +417,7 @@ def except_(p: ASQLParser, query: exp.Query) -> exp.Query:
         expressions.insert(0, star)
 
     existing = star.args.get("except_") or star.args.get("except") or []
-    existing_names = {
-        (c.table, c.name) for c in existing if isinstance(c, exp.Column) and c.name
-    }
-    new_names = {
-        (c.table, c.name) for c in columns if isinstance(c, exp.Column) and c.name
-    }
-    star.set("except_", except_columns(existing_names | new_names))
+    star.set("except_", except_columns([*existing, *columns]))
 
     query.set("expressions", expressions)
     return query
@@ -465,13 +460,9 @@ def rename(p: ASQLParser, query: exp.Query) -> exp.Query:
         expressions.insert(0, star)
 
     existing = star.args.get("except_") or star.args.get("except") or []
-    existing_names = {
-        (c.table, c.name) for c in existing if isinstance(c, exp.Column) and c.name
-    }
-
     # Renames must exclude the original columns to avoid duplicates
-    rename_old_names = {(old.table, old.name) for old, _ in rename_pairs}
-    star.set("except_", except_columns(existing_names | rename_old_names))
+    renamed = [old.copy() for old, _ in rename_pairs]
+    star.set("except_", except_columns([*existing, *renamed]))
 
     expressions.extend(
         exp.Alias(this=old.copy(), alias=new) for old, new in rename_pairs
@@ -517,16 +508,11 @@ def replace(p: ASQLParser, query: exp.Query) -> exp.Query:
         expressions.insert(0, star)
 
     existing = star.args.get("except_") or star.args.get("except") or []
-    existing_names = {
-        (c.table, c.name) for c in existing if isinstance(c, exp.Column) and c.name
-    }
-
-    exclude_names = {(col.table, col.name) for col, _ in replace_pairs}
-    star.set("except_", except_columns(existing_names | exclude_names))
+    replaced = [col.copy() for col, _ in replace_pairs]
+    star.set("except_", except_columns([*existing, *replaced]))
 
     expressions.extend(
-        exp.Alias(this=expr, alias=exp.to_identifier(col.name))
-        for col, expr in replace_pairs
+        exp.Alias(this=expr, alias=col.this.copy()) for col, expr in replace_pairs
     )
     query.set("expressions", expressions)
     return query
@@ -762,11 +748,13 @@ plugin.step(
     "EXTEND",
     doc="Add computed columns and keep the existing ones: `extend expr as name, ...`.",
     example="from orders extend amount * 1.1 as amount_with_tax",
+    **columns.EXTEND,
 )(extend)
 plugin.step(
     "EXPLODE",
     doc="One row per element of an array column: `explode tags as tag`.",
     example="from posts explode tags as tag",
+    **joins.EXPLODE,
 )(explode)
 
 plugin.step(
@@ -778,12 +766,14 @@ plugin.step(
         "from sales pivot sum(amount) by channel values ('web', 'store') "
         "group by region"
     ),
+    **sugar.PIVOT,
 )(pivot)
 plugin.step(
     "UNPIVOT",
     token=TokenType.UNPIVOT,
     doc="Columns to rows: `unpivot jan, feb into month, amount`.",
     example="from quarterly_metrics unpivot q1, q2, q3, q4 into quarter, value",
+    **sugar.UNPIVOT,
 )(pivot)
 
 # Column operators adjust the projection in place, so they may follow a limit
@@ -796,6 +786,7 @@ plugin.step(
     trailing=True,
     doc="Drop the named columns and keep the rest.",
     example="from users except password_hash, internal_notes",
+    **columns.EXCEPT,
 )(except_)
 plugin.step(
     "RENAME",
@@ -803,6 +794,7 @@ plugin.step(
     trailing=True,
     doc="Rename columns and keep the rest: `rename old as new, ...`.",
     example="from users rename id as user_id, name as full_name",
+    **columns.RENAME,
 )(rename)
 plugin.step(
     "REPLACE",
@@ -810,6 +802,7 @@ plugin.step(
     trailing=True,
     doc="Recompute a column in place and keep the rest: `replace col with expr, ...`.",
     example="from users replace email with lower(email)",
+    **columns.REPLACE,
 )(replace)
 
 plugin.step(
@@ -818,6 +811,7 @@ plugin.step(
     starts_with=lambda p: bool(p._next and p._next.token_type == TokenType.NUMBER),
     doc="Random rows: `sample 100` for a count, `sample 10%` for a share.",
     example="from events sample 100",
+    **sugar.SAMPLE,
 )(sample)
 
 plugin.step(
@@ -826,6 +820,7 @@ plugin.step(
     "per group (the second column breaks ties); `per keys number by col` (or "
     "`rank by`) numbers them.",
     example="from orders per customer_id first by -created_at",
+    **sugar.PER,
 )(per)
 # `rank`, `number` and `spine` are a step before `by` and names elsewhere
 # (`rank()`, `spine(x)`, a column `number`).
@@ -834,18 +829,21 @@ plugin.step(
     guard=followed_by("BY"),
     doc="Add a row number in the given order: `number by -col [as name]`.",
     example="from orders number by -amount as position",
+    **sugar.NUMBER,
 )(lambda p, query: _rank_step(p, query, exp.RowNumber, "row_num"))
 plugin.step(
     "RANK",
     guard=followed_by("BY"),
     doc="Add a rank, ties sharing a rank and leaving gaps: `rank by -col [as name]`.",
     example="from orders rank by -amount as amount_rank",
+    **sugar.RANK,
 )(lambda p, query: _rank_step(p, query, exp.Rank, "rank"))
 plugin.step(
     "DENSE",
     guard=followed_by("RANK", "BY"),
     doc="Add a rank with no gaps after ties: `dense rank by -col [as name]`.",
     example="from orders dense rank by -amount as amount_rank",
+    **sugar.DENSE,
 )(dense_rank)
 plugin.step(
     "DEDUPLICATE",
@@ -853,6 +851,7 @@ plugin.step(
     doc="Keep one row per key, the first by the ordering: `deduplicate by keys "
     "order by -col`.",
     example="from events deduplicate by user_id, event_type order by -created_at",
+    **sugar.DEDUPLICATE,
 )(deduplicate)
 
 plugin.step(
@@ -870,4 +869,5 @@ plugin.step(
     doc="`spine by key ( aggregate, ... )`: a `group by` that fills gaps, so "
     "every period in the range gets a row.",
     example="from orders spine by month(created_at) (sum(amount) as revenue)",
+    **written_grouping.SPINE,
 )(spine_by)

@@ -974,4 +974,4 @@ class TestTranspileToVisualKeepsTheWrittenForm:
 
         query = "from orders spine by month(created_at) (sum(amount) as revenue)"
         (text,) = asql.transpile(query, write="asql")
-        assert "SPINE(month(created_at))" in text and "GENERATE_SERIES" not in text
+        assert "spine by month(created_at)" in text and "GENERATE_SERIES" not in text

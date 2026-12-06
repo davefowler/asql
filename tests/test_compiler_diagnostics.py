@@ -275,7 +275,7 @@ def test_unqualified_except_names_the_column_and_the_tables() -> None:
     assert error.code == "ERR-STAR-COLUMN-NEEDS-TABLE"
     assert "`password_hash`" in error.message
     assert "orders, users" in error.message
-    assert "`<table>.password_hash`" in error.fix
+    assert "`except <table>.password_hash`" in error.fix
 
 
 @pytest.mark.parametrize(

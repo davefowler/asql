@@ -39,7 +39,7 @@ def strip_group_by_aliases(ast: exp.Expr) -> exp.Expr:
                     new_exprs.append(group_expr.this.copy())
                 else:
                     # Convert to alias reference: GROUP BY cohort
-                    new_exprs.append(exp.Column(this=exp.to_identifier(alias_name)))
+                    new_exprs.append(exp.Column(this=group_expr.args["alias"].copy()))
             else:
                 new_exprs.append(group_expr)
 

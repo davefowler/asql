@@ -1904,6 +1904,15 @@ from users
 
 **Compiles to**: `SELECT * EXCEPT(name, email, salary), upper(name) AS name, lower(email) AS email, round(salary, 2) AS salary FROM users`
 
+After a join, `*` is one `table.*` per table, and what a step or a SQL
+star modifier names goes to the star of its table: `except users.ssn`,
+`rename users.id as user_id`, `replace users.name with upper(users.name)`,
+`select * rename (users.id as user_id)`. A column with no table is
+`ERR-STAR-COLUMN-NEEDS-TABLE`, and so is `select * replace (... as name)`:
+its name is an alias and cannot say a table, so write it on the table's
+star, `select users.* replace (upper(name) as name), orders.*`, or as the
+`replace` step.
+
 #### Combining Column Operators
 
 ```asql

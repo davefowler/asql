@@ -13,6 +13,7 @@ from sqlglot import exp
 from sqlglot.tokens import TokenType
 
 from asql.core.diagnostics import Declared
+from asql.core.steps import ORDER_BEFORE_PROJECTION as _ORDER_BEFORE_PROJECTION
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 
@@ -146,9 +147,49 @@ def reads_output_by_name(
     return output_reading(select, key, reads_input) == "name"
 
 
-def except_columns(names: set[tuple[str, str]]) -> list[exp.Column]:
-    """EXCEPT list entries, qualified as written and in a stable order."""
-    return [exp.column(name, table=table or None) for table, name in sorted(names)]
+def read_by(source: exp.Expr) -> exp.Identifier | None:
+    """The name a source of a FROM or a join is read by: its alias, else
+    (for a table) its name; the node as written, quoted or not. None where
+    it has neither."""
+    alias = source.args.get("alias")
+    name = alias.this if isinstance(alias, exp.TableAlias) else alias
+    if not isinstance(name, exp.Identifier):
+        table = source.this if isinstance(source, exp.Alias) else source
+        name = table.this if isinstance(table, exp.Table) else None
+    return name if isinstance(name, exp.Identifier) else None
+
+
+def read_by_name(source: exp.Expr) -> exp.Identifier:
+    """A copy of `read_by(source)`, or the name sqlglot gives it."""
+    name = read_by(source)
+    return name.copy() if name is not None else exp.to_identifier(source.alias_or_name)
+
+
+def folded(name: exp.Expr | str) -> str:
+    """A name as it is the same on every target. Two unquoted names that
+    differ only in case are one column on every target (DuckDB ignores the
+    case, PostgreSQL lowers it, Snowflake raises it); a quoted name is the
+    same as another only where both are quoted the same. Whether a quoted
+    and an unquoted name are one column depends on the target: the compile
+    pass `column_operators` decides that with the target's normalisation."""
+    identifier = name.this if isinstance(name, exp.Column) else name
+    if isinstance(identifier, exp.Identifier):
+        text = identifier.this
+        return f'"{text}"' if identifier.quoted else text.lower()
+    text = identifier.name if isinstance(identifier, exp.Expr) else identifier
+    return str(text).lower()
+
+
+def except_columns(columns: t.Iterable[exp.Expr]) -> list[exp.Column]:
+    """EXCEPT list entries, qualified as written and in a stable order: one
+    per name (`folded`), the column as it was first written (where it was
+    written, quoted as it was)."""
+    kept: dict[tuple[str, str], exp.Column] = {}
+    for column in columns:
+        if isinstance(column, exp.Column) and column.name:
+            key = (folded(column.args.get("table") or ""), folded(column))
+            kept.setdefault(key, column)
+    return sorted(kept.values(), key=lambda column: (column.table, column.name))
 
 
 def is_plain_star_projection(query: exp.Query) -> bool:
@@ -178,9 +219,9 @@ GROUP_STAGE = "asql_group_stage"
 STASHED = "asql_stashed"
 
 # Order.meta key: the `order by` was written before a step that set the
-# projection of the same SELECT (`order by created_at select amount as
-# created_at`), so its names are columns of the rows read, never the aliases.
-ORDER_BEFORE_PROJECTION = "asql_order_before_projection"
+# projection of the same SELECT (see `asql.core.steps`, which writes such
+# an ordering back where it was).
+ORDER_BEFORE_PROJECTION = _ORDER_BEFORE_PROJECTION
 
 # Alias.meta key: a projection the compiler added to carry an ORDER BY key
 # out of its SELECT. It is no alias of the query's: no other projection
@@ -240,6 +281,9 @@ def passthrough_cte_name(query: exp.Query) -> str | None:
     if not isinstance(query, exp.Select):
         return None
     if [type(e) for e in query.expressions] != [exp.Star]:
+        return None
+    if any(query.expressions[0].args.values()):
+        # `* EXCLUDE (a)`, `* REPLACE (...)`, `* RENAME (...)` select columns.
         return None
     clause_keys = (
         "joins",
@@ -514,9 +558,10 @@ def _repoint(column: exp.Column, schema: t.Any) -> None:
             # Bare where nothing else could own the name; by the stage's
             # name next to a join or from inside a subquery.
             bare = direct and not scope.args.get("joins")
-            stage_name = scope.args["from_"].this.alias_or_name
             column.set("this", output.copy())
-            column.set("table", None if bare else exp.to_identifier(stage_name))
+            column.set(
+                "table", None if bare else read_by_name(scope.args["from_"].this)
+            )
             column.set("db", None)
             column.set("catalog", None)
             return
