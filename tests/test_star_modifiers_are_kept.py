@@ -79,13 +79,63 @@ def _kept(sql: str, arg: str, names: set[str]) -> bool:
     return False
 
 
+_JOINED = ("a SQL select over a join", "a SQL select after a CTE, over a join")
+_AFTER_A_STASH = (
+    "a SQL select after a stash",
+    "a SQL select after a stash, over a join",
+)
+_SQL = (
+    "a SQL select",
+    "a SQL select over a join",
+    "a SQL select with GROUP BY",
+    "a SQL select after a CTE",
+    "a SQL select after a CTE, over a join",
+)
+
+# The cells ASQL refuses, with the code it refuses them with; every other
+# cell compiles with the modifier in the SQL. A cell that starts or stops
+# being refused, or changes its code, fails.
+REFUSED: dict[tuple[str, str], str] = {
+    # Over a join an unqualified name has no table's star to go to.
+    **{
+        (modifier, shape): "ERR-STAR-COLUMN-NEEDS-TABLE"
+        for modifier in MODIFIERS
+        if modifier != "the star of a table"
+        for shape in ("a select step after a join", *_JOINED)
+    },
+    # ASQL does not read a SQL SELECT after a `stash` that has more than
+    # a bare `*` (issue 47).
+    **{
+        (modifier, shape): "ERR-SYNTAX"
+        for modifier in MODIFIERS
+        for shape in _AFTER_A_STASH
+    },
+    # ASQL reads `* EXCEPT (...)` in a SQL SELECT as a set operation, and
+    # `* REPLACE (...)` / `* RENAME (...)` there as its own steps, which
+    # take other words (issue 47); in a `select` step they compile.
+    **{(modifier, shape): "ERR-SYNTAX" for modifier in ("except",) for shape in _SQL},
+    **{("exclude and a column of that name", shape): "ERR-SYNTAX" for shape in _SQL},
+    **{
+        (modifier, shape): "ERR-MISSING-NAME"
+        for modifier in ("replace", "rename")
+        for shape in _SQL
+    },
+}
+
+
 @pytest.mark.parametrize("shape", list(SHAPES))
 @pytest.mark.parametrize("modifier", list(MODIFIERS))
 def test_a_star_modifier_is_compiled_or_refused(modifier: str, shape: str) -> None:
     written, arg, names = MODIFIERS[modifier]
     query = SHAPES[shape].format(written)
-    sql = _compiled(query)
-    assert sql is None or _kept(sql, arg, names), sql
+    refused = REFUSED.get((modifier, shape))
+    if refused is not None:
+        with pytest.raises(ASQLError) as raised:
+            asql.transpile(query)
+        assert raised.value.code == refused
+        return
+    (sql,) = asql.transpile(query)
+    assert _kept(sql, arg, names), sql
 
 
 class TestAStarOverAJoin:
