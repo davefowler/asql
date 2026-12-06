@@ -159,7 +159,9 @@ class TestErrors:
             asql.transpile("def f(a) = f(a) + 1\nfrom t select f(x)")
 
     def test_redefining_an_asql_function(self):
-        with pytest.raises(ASQLCompilationError, match="`year` is already defined"):
+        with pytest.raises(
+            ASQLCompilationError, match="`year` is already one of ASQL's own functions"
+        ):
             asql.transpile("def year(x) = x\nfrom t")
 
     def test_defining_twice(self):
@@ -333,7 +335,9 @@ class TestStepShape:
             asql.transpile("def over(n) = where a > n over(1)\nfrom t")
 
     def test_cannot_take_a_built_in_step_name(self):
-        with pytest.raises(ASQLCompilationError, match="already a pipeline step"):
+        with pytest.raises(
+            ASQLCompilationError, match="already one of ASQL's own pipeline steps"
+        ):
             asql.transpile("def where(n) = limit n\nfrom t")
 
     def test_does_not_leak_into_the_next_call(self):

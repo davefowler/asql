@@ -92,3 +92,7 @@ Window functions that follow the query's `order by`; put that step first.
 | `slugify` |  | A URL slug: lowercase, each run of other characters replaced by `-`. | `from posts select slugify(title) as slug` |
 | `now` |  | The current timestamp. | `from orders where estimated_delivery > now()` |
 | `spine` |  | Inside `group by`, mark a key for gap filling: every value in its range gets a row, with or without data. | `from orders group by spine(month(created_at)), region (sum(amount) as revenue)` |
+
+| Function | Also written | What it does | Example |
+|---|---|---|---|
+| `day_of_week` | `dayofweek` | Day of week of a date, as a number; also written `day of week d`. | `from orders select id, day_of_week(created_at) as weekday` |

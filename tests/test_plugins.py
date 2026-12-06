@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+import sqlglot
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
 
@@ -577,3 +578,732 @@ class TestNaturalFormOfAPluginFunction:
         assert self._compile(
             "from t group by month created_at (sum amount as s)"
         ) == self._compile("from t group by month(created_at) (sum(amount) as s)")
+
+
+class TestReturnedNodeArity:
+    """A function's parameters are its own. The node it returns is checked
+    for what that node needs, not against the number of arguments of the
+    call: `revenue(amount, status)` may return a one-argument `SUM`."""
+
+    @staticmethod
+    def _plugin() -> asql.Plugin:
+        plugin = asql.Plugin("arity")
+
+        @plugin.function
+        def revenue(amount, status):
+            paid = exp.EQ(this=status, expression=exp.Literal.string("paid"))
+            return exp.Sum(this=exp.If(this=paid, true=amount))
+
+        @plugin.function
+        def shout(text, times, mark):
+            return exp.Upper(this=text)
+
+        plugin.macro("paid_total(amount, status)", "sum(status = 'paid' ? amount : 0)")
+        return plugin
+
+    def test_a_function_with_more_parameters_than_its_node_has_slots(self):
+        (sql,) = asql.transpile(
+            "from orders select revenue(amount, status) as r", plugins=[self._plugin()]
+        )
+        assert sql == (
+            "SELECT SUM(CASE WHEN status = 'paid' THEN amount END) AS r FROM orders"
+        )
+        (sql,) = asql.transpile(
+            "from t select shout(name, 3, '!') as s", plugins=[self._plugin()]
+        )
+        assert sql == "SELECT UPPER(name) AS s FROM t"
+
+    def test_a_macro_too(self):
+        (sql,) = asql.transpile(
+            "from orders select paid_total(amount, status) as r",
+            plugins=[self._plugin()],
+        )
+        assert "SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END)" in sql
+
+    def test_a_def_too(self):
+        (sql,) = asql.transpile(
+            "def paid(amount, status) = sum(status = 'paid' ? amount : 0)\n"
+            "from orders select paid(amount, status) as r"
+        )
+        assert "SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END)" in sql
+
+    def test_the_function_s_own_arity_is_still_checked(self):
+        with pytest.raises(ASQLCompilationError, match="ERR-ARGUMENT-COUNT"):
+            asql.transpile(
+                "from orders select revenue(amount) as r", plugins=[self._plugin()]
+            )
+        with pytest.raises(ASQLCompilationError, match="ERR-ARGUMENT-COUNT"):
+            asql.transpile(
+                "from orders select revenue(a, b, c) as r", plugins=[self._plugin()]
+            )
+
+    def test_a_node_missing_a_required_argument_is_still_refused(self):
+        plugin = asql.Plugin("broken")
+
+        @plugin.function
+        def broken(a, b):
+            return exp.Nullif(this=a)  # no `expression`
+
+        with pytest.raises(sqlglot.errors.ParseError, match="expression"):
+            asql.transpile("from t select broken(a, b) as r", plugins=[plugin])
+
+    def test_sql_s_own_functions_keep_their_arity_check(self):
+        with pytest.raises(sqlglot.errors.ParseError, match="number of provided"):
+            asql.transpile("from t select prior(a, 1, 2, 3, 4) as r")
+
+
+def _aggregates() -> asql.Plugin:
+    plugin = asql.Plugin("aggregates")
+
+    def paid(amount, status):
+        return exp.If(
+            this=exp.EQ(this=status, expression=exp.Literal.string("paid")),
+            true=amount,
+        )
+
+    # Declared: the node is not one sqlglot knows as an aggregate.
+    @plugin.function(aggregate=True)
+    def revenue(amount, status):
+        return exp.Anonymous(this="SUM", expressions=[paid(amount, status)])
+
+    # Inferred: the node is an `exp.AggFunc`.
+    @plugin.function
+    def paid_total(amount, status):
+        return exp.Sum(this=paid(amount, status))
+
+    @plugin.function(aggregate=True, natural=True)
+    def net(amount):
+        return exp.Sum(this=exp.Mul(this=amount, expression=exp.Literal.number(2)))
+
+    plugin.macro(
+        "margin(r, c)", "(sum(r) - sum(c)) / nullif(sum(r), 0)", aggregate=True
+    )
+    plugin.builder(
+        "MIDDLE", lambda args: exp.Median(this=args[0]), aggregate=True, natural=True
+    )
+    return plugin
+
+
+AGGREGATES = _aggregates()
+_PAID = "SUM(CASE WHEN status = 'paid' THEN amount END)"
+
+
+def _same(left: str, right: str) -> bool:
+    return sqlglot.parse_one(left, read="duckdb") == sqlglot.parse_one(
+        right, read="duckdb"
+    )
+
+
+class TestAggregates:
+    def _compile(self, query: str, **kwargs) -> str:
+        (sql,) = asql.transpile(query, plugins=[AGGREGATES], **kwargs)
+        return sql
+
+    def test_registry_knows_them(self):
+        from asql.stdlib import REGISTRY
+
+        declared = REGISTRY.extended([AGGREGATES]).aggregate_functions()
+        assert {"REVENUE", "NET", "MARGIN", "MIDDLE"} <= declared
+        assert "PAID_TOTAL" not in declared
+        # ASQL's own are declared the same way, second names included.
+        assert {
+            "SUM",
+            "TOTAL",
+            "AVG",
+            "AVERAGE",
+            "COUNT",
+            "UNIQ",
+            "MIN",
+            "MINIMUM",
+            "MAX",
+            "MAXIMUM",
+        } <= REGISTRY.aggregate_functions()
+        assert "MONTH" not in REGISTRY.aggregate_functions()
+
+    def test_no_name_list_is_left_in_the_parser(self):
+        from asql.dialect.parser import ASQLParser
+
+        assert not hasattr(ASQLParser, "_AGG_BLOCK_FUNCS")
+
+    def test_a_declared_aggregate_opens_a_block_without_an_alias(self):
+        assert _same(
+            self._compile("from orders group by region (revenue(amount, status))"),
+            f"SELECT region, {_PAID} AS revenue_amount FROM orders GROUP BY region",
+        )
+
+    def test_an_inferred_aggregate_does_too(self):
+        assert _same(
+            self._compile("from orders group by region (paid_total(amount, status))"),
+            f"SELECT region, {_PAID} AS paid_total_amount FROM orders GROUP BY region",
+        )
+
+    def test_a_macro_and_a_def(self):
+        assert _same(
+            self._compile("from orders group by region (margin(amount, cost))"),
+            "SELECT region, ((SUM(amount) - SUM(cost)) / NULLIF(SUM(amount), 0)) "
+            "AS margin_amount FROM orders GROUP BY region",
+        )
+        assert _same(
+            asql.transpile(
+                "def paid(a, s) = sum(s = 'paid' ? a : 0)\n"
+                "from orders group by region (paid(amount, status))"
+            )[0],
+            "SELECT region, SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END) "
+            "AS paid_amount FROM orders GROUP BY region",
+        )
+
+    @pytest.mark.parametrize(
+        "block", ["net(amount)", "net amount", "net of amount", "net_amount"]
+    )
+    def test_the_paren_free_spellings_open_a_block(self, block):
+        assert _same(
+            self._compile(f"from orders group by region ({block})"),
+            "SELECT region, SUM(amount * 2) AS net_amount FROM orders GROUP BY region",
+        )
+
+    def test_a_raw_builder(self):
+        assert _same(
+            self._compile("from orders group by region (middle(amount), middle tax)"),
+            "SELECT region, MEDIAN(amount) AS median_amount, MEDIAN(tax) AS median_tax "
+            "FROM orders GROUP BY region",
+        )
+
+    def test_several_and_mixed_with_built_in_ones(self):
+        assert _same(
+            self._compile(
+                "from orders group by region, status "
+                "(sum(amount), revenue(amount, status), #)"
+            ),
+            f"SELECT region, status, SUM(amount) AS sum_amount, {_PAID} AS "
+            "revenue_amount, COUNT(*) AS num FROM orders GROUP BY region, status",
+        )
+
+    def test_order_by_the_alias(self):
+        sql = self._compile(
+            "from orders group by region (revenue(amount, status)) "
+            "order by -revenue_amount"
+        )
+        assert sql.endswith("ORDER BY revenue_amount DESC")
+        sql = self._compile(
+            "from orders group by region (revenue(amount, status) as revenue) "
+            "order by -revenue"
+        )
+        assert sql.endswith("ORDER BY revenue DESC")
+
+    def test_the_alias_follows_the_function_s_template(self):
+        # The written name is the function's name to every alias setting.
+        sql = self._compile(
+            "SET revenue_alias_template = '{prefix}';\n"
+            "from orders group by region (revenue(amount, status)) order by -revenue"
+        )
+        assert _same(
+            sql,
+            f"SELECT region, {_PAID} AS revenue FROM orders GROUP BY region "
+            "ORDER BY revenue DESC",
+        )
+
+    def test_named_in_a_plain_select_too(self):
+        assert _same(
+            self._compile("from orders select revenue(amount, status)"),
+            f"SELECT {_PAID} AS revenue_amount FROM orders",
+        )
+
+    def test_a_later_step_reads_the_name(self):
+        sql = self._compile(
+            "from orders group by region (revenue(amount, status)) "
+            "where revenue_amount > 10"
+        )
+        assert "WHERE revenue_amount > 10" in sql
+
+    def test_a_function_call_as_a_key_is_still_a_key(self):
+        # `month(created_at)` at the end of the keys is a call, not a block.
+        assert _same(
+            self._compile("from orders group by month(created_at)"),
+            asql.transpile("from orders group by month(created_at)")[0],
+        )
+        # A function that is not an aggregate, with a non-aggregate argument.
+        sql = asql.transpile("from orders group by clean (upper(region))")[0]
+        assert "CLEAN(UPPER(region))" in sql
+
+    def test_sqlglot_s_own_aggregates_are_inferred(self):
+        assert _same(
+            asql.transpile("from orders group by region (count_if(amount > 1))")[0],
+            "SELECT region, COUNT_IF(amount > 1) FROM orders GROUP BY region",
+        )
+
+    def test_round_trip(self):
+        from asql.testing import check_plugin
+
+        check_plugin(
+            AGGREGATES,
+            [
+                "from orders group by region (revenue(amount, status))",
+                "from orders group by region (paid_total(amount, status) as p)",
+                "from orders group by region (net amount, margin(amount, cost))",
+            ],
+        )
+
+
+def _word_steps() -> asql.Plugin:
+    from sqlglot.tokens import TokenType
+
+    from asql.core import followed_by
+
+    plugin = asql.Plugin("word-steps")
+
+    # `score` is a column wherever `by` does not follow it.
+    @plugin.step("score", guard=followed_by("BY"), reads_output=False)
+    def score(p, query):
+        p._match_text_seq("BY")
+        return query.order_by(
+            exp.Ordered(this=p._parse_column(), desc=True), copy=False
+        )
+
+    # After a paren-free function `tail` is its column unless a number follows.
+    @plugin.step(
+        "tail",
+        starts_with=lambda p: bool(p._next and p._next.token_type == TokenType.NUMBER),
+        reads_output=False,
+    )
+    def tail(p, query):
+        return query.limit(p._parse_number(), copy=False)
+
+    # `export as csv`: after a function word that is also a column and its alias.
+    @plugin.step("export", starts_with=("AS",), reads_output=False)
+    def export(p, query):
+        p._match(TokenType.ALIAS)
+        p._advance()
+        return query
+
+    return plugin
+
+
+WORD_STEPS = _word_steps()
+
+
+class TestWordStepStarts:
+    def _compile(self, query: str) -> str:
+        (sql,) = asql.transpile(query, plugins=[WORD_STEPS])
+        return sql
+
+    def test_a_guarded_word_is_a_column_elsewhere(self):
+        assert _same(
+            self._compile("from games where score > 3 order by score"),
+            "SELECT * FROM games WHERE score > 3 ORDER BY score NULLS FIRST",
+        )
+        assert _same(
+            self._compile("from games select id, score"),
+            "SELECT id, score FROM games",
+        )
+
+    def test_a_guarded_word_starts_its_step(self):
+        assert _same(
+            self._compile("from games where level > 3 score by points"),
+            "SELECT * FROM games WHERE level > 3 ORDER BY points DESC",
+        )
+
+    def test_starts_with_a_check(self):
+        # `max tail latest`: no number follows, so `tail` is the column.
+        assert _same(
+            self._compile("from logs select max tail latest"),
+            "SELECT MAX(tail) AS latest FROM logs",
+        )
+        assert _same(
+            self._compile("from logs select max size tail 5"),
+            "SELECT MAX(size) AS max_size FROM logs LIMIT 5",
+        )
+
+    def test_starts_with_words(self):
+        assert _same(
+            self._compile("from logs select max export"),
+            "SELECT MAX(export) AS max_export FROM logs",
+        )
+        assert _same(
+            self._compile("from logs select max size export as csv"),
+            "SELECT MAX(size) AS max_size FROM logs",
+        )
+
+    def test_a_step_that_starts_with_as_is_ambiguous_after_a_function_word(self):
+        # As `max stash as v` is: `max(export) as csv`, or `max` and a step.
+        with pytest.raises(asql.errors.ASQLSyntaxError) as error:
+            self._compile("from logs select max export as csv")
+        assert error.value.code == "ERR-STEP-WORD-OR-COLUMN"
+
+    def test_asql_s_own_steps_say_it_the_same_way(self):
+        from asql.dialect.parser import ASQLParser
+        from asql.stdlib import REGISTRY
+
+        steps = REGISTRY.steps
+        for word in ("NUMBER", "RANK", "DENSE", "SPINE"):
+            assert steps[word].guard is not None, word
+        assert steps["DEDUPLICATE"].starts_with == ("BY",)
+        assert steps["STASH"].starts_with == ("AS",)
+        assert callable(steps["SAMPLE"].starts_with)
+        assert callable(steps["RECURSE"].starts_with)
+        assert not hasattr(ASQLParser, "_STEP_STARTS_WITH")
+        assert not hasattr(ASQLParser, "_ranking_keyword_starts_step")
+
+    def test_the_parser_names_no_step(self):
+        import inspect
+
+        from asql.dialect import parser
+        from asql.stdlib import REGISTRY
+
+        # Whether a word is its step or a column is the registration's to
+        # say. (`explode` is also table syntax, `from posts explode tags as
+        # tag`, which the parser reads by name.)
+        source = inspect.getsource(parser)
+        named = [
+            word
+            for word, step in REGISTRY.steps.items()
+            if step.token is None and f'"{word}"' in source
+        ]
+        assert named == ["EXPLODE"]
+
+
+# What a step or a syntax layer may call on the parser besides sqlglot's own
+# methods: the documented surface (docs/learn-more/plugins.md).
+PARSER_SURFACE = (
+    "raise_coded",
+    "coded_error",
+    "expect",
+    "expect_word",
+    "unexpected",
+    "setting",
+    "close_stage",
+    "aggregate_block",
+    "in_aggregate_block",
+    "step_end",
+    "parse_within",
+    "parse_step_expression",
+    "parse_step_projections",
+    "word_starts_step",
+    "starts_join_step",
+    "parenthesis_ends_step",
+    "apply_star_column_override",
+    "advance_past_count_star",
+)
+
+
+def _surface_plugin() -> asql.Plugin:
+    plugin = asql.Plugin("surface")
+
+    @plugin.step("top", reads_output=False)
+    def top(p, query):  # top 5 by amount
+        n = p.expect(p._parse_number(), "a number", after="top")
+        p.expect_word("by", after=f"top {n.name}")
+        key = p.expect(p._parse_column(), "a column", after="by")
+        return query.order_by(exp.Ordered(this=key, desc=True), copy=False).limit(
+            n, copy=False
+        )
+
+    # Not staged by the framework: the step closes the query itself.
+    @plugin.step("keep", reads_output=False)
+    def keep(p, query):  # keep <condition>: a `where` over the rows so far
+        condition = p.expect(p.parse_step_expression(), "a condition", after="keep")
+        return p.close_stage(query).where(condition, copy=False)
+
+    return plugin
+
+
+SURFACE = _surface_plugin()
+
+
+class TestParserSurface:
+    def _compile(self, query: str) -> str:
+        (sql,) = asql.transpile(query, plugins=[SURFACE])
+        return sql
+
+    @pytest.mark.parametrize("name", PARSER_SURFACE)
+    def test_the_names_are_public_and_documented(self, name):
+        from pathlib import Path
+
+        from asql.dialect.parser import ASQLParser
+
+        member = getattr(ASQLParser, name)
+        assert not hasattr(ASQLParser, f"_{name}")
+        if callable(member):
+            assert member.__doc__, name
+        page = Path(__file__).parent.parent / "docs" / "learn-more" / "plugins.md"
+        assert f"`p.{name}" in page.read_text(), name
+
+    def test_the_stdlib_calls_no_private_name_of_asql_s_own(self):
+        import re
+        from pathlib import Path
+
+        from sqlglot.parser import Parser
+
+        import asql.stdlib
+        from asql.dialect.parser import ASQLParser
+
+        own = {
+            name
+            for name in vars(ASQLParser)
+            if name.startswith("_") and not hasattr(Parser, name)
+        }
+        called = {
+            (path.name, name)
+            for path in Path(asql.stdlib.__file__).parent.rglob("*.py")
+            for name in re.findall(r"\b(?:p|parser)\.(_\w+)", path.read_text())
+            if name in own
+        }
+        assert called == set()
+
+    def test_a_missing_part_is_a_positioned_coded_error(self):
+        assert _same(
+            self._compile("from orders top 5 by amount"),
+            "SELECT * FROM orders ORDER BY amount DESC LIMIT 5",
+        )
+        with pytest.raises(asql.errors.ASQLSyntaxError) as error:
+            self._compile("from orders top five by amount")
+        assert error.value.code == "ERR-MISSING-EXPRESSION"
+        assert "Expected a number after `top`" in str(error.value)
+        assert error.value.errors[0]["highlight"] == "five"
+
+        with pytest.raises(asql.errors.ASQLSyntaxError) as error:
+            self._compile("from orders top 5 amount")
+        assert error.value.code == "ERR-MISSING-KEYWORD"
+        assert "Expected `by` after `top 5`" in str(error.value)
+
+        with pytest.raises(asql.errors.ASQLSyntaxError) as error:
+            self._compile("from orders top 5 by")
+        assert error.value.code == "ERR-MISSING-EXPRESSION"
+
+    def test_staging_and_the_step_s_expression(self):
+        assert _same(
+            self._compile(
+                "from orders group by region (sum(amount) as total) "
+                "keep total > 10 order by region"
+            ),
+            "WITH __tmp1 AS (SELECT region, SUM(amount) AS total FROM orders "
+            "GROUP BY region) SELECT * FROM __tmp1 WHERE total > 10 "
+            "ORDER BY region NULLS FIRST",
+        )
+        with pytest.raises(asql.errors.ASQLSyntaxError) as error:
+            self._compile("from orders keep")
+        assert error.value.code == "ERR-MISSING-EXPRESSION"
+
+
+def _per_target() -> asql.Plugin:
+    plugin = asql.Plugin("per-target")
+
+    def call(name: str, *args: exp.Expr) -> exp.Expr:
+        return exp.Anonymous(this=name, expressions=list(args))
+
+    @plugin.function(
+        targets={
+            "bigquery": lambda d: call("FORMAT_DATE", exp.Literal.string("%A"), d),
+            ("postgres", "redshift"): lambda d: call(
+                "TO_CHAR", d, exp.Literal.string("Day")
+            ),
+        }
+    )
+    def weekday_name(d):
+        """The name of the day of the week."""
+        return call("DAYNAME", d)
+
+    # A target's builder may take the context; there the target is known.
+    def seen(d, ctx):
+        return call("SEEN_ON_" + ctx.target.upper(), d)
+
+    @plugin.function(targets={"snowflake": seen, "mysql": seen})
+    def probe(d, ctx):
+        assert ctx.target is None  # at parse time
+        return call("SEEN_NOWHERE", d)
+
+    plugin.builder(
+        "SHOUT",
+        lambda args: exp.Upper(this=args[0]),
+        targets={"postgres": lambda args: call("PG_SHOUT", *args)},
+    )
+
+    @plugin.operator(
+        "per mille",
+        targets={
+            "bigquery": lambda left, right: call(
+                "SAFE_DIVIDE", left * exp.Literal.number(1000), right
+            )
+        },
+    )
+    def per_mille(left, right):
+        return left * exp.Literal.number(1000) / right
+
+    return plugin
+
+
+PER_TARGET = _per_target()
+
+
+class TestFunctionsPerTarget:
+    def _compile(self, query: str, target: str = "duckdb") -> str:
+        (sql,) = asql.transpile(query, plugins=[PER_TARGET], write=target)
+        return sql
+
+    @pytest.mark.parametrize(
+        ("target", "expected"),
+        [
+            ("duckdb", "SELECT DAYNAME(d) AS day FROM t"),
+            ("snowflake", "SELECT DAYNAME(d) AS day FROM t"),
+            ("bigquery", "SELECT FORMAT_DATE('%A', d) AS day FROM t"),
+            ("postgres", "SELECT TO_CHAR(d, 'Day') AS day FROM t"),
+            ("redshift", "SELECT TO_CHAR(d, 'Day') AS day FROM t"),
+        ],
+    )
+    def test_the_target_s_builder_is_the_expansion(self, target, expected):
+        assert self._compile("from t select weekday_name(d) as day", target) == expected
+
+    def test_a_target_s_builder_sees_the_target(self):
+        query = "from t select probe(d) as p"
+        assert "SEEN_NOWHERE(d)" in self._compile(query)
+        assert "SEEN_ON_SNOWFLAKE(d)" in self._compile(query, "snowflake")
+        assert "SEEN_ON_MYSQL(d)" in self._compile(query, "mysql")
+
+    def test_a_raw_builder_and_an_operator(self):
+        assert self._compile("from t select shout(name) as n") == (
+            "SELECT UPPER(name) AS n FROM t"
+        )
+        assert self._compile("from t select shout(name) as n", "postgres") == (
+            "SELECT PG_SHOUT(name) AS n FROM t"
+        )
+        assert "SAFE_DIVIDE(a * 1000, b)" in self._compile(
+            "from t select a per mille b as rate", "bigquery"
+        )
+        assert "(a * 1000) / b" in self._compile("from t select a per mille b as rate")
+
+    def test_everywhere_a_call_can_be_written(self):
+        sql = self._compile(
+            "from t where weekday_name(d) = 'Monday' "
+            "group by weekday_name(d) as day (# as n) order by day",
+            "bigquery",
+        )
+        assert sql.count("FORMAT_DATE('%A', d)") == 2
+        assert "DAYNAME" not in sql
+
+    def test_the_arguments_are_the_ones_the_parse_passes_rewrote(self):
+        # A parse-stage pass gives `week(d)` its first day; the target's
+        # builder gets that node, not the argument as it was written.
+        def compiled(call: str) -> str:
+            (sql,) = asql.transpile(
+                f"from t select {call} as day",
+                plugins=[PER_TARGET],
+                write="bigquery",
+                week_start="sunday",
+            )
+            return sql
+
+        week = (
+            compiled("week(d)").removeprefix("SELECT ").removesuffix(" AS day FROM t")
+        )
+        assert "SUNDAY" in week or "INTERVAL" in week
+        assert compiled("weekday_name(week(d))") == (
+            f"SELECT FORMAT_DATE('%A', {week}) AS day FROM t"
+        )
+
+    def test_nested(self):
+        sql = self._compile(
+            "from t select weekday_name(probe(shout(d))) as day", "postgres"
+        )
+        assert "TO_CHAR(SEEN_NOWHERE(PG_SHOUT(d)), 'Day')" in sql
+
+    def test_the_name_it_was_given_stays(self):
+        # Named at parse time, from the call as written.
+        default = self._compile("from t select weekday_name(d)")
+        bigquery = self._compile("from t select weekday_name(d)", "bigquery")
+        assert default.split(" AS ")[1:] == bigquery.split(" AS ")[1:]
+
+    def test_the_written_call_round_trips(self):
+        from asql.testing import check_plugin
+
+        query = "from t select a per mille b as rate, weekday_name(d) as day"
+        (visual,) = asql.transpile(query, plugins=[PER_TARGET], write=asql.VisualASQL)
+        assert "weekday_name" in visual
+        assert "per mille" in visual
+        check_plugin(PER_TARGET, [query, "from t select probe(shout(d)) as p"])
+
+    def test_asql_s_own_day_of_week_is_registered_this_way(self):
+        from asql.stdlib import REGISTRY
+
+        names = {p.name for p in REGISTRY.passes}
+        assert "day_of_week" not in names
+        assert "day_of_week_bigquery" not in names
+        assert set(REGISTRY.functions["DAY_OF_WEEK"].targets) == {
+            "postgres",
+            "redshift",
+            "bigquery",
+        }
+        for query in (
+            "from t select day of week d as dow",
+            "from t select day_of_week(d) as dow",
+            "from t select dayofweek(d) as dow",
+        ):
+            assert asql.transpile(query, write="bigquery") == [
+                "SELECT EXTRACT(DAYOFWEEK FROM d) AS dow FROM t"
+            ]
+            assert asql.transpile(query, write="postgres") == [
+                "SELECT EXTRACT(DOW FROM d) AS dow FROM t"
+            ]
+            assert asql.transpile(query, write="duckdb") == [
+                "SELECT DAYOFWEEK(d) AS dow FROM t"
+            ]
+
+
+class TestTargetNames:
+    """A `targets=` key is a dialect, by any name `write=` takes; a name
+    that is none is refused when the plugin registers it."""
+
+    @staticmethod
+    def _weekday(**targets) -> asql.Plugin:
+        plugin = asql.Plugin("names")
+        plugin.builder(
+            "WD",
+            lambda args: exp.Anonymous(this="DAYNAME", expressions=args),
+            targets={
+                name: (lambda args: exp.Anonymous(this="PG_DAY", expressions=args))
+                for name in targets.values()
+            },
+        )
+        return plugin
+
+    @pytest.mark.parametrize(
+        "key", ["postgresql", "postgres", "Postgres", "POSTGRESQL"]
+    )
+    @pytest.mark.parametrize("write", ["postgresql", "postgres"])
+    def test_an_alias_is_the_dialect(self, key, write):
+        plugin = self._weekday(key=key)
+        (sql,) = asql.transpile(
+            "from t select wd(d) as x", plugins=[plugin], write=write
+        )
+        assert sql == "SELECT PG_DAY(d) AS x FROM t"
+
+    @pytest.mark.parametrize("name", ["bigqury", "postgre", "sql", ""])
+    def test_a_name_that_is_no_dialect_is_refused(self, name):
+        with pytest.raises(ValueError, match="not a dialect") as error:
+            self._weekday(key=name)
+        assert repr(name) in str(error.value)
+
+    def test_the_same_dialect_twice_is_refused(self):
+        plugin = asql.Plugin("twice")
+        with pytest.raises(ValueError, match="two builders for the target 'postgres'"):
+            plugin.function(
+                targets={"postgres": lambda d: d, "postgresql": lambda d: d}
+            )(lambda d: d)
+
+    def test_operators_and_functions_too(self):
+        plugin = asql.Plugin("others")
+        with pytest.raises(ValueError, match="not a dialect"):
+            plugin.operator("nearly", targets={"bigqury": lambda a, b: a})
+        with pytest.raises(ValueError, match="not a dialect"):
+            plugin.function(targets={"bigqury": lambda d: d})
+
+    def test_registering_imports_no_dialect(self):
+        import subprocess
+        import sys
+
+        code = (
+            "import sys, asql\n"
+            "from sqlglot import exp\n"
+            "p = asql.Plugin('p')\n"
+            "p.builder('WD', exp.Upper.from_arg_list, targets={'snowflake': exp.Lower.from_arg_list})\n"
+            "assert 'sqlglot.dialects.snowflake' not in sys.modules\n"
+        )
+        subprocess.run([sys.executable, "-c", code], check=True)

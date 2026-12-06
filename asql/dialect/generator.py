@@ -14,6 +14,7 @@ from sqlglot.transforms import eliminate_window_clause
 
 from asql.core.diagnostics import Declared, DiagnosticDef
 from asql.core.macros import nested_too_deeply
+from asql.dialect.staging import ORDER_BEFORE_PROJECTION
 from asql.errors import ASQLCompilationError
 from asql.functions import ALIAS_FUNC_META, unit_function_arg
 
@@ -656,6 +657,14 @@ class ASQLGenerator(Generator):
         if distinct and not distinct.args.get("on"):
             distinct_keyword = "distinct "
 
+        # An `order by` written before the select reads the input columns,
+        # and is printed where it was written: after the select its keys
+        # would read the select's aliases (`order by created_at select amount
+        # as created_at`), which is another query.
+        if order and order.meta.get(ORDER_BEFORE_PROJECTION):
+            parts.append(self._order_step(expression, order))
+            order = None
+
         if not is_select_star and select_expressions:
             # Format columns - if many columns, put each on its own line
             col_strs = [self.sql(e) for e in select_expressions]
@@ -678,12 +687,7 @@ class ASQLGenerator(Generator):
 
         # ORDER BY clause
         if order:
-            if order.args.get("siblings"):
-                raise no_spelling("ORDER SIBLINGS BY", "Keep this query in SQL.")
-            order_cols = ", ".join(
-                self.sql(e) for e in self._order_keys(expression, order)
-            )
-            parts.append(f"order by {order_cols}")
+            parts.append(self._order_step(expression, order))
 
         # LIMIT clause (FETCH FIRST n ROWS ONLY is the same thing)
         if limit:
@@ -696,6 +700,12 @@ class ASQLGenerator(Generator):
             parts.append(f"offset {offset_val}")
 
         return "\n".join(parts)
+
+    def _order_step(self, select: exp.Select, order: exp.Order) -> str:
+        if order.args.get("siblings"):
+            raise no_spelling("ORDER SIBLINGS BY", "Keep this query in SQL.")
+        keys = ", ".join(self.sql(e) for e in self._order_keys(select, order))
+        return f"order by {keys}"
 
     def _group_keys(self, select: exp.Select, group: exp.Group) -> list[str]:
         """The keys of a GROUP BY; `GROUP BY ALL` is spelled out."""

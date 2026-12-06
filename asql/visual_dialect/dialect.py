@@ -51,6 +51,10 @@ class VisualASQL(Dialect):
 
     # The ASQL dialect the JSON's text is parsed with.
     ASQL_DIALECT: t.ClassVar[type[ASQL]] = ASQL
+    # Its settings are this dialect's: `VisualASQL(week_start="sunday")`.
+    # They are kept as given and handed to the ASQL dialect, which checks
+    # them, when something is read.
+    SUPPORTED_SETTINGS = ASQL.SUPPORTED_SETTINGS
     _extended: t.ClassVar[dict[tuple[t.Any, ...], type[VisualASQL]]] = {}
 
     @classmethod
@@ -60,8 +64,8 @@ class VisualASQL(Dialect):
         asql_dialect = cls.ASQL_DIALECT.with_plugins(plugins)
         if asql_dialect is cls.ASQL_DIALECT:
             return cls
-        registry = asql_dialect.REGISTRY
-        key = (id(cls), *((id(p), p.revision) for p in registry.plugins))
+        # One ASQL class per plugin set (it holds the plugins), so it is the key.
+        key = (id(cls), id(asql_dialect))
         if key not in cls._extended:
             name = f"{cls.__name__}Extended"
             cls._extended[key] = type(
@@ -69,12 +73,15 @@ class VisualASQL(Dialect):
                 (cls,),
                 {
                     "ASQL_DIALECT": asql_dialect,
+                    "SUPPORTED_SETTINGS": asql_dialect.SUPPORTED_SETTINGS,
                     "Parser": asql_dialect.parser_class,
-                    "Generator": VisualASQLGenerator.for_registry(registry),
+                    "Generator": VisualASQLGenerator.for_registry(
+                        asql_dialect.REGISTRY
+                    ),
                     "__module__": cls.__module__,
                 },
             )
-            Dialect.classes.pop(name.lower(), None)
+            Dialect._classes.pop(name.lower(), None)
         return cls._extended[key]
 
     def parse(self, sql: str, **opts: t.Any) -> list[exp.Expr | None]:
@@ -96,7 +103,7 @@ class VisualASQL(Dialect):
             try:
                 asql_text = json_to_asql(query_json)
                 # Delegate to ASQL parser
-                return self.ASQL_DIALECT().parse(asql_text, **opts)
+                return self.ASQL_DIALECT(**self.settings).parse(asql_text, **opts)
             except (KeyError, TypeError, ValueError) as e:
                 # JSON is valid but schema is wrong
                 raise ValueError(f"Invalid visual_asql JSON structure: {e}") from e

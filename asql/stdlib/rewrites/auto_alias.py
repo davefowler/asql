@@ -17,6 +17,9 @@ from jinja2 import Environment
 from sqlglot import exp
 
 from asql.config import CompileSettings
+from asql.core.hooks import AGGREGATE_META
+from asql.core.provenance import origin_of
+from asql.dialect.staging import has_aggregate
 from asql.functions import ALIAS_FUNC_META, unit_function_arg
 
 # Default prefixes for common functions
@@ -343,17 +346,43 @@ def _generate_alias(
     return None
 
 
-def _should_add_alias(expr: exp.Expr) -> bool:
-    """Check if an expression should get an auto-alias.
+def _written_aggregate(expr: exp.Expr, named: bool = True) -> exp.Anonymous | None:
+    """The call an aggregate of the user's own was written as, to name it by.
 
-    Only function calls without explicit aliases should get auto-aliases.
+    `revenue(amount, status)` is `revenue_amount_status` whatever it expands
+    to, when the function is declared an aggregate. One that is not declared
+    and whose expansion has an aggregate in it is named the same way where
+    the expansion has no name (`named` false): `SUM(CASE ...)`, `(a - b) / c`.
     """
-    # If it's already wrapped in an Alias, don't add another
-    if isinstance(expr, exp.Alias):
-        return False
+    origin = origin_of(expr, "call")
+    if origin is None:
+        return None
+    if not (expr.meta.get(AGGREGATE_META) or (not named and has_aggregate(expr))):
+        return None
+    return exp.Anonymous(
+        this=origin.name.lower(), expressions=[arg.copy() for arg in origin.args]
+    )
 
-    # Function calls (and shifted Sunday weeks, which are a parenthesized subtraction) get aliases
-    return isinstance(expr, exp.Func) or ALIAS_FUNC_META in expr.meta
+
+def _name(
+    expr: exp.Expr, settings: CompileSettings, qualified: bool = False
+) -> str | None:
+    """The alias an unaliased projection gets, or None."""
+    if isinstance(expr, exp.Alias):
+        return None
+    written = _written_aggregate(expr)
+    if written is not None:
+        return _generate_alias(written, written.name, settings, qualified)
+    name = None
+    # Function calls, and what a function name was expanded to (a shifted
+    # Sunday week is a parenthesized subtraction).
+    if isinstance(expr, exp.Func) or ALIAS_FUNC_META in expr.meta:
+        name = _generate_alias(expr, _written_function_name(expr), settings, qualified)
+    if name is None:
+        written = _written_aggregate(expr, named=False)
+        if written is not None:
+            return _generate_alias(written, written.name, settings, qualified)
+    return name
 
 
 def auto_alias_names(
@@ -365,12 +394,7 @@ def auto_alias_names(
     (`# users, # orders` are both a count of an `id`): a generated name that
     another projection also has is rebuilt with the argument's table in it.
     """
-    names = [
-        _generate_alias(e, _written_function_name(e), settings)
-        if _should_add_alias(e)
-        else None
-        for e in expressions
-    ]
+    names = [_name(e, settings) for e in expressions]
     written = [
         e.alias_or_name
         for e in expressions
@@ -379,9 +403,7 @@ def auto_alias_names(
     ]
     taken = Counter([*written, *(name for name in names if name)])
     return [
-        _generate_alias(e, _written_function_name(e), settings, qualified=True) or name
-        if name and taken[name] > 1
-        else name
+        _name(e, settings, qualified=True) or name if name and taken[name] > 1 else name
         for e, name in zip(expressions, names, strict=True)
     ]
 
@@ -421,12 +443,10 @@ def apply_auto_aliasing(
             new_expressions: list[exp.Expr] = []
             names = auto_alias_names(node.expressions, settings)
             for expr, alias in zip(node.expressions, names, strict=True):
-                if _should_add_alias(expr):
-                    if alias:
-                        new_expr = _add_alias_to_expression(expr, alias)
-                        new_expressions.append(new_expr)
-                    else:
-                        new_expressions.append(expr)
+                if alias:
+                    new_expressions.append(_add_alias_to_expression(expr, alias))
+                elif isinstance(expr, exp.Func) or ALIAS_FUNC_META in expr.meta:
+                    new_expressions.append(expr)
                 elif isinstance(expr, exp.Alias):
                     # Already has explicit alias - don't change it
                     # But recursively process nested expressions for any nested functions
@@ -461,13 +481,10 @@ def apply_auto_aliasing(
                         # an alias is a syntax error.
                         if in_no_alias_context or not isinstance(node, exp.Pivot):
                             new_list.append(visit(item))
-                        elif _should_add_alias(item):
-                            func_name = _written_function_name(item)
-                            alias = _generate_alias(item, func_name, settings)
-                            if alias:
-                                new_list.append(_add_alias_to_expression(item, alias))
-                            else:
-                                new_list.append(item)
+                        elif alias := _name(item, settings):
+                            new_list.append(_add_alias_to_expression(item, alias))
+                        elif isinstance(item, exp.Func) or ALIAS_FUNC_META in item.meta:
+                            new_list.append(item)
                         elif isinstance(item, exp.Alias):
                             # Already has explicit alias - don't change it
                             # But recursively process nested expressions

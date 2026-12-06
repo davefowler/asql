@@ -22,10 +22,10 @@ A warning can be silenced for one query with
 
 ### ERR-AGGREGATE-IN-GROUP-BY
 
-An aggregate inside GROUP BY. After a query that starts with SELECT, `group by region ( sum(amount) as rev )` is read by SQL's rules, as a call to a function named `region`. No database accepts an aggregate as a grouping key, and the aggregate block was almost certainly meant.
+An aggregate inside GROUP BY. No database accepts an aggregate as a grouping key. After a query that starts with SELECT, `group by region ( sum(amount) as rev )` is read by SQL's rules, as a call to a function named `region`, where the aggregate block was almost certainly meant: start the query with `from`. In a query that starts with `from`, the aggregate was written among the keys, or the parenthesis after the last key was read as the arguments of a function of that name (`group by year ( sum(amount) )`): name the aggregate with `as`, which only an aggregate block allows.
 
-- Message: {aggregate} is an aggregate inside GROUP BY: this looks like an ASQL aggregate block after a SELECT query
-- Fix: Start the query with `from` to use an aggregate block (`from orders group by region ( sum(amount) as rev )`), or write standard SQL with {aggregate} in the SELECT list and plain keys in GROUP BY.
+- Message: {aggregate} is an aggregate inside GROUP BY: {reading}
+- Fix: {remedy}
 
 ### ERR-ALIAS-NOT-REUSABLE
 
@@ -141,7 +141,7 @@ A keyword as a parameter name. A definition's body is ASQL text in which each pa
 
 ### ERR-DEF-NAME-TAKEN
 
-A definition whose name is in use. A `def` may stand in for a plain SQL function, but not for one of ASQL's own functions or steps, nor for an earlier definition: the meaning of a name does not change part-way through a file.
+A definition whose name is in use. A `def` may stand in for a plain SQL function, but not for one of ASQL's own functions or steps, for one a loaded plugin registers or defines, nor for an earlier definition: the meaning of a name does not change part-way through a file. The message says which of these has the name.
 
 - Message: def {name}: `{name}` is already {taken}
 - Fix: Choose another name for the definition.
@@ -404,6 +404,13 @@ An `order by` before a `select` names a column of one of several tables. An `ord
 
 - Message: `order by {key}` is written before a step that names an output `{key}`, and the query reads {tables}: which table's `{key}` it orders by cannot be told
 - Fix: Write the table before the column (`order by <table>.{key}`) to order by that table's column, or move the `order by` after the `select` to order by the output named `{key}`.
+
+### ERR-ORDER-NOT-KEPT
+
+A second limit or offset cannot keep the order of the first. A `limit` or `offset` after another reads the rows the first kept as a table, and a table has no order: the ordering is given again on the query that reads it. A key the first query's output holds is read there by name, and a key the select leaves out is carried along in a column that is not selected. That cannot be done for a left-out key when the query is a `*`, has `distinct` or a `group by`, or has a column without a name, nor for a key that mixes a select's alias with a column the select leaves out (`order by created_at select distinct status limit 5 limit 2`).
+
+- Message: This `{step}` cuts the rows the one before it kept, in their order, and they cannot be read in the order of `{key}`: {why}
+- Fix: Put the `order by` after the `select` and order by a column the select outputs, or add `{key}` to the select under a name.
 
 ### ERR-ORDER-POSITION-AFTER-STAR
 

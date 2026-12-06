@@ -23,6 +23,7 @@ from asql.core import Context, Diagnostic, Plugin, Registry
 from asql.core.diagnostics import ignored_codes
 from asql.core.macros import nested_too_deeply
 from asql.core.passes import run_passes
+from asql.core.targets import TARGET_ALIASES
 from asql.errors import ASQLDialectError, ASQLSyntaxError
 
 if t.TYPE_CHECKING:
@@ -83,7 +84,9 @@ def compile(
     """Compile ASQL to SQL, returning the SQL with the compiler's warnings.
 
     For ASQL input (text, or Visual ASQL JSON with `read="visual_asql"`): the
-    registry's compile-stage passes run between parse and generate.
+    registry's compile-stage passes run between parse and generate. With ASQL
+    as the output too (`write="asql"`, `write=VisualASQL`) they do not: the
+    result is the query as written, not its expansion for a target.
     For other inputs: passthrough to sqlglot.transpile(); to print SQL as ASQL
     with plugins, pass `write=ASQL.with_plugins(...)`.
 
@@ -146,7 +149,16 @@ def compile(
         from asql.json_schema import json_to_asql
 
         sql = json_to_asql(json.loads(sql))
-        read = "asql" if not isinstance(read, Dialect) else ASQL(**read.settings)
+        # With the plugins the visual dialect was given. A visual dialect
+        # checks no value itself: what an instance holds is as given, and
+        # is given here, once, under whatever this call gives.
+        if isinstance(read, str) or read is None:
+            read = "asql"
+        else:
+            if isinstance(read, Dialect):
+                kwargs = {**read.settings, **kwargs}
+            visual: t.Any = read if isinstance(read, type) else type(read)
+            read = visual.ASQL_DIALECT
 
     # Every stage (parser transforms included) expects a Schema, never a dict.
     if isinstance(schema, dict):
@@ -156,17 +168,14 @@ def compile(
     # parser runs with, and the compile stage reads its settings back. A
     # caller's instance is copied so neither SET nor `schema` leaks into it.
     asql_dialect: Dialect
+    if schema:
+        kwargs["schema"] = schema
     if isinstance(read, Dialect):
-        settings = {**read.settings, **kwargs}
-        if schema:
-            settings["schema"] = schema
-        asql_dialect = _with_plugins(type(read), plugins)(**settings)
+        # Its settings are taken as they stand: checked when the instance
+        # was made, or defaults. Only `kwargs` are values given here.
+        asql_dialect = _with_plugins(type(read), plugins).standing_as(read, **kwargs)
     else:
-        if schema:
-            kwargs["schema"] = schema
-        dialect_class = (
-            read if isinstance(read, type) and not _reads_visual(read) else ASQL
-        )
+        dialect_class = read if isinstance(read, type) else ASQL
         asql_dialect = _with_plugins(dialect_class, plugins)(**kwargs)
 
     # Parse with ASQL (runs parser-stage transforms)
@@ -175,6 +184,10 @@ def compile(
     except RecursionError:
         # sqlglot walks the tree on the Python stack.
         raise nested_too_deeply() from None
+
+
+# The target the compile-stage checks run against when ASQL is written out.
+_CHECK_TARGET = "duckdb"
 
 
 def _compile(
@@ -187,6 +200,10 @@ def _compile(
         _reraise_coded(error, sql)
 
     ctx_target = _get_dialect_name(write) or "duckdb"
+    # ASQL out (text, or the visual editor's JSON) is the query as written:
+    # the compile-stage passes prepare SQL for a target, and there is none.
+    # `sqlglot.transpile(read=ASQL, write=VisualASQL)` gives the same.
+    to_asql = _writes_asql(write)
     registry: Registry = asql_dialect.REGISTRY
 
     # Refuse a bad ignore_diagnostics whether or not anything is compiled.
@@ -206,7 +223,16 @@ def _compile(
         # Each statement gets its own context: settings as left by any inline
         # SET, the target dialect, and scratch state for the passes.
         ctx = Context.from_dialect(asql_dialect, target=ctx_target)
-        ast = run_passes(ast, registry.passes, "compile", ctx)
+        if to_asql:
+            # Printed as parsed. The passes still run, on a copy, for what
+            # they have to say about the query: an error is raised and a
+            # warning reported whatever the query is written out as.
+            # No target is being written, so they check against the default
+            # one, which refuses nothing for being DuckDB.
+            checking = Context.from_dialect(asql_dialect, target=_CHECK_TARGET)
+            run_passes(ast.copy(), registry.passes, "compile", checking)
+        else:
+            ast = run_passes(ast, registry.passes, "compile", ctx)
         try:
             results.append(
                 ast.sql(
@@ -277,7 +303,7 @@ def _with_plugins(dialect_class: t.Any, plugins: t.Sequence[Plugin | str]) -> t.
 
 
 # Names people use for a target that sqlglot spells differently.
-_WRITE_ALIASES = {"postgresql": "postgres"}
+_WRITE_ALIASES = TARGET_ALIASES
 _ASQL_NAMES = frozenset({"asql", "visual_asql", "visualasql"})
 
 
@@ -291,6 +317,17 @@ def _reads_asql(read: str | Dialect | type[Dialect] | None) -> bool:
     dialect_class = read if isinstance(read, type) else type(read)
     parser_class = getattr(dialect_class, "parser_class", None)
     return isinstance(parser_class, type) and issubclass(parser_class, ASQLParser)
+
+
+def _writes_asql(write: str | Dialect | type[Dialect] | None) -> bool:
+    """Whether `write` prints ASQL: its text or the visual editor's JSON."""
+    from asql.dialect.generator import ASQLGenerator
+    from asql.visual_dialect import VisualASQLGenerator
+
+    if write is None:
+        return False
+    generator = Dialect.get_or_raise(write).generator_class
+    return issubclass(generator, (ASQLGenerator, VisualASQLGenerator))
 
 
 def _reads_visual(read: str | Dialect | type[Dialect] | None) -> bool:

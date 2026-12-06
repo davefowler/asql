@@ -924,3 +924,54 @@ class TestArrayFormat:
         assert result[0]["name"] == "active"
         assert result[1]["name"] == "orders_2024"
         assert result[2]["name"] is None  # Main query
+
+
+class TestTranspileToVisualKeepsTheWrittenForm:
+    """`asql.transpile(q, write=VisualASQL)` is `sqlglot.transpile(q,
+    read=ASQL, write=VisualASQL)`: the JSON holds the query as written. The
+    compile-stage passes prepare SQL for a target; there is none here."""
+
+    QUERIES = (
+        "from orders spine by month(created_at) (sum(amount) as revenue)",
+        "from orders group by region (sum(amount) as revenue) "
+        "select region, revenue, revenue * 2 as doubled",
+        "from orders per customer_id first by -created_at limit 3",
+    )
+
+    @pytest.mark.parametrize("query", QUERIES)
+    def test_same_json_as_sqlglot(self, query):
+        import asql
+        from asql import ASQL, VisualASQL
+
+        through_asql = asql.transpile(query, write=VisualASQL)
+        assert through_asql == sqlglot.transpile(query, read=ASQL, write=VisualASQL)
+        assert through_asql == asql.transpile(query, write="visual_asql")
+
+    def test_a_plugin_rewrite_is_not_applied(self):
+        from sqlglot import exp
+
+        import asql
+        from asql import ASQL, VisualASQL
+
+        plugin = asql.Plugin("limits")
+
+        @plugin.rewrite()
+        def default_limit(ast, ctx):
+            if isinstance(ast, exp.Select) and not ast.args.get("limit"):
+                return ast.limit(1000)
+
+        query = "from orders spine by month(created_at) (sum(amount) as revenue)"
+        dialect = ASQL.with_plugins([plugin])
+        visual = VisualASQL.with_plugins([plugin])
+        assert "LIMIT 1000" in asql.transpile(query, plugins=[plugin])[0]
+        (written,) = asql.transpile(query, plugins=[plugin], write=visual)
+        assert written == sqlglot.transpile(query, read=dialect, write=visual)[0]
+        (stage,) = json.loads(written)
+        assert [step["type"] for step in stage["transforms"]] == ["group_by"]
+
+    def test_asql_text_too(self):
+        import asql
+
+        query = "from orders spine by month(created_at) (sum(amount) as revenue)"
+        (text,) = asql.transpile(query, write="asql")
+        assert "SPINE(month(created_at))" in text and "GENERATE_SERIES" not in text

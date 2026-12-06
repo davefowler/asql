@@ -35,9 +35,9 @@ def join(p: ASQLParser, query: exp.Select, kind: str = "INNER") -> exp.Select:
 
     on_condition = None
     if p._match(TokenType.ON):
-        if not p._curr or p._starts_join_step(p._index):
+        if not p._curr or p.starts_join_step(p._index):
             p.raise_coded(dx.MISSING_EXPRESSION, what="a condition", after="on")
-        on_condition = p._parse_asql_expression_until_transform_boundary()
+        on_condition = p.parse_step_expression()
         if on_condition is None:
             p.raise_coded(dx.MISSING_EXPRESSION, what="a condition", after="on")
 

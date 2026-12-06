@@ -310,9 +310,9 @@ def _starts_a_step(p: ASQLParser) -> bool:
     return bool(
         p._curr
         and p._curr.text.upper() in p.WORD_STEPS
-        and p._word_starts_step(p._index)
+        and p.word_starts_step(p._index)
         # No step starts inside an aggregate block: `(# stash as n)`.
-        and not p._in_aggregate_block
+        and not p.in_aggregate_block
     )
 
 
@@ -323,7 +323,7 @@ def _column_named_like_a_step(p: ASQLParser) -> bool:
         p._curr
         and p._curr.token_type not in (TokenType.VAR, TokenType.STRING)
         and p._curr.text.upper() in p.WORD_STEPS
-        and not p._word_starts_step(p._index)
+        and not p.word_starts_step(p._index)
     )
 
 
@@ -342,7 +342,7 @@ def _count_shorthand(p: ASQLParser) -> exp.Expr:
     # ## → COUNT(DISTINCT col) - double hash means distinct
     if p._match(TokenType.HASH):
         # We now have ## - parse the column for distinct count
-        if p._advance_past_count_star():
+        if p.advance_past_count_star():
             return exp.Count(this=exp.Distinct(expressions=[exp.Star()]))
         if p._curr and (
             p._curr.token_type in (TokenType.VAR, TokenType.IDENTIFIER)
@@ -353,7 +353,7 @@ def _count_shorthand(p: ASQLParser) -> exp.Expr:
         p.raise_coded(dx.MISSING_EXPRESSION, what="a column", after="##")
 
     # #* → COUNT(*)
-    if p._advance_past_count_star():
+    if p.advance_past_count_star():
         return exp.Count(this=exp.Star())
 
     # #(col) → COUNT(col), #(distinct col) → COUNT(DISTINCT col)
@@ -870,7 +870,7 @@ def _relative_date(p: ASQLParser, start_index: int) -> exp.Expr | None:
 
     now: exp.Expr = (
         exp.CurrentDate()
-        if p._get_setting("relative_date_type", "timestamp") == "date"
+        if p.setting("relative_date_type", "timestamp") == "date"
         else exp.CurrentTimestamp()
     )
     if p._match_text_seq("AGO"):

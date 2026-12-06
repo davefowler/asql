@@ -19,6 +19,9 @@ CASES: dict[str, dict[str, object]] = {
     "ERR-ORDER-DIRECTION-TWICE": {
         "sql": "from orders per customer_id first by -created_at desc"
     },
+    "ERR-ORDER-NOT-KEPT": {
+        "sql": "from orders order by created_at select distinct status limit 5 limit 2"
+    },
     "ERR-STEP-WORD-OR-COLUMN": {"sql": "from orders select max stash as top"},
     "ERR-UNCLOSED-QUOTE": {"sql": "from orders where status = 'paid"},
     "ERR-UNCLOSED": {"sql": "from orders select first(a order by b"},

@@ -50,7 +50,7 @@ from orders
 | `group by` | Aggregate: `group by key, ... ( aggregate, ... )`; the keys are output columns already. |
 | `spine` | `spine by key ( aggregate, ... )`: a `group by` that fills gaps, so every period in the range gets a row. |
 | `order by` | Sort the rows; `-col` sorts descending. |
-| `limit` | Keep the first N rows. |
+| `limit` | Keep the first N rows; a second `limit` keeps rows of those. |
 | `join` | Inner join: `join t on condition`, or `& t on condition`; with a schema that relates the tables, `on` can be left out. |
 | `left` | Left join, `left join t on ...` or `&? t on ...`: keeps unmatched left rows. |
 | `per` | Within each group of rows: `per keys first by -col, -id` keeps one row per group (the second column breaks ties); `per keys number by col` (or `rank by`) numbers them. |
