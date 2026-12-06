@@ -14,13 +14,7 @@ from sqlglot.transforms import eliminate_window_clause
 
 from asql.core.macros import nested_too_deeply
 from asql.errors import ASQLCompilationError
-from asql.functions import (
-    ALIAS_FUNC_META,
-    DATE_DIFF_UNITS,
-    DATE_TRUNC_FUNCS,
-    WHOLE_UNITS_META,
-    unit_function_arg,
-)
+from asql.functions import ALIAS_FUNC_META, unit_function_arg
 
 if t.TYPE_CHECKING:
     from asql.core import Registry
@@ -493,45 +487,6 @@ class ASQLGenerator(Generator):
             return f"CAST({expr_sql} AS {type_sql})"
         else:
             return f"{cast_operand_sql(expression.this, expr_sql)}::{type_sql}"
-
-    def datediff_sql(self, expression: exp.DateDiff) -> str:
-        """Keep what a date difference counts.
-
-        ASQL's `datediff(end, start, unit)` is the whole units elapsed. A
-        DATEDIFF read from SQL counts the unit boundaries crossed (Dec 31 to
-        Jan 1 is 1 year), which in ASQL is the whole units between the two
-        values truncated to the unit: `DATEDIFF(year(end), year(start), YEAR)`.
-        """
-        unit_node = expression.args.get("unit")
-        unit = (expression.text("unit") or "DAY").upper()
-        truncation = unit
-        if isinstance(unit_node, exp.WeekStart):
-            # BigQuery's WEEK (Sunday) and WEEK(MONDAY) say where a week starts.
-            unit, truncation = "WEEK", f"WEEK_{unit_node.name.upper()}"
-            unit_node = exp.var("WEEK")
-        elif unit == "ISOWEEK":
-            unit, truncation, unit_node = "WEEK", "WEEK_MONDAY", exp.var("WEEK")
-        end, start = expression.this, expression.expression
-        if not expression.meta.get(WHOLE_UNITS_META) and unit in DATE_DIFF_UNITS:
-            if truncation not in DATE_TRUNC_FUNCS or truncation == "WEEK":
-                # A plain WEEK starts on the source database's own day
-                # (Snowflake: a session parameter), which the node does not say.
-                raise no_spelling(
-                    "a difference in weeks that counts week boundaries "
-                    "(DATEDIFF(..., WEEK))",
-                    "Write `datediff(end, start, week)` for the whole weeks "
-                    "elapsed, or the difference of the truncated dates, "
-                    "`datediff(week(end), week(start), week)`, for the weeks "
-                    "crossed from the week start ASQL uses (`week_sunday(x)` "
-                    "and `week_monday(x)` name one).",
-                )
-            truncate = DATE_TRUNC_FUNCS[truncation]
-            end, start = truncate([end.copy()]), truncate([start.copy()])
-        return self.func("DATEDIFF", end, start, unit_node)
-
-    def datetimediff_sql(self, expression: exp.DatetimeDiff) -> str:
-        """BigQuery's DATETIME_DIFF counts boundaries as its DATE_DIFF does."""
-        return self.datediff_sql(exp.DateDiff(**expression.args))
 
     def preprocess(self, expression: exp.Expr) -> exp.Expr:
         """Refuse the TRY_/SAFE variants that would print as the failing form.

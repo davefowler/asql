@@ -24,8 +24,6 @@ import typing as t
 
 from sqlglot import exp
 
-from asql.errors import ASQLDialectError
-
 ELAPSED_SECONDS = {
     "SECOND": 1,
     "MINUTE": 60,
@@ -283,47 +281,6 @@ def _postgres(unit: str, end: exp.Expr, start: exp.Expr) -> exp.Expr | None:
     return exp.cast(exp.func("TRUNC", elapsed), exp.DataType.Type.BIGINT)
 
 
-_VOLATILE_CALLS = frozenset(
-    {"RANDOM", "RAND", "RANDN", "UUID", "GEN_RANDOM_UUID", "NEWID", "UUID_STRING"}
-)
-
-
-def _why_not_repeatable(operand: exp.Expr) -> str | None:
-    """Why an operand cannot be written more than once, or None if it can.
-
-    A column, a literal, `now()` (one value per statement on every target)
-    and any expression of them give the same value each time they are
-    evaluated; repeating one costs time, not meaning.
-    """
-    for node in operand.walk():
-        if isinstance(node, (exp.Subquery, exp.Select)):
-            return "a subquery, which would run each time"
-        if isinstance(node, (exp.Rand, exp.Randn, exp.Uuid)) or (
-            isinstance(node, exp.Anonymous) and node.name.upper() in _VOLATILE_CALLS
-        ):
-            return "a different value each time it is evaluated"
-    return None
-
-
-def _check_repeatable(unit: str, target: str, *operands: exp.Expr) -> None:
-    """Months and years are spelled with each operand several times over
-    (twice on PostgreSQL, six or seven times elsewhere; once on MySQL)."""
-    if unit not in CALENDAR_MONTHS or target == "mysql":
-        return
-    if target == "postgres" and unit == "YEAR":
-        return
-    for operand in operands:
-        reason = _why_not_repeatable(operand)
-        if reason is not None:
-            written = operand.sql(dialect="asql")
-            raise ASQLDialectError(
-                f"A difference in {unit.lower()}s on {target} evaluates each "
-                f"value more than once, and `{written}` is {reason}. Compute "
-                f"it in an earlier step (`select ..., {written} as x`) and "
-                "take the difference of that column."
-            )
-
-
 def transform_whole_unit_differences(ast: exp.Expr, target: str) -> exp.Expr:
     """Replace each date difference in a unit ASQL defines with the target's
     SQL for the whole units elapsed. Other units (`quarter`, `millisecond`)
@@ -333,7 +290,6 @@ def transform_whole_unit_differences(ast: exp.Expr, target: str) -> exp.Expr:
         if unit not in UNITS:
             continue
         end, start = node.this, node.expression
-        _check_repeatable(unit, target, end, start)
         spelled: exp.Expr | None
         if target == "mysql":
             spelled = _mysql(unit, end, start)

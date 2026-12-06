@@ -70,8 +70,7 @@ PASSING_EXAMPLES = [
     "dbt_zendesk_int_zendesk__organization_aggregates_snowflake.sql",
     "dbt_zendesk_int_zendesk__requester_updates_snowflake.sql",
     "dbt_zendesk_int_zendesk__schedule_history_snowflake.sql",
-    # 'dbt_zendesk_int_zendesk__schedule_holiday_snowflake.sql': see
-    # test_week_boundaries_are_refused below.
+    "dbt_zendesk_int_zendesk__schedule_holiday_snowflake.sql",
     # 'dbt_zendesk_int_zendesk__schedule_spine_snowflake.sql',  # File doesn't exist
     "dbt_zendesk_int_zendesk__ticket_work_time_business_snowflake.sql",
     "dbt_zendesk_int_zendesk__ticket_work_time_calendar_snowflake.sql",
@@ -98,17 +97,3 @@ def test_fivetran_example_compiles(filename: str) -> None:
     # Should compile to ASQL using sqlglot.transpile
     asql = sqlglot.transpile(cleaned, read="snowflake", write="asql")[0]
     assert asql.strip(), f"File {filename} generated empty ASQL"
-
-
-def test_week_boundaries_are_refused() -> None:
-    """`datediff('week', a, b)` counts week boundaries from the session's
-    week start, which ASQL cannot know: refused, with what to write."""
-    from asql.errors import ASQLCompilationError
-
-    content = (
-        REAL_EXAMPLES_DIR / "dbt_zendesk_int_zendesk__schedule_holiday_snowflake.sql"
-    ).read_text()
-    with pytest.raises(ASQLCompilationError, match="counts week boundaries"):
-        sqlglot.transpile(
-            strip_jinja_templates(content), read="snowflake", write="asql"
-        )

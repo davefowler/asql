@@ -30,17 +30,6 @@ from asql.errors import ASQLCompilationError
 # =============================================================================
 
 
-# Set on a date difference that ASQL's own syntax built: it counts whole
-# elapsed units. One read from another dialect's SQL counts unit boundaries
-# and has no mark, which is how the ASQL printer tells them apart.
-WHOLE_UNITS_META = "asql_whole_units"
-
-
-def whole_units(node: exp.DateDiff) -> exp.DateDiff:
-    node.meta[WHOLE_UNITS_META] = True
-    return node
-
-
 def build_date_diff(unit: str, from_col: bool = True) -> t.Callable[..., t.Any]:
     """Build a date difference function.
 
@@ -54,21 +43,17 @@ def build_date_diff(unit: str, from_col: bool = True) -> t.Callable[..., t.Any]:
         col = seq_get(args, 0)
         if from_col:
             # Time since: DATEDIFF(unit, col, CURRENT_TIMESTAMP)
-            return whole_units(
-                exp.DateDiff(
-                    this=exp.CurrentTimestamp(),
-                    expression=col,
-                    unit=exp.Literal.string(unit),
-                )
+            return exp.DateDiff(
+                this=exp.CurrentTimestamp(),
+                expression=col,
+                unit=exp.Literal.string(unit),
             )
         else:
             # Time until: DATEDIFF(unit, CURRENT_TIMESTAMP, col)
-            return whole_units(
-                exp.DateDiff(
-                    this=col,
-                    expression=exp.CurrentTimestamp(),
-                    unit=exp.Literal.string(unit),
-                )
+            return exp.DateDiff(
+                this=col,
+                expression=exp.CurrentTimestamp(),
+                unit=exp.Literal.string(unit),
             )
 
     return builder
@@ -102,20 +87,16 @@ def build_two_date_diff(args: list[t.Any]) -> exp.DateDiff | None:
     builder takes the unit string of that form for an operand.
     """
     if len(args) == 2:
-        return whole_units(exp.DateDiff(this=args[0], expression=args[1]))
+        return exp.DateDiff(this=args[0], expression=args[1])
     if len(args) != 3:
         return None
     first, second, third = args
     unit = _date_diff_unit(third)
     if unit is not None:
-        return whole_units(
-            exp.DateDiff(this=first, expression=second, unit=exp.var(unit))
-        )
+        return exp.DateDiff(this=first, expression=second, unit=exp.var(unit))
     unit = _date_diff_unit(first)
     if unit is not None:
-        return whole_units(
-            exp.DateDiff(this=third, expression=second, unit=exp.var(unit))
-        )
+        return exp.DateDiff(this=third, expression=second, unit=exp.var(unit))
     if isinstance(first, exp.Literal) and first.is_string:
         # A unit ASQL does not define (`'quarter'`): the target's own count.
         return exp.DateDiff(
@@ -124,23 +105,14 @@ def build_two_date_diff(args: list[t.Any]) -> exp.DateDiff | None:
     return exp.DateDiff(this=first, expression=second, unit=third)
 
 
-# DuckDB's DATE_SUB agrees with ASQL's rule in these units. In months it
-# counts Jan 31 to Feb 29 as one (Feb 29 ends its month), which ASQL does not.
-_DATE_SUB_UNITS = frozenset({"SECOND", "MINUTE", "HOUR", "DAY", "WEEK"})
-
-
 def build_date_sub(args: list[t.Any]) -> exp.Expr:
     """DuckDB's `date_sub('unit', start, end)` is the whole units elapsed,
-    which is what ASQL compiles a date difference to there for seconds to
-    weeks: read it back as one. In another unit it is kept as written, and
-    any other call is SQL's DATE_SUB(date, interval)."""
+    which is what ASQL compiles a date difference to there: read it back as
+    one. Any other call is SQL's DATE_SUB(date, interval)."""
     if len(args) == 3 and isinstance(args[0], exp.Literal) and args[0].is_string:
         unit = _date_diff_unit(args[0])
-        if unit in _DATE_SUB_UNITS:
-            return whole_units(
-                exp.DateDiff(this=args[2], expression=args[1], unit=exp.var(unit))
-            )
-        return exp.Anonymous(this="DATE_SUB", expressions=args)
+        if unit is not None:
+            return exp.DateDiff(this=args[2], expression=args[1], unit=exp.var(unit))
     return exp.DateSub.from_arg_list(args)
 
 
