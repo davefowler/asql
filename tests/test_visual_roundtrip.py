@@ -498,6 +498,90 @@ CASES: list[tuple[str, str]] = [
     ),
 ]
 
+# From the review of #53: a step printed where its text does not compile to
+# the query it was read from.
+_JOINED = "from orders & customers on orders.customer_id = customers.id "
+CASES += [
+    # A ranking step after a join shares the SELECT with the join's columns.
+    ("per_after_join", _JOINED + "per customers.region first by -orders.amount"),
+    (
+        "deduplicate_after_join",
+        _JOINED + "deduplicate by customers.region order by -orders.amount",
+    ),
+    ("number_after_join", _JOINED + "number by -orders.amount as n"),
+    # `*, expr AS name` is `extend` only where `extend` would build it.
+    (
+        "sql_star_and_column_ordered_in_tmp_cte",
+        "WITH __tmp1 AS (SELECT *, a + 1 AS d FROM t ORDER BY a LIMIT 3) "
+        "SELECT * FROM __tmp1",
+    ),
+    (
+        "sql_star_and_column_distinct_in_tmp_cte",
+        "WITH __tmp1 AS (SELECT DISTINCT *, a + 1 AS d FROM t) SELECT * FROM __tmp1",
+    ),
+    (
+        "sql_star_and_column_in_another_tmp_cte",
+        "WITH __tmp5 AS (SELECT *, a + 1 AS d FROM t) SELECT * FROM __tmp5",
+    ),
+    (
+        "sql_star_and_column_in_tmp_ctes_out_of_order",
+        "WITH __tmp2 AS (SELECT *, a + 1 AS d FROM t), "
+        "__tmp1 AS (SELECT *, d + 1 AS e FROM __tmp2) SELECT * FROM __tmp1",
+    ),
+    (
+        "sql_star_and_column_in_tmp_cte_read_twice",
+        "WITH __tmp1 AS (SELECT *, a + 1 AS d FROM t) "
+        "SELECT * FROM __tmp1 JOIN __tmp1 AS o ON o.a = __tmp1.a",
+    ),
+    # One projection whose parts read what another part removes.
+    ("sql_exclude_and_read", "SELECT * EXCLUDE (a, b), f(a) AS b FROM t"),
+    ("sql_rename_and_read", "SELECT * EXCLUDE (a, c), a AS z, a + 1 AS c FROM t"),
+    ("sql_replace_and_read", "SELECT * EXCLUDE (a, c), a + 1 AS c, c AS z FROM t"),
+    (
+        "sql_replace_twice_reading",
+        "SELECT * EXCLUDE (a, c), c + 1 AS a, a + 1 AS c FROM t",
+    ),
+    (
+        "sql_exclude_rename_replace",
+        "SELECT * EXCLUDE (a, b, c), b AS z, c + 1 AS c FROM t",
+    ),
+    # A star projection beside another clause: `except`, `rename` and
+    # `replace` after a `group by` (or reading a DISTINCT, QUALIFY or LIMIT)
+    # are another query.
+    # A step spelling beside a column ASQL names for itself: the name is
+    # the plain writer's, with and without the spelling.
+    (
+        "sql_exclude_unaliased_function",
+        "WITH x AS (SELECT upper(a), b FROM t) SELECT * EXCLUDE (b) FROM x",
+    ),
+    (
+        "sql_exclude_unaliased_aggregate",
+        "WITH x AS (SELECT a, sum(b) FROM t GROUP BY a) SELECT * EXCLUDE (a) FROM x",
+    ),
+    ("sql_exclude_grouped", "SELECT * EXCLUDE (a) FROM t GROUP BY b, c"),
+    ("sql_rename_grouped", "SELECT * EXCLUDE (a), a AS z FROM t GROUP BY a, b"),
+    ("sql_replace_grouped", "SELECT * EXCLUDE (a), SUM(a) AS a FROM t GROUP BY b"),
+    (
+        "sql_exclude_having",
+        "SELECT * EXCLUDE (a) FROM t GROUP BY b HAVING COUNT(*) > 1",
+    ),
+    ("sql_exclude_distinct", "SELECT DISTINCT * EXCLUDE (a) FROM t"),
+    ("sql_rename_distinct", "SELECT DISTINCT * EXCLUDE (a), a AS z FROM t"),
+    (
+        "sql_exclude_qualify",
+        "SELECT * EXCLUDE (a) FROM t "
+        "QUALIFY ROW_NUMBER() OVER (PARTITION BY b ORDER BY c) = 1",
+    ),
+    (
+        "sql_replace_qualify",
+        "SELECT * EXCLUDE (a), a + 1 AS a FROM t "
+        "QUALIFY ROW_NUMBER() OVER (PARTITION BY b ORDER BY c) = 1",
+    ),
+    ("sql_exclude_limit", "SELECT * EXCLUDE (a) FROM t ORDER BY b LIMIT 3"),
+    ("sql_rename_limit", "SELECT * EXCLUDE (a), a AS z FROM t LIMIT 3 OFFSET 1"),
+    ("sql_extend_grouped", "SELECT *, COUNT(*) AS n FROM t GROUP BY ALL"),
+]
+
 # The 42 playground examples (the audit found 19 changed meaning and 5 failed).
 # A function whose builder depends on the target (`targets=`).
 CASES += [
@@ -677,3 +761,229 @@ def test_calls_come_back_as_written(name: str, written: str, expansion: str) -> 
     back = json_to_asql(pipelines)
     assert written.lower() in back.lower(), back
     assert expansion.lower() not in back.lower(), back
+
+
+# --- steps -----------------------------------------------------------------
+#
+# A step is written back by its registration (`print`, `to_json`,
+# `from_json`), found by the origin the parser left on what the step built.
+
+# (name, query, the step as the regenerated ASQL must have it)
+_STEPS = [
+    ("sample_n", "from orders where amount > 1 sample 5", "sample 5"),
+    ("sample_percent", "from orders sample 10%", "sample 10%"),
+    ("sample_per", "from orders sample 3 per region", "sample 3 per region"),
+    ("explode", "from posts explode tags as tag", "explode tags as tag"),
+    (
+        "explode_after_join",
+        "from posts & authors on posts.author_id = authors.id explode tags as tag",
+        "explode tags as tag",
+    ),
+    (
+        "extend",
+        "from orders extend amount * 2 as double",
+        "extend amount * 2 as double",
+    ),
+    (
+        "extend_stashed",
+        "from orders extend amount * 2 as double stash as doubled where double > 3",
+        "extend amount * 2 as double",
+    ),
+    ("rename", "from users rename id as user_id", "rename id as user_id"),
+    ("replace", "from users replace email with lower(email)", "replace email with"),
+    ("except", "from users except password", "except password"),
+    (
+        "per_first",
+        "from orders per customer_id first by -created_at, -id",
+        "per customer_id first by -created_at, -id",
+    ),
+    (
+        "per_last",
+        "from orders per customer_id last by created_at",
+        "per customer_id first by -created_at",
+    ),
+    (
+        "per_number",
+        "from orders per customer_id number by -created_at as nth where nth < 3",
+        "per customer_id number by -created_at as nth",
+    ),
+    (
+        "per_dense_rank",
+        "from orders per region dense rank by -amount",
+        "per region dense rank by -amount as dense_rank",
+    ),
+    (
+        "number_by",
+        "from orders number by -amount as position",
+        "number by -amount as position",
+    ),
+    ("rank_by", "from orders rank by -amount", "rank by -amount as rank"),
+    (
+        "dense_rank_by",
+        "from orders dense rank by -amount as r",
+        "dense rank by -amount as r",
+    ),
+    (
+        "deduplicate",
+        "from events deduplicate by user_id, kind order by -created_at",
+        "deduplicate by user_id, kind order by -created_at",
+    ),
+    (
+        "pivot_grouped",
+        "from sales pivot sum(amount) by channel values ('web', 'store') "
+        "group by region",
+        "pivot sum(amount) by channel values",
+    ),
+    (
+        "unpivot",
+        "from q unpivot q1, q2 into quarter, value",
+        "unpivot q1, q2 into quarter, value",
+    ),
+    ("second_limit", "from orders order by -amount limit 3 limit 2", "limit 2"),
+]
+
+
+def _written(text: str) -> str:
+    """ASQL text without what a writer is free to choose: case, the blanks
+    of a line break, the kind of quote, how descending is spelled."""
+    text = " ".join(text.lower().replace('"', "'").split())
+    return re.sub(r"(\w+) desc\b", r"-\1", text)
+
+
+def _assert_same_sql(
+    written: str, query: str, plugins: list[asql.Plugin] | None = None
+) -> None:
+    """`written` compiles to what `query` does, on every dialect that has
+    the query at all (`except` without a schema is not Postgres's to say)."""
+    compiled = 0
+    for dialect in DIALECTS:
+        try:
+            (expected,) = asql.transpile(query, write=dialect, plugins=plugins)
+        except ASQLDialectError:
+            continue
+        (got,) = asql.transpile(written, write=dialect, plugins=plugins)
+        assert _normalize(got, dialect) == _normalize(expected, dialect), written
+        compiled += 1
+    assert compiled, query
+
+
+@pytest.mark.parametrize(("name", "query", "step"), _STEPS, ids=[s[0] for s in _STEPS])
+class TestStepsComeBackAsWritten:
+    def test_through_the_visual_json(self, name: str, query: str, step: str) -> None:
+        (pipelines,) = _visual(query)
+        back = json_to_asql(pipelines)
+        assert step in _written(back), back
+        _assert_same_sql(back, query)
+
+    def test_as_asql_text(self, name: str, query: str, step: str) -> None:
+        (text,) = asql.transpile(query, write="asql")
+        assert step in _written(text), text
+        _assert_same_sql(text, query)
+
+    def test_the_json_has_no_raw_pipeline(
+        self, name: str, query: str, step: str
+    ) -> None:
+        # A step the form has no transform for is a `raw` transform in its
+        # pipeline, not the whole pipeline as text.
+        (pipelines,) = _visual(query)
+        assert not any(pipeline.get("raw") for pipeline in pipelines), pipelines
+
+
+def _plugin_steps() -> asql.Plugin:
+    """Three ways a plugin's step says how it is written back."""
+    plugin = asql.Plugin("roundtrip")
+
+    # 1. A shape: parsing, printing and the JSON from one description.
+    @plugin.step("top", shape="<n:number> by <key:ordering>", reads_output=False)
+    def top(p, query, n, key):
+        return query.order_by(*key, copy=False).limit(n, copy=False)
+
+    # 2. Hooks: `print` for ASQL, `to_json` / `from_json` for a transform.
+    def days_of(where: exp.Expr) -> str:
+        interval = where.find(exp.Interval)
+        assert interval is not None
+        return interval.this.name
+
+    @plugin.step(
+        "recent",
+        recognise=lambda stage, node: stage.written_as("where", "recent"),
+        print=lambda stage, node, w: f"recent {days_of(node)}",
+        json="recent",
+        to_json=lambda stage, node, g: {"type": "recent", "days": days_of(node)},
+        from_json=lambda transform, r: f"recent {transform['days']}",
+    )
+    def recent(p, query):
+        days = p.expect(p._parse_number(), "a number of days", after="recent")
+        cutoff = exp.Interval(this=exp.Literal.string(days.name), unit=exp.var("DAY"))
+        since = exp.Sub(this=exp.CurrentDate(), expression=cutoff)
+        return query.where(exp.column("created_at") >= since, copy=False)
+
+    # 3. Nothing: the step is written as the text it was parsed from.
+    @plugin.step("newest", reads_output=False)
+    def newest(p, query):
+        key = p.expect(p._parse_column(), "a column", after="newest")
+        return query.order_by(exp.Ordered(this=key, desc=True), copy=False)
+
+    return plugin
+
+
+_PLUGIN_STEPS = [
+    ("shape", "from orders where amount > 1 top 5 by -revenue, id", "top 5 by"),
+    ("shape_then_select", "from orders top 3 by amount select id, amount", "top 3 by"),
+    ("hooks", "from orders recent 7 select id", "recent 7"),
+    (
+        "no_hooks",
+        "from orders where amount > 1 newest created_at limit 3",
+        "newest created_at",
+    ),
+    (
+        "all_three",
+        "from orders recent 30 newest created_at stash as fresh top 2 by -amount",
+        "top 2 by",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "query", "step"), _PLUGIN_STEPS, ids=[s[0] for s in _PLUGIN_STEPS]
+)
+class TestAPluginStepRoundTrips:
+    plugin = _plugin_steps()
+
+    def test_asql_to_json_to_asql_is_the_same_sql(
+        self, name: str, query: str, step: str
+    ) -> None:
+        registry = ASQL.with_plugins([self.plugin]).REGISTRY
+        (js,) = asql.transpile(query, write="visual_asql", plugins=[self.plugin])
+        back = json_to_asql(json.loads(js), registry)
+        assert step in _written(back), back
+        _assert_same_sql(back, query, [self.plugin])
+        # And read as the visual dialect reads it.
+        assert asql.transpile(
+            js, read="visual_asql", write="duckdb", plugins=[self.plugin]
+        ) == asql.transpile(back, write="duckdb", plugins=[self.plugin])
+
+    def test_asql_to_asql_text_is_the_same_sql(
+        self, name: str, query: str, step: str
+    ) -> None:
+        (text,) = asql.transpile(query, write="asql", plugins=[self.plugin])
+        assert step in _written(text), text
+        _assert_same_sql(text, query, [self.plugin])
+
+
+def test_a_plugin_transform_is_structured_in_the_json() -> None:
+    plugin = _plugin_steps()
+    (js,) = asql.transpile(
+        "from orders recent 7 top 5 by -revenue select id newest id",
+        write="visual_asql",
+        plugins=[plugin],
+    )
+    transforms = [
+        {k: v for k, v in transform.items() if k not in ("id", "output_columns")}
+        for pipeline in json.loads(js)
+        for transform in pipeline["transforms"]
+    ]
+    assert transforms[0] == {"type": "recent", "days": "7"}
+    assert transforms[1] == {"type": "top", "n": "5", "key": ["revenue DESC"]}
+    # No hook and no shape: the text, in a raw transform.
+    assert transforms[-1] == {"type": "raw", "asql": "newest id"}

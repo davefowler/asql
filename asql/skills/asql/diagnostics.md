@@ -272,6 +272,13 @@ A joined subquery has no condition. ASQL infers a join condition from the schema
 - Message: Cannot infer the join condition for a subquery: it has no `on`
 - Fix: Write the condition, e.g. `& (from users ...) as u on u.id = orders.user_id`.
 
+### ERR-JSON-MISSING-OPERAND
+
+A transform in the visual JSON lacks part of its step. A plugin's step registered with a `shape` is kept in the visual JSON as a transform that holds each operand of the step as text. One without an operand the step requires has no step to be read back as: writing the rest would print a step that does not parse, or another step.
+
+- Message: The {type} transform in the visual JSON has no `{operand}`; the step is written `{step}`
+- Fix: Give the transform `{operand}`, as text.
+
 ### ERR-JSON-NO-PIPELINE
 
 Visual JSON with no pipeline. Visual ASQL JSON is a pipeline object, or a list of pipeline objects for a query of several statements. An empty list holds nothing to compile. (An empty object is a pipeline without a source: `ERR-JSON-NO-SOURCE`.)
@@ -292,6 +299,13 @@ An unknown node type in the visual JSON. Each transform and each expression in t
 
 - Message: Unknown {kind} type {type} in visual JSON
 - Fix: Use a {kind} type the visual schema lists, or carry text the form cannot model in a node of type "raw", with the text under "asql".
+
+### ERR-JSON-WRONG-VALUE
+
+A value of the wrong kind in the visual JSON. Each field of the visual JSON is read as one kind of value: a name or an expression as text, the columns of a `select` as a list, a condition as text or as a node object. A number where a condition belongs, or a list where a name does, has no ASQL to be written as, and is refused where it is found. So is nothing (null, empty text) where a step needs a value: a `where` with no condition is not left out. The message names the field by its path from the top of the JSON (`[0].transforms[2].condition`: the first pipeline, its third transform).
+
+- Message: {where} in the visual JSON holds {problem}
+- Fix: Give the field a value of the kind the visual schema lists for it: text for a name or an expression, a list where there may be several, an object with a `type` for a node. A node of type "raw" carries ASQL text as it is, under "asql".
 
 ### ERR-METRIC-IN-WHERE
 
@@ -614,6 +628,27 @@ A step after the limit of a set operation. In `from a union all from b limit 2 w
 
 - Message: `{clause}` comes after the limit of a set operation
 - Fix: Put the set operation in parentheses and continue after it (`from (... union all ...) limit 2 {clause} ...`), or move `{clause}` before the limit if it belongs to the last query.
+
+### ERR-STEP-NOT-VERIFIED
+
+A plugin step whose text could not be checked. A query a plugin's step ran for is read again after it is written, and where it does not read back as itself the text with the step is compared with the same query written as plain clauses. Here that second text could not be written or read (a DISTINCT ON, for one, has no plain clause), so nothing says whether the step is written right. The text is not handed over unchecked.
+
+- Message: The query with the step `{step}` cannot be checked to read back as itself: {why}
+- Fix: Keep the query as it is written. Nothing here says the step's `print` hook is wrong: what the query holds beside the step has no ASQL the step's text could be compared with.
+
+### ERR-STEP-NOT-WRITTEN
+
+A step that does not say how it is written back. Printing a query as ASQL, or as the visual editor's JSON, writes each step the way its registration says. A step registered without a `print` hook is written as the text it was parsed from, and that holds only while the text says all the step did. It does not when the step added to a clause another step wrote, when a later step changed what it built, when the step came out of a `def` or calls one in its operands (the text without the `def` says something else; a call to a plugin's `def` whose body is the one step is written as the call), or when it closed the stage before it and its text cannot be put where that stage ends. What is written is also read again and compared with the query: a step that changed a clause another step wrote on the spot, or added a CTE, leaves text that reads as another query. Writing the step's text all the same would print a query that reads differently, so the conversion stops.
+
+- Message: Cannot write the step `{step}` back: {why}
+- Fix: In the query: put `{step}` in a stage of its own (`stash as <name>` before it and a new `from <name>`, and the same after it when a later step adds to what it wrote), and call no `def` in it. In the plugin: give the step a `print` hook where it is registered (`plugin.step(..., print=...)`), which writes it from the query as it stands.
+
+### ERR-STEP-PRINT-HOOK
+
+A step's print hook that does not write the step. A query written as ASQL, or as the visual editor's JSON, is read again before it is returned, and has to read as the query that was written. With a plugin's step in it, it did not: the step's `print` hook wrote text that parses to something else or returned no text at all, or a step changed a clause another step wrote in a way no hook writes. The text would be another query, so the conversion stops.
+
+- Message: Cannot write the query back with the step `{step}`: {why}
+- Fix: In the plugin: make the `print` hook of `{step}` write the clause as it stands in the query (every condition of a WHERE, not only its own), and return None where the clause is not the step's. In the query: put `{step}` in a stage of its own (`stash as <name>` before it and a new `from <name>`).
 
 ### ERR-STEP-WORD-OR-COLUMN
 

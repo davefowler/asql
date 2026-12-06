@@ -12,6 +12,7 @@ from asql.stdlib import (
     passes,
     pipeline,
     settings,
+    shapes,
     spellings,
     steps,
     syntax,
@@ -31,4 +32,4 @@ PLUGINS = (
 
 REGISTRY = Registry(PLUGINS)
 
-__all__ = ["PLUGINS", "REGISTRY"]
+__all__ = ["PLUGINS", "REGISTRY", "shapes"]

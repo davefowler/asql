@@ -108,7 +108,7 @@ def _check(
                 example, read=dialect(**settings), write=visual()
             )
         ]
-        regenerated = [json_to_asql(p) for p in pipelines if p]
+        regenerated = [json_to_asql(p, dialect.REGISTRY) for p in pipelines if p]
     except (ASQLError, sqlglot.errors.SqlglotError, ValueError, KeyError) as error:
         return f"cannot be shown in the visual editor: {type(error).__name__}: {error}"
 

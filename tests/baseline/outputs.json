@@ -152,7 +152,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from t\nselect * EXCEPT (`my col`)"
+   "from t\nexcept `my col`"
   ]
  },
  "quoted_rename": {
@@ -168,7 +168,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from t\nselect * EXCEPT (`my col`), `my col` AS `your col`"
+   "from t\nrename `my col` as `your col`"
   ]
  },
  "quoted_extend": {
@@ -188,7 +188,7 @@
    "WITH __tmp1 AS (SELECT *, `a b` * 2 AS `c d` FROM t) SELECT * FROM __tmp1"
   ],
   "asql<-duckdb": [
-   "from t\nselect *, `a b` * 2 AS `c d` stash as __tmp1\n\nfrom __tmp1"
+   "from t\nextend `a b` * 2 AS `c d` stash as __tmp1\n\nfrom __tmp1"
   ]
  },
  "quoted_join": {
@@ -580,7 +580,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from users\nselect * EXCEPT (amount)"
+   "from users\nexcept amount"
   ]
  },
  "except_sql": {
@@ -596,7 +596,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from users\nselect * EXCEPT (amount)"
+   "from users\nexcept amount"
   ]
  },
  "like": {
@@ -836,7 +836,7 @@
    "WITH __tmp1 AS (SELECT *, amount * 2 AS dbl FROM t) SELECT * FROM __tmp1"
   ],
   "asql<-duckdb": [
-   "from t\nselect *, amount * 2 AS dbl stash as __tmp1\n\nfrom __tmp1"
+   "from t\nextend amount * 2 AS dbl stash as __tmp1\n\nfrom __tmp1"
   ]
  },
  "extend_then_where": {
@@ -856,7 +856,7 @@
    "WITH __tmp1 AS (SELECT *, amount * 2 AS dbl FROM t) SELECT * FROM __tmp1 WHERE dbl > 10"
   ],
   "asql<-duckdb": [
-   "from t\nselect *, amount * 2 AS dbl stash as __tmp1\n\nfrom __tmp1\nwhere dbl > 10"
+   "from t\nextend amount * 2 AS dbl stash as __tmp1\n\nfrom __tmp1\nwhere dbl > 10"
   ]
  },
  "distinct": {
@@ -1956,7 +1956,7 @@
    "WITH __tmp1 AS (SELECT *, a + 1 AS d FROM t), __tmp2 AS (SELECT *, a + 1 AS d FROM u) SELECT * FROM __tmp1 WHERE d > 2 UNION ALL SELECT * FROM __tmp2"
   ],
   "asql<-duckdb": [
-   "from t\nselect *, a + 1 AS d stash as __tmp1\n\nfrom u\nselect *, a + 1 AS d stash as __tmp2 from __tmp1\nwhere d > 2 UNION ALL from __tmp2"
+   "from t\nextend a + 1 AS d stash as __tmp1\n\nfrom u\nextend a + 1 AS d stash as __tmp2 from __tmp1\nwhere d > 2 UNION ALL from __tmp2"
   ]
  },
  "union_pipeline_rhs": {
@@ -2216,7 +2216,7 @@
    "SELECT post_id, tag FROM posts CROSS JOIN UNNEST(tags) AS tag(tag)"
   ],
   "asql<-duckdb": [
-   "from posts\ncross join UNNEST(tags) AS tag(tag)\nselect post_id, tag"
+   "from posts\nexplode tags as tag\nselect post_id, tag"
   ]
  },
  "order_limit_offset": {
@@ -2474,7 +2474,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from orders TABLESAMPLE BERNOULLI (10 PERCENT)"
+   "from orders\nsample 10%"
   ]
  },
  "sample_per": {
@@ -2610,7 +2610,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from users\nselect * EXCEPT (name), UPPER(name) AS name"
+   "from users\nreplace name with UPPER(name)"
   ]
  },
  "rename": {
@@ -2626,7 +2626,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from users\nselect * EXCEPT (id, name), id AS user_id, name AS full_name"
+   "from users\nrename id as user_id, name as full_name"
   ]
  },
  "column_ops_combined": {
@@ -2642,7 +2642,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from customers\nselect * EXCEPT (internal_id) stash as __tmp1\n\nfrom __tmp1\nselect * EXCEPT (name), name AS customer_name stash as __tmp2\n\nfrom __tmp2\nselect * EXCEPT (email), LOWER(email) AS email"
+   "from customers\nexcept internal_id stash as __tmp1\n\nfrom __tmp1\nrename name as customer_name stash as __tmp2\n\nfrom __tmp2\nreplace email with LOWER(email)"
   ]
  },
  "column_ops_reordered": {
@@ -2658,7 +2658,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from users\nselect * EXCEPT (email), LOWER(email) AS email stash as __tmp1\n\nfrom __tmp1\nselect * EXCEPT (name), name AS customer_name"
+   "from users\nreplace email with LOWER(email) stash as __tmp1\n\nfrom __tmp1\nrename name as customer_name"
   ]
  },
  "spine": {
@@ -2708,7 +2708,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from quarterly_metrics UNPIVOT(value FOR quarter IN (q1, q2, q3, q4))"
+   "from quarterly_metrics\nunpivot q1, q2, q3, q4 into quarter, value"
   ]
  },
  "pivot_after_where": {
@@ -2820,7 +2820,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from quarterly_metrics\nwhere region = 'north' stash as __tmp1\n\nfrom __tmp1 UNPIVOT(value FOR quarter IN (q1, q2))"
+   "from quarterly_metrics\nwhere region = 'north' stash as __tmp1\n\nfrom __tmp1\nunpivot q1, q2 into quarter, value"
   ]
  },
  "unpivot_after_join": {
@@ -2836,7 +2836,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from quarterly_metrics\n& regions on quarterly_metrics.region_id = regions.id\nselect quarterly_metrics.*, regions.* stash as __tmp1\n\nfrom __tmp1 UNPIVOT(value FOR quarter IN (q1, q2))"
+   "from quarterly_metrics\n& regions on quarterly_metrics.region_id = regions.id\nselect quarterly_metrics.*, regions.* stash as __tmp1\n\nfrom __tmp1\nunpivot q1, q2 into quarter, value"
   ]
  },
  "order_before_select_shadowed": {
@@ -2892,7 +2892,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from orders\nselect * EXCEPT (created_at), amount AS created_at\norder by orders.created_at"
+   "from orders\nreplace created_at with amount\norder by orders.created_at"
   ]
  },
  "order_inherited_shadowed": {
@@ -3118,7 +3118,7 @@
    "WITH __tmp1 AS (SELECT region, SUM(amount) AS revenue, SUM(refunds) AS refunds FROM orders GROUP BY region), __tmp2 AS (SELECT *, (refunds / NULLIF(revenue, 0)) AS refund_rate FROM __tmp1) SELECT * FROM __tmp2"
   ],
   "asql<-duckdb": [
-   "from orders\ngroup by region\nselect region, SUM(amount) AS revenue, SUM(refunds) AS refunds stash as __tmp1\n\nfrom __tmp1\nselect *, (refunds / NULLIF(revenue, 0)) AS refund_rate stash as __tmp2\n\nfrom __tmp2"
+   "from orders\ngroup by region\nselect region, SUM(amount) AS revenue, SUM(refunds) AS refunds stash as __tmp1\n\nfrom __tmp1\nextend (refunds / NULLIF(revenue, 0)) AS refund_rate stash as __tmp2\n\nfrom __tmp2"
   ]
  },
  "def_nested_in_where": {
@@ -3826,7 +3826,7 @@
    "SELECT * FROM t ORDER BY -y DESC, (-x) DESC"
   ],
   "asql<-duckdb": [
-   "from t\norder by --y, -(-x)"
+   "from t\norder by -(-y), -(-x)"
   ]
  },
  "explode_twice": {
@@ -3846,7 +3846,7 @@
    "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag(tag) CROSS JOIN UNNEST(cats) AS cat(cat)"
   ],
   "asql<-duckdb": [
-   "from posts\ncross join UNNEST(tags) AS tag(tag)\ncross join UNNEST(cats) AS cat(cat)"
+   "from posts\nexplode tags as tag\nexplode cats as cat"
   ]
  },
  "explode_twice_then_steps": {
@@ -3866,7 +3866,7 @@
    "SELECT post_id FROM posts CROSS JOIN UNNEST(tags) AS tag(tag) CROSS JOIN UNNEST(tag) AS t2(t2) WHERE t2 > 1"
   ],
   "asql<-duckdb": [
-   "from posts\ncross join UNNEST(tags) AS tag(tag)\ncross join UNNEST(tag) AS t2(t2)\nwhere t2 > 1\nselect post_id"
+   "from posts\nexplode tags as tag\nexplode tag as t2\nwhere t2 > 1\nselect post_id"
   ]
  },
  "sql_join_then_explode": {
@@ -3886,7 +3886,7 @@
    "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag CROSS JOIN UNNEST(cats) AS cat(cat)"
   ],
   "asql<-duckdb": [
-   "from posts\ncross join UNNEST(tags) AS tag\ncross join UNNEST(cats) AS cat(cat)"
+   "from posts\ncross join UNNEST(tags) AS tag\nexplode cats as cat"
   ]
  },
  "positional_parameter": {
@@ -4082,7 +4082,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from t\nselect * EXCEPT (Foo, `a+b`) stash as __tmp1\n\nfrom __tmp1\nselect * EXCEPT (bar), bar AS `Baz`"
+   "from t\nexcept Foo, `a+b` stash as __tmp1\n\nfrom __tmp1\nrename bar as `Baz`"
   ]
  },
  "tablesample_no_method": {
@@ -4118,7 +4118,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from t TABLESAMPLE BERNOULLI (10 PERCENT)"
+   "from t\nsample 10%"
   ]
  },
  "tablesample_system": {
@@ -4178,6 +4178,456 @@
   "asql<-duckdb": [
    "/* header */\nfrom /* source */\norders\n& customers on orders.cid = /* join */\ncustomers.id\nwhere amount > /* filter */\n10 AND status = /* two\nlines */\n'x'\ngroup by region\nhaving total > /* having */\n5\nselect region, SUM(amount) AS total\norder by -/* order */\ntotal\nlimit /* limit */\n10"
   ]
+ },
+ "per_after_join": {
+  "duckdb": [
+   "SELECT orders.*, customers.* FROM orders INNER JOIN customers ON orders.customer_id = customers.id QUALIFY ROW_NUMBER() OVER (PARTITION BY customers.region ORDER BY orders.amount DESC) = 1"
+  ],
+  "postgres": [
+   "SELECT *, * FROM (SELECT orders.*, customers.*, ROW_NUMBER() OVER (PARTITION BY customers.region ORDER BY orders.amount DESC NULLS LAST) AS _w FROM orders INNER JOIN customers ON orders.customer_id = customers.id) AS _t WHERE _w = 1"
+  ],
+  "snowflake": [
+   "SELECT orders.*, customers.* FROM orders INNER JOIN customers ON orders.customer_id = customers.id QUALIFY ROW_NUMBER() OVER (PARTITION BY customers.region ORDER BY orders.amount DESC NULLS LAST) = 1"
+  ],
+  "bigquery": [
+   "SELECT orders.*, customers.* FROM orders INNER JOIN customers ON orders.customer_id = customers.id QUALIFY ROW_NUMBER() OVER (PARTITION BY customers.region ORDER BY orders.amount DESC) = 1"
+  ],
+  "mysql": [
+   "SELECT *, * FROM (SELECT orders.*, customers.*, ROW_NUMBER() OVER (PARTITION BY customers.region ORDER BY orders.amount DESC) AS _w FROM orders INNER JOIN customers ON orders.customer_id = customers.id) AS _t WHERE _w = 1"
+  ],
+  "asql<-duckdb": [
+   "from orders\n& customers on orders.customer_id = customers.id\nselect orders.*, customers.*\nqualify ROW_NUMBER() OVER (PARTITION BY customers.region ORDER BY -orders.amount) = 1"
+  ]
+ },
+ "deduplicate_after_join": {
+  "duckdb": [
+   "SELECT orders.*, customers.* FROM orders INNER JOIN customers ON orders.customer_id = customers.id QUALIFY ROW_NUMBER() OVER (PARTITION BY customers.region ORDER BY orders.amount DESC) = 1"
+  ],
+  "postgres": [
+   "SELECT *, * FROM (SELECT orders.*, customers.*, ROW_NUMBER() OVER (PARTITION BY customers.region ORDER BY orders.amount DESC NULLS LAST) AS _w FROM orders INNER JOIN customers ON orders.customer_id = customers.id) AS _t WHERE _w = 1"
+  ],
+  "snowflake": [
+   "SELECT orders.*, customers.* FROM orders INNER JOIN customers ON orders.customer_id = customers.id QUALIFY ROW_NUMBER() OVER (PARTITION BY customers.region ORDER BY orders.amount DESC NULLS LAST) = 1"
+  ],
+  "bigquery": [
+   "SELECT orders.*, customers.* FROM orders INNER JOIN customers ON orders.customer_id = customers.id QUALIFY ROW_NUMBER() OVER (PARTITION BY customers.region ORDER BY orders.amount DESC) = 1"
+  ],
+  "mysql": [
+   "SELECT *, * FROM (SELECT orders.*, customers.*, ROW_NUMBER() OVER (PARTITION BY customers.region ORDER BY orders.amount DESC) AS _w FROM orders INNER JOIN customers ON orders.customer_id = customers.id) AS _t WHERE _w = 1"
+  ],
+  "asql<-duckdb": [
+   "from orders\n& customers on orders.customer_id = customers.id\nselect orders.*, customers.*\nqualify ROW_NUMBER() OVER (PARTITION BY customers.region ORDER BY -orders.amount) = 1"
+  ]
+ },
+ "number_after_join": {
+  "duckdb": [
+   "SELECT orders.*, customers.*, ROW_NUMBER() OVER (ORDER BY orders.amount DESC) AS n FROM orders INNER JOIN customers ON orders.customer_id = customers.id"
+  ],
+  "postgres": [
+   "SELECT orders.*, customers.*, ROW_NUMBER() OVER (ORDER BY orders.amount DESC NULLS LAST) AS n FROM orders INNER JOIN customers ON orders.customer_id = customers.id"
+  ],
+  "snowflake": [
+   "SELECT orders.*, customers.*, ROW_NUMBER() OVER (ORDER BY orders.amount DESC NULLS LAST) AS n FROM orders INNER JOIN customers ON orders.customer_id = customers.id"
+  ],
+  "bigquery": [
+   "SELECT orders.*, customers.*, ROW_NUMBER() OVER (ORDER BY orders.amount DESC) AS n FROM orders INNER JOIN customers ON orders.customer_id = customers.id"
+  ],
+  "mysql": [
+   "SELECT orders.*, customers.*, ROW_NUMBER() OVER (ORDER BY orders.amount DESC) AS n FROM orders INNER JOIN customers ON orders.customer_id = customers.id"
+  ],
+  "asql<-duckdb": [
+   "from orders\n& customers on orders.customer_id = customers.id\nselect orders.*, customers.*, ROW_NUMBER() OVER (ORDER BY -orders.amount) AS n"
+  ]
+ },
+ "sql_star_and_column_ordered_in_tmp_cte": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT *, a + 1 AS d FROM t ORDER BY a NULLS FIRST LIMIT 3) SELECT * FROM __tmp1"
+  ],
+  "postgres": [
+   "WITH __tmp1 AS (SELECT *, a + 1 AS d FROM t ORDER BY a NULLS FIRST LIMIT 3) SELECT * FROM __tmp1"
+  ],
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT *, a + 1 AS d FROM t ORDER BY a NULLS FIRST LIMIT 3) SELECT * FROM __tmp1"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT *, a + 1 AS d FROM t ORDER BY a LIMIT 3) SELECT * FROM __tmp1"
+  ],
+  "mysql": [
+   "WITH __tmp1 AS (SELECT *, a + 1 AS d FROM t ORDER BY a LIMIT 3) SELECT * FROM __tmp1"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect *, a + 1 AS d\norder by a\nlimit 3 stash as __tmp1\n\nfrom __tmp1"
+  ]
+ },
+ "sql_star_and_column_distinct_in_tmp_cte": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT DISTINCT *, a + 1 AS d FROM t) SELECT * FROM __tmp1"
+  ],
+  "postgres": [
+   "WITH __tmp1 AS (SELECT DISTINCT *, a + 1 AS d FROM t) SELECT * FROM __tmp1"
+  ],
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT DISTINCT *, a + 1 AS d FROM t) SELECT * FROM __tmp1"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT DISTINCT *, a + 1 AS d FROM t) SELECT * FROM __tmp1"
+  ],
+  "mysql": [
+   "WITH __tmp1 AS (SELECT DISTINCT *, a + 1 AS d FROM t) SELECT * FROM __tmp1"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect distinct *, a + 1 AS d stash as __tmp1\n\nfrom __tmp1"
+  ]
+ },
+ "sql_star_and_column_in_another_tmp_cte": {
+  "duckdb": [
+   "WITH __tmp5 AS (SELECT *, a + 1 AS d FROM t) SELECT * FROM __tmp5"
+  ],
+  "postgres": [
+   "WITH __tmp5 AS (SELECT *, a + 1 AS d FROM t) SELECT * FROM __tmp5"
+  ],
+  "snowflake": [
+   "WITH __tmp5 AS (SELECT *, a + 1 AS d FROM t) SELECT * FROM __tmp5"
+  ],
+  "bigquery": [
+   "WITH __tmp5 AS (SELECT *, a + 1 AS d FROM t) SELECT * FROM __tmp5"
+  ],
+  "mysql": [
+   "WITH __tmp5 AS (SELECT *, a + 1 AS d FROM t) SELECT * FROM __tmp5"
+  ],
+  "asql<-duckdb": [
+   "from t\nextend a + 1 AS d stash as __tmp5\n\nfrom __tmp5"
+  ]
+ },
+ "sql_star_and_column_in_tmp_ctes_out_of_order": {
+  "duckdb": [
+   "WITH __tmp2 AS (SELECT *, a + 1 AS d FROM t), __tmp1 AS (SELECT *, d + 1 AS e FROM __tmp2) SELECT * FROM __tmp1"
+  ],
+  "postgres": [
+   "WITH __tmp2 AS (SELECT *, a + 1 AS d FROM t), __tmp1 AS (SELECT *, d + 1 AS e FROM __tmp2) SELECT * FROM __tmp1"
+  ],
+  "snowflake": [
+   "WITH __tmp2 AS (SELECT *, a + 1 AS d FROM t), __tmp1 AS (SELECT *, d + 1 AS e FROM __tmp2) SELECT * FROM __tmp1"
+  ],
+  "bigquery": [
+   "WITH __tmp2 AS (SELECT *, a + 1 AS d FROM t), __tmp1 AS (SELECT *, d + 1 AS e FROM __tmp2) SELECT * FROM __tmp1"
+  ],
+  "mysql": [
+   "WITH __tmp2 AS (SELECT *, a + 1 AS d FROM t), __tmp1 AS (SELECT *, d + 1 AS e FROM __tmp2) SELECT * FROM __tmp1"
+  ],
+  "asql<-duckdb": [
+   "from t\nextend a + 1 AS d stash as __tmp2\n\nfrom __tmp2\nextend d + 1 AS e stash as __tmp1\n\nfrom __tmp1"
+  ]
+ },
+ "sql_star_and_column_in_tmp_cte_read_twice": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT *, a + 1 AS d FROM t) SELECT __tmp1.*, o.* FROM __tmp1 JOIN __tmp1 AS o ON o.a = __tmp1.a"
+  ],
+  "postgres": [
+   "WITH __tmp1 AS (SELECT *, a + 1 AS d FROM t) SELECT __tmp1.*, o.* FROM __tmp1 JOIN __tmp1 AS o ON o.a = __tmp1.a"
+  ],
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT *, a + 1 AS d FROM t) SELECT __tmp1.*, o.* FROM __tmp1 JOIN __tmp1 AS o ON o.a = __tmp1.a"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT *, a + 1 AS d FROM t) SELECT __tmp1.*, o.* FROM __tmp1 JOIN __tmp1 AS o ON o.a = __tmp1.a"
+  ],
+  "mysql": [
+   "WITH __tmp1 AS (SELECT *, a + 1 AS d FROM t) SELECT __tmp1.*, o.* FROM __tmp1 JOIN __tmp1 AS o ON o.a = __tmp1.a"
+  ],
+  "asql<-duckdb": [
+   "from t\nextend a + 1 AS d stash as __tmp1\n\nfrom __tmp1\n& __tmp1 AS o on o.a = __tmp1.a\nselect __tmp1.*, o.*"
+  ]
+ },
+ "sql_exclude_and_read": {
+  "duckdb": [
+   "SELECT * EXCLUDE (a, b), F(a) AS b FROM t"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT * EXCLUDE (a, b), F(a) AS b FROM t"
+  ],
+  "bigquery": [
+   "SELECT * EXCEPT (a, b), f(a) AS b FROM t"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\nselect * EXCEPT (a, b), F(a) AS b"
+  ]
+ },
+ "sql_rename_and_read": {
+  "duckdb": [
+   "SELECT * EXCLUDE (a, c), a AS z, a + 1 AS c FROM t"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT * EXCLUDE (a, c), a AS z, a + 1 AS c FROM t"
+  ],
+  "bigquery": [
+   "SELECT * EXCEPT (a, c), a AS z, a + 1 AS c FROM t"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\nselect * EXCEPT (a, c), a AS z, a + 1 AS c"
+  ]
+ },
+ "sql_replace_and_read": {
+  "duckdb": [
+   "WITH _alias0_0 AS (SELECT * EXCLUDE (a, c), a + 1 AS c FROM t), _alias0_1 AS (SELECT *, c AS z FROM _alias0_0) SELECT * FROM _alias0_1"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "WITH _alias0_0 AS (SELECT * EXCLUDE (a, c), a + 1 AS c FROM t), _alias0_1 AS (SELECT *, c AS z FROM _alias0_0) SELECT * FROM _alias0_1"
+  ],
+  "bigquery": [
+   "WITH _alias0_0 AS (SELECT * EXCEPT (a, c), a + 1 AS c FROM t), _alias0_1 AS (SELECT *, c AS z FROM _alias0_0) SELECT * FROM _alias0_1"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\nselect * EXCEPT (a, c), a + 1 AS c stash as _alias0_0\n\nfrom _alias0_0\nselect *, c AS z stash as _alias0_1\n\nfrom _alias0_1"
+  ]
+ },
+ "sql_replace_twice_reading": {
+  "duckdb": [
+   "WITH _alias0_0 AS (SELECT * EXCLUDE (a, c), c + 1 AS a FROM t), _alias0_1 AS (SELECT *, a + 1 AS c FROM _alias0_0) SELECT * FROM _alias0_1"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "WITH _alias0_0 AS (SELECT * EXCLUDE (a, c), c + 1 AS a FROM t), _alias0_1 AS (SELECT *, a + 1 AS c FROM _alias0_0) SELECT * FROM _alias0_1"
+  ],
+  "bigquery": [
+   "WITH _alias0_0 AS (SELECT * EXCEPT (a, c), c + 1 AS a FROM t), _alias0_1 AS (SELECT *, a + 1 AS c FROM _alias0_0) SELECT * FROM _alias0_1"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\nselect * EXCEPT (a, c), c + 1 AS a stash as _alias0_0\n\nfrom _alias0_0\nselect *, a + 1 AS c stash as _alias0_1\n\nfrom _alias0_1"
+  ]
+ },
+ "sql_exclude_rename_replace": {
+  "duckdb": [
+   "SELECT * EXCLUDE (a, b, c), b AS z, c + 1 AS c FROM t"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT * EXCLUDE (a, b, c), b AS z, c + 1 AS c FROM t"
+  ],
+  "bigquery": [
+   "SELECT * EXCEPT (a, b, c), b AS z, c + 1 AS c FROM t"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\nselect * EXCEPT (a, b, c), b AS z, c + 1 AS c"
+  ]
+ },
+ "sql_exclude_unaliased_function": {
+  "duckdb": [
+   "WITH x AS (SELECT UPPER(a) AS upper_a, b FROM t) SELECT * EXCLUDE (b) FROM x"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "WITH x AS (SELECT UPPER(a) AS upper_a, b FROM t) SELECT * EXCLUDE (b) FROM x"
+  ],
+  "bigquery": [
+   "WITH x AS (SELECT UPPER(a) AS upper_a, b FROM t) SELECT * EXCEPT (b) FROM x"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\nselect UPPER(a) AS upper_a, b stash as x\n\nfrom x\nexcept b"
+  ]
+ },
+ "sql_exclude_unaliased_aggregate": {
+  "duckdb": [
+   "WITH x AS (SELECT a, SUM(b) AS sum_b FROM t GROUP BY a) SELECT * EXCLUDE (a) FROM x"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "WITH x AS (SELECT a, SUM(b) AS sum_b FROM t GROUP BY a) SELECT * EXCLUDE (a) FROM x"
+  ],
+  "bigquery": [
+   "WITH x AS (SELECT a, SUM(b) AS sum_b FROM t GROUP BY a) SELECT * EXCEPT (a) FROM x"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\ngroup by a\nselect a, SUM(b) AS sum_b stash as x\n\nfrom x\nexcept a"
+  ]
+ },
+ "sql_exclude_grouped": {
+  "duckdb": [
+   "SELECT * EXCLUDE (a) FROM t GROUP BY b, c"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT * EXCLUDE (a) FROM t GROUP BY b, c"
+  ],
+  "bigquery": [
+   "SELECT * EXCEPT (a) FROM t GROUP BY b, c"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\ngroup by b, c\nselect * EXCEPT (a)"
+  ]
+ },
+ "sql_rename_grouped": {
+  "duckdb": [
+   "SELECT * EXCLUDE (a), a AS z FROM t GROUP BY a, b"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT * EXCLUDE (a), a AS z FROM t GROUP BY a, b"
+  ],
+  "bigquery": [
+   "SELECT * EXCEPT (a), a AS z FROM t GROUP BY a, b"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\ngroup by a, b\nselect * EXCEPT (a), a AS z"
+  ]
+ },
+ "sql_replace_grouped": {
+  "duckdb": [
+   "SELECT * EXCLUDE (a), SUM(a) AS a FROM t GROUP BY b"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT * EXCLUDE (a), SUM(a) AS a FROM t GROUP BY b"
+  ],
+  "bigquery": [
+   "SELECT * EXCEPT (a), SUM(a) AS a FROM t GROUP BY b"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\ngroup by b\nselect * EXCEPT (a), SUM(a) AS a"
+  ]
+ },
+ "sql_exclude_having": {
+  "duckdb": [
+   "SELECT * EXCLUDE (a) FROM t GROUP BY b HAVING COUNT(*) > 1"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT * EXCLUDE (a) FROM t GROUP BY b HAVING COUNT(*) > 1"
+  ],
+  "bigquery": [
+   "SELECT * EXCEPT (a) FROM t GROUP BY b HAVING COUNT(*) > 1"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\ngroup by b\nhaving # > 1\nselect * EXCEPT (a)"
+  ]
+ },
+ "sql_exclude_distinct": {
+  "duckdb": [
+   "SELECT DISTINCT * EXCLUDE (a) FROM t"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT DISTINCT * EXCLUDE (a) FROM t"
+  ],
+  "bigquery": [
+   "SELECT DISTINCT * EXCEPT (a) FROM t"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\nexcept a\ndistinct"
+  ]
+ },
+ "sql_rename_distinct": {
+  "duckdb": [
+   "SELECT DISTINCT * EXCLUDE (a), a AS z FROM t"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT DISTINCT * EXCLUDE (a), a AS z FROM t"
+  ],
+  "bigquery": [
+   "SELECT DISTINCT * EXCEPT (a), a AS z FROM t"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\nrename a as z\ndistinct"
+  ]
+ },
+ "sql_exclude_qualify": {
+  "duckdb": [
+   "SELECT * EXCLUDE (a) FROM t QUALIFY ROW_NUMBER() OVER (PARTITION BY b ORDER BY c NULLS FIRST) = 1"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT * EXCLUDE (a) FROM t QUALIFY ROW_NUMBER() OVER (PARTITION BY b ORDER BY c NULLS FIRST) = 1"
+  ],
+  "bigquery": [
+   "SELECT * EXCEPT (a) FROM t QUALIFY ROW_NUMBER() OVER (PARTITION BY b ORDER BY c) = 1"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\nexcept a\nqualify ROW_NUMBER() OVER (PARTITION BY b ORDER BY c) = 1"
+  ]
+ },
+ "sql_replace_qualify": {
+  "duckdb": [
+   "SELECT * EXCLUDE (a), a + 1 AS a FROM t QUALIFY ROW_NUMBER() OVER (PARTITION BY b ORDER BY c NULLS FIRST) = 1"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT * EXCLUDE (a), a + 1 AS a FROM t QUALIFY ROW_NUMBER() OVER (PARTITION BY b ORDER BY c NULLS FIRST) = 1"
+  ],
+  "bigquery": [
+   "SELECT * EXCEPT (a), a + 1 AS a FROM t QUALIFY ROW_NUMBER() OVER (PARTITION BY b ORDER BY c) = 1"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\nreplace a with a + 1\nqualify ROW_NUMBER() OVER (PARTITION BY b ORDER BY c) = 1"
+  ]
+ },
+ "sql_exclude_limit": {
+  "duckdb": [
+   "SELECT * EXCLUDE (a) FROM t ORDER BY b NULLS FIRST LIMIT 3"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT * EXCLUDE (a) FROM t ORDER BY b NULLS FIRST LIMIT 3"
+  ],
+  "bigquery": [
+   "SELECT * EXCEPT (a) FROM t ORDER BY b LIMIT 3"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\nexcept a\norder by b\nlimit 3"
+  ]
+ },
+ "sql_rename_limit": {
+  "duckdb": [
+   "SELECT * EXCLUDE (a), a AS z FROM t LIMIT 3 OFFSET 1"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT * EXCLUDE (a), a AS z FROM t LIMIT 3 OFFSET 1"
+  ],
+  "bigquery": [
+   "SELECT * EXCEPT (a), a AS z FROM t LIMIT 3 OFFSET 1"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\nrename a as z\nlimit 3\noffset 1"
+  ]
+ },
+ "sql_extend_grouped": {
+  "duckdb": [
+   "SELECT *, COUNT(*) AS n FROM t GROUP BY ALL"
+  ],
+  "postgres": [
+   "SELECT *, COUNT(*) AS n FROM t GROUP BY ALL"
+  ],
+  "snowflake": [
+   "SELECT *, COUNT(*) AS n FROM t GROUP BY ALL"
+  ],
+  "bigquery": [
+   "SELECT *, COUNT(*) AS n FROM t GROUP BY ALL"
+  ],
+  "mysql": [
+   "SELECT *, COUNT(*) AS n FROM t GROUP BY ALL"
+  ],
+  "asql<-duckdb": "ERROR ASQLCompilationError"
  },
  "day_of_week_call": {
   "duckdb": [
@@ -4514,7 +4964,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "/* sample N% returns roughly N percent of rows */ /* The exact count varies (it's probabilistic) */\nfrom orders TABLESAMPLE BERNOULLI (10 PERCENT)"
+   "/* sample N% returns roughly N percent of rows */ /* The exact count varies (it's probabilistic) */\nfrom orders\nsample 10%"
   ]
  },
  "playground:sampling:Stratified Sample": {
@@ -4586,7 +5036,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "/* unpivot turns columns into rows */ /* Useful for normalizing wide tables */\nfrom quarterly_metrics UNPIVOT(value FOR quarter IN (q1, q2, q3, q4))"
+   "/* unpivot turns columns into rows */ /* Useful for normalizing wide tables */\nfrom quarterly_metrics\nunpivot q1, q2, q3, q4 into quarter, value"
   ]
  },
  "playground:reshaping:Explode Array": {
@@ -4606,7 +5056,7 @@
    "/* explode expands array elements into rows */ /* Each array element becomes a separate row */ SELECT post_id, title, tag FROM posts CROSS JOIN UNNEST(tags) AS tag(tag)"
   ],
   "asql<-duckdb": [
-   "/* explode expands array elements into rows */ /* Each array element becomes a separate row */\nfrom posts\ncross join UNNEST(tags) AS tag(tag)\nselect post_id, title, tag"
+   "/* explode expands array elements into rows */ /* Each array element becomes a separate row */\nfrom posts\nexplode tags as tag\nselect post_id, title, tag"
   ]
  },
  "playground:reshaping:Explode and Aggregate": {
@@ -4626,7 +5076,7 @@
    "/* Common pattern: explode then aggregate */ /* Find most used tags across all posts */ SELECT tag, COUNT(*) AS post_count FROM posts CROSS JOIN UNNEST(tags) AS tag(tag) GROUP BY tag ORDER BY post_count DESC"
   ],
   "asql<-duckdb": [
-   "/* Common pattern: explode then aggregate */ /* Find most used tags across all posts */\nfrom posts\ncross join UNNEST(tags) AS tag(tag)\ngroup by tag\nselect tag, # AS post_count\norder by -post_count"
+   "/* Common pattern: explode then aggregate */ /* Find most used tags across all posts */\nfrom posts\nexplode tags as tag\ngroup by tag\nselect tag, # AS post_count\norder by -post_count"
   ]
  },
  "playground:column_operators:Exclude Columns": {
@@ -4642,7 +5092,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "/* except removes columns from SELECT * */ /* Useful for hiding sensitive data */\nfrom users\nselect * EXCEPT (internal_notes, password_hash)"
+   "/* except removes columns from SELECT * */ /* Useful for hiding sensitive data */\nfrom users\nexcept internal_notes, password_hash"
   ]
  },
  "playground:column_operators:Rename Columns": {
@@ -4658,7 +5108,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "/* rename changes column names */ /* Can rename multiple columns at once */\nfrom users\nselect * EXCEPT (id, name), id AS user_id, name AS full_name"
+   "/* rename changes column names */ /* Can rename multiple columns at once */\nfrom users\nrename id as user_id, name as full_name"
   ]
  },
  "playground:column_operators:Replace Column Values": {
@@ -4674,7 +5124,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "/* replace transforms column values */ /* The column keeps its name but gets new values */\nfrom users\nselect * EXCEPT (email, name), UPPER(name) AS name, LOWER(email) AS email"
+   "/* replace transforms column values */ /* The column keeps its name but gets new values */\nfrom users\nreplace name with UPPER(name), email with LOWER(email)"
   ]
  },
  "playground:column_operators:Combined Column Ops": {
@@ -4690,7 +5140,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from customers\nselect * EXCEPT (internal_id) stash as __tmp1\n\nfrom __tmp1\nselect * EXCEPT (name), name AS customer_name stash as __tmp2\n\nfrom __tmp2\nselect * EXCEPT (email), LOWER(email) AS email"
+   "from customers\nexcept internal_id stash as __tmp1\n\nfrom __tmp1\nrename name as customer_name stash as __tmp2\n\nfrom __tmp2\nreplace email with LOWER(email)"
   ]
  },
  "playground:count_inference:Count Rows": {
@@ -5164,7 +5614,7 @@
    "WITH __tmp1 AS (SELECT region, SUM((amount - discount)) AS net_revenue, SUM(discount) AS discounts FROM orders WHERE (amount - discount) > 0 GROUP BY region), __tmp2 AS (SELECT *, (discounts / NULLIF(net_revenue, 0)) AS discount_rate FROM __tmp1) SELECT * FROM __tmp2 ORDER BY net_revenue DESC"
   ],
   "asql<-duckdb": [
-   "from orders\nwhere (amount - discount) > 0\ngroup by region\nselect region, SUM((amount - discount)) AS net_revenue, SUM(discount) AS discounts stash as __tmp1\n\nfrom __tmp1\nselect *, (discounts / NULLIF(net_revenue, 0)) AS discount_rate stash as __tmp2\n\nfrom __tmp2\norder by -net_revenue"
+   "from orders\nwhere (amount - discount) > 0\ngroup by region\nselect region, SUM((amount - discount)) AS net_revenue, SUM(discount) AS discounts stash as __tmp1\n\nfrom __tmp1\nextend (discounts / NULLIF(net_revenue, 0)) AS discount_rate stash as __tmp2\n\nfrom __tmp2\norder by -net_revenue"
   ]
  },
  "docs:README.md#1": {
@@ -5200,7 +5650,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from users\nselect * EXCEPT (internal_notes, password_hash)"
+   "from users\nexcept internal_notes, password_hash"
   ]
  },
  "docs:coming-from/dbt.md#2": {
@@ -5272,7 +5722,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar))"
+   "from monthly_metrics\nunpivot jan, feb, mar into month, value"
   ]
  },
  "docs:coming-from/dbt.md#6": {
@@ -5308,7 +5758,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from users\nselect * EXCEPT (internal_notes, password_hash)"
+   "from users\nexcept internal_notes, password_hash"
   ]
  },
  "docs:coming-from/dbt.md#8": {
@@ -5476,7 +5926,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar))"
+   "from monthly_metrics\nunpivot jan, feb, mar into month, value"
   ]
  },
  "docs:coming-from/pandas.md#7": {
@@ -5612,7 +6062,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from orders\nselect * EXCEPT (amount, region), amount ?? 0 AS amount, region ?? 'Unknown' AS region"
+   "from orders\nreplace amount with amount ?? 0, region with region ?? 'Unknown'"
   ]
  },
  "docs:coming-from/sql.md#1": {
@@ -6182,7 +6632,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from users\nselect * EXCEPT (password_hash) stash as __tmp1\n\nfrom __tmp1\nselect * EXCEPT (id), id AS user_id stash as __tmp2\n\nfrom __tmp2\nselect * EXCEPT (name), UPPER(name) AS name"
+   "from users\nexcept password_hash stash as __tmp1\n\nfrom __tmp1\nrename id as user_id stash as __tmp2\n\nfrom __tmp2\nreplace name with UPPER(name)"
   ]
  },
  "docs:examples.md#1": {
@@ -7296,7 +7746,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from users\nselect * EXCEPT (internal_notes, password_hash)"
+   "from users\nexcept internal_notes, password_hash"
   ]
  },
  "docs:index.md#12": {
@@ -7312,7 +7762,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from users\nselect * EXCEPT (id), id AS user_id"
+   "from users\nrename id as user_id"
   ]
  },
  "docs:index.md#13": {
@@ -7328,7 +7778,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from users\nselect * EXCEPT (age, name), UPPER(name) AS name, ROUND(age / 10) * 10 AS age"
+   "from users\nreplace name with UPPER(name), age with ROUND(age / 10) * 10"
   ]
  },
  "docs:index.md#14": {
@@ -7366,7 +7816,7 @@
    "WITH __tmp1 AS (SELECT region, SUM(amount) AS revenue, SUM(discount) AS discounts FROM orders WHERE status = 'paid' GROUP BY region), __tmp2 AS (SELECT *, ((revenue - discounts) / NULLIF(revenue, 0)) AS net_share FROM __tmp1) SELECT * FROM __tmp2"
   ],
   "asql<-duckdb": [
-   "from orders\nwhere status = 'paid'\ngroup by region\nselect region, SUM(amount) AS revenue, SUM(discount) AS discounts stash as __tmp1\n\nfrom __tmp1\nselect *, ((revenue - discounts) / NULLIF(revenue, 0)) AS net_share stash as __tmp2\n\nfrom __tmp2"
+   "from orders\nwhere status = 'paid'\ngroup by region\nselect region, SUM(amount) AS revenue, SUM(discount) AS discounts stash as __tmp1\n\nfrom __tmp1\nextend ((revenue - discounts) / NULLIF(revenue, 0)) AS net_share stash as __tmp2\n\nfrom __tmp2"
   ]
  },
  "docs:quick_start.md#1": {
@@ -7862,7 +8312,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from users\nselect * EXCEPT (internal_notes, password_hash)"
+   "from users\nexcept internal_notes, password_hash"
   ]
  },
  "docs:reference/keywords.md#6": {
@@ -7878,7 +8328,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from users\nselect * EXCEPT (id, name), id AS user_id, name AS full_name"
+   "from users\nrename id as user_id, name as full_name"
   ]
  },
  "docs:reference/keywords.md#7": {
@@ -7894,7 +8344,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from users\nselect * EXCEPT (email, name), UPPER(name) AS name, LOWER(email) AS email"
+   "from users\nreplace name with UPPER(name), email with LOWER(email)"
   ]
  },
  "docs:reference/keywords.md#8": {
@@ -7926,7 +8376,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar))"
+   "from monthly_metrics\nunpivot jan, feb, mar into month, value"
   ]
  },
  "docs:reference/keywords.md#10": {
@@ -7946,7 +8396,7 @@
    "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag(tag)"
   ],
   "asql<-duckdb": [
-   "from posts\ncross join UNNEST(tags) AS tag(tag)"
+   "from posts\nexplode tags as tag"
   ]
  },
  "docs:reference/keywords.md#11": {
@@ -7966,7 +8416,7 @@
    "WITH __tmp1 AS (SELECT *, amount * 1.1 AS amount_with_tax FROM orders) SELECT * FROM __tmp1"
   ],
   "asql<-duckdb": [
-   "from orders\nselect *, amount * 1.1 AS amount_with_tax stash as __tmp1\n\nfrom __tmp1"
+   "from orders\nextend amount * 1.1 AS amount_with_tax stash as __tmp1\n\nfrom __tmp1"
   ]
  },
  "docs:reference/keywords.md#12": {
@@ -8566,7 +9016,7 @@
    "WITH __tmp1 AS (SELECT region, SUM(amount) AS revenue, SUM(discount) AS discounts FROM orders GROUP BY region), __tmp2 AS (SELECT *, (discounts / NULLIF(revenue, 0)) AS discount_rate FROM __tmp1) SELECT * FROM __tmp2"
   ],
   "asql<-duckdb": [
-   "from orders\ngroup by region\nselect region, SUM(amount) AS revenue, SUM(discount) AS discounts stash as __tmp1\n\nfrom __tmp1\nselect *, (discounts / NULLIF(revenue, 0)) AS discount_rate stash as __tmp2\n\nfrom __tmp2"
+   "from orders\ngroup by region\nselect region, SUM(amount) AS revenue, SUM(discount) AS discounts stash as __tmp1\n\nfrom __tmp1\nextend (discounts / NULLIF(revenue, 0)) AS discount_rate stash as __tmp2\n\nfrom __tmp2"
   ]
  },
  "docs:syntax/definitions.md#2": {
@@ -9126,7 +9576,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar, apr))"
+   "from monthly_metrics\nunpivot jan, feb, mar, apr into month, value"
   ]
  },
  "docs:syntax/pivot-unpivot.md#6": {
@@ -9142,7 +9592,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from quarterly_metrics UNPIVOT(value FOR quarter IN (q1, q2, q3, q4))"
+   "from quarterly_metrics\nunpivot q1, q2, q3, q4 into quarter, value"
   ]
  },
  "docs:syntax/pivot-unpivot.md#7": {
@@ -9162,7 +9612,7 @@
    "SELECT * FROM posts CROSS JOIN UNNEST(tags) AS tag(tag)"
   ],
   "asql<-duckdb": [
-   "from posts\ncross join UNNEST(tags) AS tag(tag)"
+   "from posts\nexplode tags as tag"
   ]
  },
  "docs:syntax/pivot-unpivot.md#8": {
@@ -9182,7 +9632,7 @@
    "SELECT post_id, title, tag FROM posts CROSS JOIN UNNEST(tags) AS tag(tag)"
   ],
   "asql<-duckdb": [
-   "from posts\ncross join UNNEST(tags) AS tag(tag)\nselect post_id, title, tag"
+   "from posts\nexplode tags as tag\nselect post_id, title, tag"
   ]
  },
  "docs:syntax/pivot-unpivot.md#9": {
@@ -9202,7 +9652,7 @@
    "SELECT tag, COUNT(*) AS post_count FROM posts CROSS JOIN UNNEST(tags) AS tag(tag) GROUP BY tag ORDER BY post_count DESC LIMIT 10"
   ],
   "asql<-duckdb": [
-   "from posts\ncross join UNNEST(tags) AS tag(tag)\ngroup by tag\nselect tag, # AS post_count\norder by -post_count\nlimit 10"
+   "from posts\nexplode tags as tag\ngroup by tag\nselect tag, # AS post_count\norder by -post_count\nlimit 10"
   ]
  },
  "docs:syntax/pivot-unpivot.md#10": {
@@ -9218,7 +9668,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from users\nselect * EXCEPT (internal_notes, password_hash)"
+   "from users\nexcept internal_notes, password_hash"
   ]
  },
  "docs:syntax/pivot-unpivot.md#11": {
@@ -9234,7 +9684,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from users\nselect * EXCEPT (id, name), id AS user_id, name AS user_name"
+   "from users\nrename id as user_id, name as user_name"
   ]
  },
  "docs:syntax/pivot-unpivot.md#12": {
@@ -9250,7 +9700,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from users\nselect * EXCEPT (password_hash) stash as __tmp1\n\nfrom __tmp1\nselect * EXCEPT (id), id AS user_id stash as __tmp2\n\nfrom __tmp2\nselect * EXCEPT (name), UPPER(name) AS name"
+   "from users\nexcept password_hash stash as __tmp1\n\nfrom __tmp1\nrename id as user_id stash as __tmp2\n\nfrom __tmp2\nreplace name with UPPER(name)"
   ]
  },
  "docs:syntax/window-functions.md#1": {
