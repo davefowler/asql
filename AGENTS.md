@@ -24,6 +24,13 @@ Docker build on every PR; `.github/workflows/docs.yml` builds the docs. A PR
 is mergeable when all of them are green. Dependabot opens a grouped PR a week
 per ecosystem (uv, npm, GitHub Actions).
 
+`.github/workflows/sqlglot-latest.yml` runs `just test` every Monday on the
+newest sqlglot release, past the pin in `pyproject.toml` (the looser pin and
+the new lock stay in the job), and opens or updates an issue titled
+"sqlglot <version> breaks asql" when it fails. `tests/test_sqlglot_signatures.py`
+is the first thing to read in such a failure: it names an overridden sqlglot
+method whose signature changed.
+
 `tests/execution/` runs compiled SQL on every database it can reach: DuckDB
 always, PostgreSQL when `ASQL_TEST_POSTGRES_URL` points at a server
 (`postgresql://postgres:postgres@localhost:5432/postgres`); each executor

@@ -49,14 +49,14 @@ from events
 - DuckDB: `TRY_CAST(value AS INT)` ✅
 - BigQuery: `SAFE_CAST(value AS INT64)` ✅
 - Redshift: `TRY_CAST(value AS INTEGER)` ✅
-- Snowflake: ⚠️ `TRY_CAST` there takes text only, so it is kept when the argument is known to be text and otherwise compiles to a plain `CAST`
+- Snowflake: `TRY_CAST(CAST(value AS VARCHAR) AS INT)` ✅ (Snowflake's `TRY_CAST` takes text only, so an argument that is not known to be text is cast to text first; a string literal, a `::text` cast or a concatenation is passed as written)
 - PostgreSQL: ❌ **Not supported** - raises `ASQLDialectError`
 - MySQL: ❌ **Not supported** - raises `ASQLDialectError`
 - SQLite: ❌ **Not supported** - raises `ASQLDialectError`
 
-These databases have no cast that returns NULL on failure. ASQL raises instead of compiling to `CAST`, which would fail on the rows `try_cast` is there for.
+These databases have no cast that returns NULL on failure. ASQL raises instead of compiling to `CAST`, which on PostgreSQL and MySQL would fail on the rows `try_cast` is there for, and on SQLite would turn them into 0 (`CAST('abc' AS INTEGER)` is 0 there, `CAST('12abc' AS INTEGER)` is 12).
 
-**Workaround for unsupported dialects**: Use a plain cast (`value::int`) where the input is known to be clean, or test the value first (`value matches '^-?[0-9]+$' ? value::int : null`). The error message says the same, with the cast as it was written.
+**Workaround for unsupported dialects**: Use a plain cast (`value::int`) where the input is known to be clean, or test the value first (`value matches '^-?[0-9]+$' ? value::int : null`). On SQLite, whose stock build has no regular expressions, test an integer with `value::int::text = value ? value::int : null`, which keeps text that is exactly an integer. The error message says the same, with the cast as it was written.
 
 ---
 
@@ -99,7 +99,7 @@ group by rollup(year(date), month(date)) (
 | Feature | BigQuery | Snowflake | DuckDB | PostgreSQL | MySQL | SQLite | Redshift |
 |---------|----------|-----------|--------|------------|-------|--------|----------|
 | Column operators (`except`, `rename`, `replace`) | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
-| `try_cast` | ✅ | ⚠️ | ✅ | ❌ | ❌ | ❌ | ✅ |
+| `try_cast` | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ |
 | `spine by` (basic) | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ |
 | `spine by` with ROLLUP/CUBE | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ❌ | ⚠️ |
 | `generate_series` for spines | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ |

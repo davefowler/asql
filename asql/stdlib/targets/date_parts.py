@@ -200,3 +200,49 @@ def transform_timestamp_literals(ast: exp.Expr) -> exp.Expr:
         if isinstance(node.this, exp.Literal) and node.args.get("zone") is None:
             node.replace(exp.cast(node.this.copy(), exp.DataType.Type.TIMESTAMP))
     return ast
+
+
+def _replace_day_of_week(
+    ast: exp.Expr, zero_based: t.Callable[[exp.Expr], exp.Expr]
+) -> exp.Expr:
+    """Swap every DayOfWeek for `zero_based(operand)`: 0 (Sunday) to 6.
+
+    A node that counts from 1 (none is built by ASQL's own syntax) gets `+ 1`.
+    """
+    for node in list(ast.find_all(exp.DayOfWeek)):
+        spelled = zero_based(node.this.copy())
+        if not node.args.get("zero_based"):
+            spelled = exp.paren(exp.Add(this=spelled, expression=exp.Literal.number(1)))
+        spelled.comments = node.comments
+        if node is ast:
+            ast = spelled
+        else:
+            node.replace(spelled)
+    return ast
+
+
+def transform_sqlite_day_of_week(ast: exp.Expr) -> exp.Expr:
+    """SQLite has no day-of-week function: `strftime('%w', d)` is '0' (Sunday)
+    to '6' as text, so it is cast to a number."""
+    return _replace_day_of_week(
+        ast,
+        lambda operand: exp.cast(
+            exp.func("STRFTIME", exp.Literal.string("%w"), operand),
+            exp.DataType.Type.INT,
+        ),
+    )
+
+
+def transform_snowflake_day_of_week(ast: exp.Expr) -> exp.Expr:
+    """Snowflake's DAYOFWEEK follows the session's WEEK_START parameter (0 to
+    6 from Sunday only under the default). DAYOFWEEKISO is 1 (Monday) to 7
+    (Sunday) whatever the session says, so modulo 7 it is 0 (Sunday) to 6."""
+    return _replace_day_of_week(
+        ast,
+        lambda operand: exp.paren(
+            exp.Mod(
+                this=exp.DayOfWeekIso(this=operand),
+                expression=exp.Literal.number(7),
+            )
+        ),
+    )

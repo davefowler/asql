@@ -279,7 +279,8 @@ class VisualASQLGenerator(Generator):
         exp.Except: "except",
     }
 
-    def __init__(self, schema: MappingSchema | None = None, **kwargs: t.Any) -> None:
+    def __init__(self, *, schema: MappingSchema | None = None, **kwargs: t.Any) -> None:
+        # `schema` is keyword-only: a positional argument is sqlglot's `pretty`.
         super().__init__(**kwargs)
         self._schema = schema
         # ids of the nodes whose comments a transform already carries

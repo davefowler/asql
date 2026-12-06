@@ -67,7 +67,7 @@ Extract specific parts (returns integers, not dates):
 | `quarter of year date` | 1-4 | 2 |
 
 !!! note "Numbering follows the database"
-    Extraction compiles to the database's own function, so numbering can differ by dialect: `week of year` is the ISO week (1-53) on PostgreSQL and DuckDB, but BigQuery's `EXTRACT(WEEK)` counts Sunday-start weeks from 0, and Snowflake's follows its `WEEK_OF_YEAR_POLICY` setting. `day of week` is the exception: it is 0 (Sunday) to 6 (Saturday) on every dialect, with an offset where the database's own function counts from 1 (BigQuery, MySQL). Use `week(date)` truncation when you need weeks that line up across dialects. There is no `year of ...` extraction form; use `extract(year from date)`.
+    Extraction compiles to the database's own function, so numbering can differ by dialect: `week of year` is the ISO week (1-53) on PostgreSQL and DuckDB, but BigQuery's `EXTRACT(WEEK)` counts Sunday-start weeks from 0, and Snowflake's follows its `WEEK_OF_YEAR_POLICY` setting. `day of week` is the exception: it is 0 (Sunday) to 6 (Saturday) on every dialect, with an offset where the database's own function counts from 1 (BigQuery, MySQL), `strftime('%w', ...)` on SQLite, and `DAYOFWEEKISO(date) % 7` on Snowflake, whose `DAYOFWEEK` changes with the session's `WEEK_START` parameter. Use `week(date)` truncation when you need weeks that line up across dialects. There is no `year of ...` extraction form; use `extract(year from date)`.
 
 Comparing a truncating unit function with a number, such as `year(created_at) = 2024`, is a compile error because it compares a date with an integer. Write `extract(year from created_at) = 2024` or filter on a date range.
 
