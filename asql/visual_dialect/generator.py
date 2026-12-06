@@ -619,8 +619,8 @@ class VisualASQLGenerator(Generator):
 
         stage = Stage(expression, self.REGISTRY, name=cte_name, known=known_ctes)
         stage.continues = continues
-        if stage.id in self._spelled.plain:
-            stage.skip = reads_back.as_clauses
+        stage.skip = self._spelled.skip(stage.id)
+        stage.as_built = self._spelled.as_built
         # Column references in the query: the columns of a table no schema has.
         self._inferred = self._extract_columns_from_query(expression)
 

@@ -170,3 +170,23 @@ STEP_PRINT_HOOK = plugin.diagnostic(
         "stops."
     ),
 )
+
+ASQL_NOT_READ_BACK = plugin.diagnostic(
+    "ERR-ASQL-NOT-READ-BACK",
+    title="A query that cannot be written as ASQL that reads back the same",
+    message=("This query cannot be written as ASQL that reads back the same: {why}"),
+    fix=(
+        "Keep the query as it is written. If it came from SQL, change the "
+        "part named above to something ASQL reads the same way (`x IS NULL` "
+        "for a comparison with NULL) and convert again."
+    ),
+    doc=(
+        "A query written as ASQL, or as the visual editor's JSON, with a "
+        "step written by its own spelling (`except a`, `sample 5`, a "
+        "plugin's step) is read again before it is returned. This one read "
+        "back as another query, also with every such step written as its "
+        "plain clauses: some part of it has no ASQL that means the same. "
+        "The text is not handed over, since compiling it would give other "
+        "rows without a word."
+    ),
+)

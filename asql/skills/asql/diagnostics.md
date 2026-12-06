@@ -55,6 +55,13 @@ A function that cannot take these arguments. The function exists and has no read
 - Message: {name}() cannot be called with these arguments
 - Fix: Check what {name}() takes in the function reference: an argument is missing, or is of a kind the function does not accept.
 
+### ERR-ASQL-NOT-READ-BACK
+
+A query that cannot be written as ASQL that reads back the same. A query written as ASQL, or as the visual editor's JSON, with a step written by its own spelling (`except a`, `sample 5`, a plugin's step) is read again before it is returned. This one read back as another query, also with every such step written as its plain clauses: some part of it has no ASQL that means the same. The text is not handed over, since compiling it would give other rows without a word.
+
+- Message: This query cannot be written as ASQL that reads back the same: {why}
+- Fix: Keep the query as it is written. If it came from SQL, change the part named above to something ASQL reads the same way (`x IS NULL` for a comparison with NULL) and convert again.
+
 ### ERR-ATTRIBUTE-AMBIGUOUS
 
 An attribute is declared on several models. `buyer.country` is read from the one model whose grain is the relationship's entity and that declares the attribute. With two such models the values could differ, and ASQL does not pick one.

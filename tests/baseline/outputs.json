@@ -3826,7 +3826,7 @@
    "SELECT * FROM t ORDER BY -y DESC, (-x) DESC"
   ],
   "asql<-duckdb": [
-   "from t\norder by --y, -(-x)"
+   "from t\norder by -(-y), -(-x)"
   ]
  },
  "explode_twice": {

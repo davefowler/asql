@@ -156,6 +156,9 @@ class Stage:
         # Steps the writer leaves out for this stage: it is being written
         # as its clauses, because a spelling did not read back as the query.
         self.skip: t.Callable[[StepDef], bool] | None = None
+        # Write what the skipped steps built, also where one of them has no
+        # hook and would be written as its text.
+        self.as_built = False
 
     def pieces(self) -> list[tuple[str, exp.Expr]]:
         """Every filled slot with its node, in the order they are written."""
@@ -287,6 +290,8 @@ class Stage:
         if origin is None:
             return None
         step = self.registry.steps.get(origin.keyword)
+        if self.as_built and (step is None or self._skipped(step)):
+            return None
         return origin if step is None or not step.written else None
 
     def replay(self, origin: StepOrigin, w: t.Any) -> str:

@@ -451,7 +451,8 @@ class ASQLGenerator(Generator):
 
         if expression.args.get("desc"):
             if descending_style == "prefix":
-                return f"-{col}{nulls}"
+                # `--y` would start a comment
+                return f"-({col}){nulls}" if col.startswith("-") else f"-{col}{nulls}"
             return f"{col} DESC{nulls}"
         return f"{col}{nulls}"
 
@@ -634,8 +635,9 @@ class ASQLGenerator(Generator):
         stage = Stage(expression, self.REGISTRY, name=stage_name)
         stage.continues = continues
         stage.id = stage_id
-        if self._spelled is not None and stage_id in self._spelled.plain:
-            stage.skip = reads_back.as_clauses
+        if self._spelled is not None:
+            stage.skip = self._spelled.skip(stage_id)
+            stage.as_built = self._spelled.as_built
         steps = [
             line
             for slot, node in stage.pieces()

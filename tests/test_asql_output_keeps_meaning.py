@@ -244,10 +244,6 @@ _WRONG: dict[str, list[tuple[str, str]]] = {
         ("docs:syntax/window-functions.md#4", "asql_as_asql"),
         ("docs:syntax/window-functions.md#4", "sql_as_asql"),
     ],
-    "`order by - -y` is printed with nothing after `order by`": [
-        ("order_by_negated_desc", "asql_as_asql"),
-        ("order_by_negated_desc", "sql_as_asql"),
-    ],
     "PIVOT read as SQL is printed in a form ASQL does not parse back": [
         ("pivot_after_join", "sql_as_asql"),
         ("pivot_after_limit", "sql_as_asql"),
@@ -324,7 +320,12 @@ class _Refused(Exception):
 
 
 # A writer that cannot print a query says so; it does not print another.
-_REFUSALS = ("ERR-NO-ASQL-SPELLING", "ERR-SQL-", "ERR-STEP-NOT-WRITTEN")
+_REFUSALS = (
+    "ERR-NO-ASQL-SPELLING",
+    "ERR-SQL-",
+    "ERR-STEP-NOT-WRITTEN",
+    "ERR-ASQL-NOT-READ-BACK",
+)
 
 
 def _written(write: t.Callable[[], list[str]]) -> list[str]:

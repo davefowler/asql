@@ -482,11 +482,15 @@ class TestAStepWithNoHookInAPluginDef:
         assert raised.value.code == "ERR-STEP-NOT-WRITTEN"
 
     @pytest.mark.parametrize("write", ["asql", "visual_asql"])
-    def test_a_def_of_several_steps_is_written_or_refused(self, write: str) -> None:
+    def test_a_def_of_several_steps_is_refused(self, write: str) -> None:
         # The call stands for one step; with more in the body it is the
         # steps that are written, and the one with no hook has no text.
-        written = _written_or_refused("from t fresh_three()", [self._plugin()], write)
-        assert written is None
+        with pytest.raises(ASQLCompilationError) as raised:
+            asql.transpile(
+                "from t fresh_three()", write=write, plugins=[self._plugin()]
+            )
+        assert raised.value.code == "ERR-STEP-NOT-WRITTEN"
+        assert "`newest`" in str(raised.value)
 
 
 class TestAStepWithNoHookThatClosesItsStage:
@@ -610,12 +614,147 @@ def _written_or_refused(query: str, plugins: list[Plugin], write: str) -> str | 
     except ASQLCompilationError as refused:
         code = refused.code
     if code is not None:
-        assert code in ("ERR-STEP-NOT-WRITTEN", "ERR-STEP-PRINT-HOOK")
+        assert code in _REFUSALS
         return None
     if write == "visual_asql":
         written = json_to_asql(json.loads(written), registry)
-    assert asql.transpile(written, plugins=plugins) == expected, written
+    again = asql.transpile(written, plugins=plugins)
+    assert _sql_trees(again) == _sql_trees(expected), written
     return written
+
+
+_REFUSALS = ("ERR-STEP-NOT-WRITTEN", "ERR-STEP-PRINT-HOOK", "ERR-ASQL-NOT-READ-BACK")
+
+
+def _sql_trees(statements: list[str]) -> list[exp.Expr]:
+    def bare(node: exp.Expr) -> exp.Expr:
+        return node.this if isinstance(node, exp.Paren) else node
+
+    return [sqlglot.parse_one(sql, read="duckdb").transform(bare) for sql in statements]
+
+
+def _newest_with_a_hook() -> Plugin:
+    """`newest <column>` with a correct `print` hook, found in SQL too."""
+    plugin = Plugin("newest")
+
+    def found(stage: t.Any, order: exp.Order) -> bool:
+        keys = order.expressions
+        return len(keys) == 1 and bool(keys[0].args.get("desc"))
+
+    @plugin.step(
+        "newest",
+        reads_output=False,
+        slot="order",
+        recognise=found,
+        print=lambda stage, order, w: f"newest {w.sql(order.expressions[0].this)}",
+    )
+    def newest(p: t.Any, query: exp.Query) -> exp.Query:
+        key = p.expect(p._parse_column(), "a column", after="newest")
+        return query.order_by(exp.Ordered(this=key, desc=True), copy=False)
+
+    return plugin
+
+
+class TestWhatIsComparedWhenReadingBack:
+    """Like with like: SQL that was never ASQL is not held to the SQL ASQL
+    would compile it to where the two say the same."""
+
+    def test_a_star_over_a_join_is_the_tables_stars(self) -> None:
+        # ASQL writes `*` over a join as `t.*, u.*`.
+        dialect = ASQL.with_plugins([_newest_with_a_hook()])
+        sql = "SELECT * FROM t JOIN u ON t.id = u.id ORDER BY a DESC"
+        assert sqlglot.transpile(sql, read="duckdb", write=dialect) == [
+            "from t\n& u on t.id = u.id\nnewest a"
+        ]
+
+    def test_a_mismatch_the_hook_did_not_make_does_not_name_it(self) -> None:
+        # `b = NULL` is written `b = NULL`, which ASQL reads as IS NULL
+        # (older than the check): not what `newest` wrote.
+        dialect = ASQL.with_plugins([_newest_with_a_hook()])
+        sql = "SELECT * FROM t WHERE b = NULL ORDER BY a DESC"
+        with pytest.raises(ASQLCompilationError) as raised:
+            sqlglot.transpile(sql, read="duckdb", write=dialect)
+        assert raised.value.code == "ERR-ASQL-NOT-READ-BACK"
+        assert "newest" not in str(raised.value)
+
+    def test_a_hook_that_wrote_another_query_is_named(self) -> None:
+        plugin = Plugin("newest")
+
+        @plugin.step(
+            "newest",
+            reads_output=False,
+            slot="order",
+            recognise=lambda stage, order: True,
+            print=lambda stage, order, w: f"newest {w.sql(order.expressions[0].this)}",
+        )
+        def newest(p: t.Any, query: exp.Query) -> exp.Query:
+            key = p.expect(p._parse_column(), "a column", after="newest")
+            return query.order_by(exp.Ordered(this=key, desc=True), copy=False)
+
+        dialect = ASQL.with_plugins([plugin])
+        with pytest.raises(ASQLCompilationError) as raised:
+            sqlglot.transpile(
+                "SELECT * FROM t ORDER BY a", read="duckdb", write=dialect
+            )
+        assert raised.value.code == "ERR-STEP-PRINT-HOOK"
+        assert "`newest`" in str(raised.value)
+
+
+class TestAStatementThatCannotBeWrittenToReadBack:
+    """Checked, and found to read as another query however it is written:
+    refused, not handed over."""
+
+    SQL = "WITH x AS (SELECT * FROM t WHERE b = NULL) SELECT * EXCLUDE (a) FROM x"
+
+    @pytest.mark.parametrize("write", ["asql", "visual_asql"])
+    def test_is_a_coded_error_that_says_what_differs(self, write: str) -> None:
+        with pytest.raises(ASQLCompilationError) as raised:
+            sqlglot.transpile(self.SQL, read="duckdb", write=write)
+        assert raised.value.code == "ERR-ASQL-NOT-READ-BACK"
+        assert "IS NULL" in str(raised.value) and "= NULL" in str(raised.value)
+
+    def test_a_statement_of_plain_clauses_is_not_checked(self) -> None:
+        # Not in this change: the plain writer is as it was (issue 47).
+        assert sqlglot.transpile(
+            "SELECT * FROM t WHERE b = NULL", read="duckdb", write="asql"
+        ) == ["from t\nwhere b = NULL"]
+
+
+class TestACrashWhileReadingBack:
+    def test_surfaces_as_itself(self) -> None:
+        # A step that fails the second time it parses: a bug, not a query
+        # that reads differently, and not the fault of a print hook.
+        calls: list[int] = []
+        plugin = Plugin("brittle")
+
+        @plugin.step("brittle", reads_output=False, print=lambda s, n, w: "brittle")
+        def brittle(p: t.Any, query: exp.Query) -> exp.Query:
+            calls.append(1)
+            if len(calls) > 1:
+                raise ZeroDivisionError("a bug in the step")
+            return query.limit(1, copy=False)
+
+        with pytest.raises(ZeroDivisionError):
+            asql.transpile("from t brittle", write="asql", plugins=[plugin])
+
+
+class TestEverySpellingIsReadBack:
+    """Not only the steps found by what a SELECT looks like: whatever a
+    hook of the language writes that is not the plain clause."""
+
+    def test_a_descending_key_that_starts_with_a_minus(self) -> None:
+        # `--y` would start a comment.
+        sql = "SELECT * FROM t ORDER BY -y DESC"
+        (text,) = sqlglot.transpile(sql, read="duckdb", write="asql")
+        assert _sql_trees(asql.transpile(text)) == _sql_trees([sql])
+
+    def test_a_join_written_by_its_word_is_noted(self) -> None:
+        from asql.dialect.reads_back import Spelled
+
+        spelled = Spelled()
+        spelled.note(1, REGISTRY.steps["LEFT"], "LEFT")
+        spelled.note(2, REGISTRY.steps["WHERE"], "WHERE")
+        assert spelled.stages == {1}
 
 
 @pytest.mark.parametrize("write", ["asql", "visual_asql"])
