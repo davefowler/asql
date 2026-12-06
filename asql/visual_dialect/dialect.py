@@ -51,6 +51,10 @@ class VisualASQL(Dialect):
 
     # The ASQL dialect the JSON's text is parsed with.
     ASQL_DIALECT: t.ClassVar[type[ASQL]] = ASQL
+    # Its settings are this dialect's: `VisualASQL(week_start="sunday")`.
+    # They are kept as given and handed to the ASQL dialect, which checks
+    # them, when something is read.
+    SUPPORTED_SETTINGS = ASQL.SUPPORTED_SETTINGS
     _extended: t.ClassVar[dict[tuple[t.Any, ...], type[VisualASQL]]] = {}
 
     @classmethod
@@ -69,6 +73,7 @@ class VisualASQL(Dialect):
                 (cls,),
                 {
                     "ASQL_DIALECT": asql_dialect,
+                    "SUPPORTED_SETTINGS": asql_dialect.SUPPORTED_SETTINGS,
                     "Parser": asql_dialect.parser_class,
                     "Generator": VisualASQLGenerator.for_registry(
                         asql_dialect.REGISTRY
@@ -98,7 +103,7 @@ class VisualASQL(Dialect):
             try:
                 asql_text = json_to_asql(query_json)
                 # Delegate to ASQL parser
-                return self.ASQL_DIALECT().parse(asql_text, **opts)
+                return self.ASQL_DIALECT(**self.settings).parse(asql_text, **opts)
             except (KeyError, TypeError, ValueError) as e:
                 # JSON is valid but schema is wrong
                 raise ValueError(f"Invalid visual_asql JSON structure: {e}") from e
