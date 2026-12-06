@@ -403,18 +403,33 @@ query, and no record lists every way it can change one: it may edit a
 clause another step wrote on the node that is there, add a CTE, return
 another `SELECT`. So a query a plugin's step ran for is parsed again after
 it is written, as ASQL or as the JSON, and compared with the query itself.
-When they differ the conversion stops, with `ERR-STEP-NOT-WRITTEN` if a
-step with no `print` hook ran, and with `ERR-STEP-PRINT-HOOK` otherwise:
-the hook wrote text that reads as something else. A `print` hook that
-returns an empty text raises the latter too; `None` is how it leaves a node
-to another step. The query is never written as another query.
+When they differ the conversion stops. If the text reads as something else
+once your steps are written as the clauses they built, a step is the
+reason: `ERR-STEP-NOT-WRITTEN` if one with no `print` hook ran,
+`ERR-STEP-PRINT-HOOK` otherwise (the hook wrote text that reads as
+something else). If it reads the same either way, the difference is not
+your step's, and the error is `ERR-ASQL-NOT-READ-BACK`, which names no step
+and says what differs. A `print` hook that returns an empty text raises
+`ERR-STEP-PRINT-HOOK` too; `None` is how it leaves a node to another step.
+The query is never written as another query. An exception your step or
+hook raises while the text is read again is not a mismatch: it reaches you
+as it is.
 
 In `from_json`, read a transform's fields through the reader: `r.text(x)`
 for ASQL text (a number is its digits), `r.items(x)` for a list, `r.node(x)`
-for an object, beside `r.name`, `r.alias` and `r.expression`. A value of
-another kind is then `ERR-JSON-WRONG-VALUE`, which says what was found,
-where a plain `str(x)` would write Python's rendering of it into the query.
-A transform of a step with a `shape` is checked for you, operand by operand.
+for an object, `r.flag(x)` for a switch, beside `r.name`, `r.alias` and
+`r.expression`. A value of another kind is then `ERR-JSON-WRONG-VALUE`,
+which names the field by its path (`[0].transforms[1].n`) and says what was
+found, where a plain `str(x)` would write Python's rendering of it into the
+query. Say what a value is when the step cannot do without it
+(`r.text(x, "a number of rows", needed=True)`, `r.name(x, "a column")`,
+`r.expression(x, "a condition")`): an empty one is then refused too, where
+`if x:` would leave the step out for a `0`. `r.nothing(x)` is true for a
+field that is absent or empty text, and `raise r.wrong(x, "what is read
+there")` refuses a value by a rule of your own. Only these are reported as
+the JSON being wrong: any other exception `from_json` raises (a `KeyError`
+from a bug in it) leaves as itself. A transform of a step with a `shape` is
+checked for you, operand by operand.
 
 ### Operators
 

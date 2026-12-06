@@ -150,14 +150,21 @@ again: `extend` not beside an ORDER BY or LIMIT (it closes its stage),
 `per ... first by` not beside a projection, `except` / `rename` / `replace`
 only for a projection that is one of them. Everything else is the clause it
 is. Those checks are what a hook can see; the guarantee is that a writer
-reads what it wrote (`asql/dialect/reads_back.py`). A statement written with
-a step's spelling, or that a plugin's step ran for (the parser notes those
-on the statement), is parsed again and compared with the tree being written:
-equal as parsed, or printing the same, or compiling to the same SQL. Where
-it is not, the stages with a spelling of the language are written as their
-clauses, and a plugin's step is refused (`ERR-STEP-NOT-WRITTEN` without a
-`print` hook, `ERR-STEP-PRINT-HOOK` with one). A statement of plain clauses
-is not read again. `tests/test_asql_output_keeps_meaning.py` holds every
+reads what it wrote (`asql/dialect/reads_back.py`). A statement where a step
+is written by anything but the clause that owns its part of the SELECT (a
+sugar step, a join by its word or operator), or that a plugin's step ran for
+(the parser notes those on the statement), is parsed again and compared with
+the tree being written: equal as parsed, or printing the same, or compiling
+to the same SQL (a `*` over a join counts as the `t.*, u.*` ASQL compiles it
+to). Where it is not, the stages with a spelling of the language are written
+as their clauses. If that does not read back either, the text is not handed
+over: a plugin's step is named (`ERR-STEP-NOT-WRITTEN` without a `print`
+hook, `ERR-STEP-PRINT-HOOK` with one) when the text reads as something else
+once the plugin steps are written as the clauses they built, and otherwise
+the error is `ERR-ASQL-NOT-READ-BACK`, which says what differs and blames no
+step. Only a text that does not parse or compile counts as a mismatch; any
+other exception raised while reading back is a defect and leaves as itself.
+A statement of plain clauses is not read again. `tests/test_asql_output_keeps_meaning.py` holds every
 writer to the same on every query the repo has, and
 `tests/test_plugin_steps_written_back.py` on steps that make each small
 change there is to a SELECT. `recurse` is the one step with no hook: it builds a recursive CTE,
