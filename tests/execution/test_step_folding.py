@@ -273,18 +273,27 @@ ORDER_SENSITIVE = frozenset(
         "RANK",
         "DENSE",
         "DEDUPLICATE",
-        "DISTINCT",
         "QUALIFY",
         "LIMIT",
         "OFFSET",
         "TOP",
         "HIGHEST",
         "BEST",
-        "SELECT",
-        "EXTEND",
-        "REPLACE",
     }
 )
+# ... and a spelling of any other step that numbers the rows, accumulates
+# over them or keeps one of several: a projection of one row at a time, or
+# a window over a whole partition, gives the same rows whatever the ties.
+_READS_ROWS_IN_ORDER = re.compile(
+    r"row_number\(\)|running_\w+\(|over \(order by|distinct on|first\("
+)
+
+
+def order_sensitive(step: Step) -> bool:
+    return step.keyword in ORDER_SENSITIVE or bool(
+        _READS_ROWS_IN_ORDER.search(step.known_as)
+    )
+
 
 # `distinct on (k)` keeps one row for each `k`, and which one is not said:
 # it is whichever the database meets first, in the order of an ORDER BY of
@@ -305,6 +314,28 @@ ORDERING: dict[str, tuple[str, ...]] = {
     "highest 2 by id": ("id",),
     "best 2 by id": ("id",),
 }
+
+
+# The same spellings, and whether each key they sort by is descending.
+DIRECTIONS: dict[str, tuple[bool, ...]] = {
+    "order by id": (False,),
+    "order by -val, id": (True, False),
+    "order by val desc nulls last, id": (True, False),
+    "order by -abs(val), id": (True, False),
+    "top 2 by id": (True,),
+    "highest 2 by id": (True,),
+    "best 2 by id": (True,),
+}
+# The steps after which the rows have no order (asql.dialect.staging
+# `ENDS_ORDER`, as the language has it: groups, a reshaped FROM, a sample,
+# a walk), and the one spelling of another step that is a grouping.
+ENDS_ORDER = frozenset({"GROUP BY", "SPINE", "PIVOT", "UNPIVOT", "SAMPLE", "RECURSE"})
+ENDS_ORDER_SPELLINGS = frozenset(
+    {"select sum(val) as val, min(id) as id, max(grp) as grp"}
+)
+# Distinct rows keep their order when they still have the keys, which
+# depends on the columns the steps before left: not said either way here.
+MAY_END_ORDER = frozenset({"distinct", "select distinct grp"})
 
 
 @dataclass(frozen=True)
@@ -512,6 +543,62 @@ def _order_keys(steps: Steps, outcome: Outcome) -> list[tuple[t.Any, ...]] | Non
     return [tuple(row[index] for index in at) for row in outcome.rows]
 
 
+def picks_any(steps: Steps, cuts: t.Collection[int] = ()) -> bool:
+    """Whether a `distinct on` in `steps` keeps a row no one chose. Right
+    after a step that sorts the rows (by keys with no ties: all of ORDERING
+    end in `id`) it keeps the first of each, in every form that carries the
+    order to it; not in the form that puts the sort in parentheses, whose
+    rows have no order outside them."""
+    nested = Form(nested=len(steps) - 1).boundaries if len(steps) > 1 else ()
+    for position, step in enumerate(steps):
+        if step.known_as not in PICKS_ANY:
+            continue
+        sorted_first = position > 0 and steps[position - 1].known_as in ORDERING
+        if not sorted_first or tuple(cuts) == tuple(nested) and cuts:
+            return True
+    return False
+
+
+def ordered_by(steps: Steps) -> tuple[bool, ...] | None:
+    """The directions of the keys the result of `steps` is sorted by, read
+    off the steps alone: those of the last step that sorts, when no step
+    after it ends the order. None when the result has no order, or the
+    steps do not say (`MAY_END_ORDER`)."""
+    directions = None
+    for step in steps:
+        if step.known_as in DIRECTIONS:
+            directions = DIRECTIONS[step.known_as]
+        elif (
+            step.keyword in ENDS_ORDER
+            or step.known_as in ENDS_ORDER_SPELLINGS
+            or step.known_as in MAY_END_ORDER
+        ):
+            directions = None
+    return directions
+
+
+def order_problem(steps: Steps, sql: str, dialect: str) -> str | None:
+    """Why `sql` does not return its rows in the order `steps` ask for, or
+    None. It is read off the SQL, not the rows: the statement's own SELECT
+    has to have the ORDER BY, key for key. One inside a CTE or a subquery
+    is no ordering of the result, though DuckDB returns the rows that way.
+    """
+    wanted = ordered_by(steps)
+    if wanted is None:
+        return None
+    tree = sqlglot.parse_one(sql, read=dialect)
+    order = tree.args.get("order")
+    if order is None:
+        return f"{dialect}: the steps sort the result and the SQL has no ORDER BY of its own"
+    got = tuple(bool(key.args.get("desc")) for key in order.expressions)
+    if got != wanted:
+        return (
+            f"{dialect}: sorted by {order.sql(dialect)}, and the steps sort by "
+            f"{len(wanted)} key(s), descending: {wanted}"
+        )
+    return None
+
+
 def arbitrary_pick(steps: Steps, cuts: t.Collection[int] = ()) -> bool:
     """A `limit` or `offset` reads rows whose order is not defined, so which
     rows it keeps is not either, and the two forms need only both run:
@@ -531,7 +618,7 @@ def arbitrary_pick(steps: Steps, cuts: t.Collection[int] = ()) -> bool:
     ordered_at: int | None = None
     repeated = False
     for position, step in enumerate(steps):
-        if repeated and step.keyword in ORDER_SENSITIVE:
+        if repeated and order_sensitive(step):
             return True
         repeated = (
             repeated or step.keyword in REPEATS_ROWS or step.known_as in FILLS_GAPS
@@ -560,9 +647,11 @@ _NO_SUCH_COLUMN = (
     re.compile(r'Column "(?P<name>[^"]+)" referenced in UNPIVOT but no matching'),
     re.compile(r'Values list "[^"]+" does not have a column named "(?P<name>[^"]+)"'),
     re.compile(r'Table "[^"]+" does not have a column named "(?P<name>[^"]+)"'),
-    # Not a key of the GROUP BY the step completes, nor a column of its rows.
-    re.compile(r'column "?(?P<name>\w+)"? must appear in the GROUP BY clause'),
 )
+# ... and for a column that is no key of the GROUP BY a step completes.
+# DuckDB names the first one it meets, which may be one the query reads
+# through a `*`.
+_NOT_A_KEY = re.compile(r'column "?(?P<name>\w+)"? must appear in the GROUP BY clause')
 
 
 def rows_read(con: duckdb.DuckDBPyConnection, steps: Steps) -> Outcome | None:
@@ -580,7 +669,7 @@ def rows_read(con: duckdb.DuckDBPyConnection, steps: Steps) -> Outcome | None:
 
 def _names_a_column(outcome: Outcome) -> bool:
     first = outcome.detail.splitlines()[0] if outcome.detail else ""
-    return any(pattern.search(first) for pattern in _NO_SUCH_COLUMN)
+    return any(pattern.search(first) for pattern in (*_NO_SUCH_COLUMN, _NOT_A_KEY))
 
 
 def own_error(
@@ -589,13 +678,31 @@ def own_error(
     """Why a rejection by the database is the query's own error, or None
     when it is not: the SQL is wrong for a query that is right."""
     first = outcome.detail.splitlines()[0] if outcome.detail else ""
+    found = _NOT_A_KEY.search(first)
+    if found:
+        name = found["name"].lower()
+        given = rows_read(con, steps)
+        if given is not None and name not in {c.lower() for c in given.columns}:
+            return f"a step reads `{name}`, which the rows it is given do not have"
+        if any(_key(steps[i : i + 2]) in COMPLETES for i in range(len(steps) - 1)):
+            # The step completes the grouping before it (COMPLETES): it
+            # reads the rows that were grouped, where `name` is no key.
+            return f"a step that completes a grouping reads `{name}`, no key of it"
+        return None
     for pattern in _NO_SUCH_COLUMN:
         found = pattern.search(first)
         if not found:
             continue
         given = rows_read(con, steps)
         name = found["name"].lower()
-        if given is not None and name not in {c.lower() for c in given.columns}:
+        # A name the query does not have in it is the compiler's (`_o`,
+        # `_level`): reading that wrongly is no error of the query's.
+        written = re.search(rf"\b{re.escape(name)}\b", outcome.query.lower())
+        if (
+            written
+            and given is not None
+            and name not in {c.lower() for c in given.columns}
+        ):
             return f"a step reads `{name}`, which the rows it is given do not have"
     return None
 
@@ -639,7 +746,7 @@ def difference(
         )
     if _names(folded.columns) != _names(staged.columns):
         return problem("columns", "different columns")
-    if any(step.known_as in PICKS_ANY for step in steps):
+    if picks_any(steps, cuts):
         if steps[-1].known_as in PICKS_ANY and len(folded.rows) != len(staged.rows):
             return problem("rows", "a different number of rows")
         return None
@@ -695,13 +802,14 @@ class Verdict:
     differs: Problem | None
     nothing_ran: str | None
     ran: frozenset[str] = frozenset()  # the names of the forms that ran
+    folded: Outcome | None = None
 
     @property
     def one_sided(self) -> bool:
         """The folded form runs and no other does, or the other way round;
-        and the side that does not is an error, not a crash."""
-        crashed = any(p.kind in ("crashed", "invalid") for p in self.broken)
-        return not crashed and ("folded" in self.ran) != bool(self.ran - {"folded"})
+        and the side that does not is the query's own error: no crash, and
+        no SQL the database refuses for a query that is right."""
+        return not self.broken and ("folded" in self.ran) != bool(self.ran - {"folded"})
 
     @property
     def problem(self) -> Problem | None:
@@ -743,7 +851,7 @@ def check(con: duckdb.DuckDBPyConnection, steps: Steps) -> Verdict:
             break
     ran = frozenset(form.name for form, outcome in outcomes if outcome.ran)
     nothing_ran = None if ran else "; ".join(sorted(whys))
-    return Verdict(tuple(broken), differs, nothing_ran, ran)
+    return Verdict(tuple(broken), differs, nothing_ran, ran, folded)
 
 
 # =============================================================================
@@ -911,21 +1019,30 @@ def _sampled(steps: Steps) -> bool:
     return int.from_bytes(digest[:8], "big") % _ONE_TRIPLE_IN == 0
 
 
-def _triples() -> list[Steps]:
+def _triples(steps: t.Sequence[Step] | None = None) -> list[Steps]:
     return [
         triple
-        for triple in itertools.product(all_steps(), repeat=3)
+        for triple in itertools.product(steps or all_steps(), repeat=3)
         if _sampled(triple)
     ]
 
 
 TRIPLES: list[Steps] = _triples()
 
+# `just test` runs one case in this many, chosen by the same hash, and
+# `just slow` (its own CI job) the rest: the whole matrix takes minutes.
+_ONE_QUICK_IN = 8
+
+
+def _quick(steps: Steps) -> bool:
+    digest = hashlib.sha256(_id(steps).encode()).digest()
+    return int.from_bytes(digest[8:16], "big") % _ONE_QUICK_IN == 0
+
 
 def _params(cases: list[Steps]) -> list[t.Any]:
     params = []
     for steps in cases:
-        marks = []
+        marks = [] if _quick(steps) else [pytest.mark.slow]
         if _texts(steps) in XFAIL:
             marks.append(pytest.mark.xfail(reason=XFAIL[_texts(steps)], strict=True))
         params.append(pytest.param(steps, id=_id(steps), marks=marks))
@@ -944,11 +1061,13 @@ def _construct_inside(steps: Steps) -> bool:
 def _assert_contract(con: duckdb.DuckDBPyConnection, steps: Steps) -> None:
     verdict = check(con, steps)
     key = _key(steps)
+    if verdict.folded is not None and verdict.folded.ran:
+        unordered = order_problem(steps, verdict.folded.sql, "duckdb")
+        assert unordered is None, _report(unordered, verdict.folded)
     if _construct_inside(steps):
         # Nothing to compare, and a form may be the query's own error; it
-        # may still not crash, or print SQL that does not parse.
-        crashes = [p for p in verdict.broken if p.kind in ("crashed", "invalid")]
-        assert not crashes, crashes[0].report
+        # may still not crash, nor print SQL the database does not take.
+        assert not verdict.broken, verdict.broken[0].report
         return
     if key in BY_DESIGN:
         assert not verdict.broken, verdict.broken[0].report
@@ -1015,10 +1134,50 @@ class TestFoldingContract:
         assert outcome.ran, _report("not a query on its own", outcome)
 
     def test_a_new_spelling_moves_no_triple(self) -> None:
-        # The sample is a property of each triple, not of the list.
-        first = TRIPLES[0]
-        assert _sampled(first)
-        assert sum(map(_sampled, itertools.product(first, repeat=3))) >= 1
+        # Without one spelling, the triples are the same ones less those
+        # that had it: the sample is a property of each triple, not of its
+        # place in the list.
+        gone = "limit 3"
+        fewer = _triples([step for step in all_steps() if step.text != gone])
+        assert fewer == [
+            triple for triple in TRIPLES if all(step.text != gone for step in triple)
+        ]
+        assert len(fewer) < len(TRIPLES)
+
+    def test_the_quick_cases_are_a_share_of_the_matrix(self) -> None:
+        cases = [*PAIRS, *TRIPLES]
+        quick = sum(map(_quick, cases))
+        assert 0.08 * len(cases) < quick < 0.18 * len(cases)
+
+    def test_an_ordering_left_inside_a_stage_is_seen(self) -> None:
+        by = {step.text: step for step in all_steps()}
+        steps = (by["order by id"], by["limit 3"], by["where val > 25"])
+        inside = (
+            "WITH __tmp1 AS (SELECT * FROM t ORDER BY id LIMIT 3) "
+            "SELECT * FROM __tmp1 WHERE val > 25"
+        )
+        assert order_problem(steps, inside, "duckdb") is not None
+        assert order_problem(steps, inside + " ORDER BY id", "duckdb") is None
+        assert order_problem(steps, inside + " ORDER BY id DESC", "duckdb") is not None
+        # No ordering is asked of groups, nor of rows sorted by nothing.
+        assert ordered_by((by["order by id"], by["group by grp"])) is None
+        assert ordered_by((by["limit 3"], by["where val > 25"])) is None
+        assert ordered_by((by["order by -val, id"], by["limit 3"])) == (True, False)
+
+    def test_a_rejection_that_names_the_compiler_s_column_is_no_error_of_the_query(
+        self, con: duckdb.DuckDBPyConnection
+    ) -> None:
+        by = {step.text: step for step in all_steps()}
+        steps = (by["select grp"], by["where val > 25"])
+        outcome = run(con, t.cast(str, spell(steps)))
+        invented = Outcome(
+            "rejected",
+            outcome.query,
+            outcome.sql,
+            detail='Binder Error: Referenced column "_zz" not found in FROM clause!',
+        )
+        assert own_error(con, steps, outcome) is not None
+        assert own_error(con, steps, invented) is None
 
     def test_a_rejection_is_the_query_s_own_error_only_for_a_missing_column(
         self, con: duckdb.DuckDBPyConnection
@@ -1612,21 +1771,10 @@ def test_recurse_then_explode_compiles_for_bigquery() -> None:
     assert "UNNEST" in sql
 
 
-@pytest.mark.parametrize(
-    "dialect",
-    [
-        pytest.param(
-            target,
-            marks=[pytest.mark.xfail(reason=CRASHES[target], strict=True)]
-            if target in CRASHES
-            else [],
-        )
-        for target in TARGETS
-    ],
-)
-def test_every_case_compiles_or_is_refused(dialect: str) -> None:
+def _compiled_elsewhere(dialect: str, cases: t.Iterable[Steps]) -> None:
     crashed = []
-    for steps in [*PAIRS, *TRIPLES]:
+    unordered = []
+    for steps in cases:
         # The staged forms of the triples are the pairs' queries over again,
         # and those of a variant differ from its folded form in the stage
         # only: the staged and nested forms are compiled for the pairs of
@@ -1636,10 +1784,40 @@ def test_every_case_compiles_or_is_refused(dialect: str) -> None:
             query = spell(steps, form)
             if query is None:
                 continue
-            kind, _, detail = compile_(query, dialect)
+            kind, sql, detail = compile_(query, dialect)
             if kind == "crashed":
                 crashed.append(f"{query}\n    {detail}")
+            elif kind == "sql" and form is FOLDED and dialect == "postgres":
+                # The order of the result, on a target that keeps none of
+                # a CTE's: read off the SQL (see `order_problem`).
+                problem = order_problem(steps, sql, dialect)
+                if problem:
+                    unordered.append(f"{query}\n    {problem}\n    {sql}")
     assert not crashed, f"{len(crashed)} on {dialect}:\n" + "\n".join(crashed[:40])
+    assert not unordered, f"{len(unordered)}:\n" + "\n".join(unordered[:40])
+
+
+def _targets() -> list[t.Any]:
+    return [
+        pytest.param(
+            target,
+            marks=[pytest.mark.xfail(reason=CRASHES[target], strict=True)]
+            if target in CRASHES
+            else [],
+        )
+        for target in TARGETS
+    ]
+
+
+@pytest.mark.parametrize("dialect", _targets())
+def test_the_quick_cases_compile_or_are_refused(dialect: str) -> None:
+    _compiled_elsewhere(dialect, filter(_quick, [*PAIRS, *TRIPLES]))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("dialect", _targets())
+def test_every_case_compiles_or_is_refused(dialect: str) -> None:
+    _compiled_elsewhere(dialect, [*PAIRS, *TRIPLES])
 
 
 class TestRecurseOverARecurse:
@@ -1845,3 +2023,61 @@ class TestACarriedKeyUnderAStar:
             asql.transpile(self.QUERY, write="postgres")
         assert refused.value.code == "ERR-TARGET-ORDER-KEY-NEEDS-SCHEMA"
         assert "dup.x" in str(refused.value)
+
+
+class TestAStashOfRowsSortedByAKeyTheyDoNotHave:
+    """`order by x select -x as x stash as s`: `s` has the column the user
+    gave it and no other, and the pipeline that goes on is still in the
+    order of the old `x`."""
+
+    QUERY = "from dup order by x select -x as x, g stash as s"
+
+    def test_the_pipeline_goes_on_in_order(self) -> None:
+        assert _outer_order(self.QUERY) == "_o NULLS FIRST"
+        assert _outer_order(self.QUERY + " where g = 'a'") == "_o NULLS FIRST"
+
+    def test_the_stage_has_the_user_s_columns(
+        self, dup: duckdb.DuckDBPyConnection
+    ) -> None:
+        sql = asql.transpile(self.QUERY + "\nfrom s where x < -1")[-1]
+        relation = dup.sql(sql)
+        assert relation.columns == ["x", "g"]
+        assert sorted(relation.fetchall()) == [(-3, "b"), (-2, "a")]
+
+    def test_a_stage_named_as_the_compiler_names_its_own(
+        self, dup: duckdb.DuckDBPyConnection
+    ) -> None:
+        # What `order by x select -x as x limit 3 limit 2` prints back as.
+        query = self.QUERY.replace("stash as s", "stash as __tmp1")
+        relation = dup.sql(asql.transpile(query + "\nfrom __tmp1 limit 2")[-1])
+        assert relation.columns == ["x", "g"]
+
+    def test_its_rows(self, dup: duckdb.DuckDBPyConnection) -> None:
+        relation = dup.sql(asql.transpile(self.QUERY)[0])
+        assert relation.columns == ["x", "g"]
+        assert [x for x, _ in relation.fetchall()] == [-1, -1, -2, -3]
+
+
+class TestAHavingAfterAnAggregateSelect:
+    """`select count(*) as n having n > 1` has no `group by` for the
+    `having` to belong to. It is refused, as the language has it (`having`
+    filters the groups of the `group by` it follows); `where` filters the
+    rows of the step before it, here the one row."""
+
+    def test_is_refused(self) -> None:
+        with pytest.raises(ASQLError) as refused:
+            asql.transpile("from dup select count(*) as n having n > 1")
+        assert refused.value.code == "ERR-HAVING-WITHOUT-GROUP"
+
+    @pytest.mark.parametrize(("least", "expected"), [(1, [(4,)]), (4, [])])
+    def test_where_filters_the_row(
+        self, dup: duckdb.DuckDBPyConnection, least: int, expected: list[t.Any]
+    ) -> None:
+        sql = asql.transpile(f"from dup select count(*) as n where n > {least}")[0]
+        assert dup.sql(sql).fetchall() == expected
+
+    def test_after_a_group_by_it_filters_the_groups(
+        self, dup: duckdb.DuckDBPyConnection
+    ) -> None:
+        sql = asql.transpile("from dup group by g (count(*) as n) having n > 1")[0]
+        assert dup.sql(sql).fetchall() == [("a", 3)]

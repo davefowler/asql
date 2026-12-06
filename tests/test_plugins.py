@@ -966,6 +966,13 @@ class TestADeclaredAggregateIsOneEverywhere:
             # (a) alias reuse: an alias read inside an aggregate, on a target
             # without lateral aliases
             ("from orders select cost as c, AGG(c) as total", "postgres", False),
+            # (e) spine: a key read inside an aggregate is the table's
+            # column, not the spine's
+            (
+                "from orders spine by month(created_at) (AGG(month(created_at)) as m)",
+                "duckdb",
+                False,
+            ),
             (
                 f"from orders select cost as c, AGG(c + {_MOST}) as total",
                 "postgres",

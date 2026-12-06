@@ -214,18 +214,22 @@ class StepDef:
     How the step is staged against the query built so far:
 
     - `writes`: the parts of the SELECT the step writes, in the names of
-      `asql.dialect.staging.STAGE_BEFORE` ("where", "joins", "group",
-      "window", "projection", "having", "qualify", "distinct", "order",
-      "limit", "offset"). A step reads the rows of the step before it, so
+      `asql.dialect.staging.STAGE_BEFORE` ("source", "where", "joins",
+      "group", "window", "projection", "having", "qualify", "distinct",
+      "order", "limit", "offset"). A step reads the rows of the step before it, so
       where the SELECT already has something those parts cannot be merged
       past (a `where` after a `limit`), the query is closed into a stage
       first and the step gets `select * from` it. `()` for a step that
       writes none of them, or that stages the query itself
       (`parser.stage_for`, `parser.close_stage`).
-    - `reads_output` and `after_limit` are what a step without `writes` is
-      staged by: with `reads_output` (the default) after a `group by`, a
-      projection or a keep-one-per-group; without `after_limit` (the
-      default) after a `limit` or `offset`.
+    - A step without `writes` (None) is given a stage of its own after
+      anything but a join and a `where`
+      (`asql.dialect.staging.undeclared_stage_before`), and is handed the
+      query without an ordering carried from a stage before it, which it
+      gets back unless it sorted or grouped. `reads_output=False` is its
+      word that it completes the SELECT it follows (staged after an ORDER
+      BY or a DISTINCT only), `after_limit=True` that it may follow a
+      `limit` or `offset`.
     - `trailing`: the step may also follow a SELECT-first SQL query.
 
     `token`: the keyword is a SQL keyword token (WHERE, `&`), recognized by

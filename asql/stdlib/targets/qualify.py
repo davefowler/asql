@@ -51,7 +51,8 @@ def lift_paging_out_of_qualify(
     one the statement and, with a schema, its tables do not have) and ordered by
     outside, so order and limit stay together. Like `_w`, that column shows
     in a `select *`; a query with named projections does not select it.
-    Without a limit or an offset such an ordering is left where it is.
+    It is carried without a limit or an offset too: an ORDER BY left in
+    the subquery is no ordering of the result.
     """
     if has_qualify(target):
         return ast
@@ -71,9 +72,9 @@ def lift_paging_out_of_qualify(
                     bool(order.meta.get(ORDER_BEFORE_PROJECTION)),
                 )
             ]
-            if carried and (not pages or select.args.get("distinct")):
-                # Nothing to cut, or a key that DISTINCT could not carry:
-                # the ordering stays with the columns it names.
+            if carried and select.args.get("distinct"):
+                # A key that DISTINCT could not carry: the ordering stays
+                # with the columns it names.
                 if pages:
                     continue
                 order = None

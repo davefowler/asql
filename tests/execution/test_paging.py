@@ -211,6 +211,17 @@ class TestPagingAfterKeepOnePerGroupOverAJoin:
         )
         assert _xs(joined, query, dialect) == [8, 6]
 
+    @pytest.mark.parametrize("dialect", ["postgres", "mysql"])
+    @pytest.mark.parametrize(
+        "steps",
+        ["order by customers.id", "order by -customers.id, orders.id"],
+    )
+    def test_without_a_limit_the_order_is_the_result_s_too(self, dialect, steps):
+        # An ORDER BY left in the subquery orders nothing a database has to
+        # return: only DuckDB happened to keep it.
+        sql = asql.transpile(self.JOIN + steps, write=dialect)[0]
+        assert "ORDER BY" in sql[sql.rindex("_w = 1") :]
+
     def test_a_dropped_key_keeps_order_and_limit_together(self, con):
         # Ordered by a column the projection drops: order and limit are both
         # outside, the key carried out under a name the projection lacks.

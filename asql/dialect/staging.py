@@ -540,6 +540,10 @@ PAGED_BY_STEP = "asql_paged_by_step"
 # query.meta key set on the pass-through `SELECT * FROM name` that `stash as name`
 # leaves behind, so a following top-level `from` can start a new pipeline over it.
 STASHED = "asql_stashed"
+# Select.meta key, beside STASHED: the SQL of the query as `stash as` left
+# it, when that is not `SELECT * FROM name` (the stage's rows are sorted by
+# a helper column). While it still reads so, no step has followed.
+STASHED_AS_IS = "asql_stashed_as_is"
 
 # Order.meta key: the `order by` was written before a step that set the
 # projection of the same SELECT (`order by created_at select amount as

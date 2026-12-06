@@ -9,6 +9,7 @@ parser's payload readers (`parse_step_expression`).
 
 from __future__ import annotations
 
+import re
 import typing as t
 
 from sqlglot import exp
@@ -194,6 +195,9 @@ def having(p: ASQLParser, query: exp.Query) -> exp.Query:
     return t.cast(exp.Select, query).having(condition, copy=False)
 
 
+_COMPILER_S_STAGE = re.compile(r"__tmp\d+")
+
+
 def stash(p: ASQLParser, query: exp.Query) -> exp.Query:
     """Parse STASH AS clause for CTEs."""
     if not p._match(TokenType.ALIAS):  # AS
@@ -219,6 +223,23 @@ def stash(p: ASQLParser, query: exp.Query) -> exp.Query:
         )
         query.args["from_"].this.set("this", exp.to_identifier(alias_name))
         stashed: exp.Query = query
+    elif not _COMPILER_S_STAGE.fullmatch(alias_name) and p.order_needs_a_helper(query):
+        # `order by x select -x as x stash as s`: the rows are sorted by a
+        # key they do not have. The stage that carries it is the compiler's
+        # (`__tmp1`), `s` is those rows without the key's column, and the
+        # pipeline goes on reading `__tmp1`, in order. Not for a stage named
+        # as the compiler names its own: that is a compiled query printed
+        # back, whose next step says the ordering again.
+        stashed = p.close_stage(query)
+        rows = stashed.copy()
+        rows.set("with_", None)
+        rows.set("order", None)
+        named = exp.CTE(
+            this=rows, alias=exp.TableAlias(this=exp.to_identifier(alias_name))
+        )
+        named.meta[staging.STAGE] = True
+        stashed.args["with_"].append("expressions", named)
+        stashed.meta[staging.STASHED_AS_IS] = stashed.sql()
     else:
         stashed = p.close_stage(query, alias_name)
     stashed.meta[STASHED] = True

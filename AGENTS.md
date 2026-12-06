@@ -9,6 +9,7 @@ points here; keep this file the single source of truth.
 |---|---|
 | `just install` | `uv sync --all-extras --locked` + `npm ci` + the pre-commit hook (`.githooks/`) |
 | `just test [args]` | pytest, excluding `slow` and `e2e` (`just test tests/test_x.py -k name`) |
+| `just slow [args]` | the tests marked `slow`: the whole step-folding matrix, of which `just test` runs one case in eight (CI's `matrix` job) |
 | `just coverage [args]` | `just test` with a line-coverage report for `asql/` (what CI's `test` job runs) |
 | `just e2e [args]` | Playwright tests of the playground in Chromium (`uv run --all-extras --locked playwright install chromium` once; `ASQL_E2E_CHROMIUM=/path/to/chrome` to use a browser you already have) |
 | `just lint` | ruff check, ruff format check, mypy (strict), ESLint |
@@ -21,6 +22,7 @@ points here; keep this file the single source of truth.
 | `just serve` | playground on :8011 and docs on :8012 with reload |
 
 CI (`.github/workflows/ci.yml`) runs `just coverage`, `just smoke`, `just lint`,
+`just slow`,
 `just e2e`, the execution tests against PostgreSQL 16 (`postgres` job) and a
 Docker build on every PR; `.github/workflows/docs.yml` builds the docs. A PR
 is mergeable when all of them are green. Dependabot opens a grouped PR a week

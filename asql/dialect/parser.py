@@ -351,6 +351,19 @@ class ASQLParser(Parser):
     # The SELECT the last `close_stage` gave an ordering to carry.
     _closed_in_step: exp.Select | None = None
 
+    def order_needs_a_helper(self, query: exp.Query) -> bool:
+        """Whether the query that reads `query` as a stage can be given its
+        ordering only through a column added to the stage for it (see
+        `close_stage`): a stage the user names is not given one."""
+        order = query.args.get("order")
+        if order is None or not isinstance(query, exp.Select) or order.find(exp.Rand):
+            return False
+        reads_input = bool(order.meta.get(staging.ORDER_BEFORE_PROJECTION))
+        return bool(order.meta.get(staging.CARRIED_HELPERS)) or any(
+            staging.output_reading(query, each.this, reads_input) != "name"
+            for each in order.expressions
+        )
+
     # The step being parsed, as the user wrote its keyword: for a message.
     _step_word = "step"
 
@@ -360,7 +373,9 @@ class ASQLParser(Parser):
         are `asql.dialect.staging.STAGE_BEFORE`).
 
         For a step that finds out what it writes while it parses: a `select`
-        with an aggregate in it, a `qualify` with a window of its own.
+        with an aggregate in it. A step that sorts or groups ("order",
+        "group", "source": `staging.ENDS_ORDER`) takes the place of an
+        ordering carried from a stage before it.
         """
         ends_order = bool(staging.ENDS_ORDER.intersection(writes))
         if ends_order:
@@ -2194,7 +2209,10 @@ class ASQLParser(Parser):
             query.meta.get(STASHED)
             and self._curr
             and self._curr.token_type == TokenType.FROM
-            and staging.passthrough_cte_name(query) is not None
+            and (
+                staging.passthrough_cte_name(query) is not None
+                or query.meta.get(staging.STASHED_AS_IS) == query.sql()
+            )
         ):
             return None
         next_query = self._parse_query(
