@@ -1415,13 +1415,31 @@ class TestAPluginStepReadsTheRowsSoFar:
         assert dup.sql(sql).fetchall() == [(2,), (3,), (4,)]
 
     def test_a_step_that_declares_nothing_reads_a_stage(self) -> None:
-        (sql,) = asql.transpile("from dup where x > 1 top 2 by x", plugins=PLUGINS)
+        (sql,) = asql.transpile("from dup select x, g top 2 by x", plugins=PLUGINS)
         assert sql == (
-            "WITH __tmp1 AS (SELECT * FROM dup WHERE x > 1) "
+            "WITH __tmp1 AS (SELECT x, g FROM dup) "
             "SELECT * FROM __tmp1 ORDER BY x DESC LIMIT 2"
         )
-        (sql,) = asql.transpile("from dup where x > 1 best 2 by x", plugins=PLUGINS)
-        assert sql == "SELECT * FROM dup WHERE x > 1 ORDER BY x DESC LIMIT 2"
+        (sql,) = asql.transpile("from dup select x, g best 2 by x", plugins=PLUGINS)
+        assert sql == "SELECT x, g FROM dup ORDER BY x DESC LIMIT 2"
+
+    @pytest.mark.parametrize("step", ["top", "highest", "best"])
+    def test_after_a_join_or_a_filter_it_reads_the_tables(self, step: str) -> None:
+        # A join and a `where` leave the rows what they were: a row of the
+        # tables, which `names.g` still names. (Staged, it was
+        # ERR-CLOSED-STAGE-REFERENCE.)
+        query = (
+            f"from dup & names on dup.g = names.g where dup.x > 1 {step} 2 by names.g"
+        )
+        (sql,) = asql.transpile(query, plugins=PLUGINS)
+        assert sql == (
+            "SELECT dup.*, names.* FROM dup INNER JOIN names ON dup.g = names.g "
+            "WHERE dup.x > 1 ORDER BY names.g DESC LIMIT 2"
+        )
+
+    def test_a_step_that_declares_nothing_is_staged_after_a_sampled_from(self) -> None:
+        (sql,) = asql.transpile("from dup sample 2 top 2 by x", plugins=PLUGINS)
+        assert sql.startswith("WITH __tmp1 AS (")
 
 
 class TestALimitAfterAUnion:

@@ -270,20 +270,36 @@ def stage_before(query: exp.Query, writes: t.Iterable[str]) -> frozenset[str]:
     return frozenset(blocking)
 
 
+# What every part but "source" may be merged past.
+_FOLDED_INTO = frozenset({"joins", "where"})
+assert all(
+    not blocking & _FOLDED_INTO
+    for part, blocking in STAGE_BEFORE.items()
+    if part != "source"
+)
+
+
 def undeclared_stage_before(
     query: exp.Query, reads_output: bool, after_limit: bool
 ) -> frozenset[str]:
     """`stage_before` for a step that declares no `writes`.
 
     What it writes is not known, so it is given a stage of its own after
-    anything at all: that is right whatever it does. `reads_output=False`
-    is the step's word that it completes the SELECT it follows, and
-    `after_limit=True` that it may follow a limit; an ORDER BY or a DISTINCT
-    is still closed first, since a step that sorts would add its keys to the
-    ones there.
+    anything that some part of `STAGE_BEFORE` is staged after. That leaves
+    a join and a WHERE to fold into: every part but "source" merges past
+    them (they come first in SQL's order too), the rows are still rows of
+    the tables, and `table.column` still names them, which it could not do
+    over a stage. A step that rewrites the FROM in place has to say so
+    (`writes=("source",)`).
+
+    `reads_output=False` is the step's word that it completes the SELECT it
+    follows, and `after_limit=True` that it may follow a limit; an ORDER BY
+    or a DISTINCT is still closed first, since a step that sorts would add
+    its keys to the ones there.
     """
     present = clauses(query)
     if reads_output:
+        present -= _FOLDED_INTO
         return present - _PAGED if after_limit else present
     blocking = {"order", "distinct"}
     if not after_limit:
