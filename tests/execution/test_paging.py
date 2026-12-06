@@ -86,3 +86,68 @@ class TestSecondLimit:
 
     def test_sample_then_limit(self, con):
         assert len(_xs(con, "from n sample 2 limit 10")) == 2
+
+
+class TestLimitAfterKeepOnePerGroup:
+    """`per ... first by` keeps a row per group with QUALIFY. A target that
+    has no QUALIFY gets a subquery and a filter outside it; what comes after
+    the step (`order by`, `limit`, `offset`) has to stay outside too."""
+
+    QUERY = "from orders per customer first by -seq order by id limit 3"
+
+    @pytest.mark.parametrize("dialect", ["duckdb", "snowflake", "postgres", "mysql"])
+    def test_limits_the_rows_kept(self, con, dialect):
+        # The last order of each customer: ids 2, 4, 6, 8; the first three.
+        assert _xs(con, self.QUERY, dialect) == [2, 4, 6]
+
+    def test_what_the_subquery_form_used_to_return(self, con):
+        # The limit inside the subquery, as it was printed for PostgreSQL:
+        # the first three orders, of which one is a customer's last.
+        old = (
+            "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer "
+            "ORDER BY seq DESC NULLS LAST) AS _w FROM orders ORDER BY id NULLS "
+            "FIRST LIMIT 3) AS _t WHERE _w = 1"
+        )
+        assert [row[0] for row in con.sql(old).fetchall()] == [2]
+        new = asql.transpile(self.QUERY, write="postgres")[0]
+        assert new != old
+        assert new.index("_w = 1") < new.index("LIMIT 3")
+
+    @pytest.mark.parametrize(
+        ("steps", "expected"),
+        [
+            ("limit 2", 2),
+            ("order by id limit 2 offset 1", [4, 6]),
+            ("order by -id limit 1", [8]),
+            ("order by orders.id limit 2", [2, 4]),
+            ("select id, customer order by id limit 2", [2, 4]),
+            ("select customer order by id limit 2", None),
+        ],
+    )
+    def test_other_shapes(self, con, steps, expected):
+        query = f"from orders per customer first by -seq {steps}"
+        for dialect in ("duckdb", "postgres"):
+            rows = con.sql(_sql(query, dialect)).fetchall()
+            if expected is None:
+                # ordered by a column the projection drops
+                assert rows == [("a",), ("b",)]
+            elif isinstance(expected, int):
+                assert len(rows) == expected
+                assert {row[0] for row in rows} <= {2, 4, 6, 8}
+            else:
+                assert [row[0] for row in rows] == expected
+
+    def test_a_written_qualify_too(self, con):
+        query = (
+            "from orders select id, row_number() over "
+            "(partition by customer order by -seq) as nth qualify nth = 1 "
+            "order by id limit 2"
+        )
+        for dialect in ("duckdb", "postgres"):
+            assert _xs(con, query, dialect) == [2, 4]
+
+    def test_targets_with_qualify_are_unchanged(self):
+        assert asql.transpile(self.QUERY, write="duckdb")[0] == (
+            "SELECT * FROM orders QUALIFY ROW_NUMBER() OVER (PARTITION BY customer "
+            "ORDER BY seq DESC) = 1 ORDER BY id NULLS FIRST LIMIT 3"
+        )

@@ -40,7 +40,7 @@ from asql.stdlib.rewrites.underscore_shorthands import (
     apply_implicit_function_aliases,
     apply_since_until_underscore_shorthands,
 )
-from asql.stdlib.targets import date_parts, unnest
+from asql.stdlib.targets import date_parts, qualify, unnest
 from asql.stdlib.targets.arg_max import transform_arg_max_min
 
 plugin = Plugin("asql.passes")
@@ -205,6 +205,16 @@ _compile(
 _compile(
     "native_comprehensions",
     lambda ast, ctx: comprehension.compile_comprehensions(ast, ctx.target or ""),
+)
+
+
+# For a target without QUALIFY: what follows a `per ... first by` (order,
+# limit, offset) applies to the rows it kept. After every pass that may
+# write a QUALIFY or move one into a CTE.
+_compile(
+    "qualify_paging",
+    lambda ast, ctx: qualify.lift_paging_out_of_qualify(ast, ctx.target or ""),
+    after=["alias_reuse", "column_operators", "arg_max", "spine"],
 )
 
 
