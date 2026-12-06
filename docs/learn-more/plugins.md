@@ -222,27 +222,37 @@ rows. `writes` says which parts of the `SELECT` the step writes, and ASQL
 closes the query so far into a stage (`WITH __tmp1 AS (...)`) first when one
 of them cannot be merged past what the `SELECT` already has:
 
-| `writes` | the step | staged first after |
+| `writes` | the step | is staged first when the `SELECT` has |
 |---|---|---|
-| `"where"` | filters the rows so far | `group by`, a projection, a keep-one-per-group, `limit`, `offset` |
-| `"joins"` | joins a table, or unnests a column | the same |
-| `"group"` | groups the rows so far | the same |
-| `"window"` | computes a window function over the rows so far | the same |
-| `"projection"` | sets the output columns, each from one row | `group by`, a projection, a keep-one-per-group |
-| `"having"` | filters the groups of the `group by` it follows | `limit`, `offset` |
-| `"qualify"` | filters on windows the `SELECT` already computes | `limit`, `offset` |
+| `"where"` | filters the rows so far | `group`, `having`, `qualify`, `projection`, `limit`, `offset` |
+| `"joins"` | joins a table, or unnests a column | `source`, `group`, `having`, `qualify`, `projection`, `distinct`, `limit`, `offset` |
+| `"group"` | groups the rows so far | `group`, `having`, `qualify`, `projection`, `distinct`, `order`, `limit`, `offset` |
+| `"window"` | computes a window function over the rows so far | `group`, `having`, `qualify`, `projection`, `distinct`, `limit`, `offset` |
+| `"projection"` | sets the output columns, each from one row | `group`, `having`, `qualify`, `projection`, `distinct` |
+| `"having"` | filters the groups of the `group by` it follows | `qualify`, `limit`, `offset` |
+| `"qualify"` | filters on windows the `SELECT` already computes | `qualify`, `distinct`, `limit`, `offset` |
 | `"distinct"` | drops duplicate rows | `limit`, `offset` |
-| `"order"` | sorts | `limit`, `offset` |
-| `"limit"`, `"offset"` | keeps or skips rows | `limit`, `offset` |
-| `"source"` | pivots or samples the `FROM` | anything |
+| `"order"` | sorts | `order`, `limit`, `offset` |
+| `"limit"` | keeps rows | `limit`, `offset` |
+| `"offset"` | skips rows | `limit`, `offset` |
+| `"source"` | pivots or samples the `FROM` in place | `source`, `joins`, `where`, `group`, `having`, `qualify`, `projection`, `distinct`, `order`, `limit`, `offset` |
+
+The names in the last column are the clauses of the `SELECT` so far (`joins`,
+`where`, `group`, `having`, `qualify`, `distinct`, `order`, `limit`,
+`offset`), with `projection` for any column list but a bare `*` and `source`
+for a `FROM` that is pivoted, unpivoted or sampled in place. A keep-one-per-group
+step (`per ... first by`, `deduplicate`) is a `qualify`.
 
 The table is `asql.dialect.staging.STAGE_BEFORE`; ASQL's own steps are
 registered with it. `writes=()` is for a step that writes none of these or
 closes the stage itself (`p.close_stage`, `p.stage_for`).
 
 A step that declares no `writes` is given a stage of its own after any
-other step: whatever it does, it reads the rows so far. Two older flags
-narrow that. `reads_output=False` says the step completes the `SELECT` it
+step but a join or a `where`: whatever it adds to the `SELECT`, it reads the
+rows so far, and after a join it can still name a column by its table
+(`top 5 by orders.amount`), which a stage has no name for. The one thing
+such a step must not do undeclared is rewrite the `FROM` in place: that is
+`writes=("source",)`. Two older flags narrow the rule. `reads_output=False` says the step completes the `SELECT` it
 follows (it is still staged after an `order by` or a `distinct`), and
 `after_limit=True` that it may follow a `limit` or `offset`. Prefer
 `writes`.
