@@ -12,31 +12,24 @@ def _collect_joined_tables(expression: exp.Expr) -> list[tuple[str, str | None]]
     """
     Collect all table names and aliases from a query with joins.
 
-    Returns list of (table_name, alias) tuples.
+    Returns list of (table_name, alias) tuples: empty when a source is not a
+    table (a subquery, an UNNEST). A `*` expanded to the tables alone would
+    leave that source's columns out.
     """
     tables: list[tuple[str, str | None]] = []
 
     if isinstance(expression, exp.Select):
         # Only this SELECT's own FROM/JOINs: a closed pipeline stage (CTE) is a
         # table to the SELECT reading it, not its joined tables.
-        # Get the FROM table
         from_expr = expression.args.get("from_")
-        if from_expr:
-            from_table = from_expr.this
-            if isinstance(from_table, exp.Table):
-                tables.append((from_table.name, from_table.alias))
-            elif isinstance(from_table, exp.Alias):
-                if isinstance(from_table.this, exp.Table):
-                    tables.append((from_table.this.name, from_table.alias))
-
-        # Get all joined tables
-        for join in expression.args.get("joins") or []:
-            join_table = join.this
-            if isinstance(join_table, exp.Table):
-                tables.append((join_table.name, join_table.alias))
-            elif isinstance(join_table, exp.Alias):
-                if isinstance(join_table.this, exp.Table):
-                    tables.append((join_table.this.name, join_table.alias))
+        sources = [from_expr.this] if from_expr else []
+        sources += [join.this for join in expression.args.get("joins") or []]
+        for source in sources:
+            if isinstance(source, exp.Alias):
+                source = source.this
+            if not isinstance(source, exp.Table):
+                return []
+            tables.append((source.name, source.alias))
 
     return tables
 
