@@ -273,6 +273,10 @@ class ASQLConfig:
     # The config file this was loaded from, if any.
     path: Path | None = None
 
+    # The top-level keys the file (or dict) gave, to tell `dialect: snowflake`
+    # from a file that names no dialect.
+    given: frozenset[str] = frozenset()
+
     def load_plugins(self) -> list[Any]:
         """The `asql.Plugin` objects `plugins` names, for
         `asql.transpile(query, plugins=config.load_plugins())`."""
@@ -439,6 +443,7 @@ class ASQLConfig:
         # Start with preset defaults
         config = cls.from_preset(preset)
         config.dialect = dialect
+        config.given = frozenset(data)
 
         # `plugins: macros.asql` is one name, not a list of its characters.
         listed = data.get("plugins") or []

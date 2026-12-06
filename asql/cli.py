@@ -5,6 +5,12 @@
     asql skill   [NAME] [--list]         print the language guide for an AI agent
     asql init skills [--dir DIR]         install the pointer to that guide
 
+`compile`, `check` and `skill` read `asql.config.yaml` (found in the working
+directory or one above it, as `ASQLConfig.load()` finds it; `--config FILE`
+names one, `--no-config` reads none): its `plugins` are loaded before those
+given with `--plugin`, its `compile:` settings apply, and its `dialect` is
+the target when there is no `--to`.
+
 Warnings and errors go to stderr in their text form (`error[CODE]: ...` with
 `Fix:`, `At:` and `Docs:` lines when the diagnostic has a code). With `--json`
 anywhere on the command line, `compile` and `check` print one JSON object on
@@ -16,9 +22,9 @@ Exit status, for every command:
 - 0: done (for `compile` and `check`: the query compiles, warnings or not);
 - 1: the query does not compile (an empty query included);
 - 2: the command could not be run as given: an unknown command, option,
-  dialect, plugin or page, or a schema, plugin or query file that cannot be
-  read, a schema or plugin that cannot be loaded, a path that cannot be
-  written;
+  dialect, plugin or page, or a schema, plugin, config or query file that
+  cannot be read, a schema or plugin that cannot be loaded, a config file
+  with an unknown key or a refused value, a path that cannot be written;
 - 70: a fault inside ASQL. One line says so; `--debug` (or `ASQL_DEBUG=1`)
   adds the traceback.
 """
@@ -40,6 +46,7 @@ from asql.core.settings import SettingError
 from asql.errors import ASQLError, ASQLSyntaxError
 
 if t.TYPE_CHECKING:
+    from asql.config import ASQLConfig
     from asql.core import Plugin
     from asql.schema import Schema
 
@@ -194,9 +201,10 @@ def _query_arguments(command: argparse.ArgumentParser) -> None:
     )
     command.add_argument(
         "--to",
-        default="duckdb",
+        default=None,
         metavar="DIALECT",
-        help="target SQL dialect: duckdb (default), postgres, bigquery, snowflake, ...",
+        help="target SQL dialect: postgres, bigquery, snowflake, ... (default: "
+        "the config file's `dialect`, else duckdb)",
     )
     command.add_argument(
         "--schema",
@@ -231,8 +239,56 @@ def _plugin_argument(command: argparse.ArgumentParser) -> None:
         default=[],
         metavar="NAME",
         help="a plugin to load: a .asql file of definitions, module:attribute, "
-        "or an installed plugin's name (repeatable)",
+        "or an installed plugin's name (repeatable); added to the config file's",
     )
+    config = command.add_mutually_exclusive_group()
+    config.add_argument(
+        "--config",
+        metavar="FILE",
+        help="the config file (default: asql.config.yaml in the working "
+        "directory or one above it, when there is one)",
+    )
+    config.add_argument("--no-config", action="store_true", help="read no config file")
+
+
+def _config(args: argparse.Namespace) -> ASQLConfig | None:
+    """The config file in force, or None: the one named, else the one
+    `ASQLConfig.load()` finds from the working directory."""
+    import yaml
+
+    from asql.config import ASQLConfig
+
+    if args.no_config:
+        return None
+    path = Path(args.config) if args.config else ASQLConfig._find_config_file()
+    if path is None:
+        return None
+    try:
+        # Read here, so that a file that cannot be read is told apart from
+        # one whose contents are refused.
+        path.read_bytes().decode("utf-8")
+        return ASQLConfig.load(path)
+    except OSError as error:
+        why = str(error.strerror or error)
+    except UnicodeDecodeError:
+        why = "it is not UTF-8 text"
+    except (yaml.YAMLError, json.JSONDecodeError) as error:
+        why = " ".join(str(error).split("\n")[0].split())
+    except ValueError as error:
+        # An unknown key or preset: the message names the file already.
+        text = str(error)
+        raise _UsageError(text if str(path) in text else f"{path}: {text}") from error
+    raise _UsageError(f"cannot read config {path}: {why}")
+
+
+def _settings(config: ASQLConfig | None) -> dict[str, t.Any]:
+    """The config file's `compile:` section, checked."""
+    if config is None:
+        return {}
+    try:
+        return config.compile_kwargs()
+    except ValueError as error:
+        raise _UsageError(str(error)) from error
 
 
 def _compile(args: argparse.Namespace) -> int:
@@ -240,11 +296,18 @@ def _compile(args: argparse.Namespace) -> int:
 
     source = _read(args.file)
     schema = _schema(args.schema)
-    plugins = _plugins(args.plugin)
-    target = _dialect(args.to)
+    config = _config(args)
+    plugins = _plugins(args.plugin, config)
+    settings = _settings(config)
+    target = _dialect(args.to, config)
     try:
         result = asql.compile(
-            source, write=target, pretty=args.pretty, schema=schema, plugins=plugins
+            source,
+            write=target,
+            pretty=args.pretty,
+            schema=schema,
+            plugins=plugins,
+            **settings,
         )
         if not result.sql:
             # `SET` or `def` lines and no statement: no SQL to print or check.
@@ -288,7 +351,7 @@ def _skill(args: argparse.Namespace) -> int:
         for name, (_, holds) in skills.PAGES.items():
             print(f"{name:<12} {holds}")
         return 0
-    plugins = _plugins(args.plugin)
+    plugins = _plugins(args.plugin, _config(args))
     try:
         page = skills.render(args.name, REGISTRY.extended(plugins))
     except skills.SkillError as error:
@@ -356,18 +419,21 @@ def _schema(name: str | None) -> Schema | None:
     raise _UsageError(f"cannot read schema {name}: {why}")
 
 
-def _plugins(names: list[str]) -> list[Plugin]:
-    """The plugins named: loaded, checked against the language's own, and
-    their `def` statements parsed, so that nothing about a plugin is left to
-    go wrong while the query is compiled."""
+def _plugins(names: list[str], config: ASQLConfig | None = None) -> list[Plugin]:
+    """The plugins named, the config file's first: loaded, checked against
+    the language's own, and their `def` statements parsed, so that nothing
+    about a plugin is left to go wrong while the query is compiled."""
     from asql.dialect import ASQL
     from asql.plugins import load
 
+    # A relative `.asql` path in the config file is relative to that file.
+    base = config.path.parent if config is not None and config.path else None
+    listed = [(name, base) for name in (config.plugins if config else [])]
     plugins: list[Plugin] = []
-    for name in names:
+    for name, relative_to in [*listed, *((name, None) for name in names)]:
         try:
             try:
-                plugin = load(name)
+                plugin = load(name, relative_to)
             except (OSError, ValueError):
                 raise
             except Exception as error:  # noqa: BLE001 - a plugin is the user's code
@@ -396,11 +462,18 @@ def _plugins(names: list[str]) -> list[Plugin]:
     return plugins
 
 
-def _dialect(name: str) -> str:
+def _dialect(name: str | None, config: ASQLConfig | None = None) -> str:
     from sqlglot.dialects.dialect import Dialect
 
     from asql.transpile import _WRITE_ALIASES
 
+    source = "--to"
+    if name is None:
+        # The file's own choice, not the default of a file that makes none.
+        if config is not None and "dialect" in config.given:
+            name, source = str(config.dialect), f"`dialect` in {config.path}"
+        else:
+            name = "duckdb"
     name = _WRITE_ALIASES.get(name.lower(), name)
     try:
         if not name.strip():
@@ -408,8 +481,8 @@ def _dialect(name: str) -> str:
         Dialect.get_or_raise(name)
     except ValueError as error:
         raise _UsageError(
-            f"unknown dialect {name!r} for --to: use duckdb, postgres, bigquery, "
-            "snowflake or another dialect sqlglot knows"
+            f"unknown dialect {name!r} for {source}: use duckdb, postgres, "
+            "bigquery, snowflake or another dialect sqlglot knows"
         ) from error
     return name
 

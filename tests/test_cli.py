@@ -125,8 +125,8 @@ class TestCompile:
 
     def test_plugin(self, tmp_path, capsys):
         definitions = tmp_path / "macros.asql"
-        definitions.write_text("def safe_divide(a, b) = a / nullif(b, 0)\n")
-        path = _query(tmp_path, "from t select safe_divide(x, y) as r")
+        definitions.write_text("def ratio_of(a, b) = a / nullif(b, 0)\n")
+        path = _query(tmp_path, "from t select ratio_of(x, y) as r")
         assert main(["compile", path, "--plugin", str(definitions)]) == 0
         assert "NULLIF" in capsys.readouterr().out
 
@@ -382,3 +382,102 @@ class TestRoundFour:
         path = _query(tmp_path, "from users")
         assert main(["check", path, "--plugin", str(plugin)]) == 70
         assert "internal error (KeyError" in capsys.readouterr().err
+
+
+class TestConfigFile:
+    """The command reads `asql.config.yaml` as a program does with
+    `ASQLConfig.load()`: found in the working directory or above it."""
+
+    @pytest.fixture
+    def project(self, tmp_path, monkeypatch):
+        (tmp_path / "macros.asql").write_text("def ratio_of(a, b) = a / nullif(b, 0)\n")
+        (tmp_path / "asql.config.yaml").write_text(
+            "dialect: postgres\n"
+            "plugins:\n  - macros.asql\n"
+            "compile:\n  week_start: sunday\n"
+        )
+        work = tmp_path / "queries"
+        work.mkdir()
+        monkeypatch.chdir(work)
+        return tmp_path
+
+    def test_its_plugins_are_loaded(self, project, capsys):
+        path = _query(project, "from t select ratio_of(x, y) as r")
+        assert main(["compile", path]) == 0
+        out = capsys.readouterr().out
+        assert "NULLIF" in out and "RATIO_OF" not in out.upper()
+
+    def test_without_the_file_the_call_is_unknown(self, project, capsys):
+        path = _query(project, "from t select ratio_of(x, y) as r")
+        assert main(["compile", path, "--no-config"]) == 0
+        assert "RATIO_OF(x, y)" in capsys.readouterr().out
+
+    def test_its_dialect_is_the_default_target(self, project, capsys):
+        import asql
+
+        query = "from t per a first by -b"
+        path = _query(project, query)
+        assert main(["compile", path]) == 0
+        assert (
+            capsys.readouterr().out.strip()
+            == (asql.transpile(query, write="postgres")[0])
+        )
+        assert main(["compile", path, "--to", "duckdb"]) == 0
+        assert "QUALIFY" in capsys.readouterr().out
+
+    def test_its_compile_settings_apply(self, project, capsys):
+        import asql
+
+        query = "from t select week(d) as w"
+        path = _query(project, query)
+        assert main(["compile", path, "--to", "duckdb"]) == 0
+        sunday = capsys.readouterr().out.strip()
+        assert sunday == asql.transpile(query, week_start="sunday")[0]
+        assert sunday != asql.transpile(query)[0]
+
+    def test_plugin_option_adds_to_the_file_s(self, project, capsys):
+        more = project / "more.asql"
+        more.write_text("def twice(a) = a * 2\n")
+        path = _query(project, "from t select twice(ratio_of(x, y)) as r")
+        assert main(["compile", path, "--plugin", str(more)]) == 0
+        out = capsys.readouterr().out
+        assert "NULLIF" in out and "* 2" in out
+
+    def test_config_option_names_a_file(self, project, tmp_path, capsys, monkeypatch):
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        monkeypatch.chdir(elsewhere)
+        other = project / "other.yaml"
+        other.write_text("dialect: mysql\nplugins: macros.asql\n")
+        path = _query(project, "from t select ratio_of(x, y) as r")
+        assert main(["compile", path, "--config", str(other)]) == 0
+        assert "NULLIF" in capsys.readouterr().out
+
+    def test_the_skill_shows_its_plugins(self, project, capsys):
+        assert main(["skill"]) == 0
+        assert "ratio_of" in capsys.readouterr().out
+        assert main(["skill", "--no-config"]) == 0
+        assert "ratio_of" not in capsys.readouterr().out
+
+    @pytest.mark.parametrize(
+        ("text", "word"),
+        [
+            ("compile:\n  week_strat: sunday\n", "week_strat"),
+            ("compile:\n  week_start: tuesday\n", "week_start"),
+            ("plugins: gone.asql\n", "gone.asql"),
+            ("dialect: [\n", "asql.config.yaml"),
+            ("dialect: nodialect\n", "nodialect"),
+        ],
+    )
+    def test_a_config_that_is_wrong_is_a_usage_error(self, project, capsys, text, word):
+        (project / "asql.config.yaml").write_text(text)
+        assert main(["check", _query(project, "from t")]) == 2
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert err.startswith("asql: error: ") and word in err
+        assert "Traceback" not in err
+        assert main(["check", _query(project, "from t"), "--no-config"]) == 0
+
+    def test_a_missing_config_option_file(self, project, capsys):
+        assert main(["check", _query(project, "from t"), "--config", "gone.yaml"]) == 2
+        assert "gone.yaml" in capsys.readouterr().err
