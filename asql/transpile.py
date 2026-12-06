@@ -179,6 +179,10 @@ def compile(
         raise nested_too_deeply() from None
 
 
+# The target the compile-stage checks run against when ASQL is written out.
+_CHECK_TARGET = "duckdb"
+
+
 def _compile(
     sql: str, asql_dialect: t.Any, write: t.Any, pretty: bool
 ) -> CompileResult:
@@ -212,7 +216,15 @@ def _compile(
         # Each statement gets its own context: settings as left by any inline
         # SET, the target dialect, and scratch state for the passes.
         ctx = Context.from_dialect(asql_dialect, target=ctx_target)
-        if not to_asql:
+        if to_asql:
+            # Printed as parsed. The passes still run, on a copy, for what
+            # they have to say about the query: an error is raised and a
+            # warning reported whatever the query is written out as.
+            # No target is being written, so they check against the default
+            # one, which refuses nothing for being DuckDB.
+            checking = Context.from_dialect(asql_dialect, target=_CHECK_TARGET)
+            run_passes(ast.copy(), registry.passes, "compile", checking)
+        else:
             ast = run_passes(ast, registry.passes, "compile", ctx)
         try:
             results.append(
