@@ -107,8 +107,6 @@
       "date_trunc": { "label": "date trunc", "description": "Truncate to time unit", "args": ["unit", "date"], "returns": "date" },
       "date_diff": { "label": "date diff", "description": "Difference between dates", "args": ["unit", "start", "end"], "returns": "integer" },
       "date_add": { "label": "date add", "description": "Add interval to date", "args": ["date", "interval"], "returns": "date" },
-      "datediff": { "label": "datediff", "description": "Whole units elapsed from start to end: datediff(end, start, unit), with unit second, minute, hour, day, week, month or year", "args": ["end", "start", "unit"], "returns": "integer" },
-      "date_sub": { "label": "date_sub", "description": "DuckDB's date_sub('unit', start, end), the same as datediff(end, start, unit); otherwise SQL's DATE_SUB(date, interval)", "args": ["unit", "start", "end"], "returns": "integer" },
       "days_since": { "label": "days since", "description": "Days since date", "args": ["date"], "returns": "integer", "asql_only": true },
       "weeks_since": { "label": "weeks since", "description": "Weeks since date", "args": ["date"], "returns": "integer", "asql_only": true },
       "months_since": { "label": "months since", "description": "Months since date", "args": ["date"], "returns": "integer", "asql_only": true },

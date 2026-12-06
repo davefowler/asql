@@ -94,7 +94,7 @@ class TestFunctions:
 
     def test_stdlib_functions_still_work_alongside(self):
         sql = compile_one("from t select month(d) as m, days since d as n")
-        assert "DATE_TRUNC('MONTH', d)" in sql and "DATE_SUB('DAY', d" in sql
+        assert "DATE_TRUNC('MONTH', d)" in sql and "DATE_DIFF('DAY', d" in sql
 
     def test_a_def_can_call_a_plugin_function(self):
         sql = compile_one("def twice(x) = 2 * half(x)\nfrom t select twice(a) as b")

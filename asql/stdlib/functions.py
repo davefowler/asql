@@ -48,10 +48,6 @@ for _unit in ("day", "week", "month", "year", "hour", "minute", "second"):
             remember=True,
         )
 
-# `datediff(end, start, unit)`, the two-instant form of the same difference.
-plugin.builder("DATEDIFF", f.build_two_date_diff, aliases=["DATE_DIFF"])
-plugin.builder("DATE_SUB", f.build_date_sub, aliases=["DATESUB"])
-
 # -- running and rolling aggregates ------------------------------------------
 # SUM returns 0 for an empty window (COALESCE); the others return NULL.
 

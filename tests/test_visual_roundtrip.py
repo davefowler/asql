@@ -340,11 +340,6 @@ CASES: list[tuple[str, str]] = [
     ("fetch_with_ties", "SELECT * FROM t ORDER BY a FETCH FIRST 5 ROWS WITH TIES"),
     ("fetch_rows_only", "SELECT a FROM t ORDER BY a OFFSET 2 FETCH FIRST 5 ROWS ONLY"),
     ("try_cast", "from t select try_cast(a as int) as b where try_cast(c as date) > d"),
-    (
-        "datediff",
-        "from t select datediff(e, s, month) as m, date_diff('day', s, e) as d, "
-        "datediff(e, s) as n where months_since(s) > 2",
-    ),
     ("left_after_comma", "SELECT a, LEFT(name, 2) FROM t"),
     (
         "step_words_as_functions",
