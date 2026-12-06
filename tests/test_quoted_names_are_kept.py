@@ -72,6 +72,11 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
         ("snowflake",),
     ),
     (
+        "staging: a column re-pointed at a stage",
+        "from t where a > 1 stash as `Foo`\n\nfrom `Foo` & u on u.id = `Foo`.id select t.a",
+        (),
+    ),
+    (
         "joins: a filter before a left join",
         "from `Foo` where a > 1 &? u on u.id = `Foo`.id",
         (),
@@ -117,3 +122,24 @@ class TestATableNameIsFoldedLikeTheTarget:
         with pytest.raises(ASQLError) as raised:
             asql.transpile(JOINED + "except `T`.a", write="duckdb")
         assert raised.value.code == "ERR-STAR-COLUMN-NEEDS-TABLE"
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_group_key_through_fanout_protection_stays_quoted(target: str) -> None:
+    # fanout: the key the re-aggregating stage carries out, and groups by.
+    from tests.features.test_fanout_protection import _fanout_schema
+
+    query = (
+        "from order_items ?& orders on order_items.order_id = orders.order_id "
+        "group by orders.`Region` ( sum(orders.shipping_cost) as ship )"
+    )
+    (sql,) = asql.transpile(
+        query, write=target, schema=_fanout_schema(), fanout_protection=True
+    )
+    assert "__fanout_stage2" in sql
+    unquoted = [
+        identifier.sql(target)
+        for identifier in sqlglot.parse_one(sql, read=target).find_all(exp.Identifier)
+        if identifier.this == "Region" and not identifier.quoted
+    ]
+    assert not unquoted, sql

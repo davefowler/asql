@@ -848,14 +848,14 @@ def _apply_reverse_stage2(
     inner.set("from_", _select_from(query))
     inner.set("joins", query.args.get("joins"))
     inner.set("where", query.args.get("where"))
-    inner.select(exp.column(fk_col.name, table=key_alias), copy=False)
+    inner.select(exp.column(fk_col.this.copy(), table=key_alias), copy=False)
     for col in group_cols:
-        inner.select(exp.alias_(col.copy(), col.name), copy=False)
+        inner.select(exp.alias_(col.copy(), col.this.copy()), copy=False)
     for plan in plans:
         for inner_select in plan.inner_selects:
             inner.select(inner_select, append=True, copy=False)
     inner.group_by(
-        exp.column(fk_col.name, table=key_alias),
+        exp.column(fk_col.this.copy(), table=key_alias),
         *[col.copy() for col in group_cols],
         copy=False,
     )
@@ -875,10 +875,10 @@ def _apply_reverse_stage2(
         plan.aggregate.replace(plan.outer_expr)
     for column in outer_columns:
         if column.table:
-            column.replace(exp.column(column.name))
+            column.replace(exp.Column(this=column.this.copy()))
     query.set(
         "group",
-        exp.Group(expressions=[exp.column(col.name) for col in group_cols])
+        exp.Group(expressions=[exp.Column(this=col.this.copy()) for col in group_cols])
         if group_cols
         else None,
     )

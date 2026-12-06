@@ -147,6 +147,18 @@ def reads_output_by_name(
     return output_reading(select, key, reads_input) == "name"
 
 
+def _read_by(source: exp.Expr) -> exp.Identifier:
+    """The name `source` is read by (its alias, else its name), quoted as
+    it was written."""
+    alias = source.args.get("alias")
+    name = alias.this if isinstance(alias, exp.TableAlias) else alias
+    if not isinstance(name, exp.Identifier) and isinstance(source, exp.Table):
+        name = source.this
+    if isinstance(name, exp.Identifier):
+        return name.copy()
+    return exp.to_identifier(source.alias_or_name)
+
+
 def folded(name: exp.Expr | str) -> str:
     """A name as it is the same on every target. Two unquoted names that
     differ only in case are one column on every target (DuckDB ignores the
@@ -540,9 +552,8 @@ def _repoint(column: exp.Column, schema: t.Any) -> None:
             # Bare where nothing else could own the name; by the stage's
             # name next to a join or from inside a subquery.
             bare = direct and not scope.args.get("joins")
-            stage_name = scope.args["from_"].this.alias_or_name
             column.set("this", output.copy())
-            column.set("table", None if bare else exp.to_identifier(stage_name))
+            column.set("table", None if bare else _read_by(scope.args["from_"].this))
             column.set("db", None)
             column.set("catalog", None)
             return
