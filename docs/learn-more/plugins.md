@@ -405,6 +405,55 @@ def house_rules(ast, ctx):
 Write the message for someone who sees nothing else: say what is wrong using
 the names from the query, and put what to write in the fix.
 
+### Saying what a hook adds: `doc=` and `example=`
+
+Every registration takes a line of description and a query that uses it:
+
+```python
+@mine.function(example="from orders select pct(tax, total) as tax_share")
+def pct(num, den):
+    """Share of a total, in percent."""
+    ...
+
+@mine.step("top", example="from orders top 5 by total")
+def top(p, query):
+    """The first N rows by a key, largest first."""
+    ...
+
+@mine.syntax("_parse_unary", example="from t select total 50 percent as half")
+def percent(p, parse_next):
+    """`N percent` after a number: `50 percent` is 0.5."""
+    ...
+
+@mine.spelling(exp.Sqrt, doc="`SQRT(x)` is printed `root(x)`.")
+def root(node, gen): ...
+
+mine.setting(
+    "fiscal_year_start",
+    1,
+    doc="The month the fiscal year starts in, 1 to 12.",
+    example="SET fiscal_year_start = 7",
+)
+```
+
+`doc=` defaults to the first line of the function's docstring; `example=` is
+one query that compiles with the plugin loaded (for a setting, how it is
+set). They are accepted by `function`, `builder`, `macro`, `function_parser`,
+`step`, `operator`, `syntax`, `spelling` and `setting`, and are what
+`Registry.describe()` returns for editors and what the generated guide is
+written from:
+
+```bash
+asql skill --plugin mine_plugin:mine
+```
+
+prints the language guide with a section for the plugins loaded: a table of
+their functions, steps and operators, the syntax layers and spellings that
+say something about themselves, every setting with its default, and their
+`def` blocks. An agent, or a person, writing queries against the plugin reads
+that page; a hook with no `doc` is one they cannot know about. A syntax layer
+most of all: `_parse_unary` says nothing about what a query may now write.
+
 ## The context
 
 | Member | What it is |

@@ -121,11 +121,17 @@ class Plugin:
         group: Group = "compile",
         inline: bool = True,
         description: str = "",
+        doc: str | None = None,
+        example: str = "",
         validate: t.Callable[[t.Any], t.Any] | None = None,
     ) -> Setting:
         """Declare an option, readable as `ctx.get(name)` and settable with
         `SET name = value`, as a dialect keyword argument, or under
         `compile:` in `asql.config.yaml`.
+
+        `doc` says in one line what it changes and `example` how it is set
+        (`SET fiscal_year_start = 7`), as for the other hooks; `description`
+        is the older name of `doc`.
 
         `validate(value)` refuses a value by raising `ValueError` with the
         reason; it may return the value to keep in its place:
@@ -143,7 +149,8 @@ class Plugin:
             boolean=boolean or isinstance(default, bool),
             group=group,
             inline=inline,
-            description=description,
+            description=doc if doc is not None else description,
+            example=example,
             validate=validate,
         )
         self.settings.append(declared)
@@ -473,38 +480,54 @@ class Plugin:
 
     # -- printing ASQL back -----------------------------------------------
 
-    def spelling(self, node: type[exp.Expr]) -> t.Callable[[F], F]:
+    def spelling(
+        self, node: type[exp.Expr], *, doc: str | None = None, example: str = ""
+    ) -> t.Callable[[F], F]:
         """Say how a node type is printed as ASQL.
 
             @plugin.spelling(exp.Abs)
             def absolute(node, gen):
                 return f"absolute {gen.sql(node, 'this')}"
 
-        Return None to print that node the default way.
+        Return None to print that node the default way. `doc` (default: the
+        first line of the docstring) and `example` are shown by
+        `asql skill --plugin`.
         """
 
         def register(func: F) -> F:
-            self.spellings.append(SpellingDef(node=node, fn=func))
+            self.spellings.append(
+                SpellingDef(node=node, fn=func, doc=summary(func, doc), example=example)
+            )
             return func
 
         return register
 
     # -- escape hatches ---------------------------------------------------
 
-    def syntax(self, method: str) -> t.Callable[[F], F]:
+    def syntax(
+        self, method: str, *, doc: str | None = None, example: str = ""
+    ) -> t.Callable[[F], F]:
         """Layer a function around one of the parser's methods.
 
-            @plugin.syntax("_parse_assignment")
-            def ternary(p, parse_next):         # a ? b : c
+            @plugin.syntax("_parse_assignment", example="from t select a ? b : c")
+            def ternary(p, parse_next):
+                # doc: its docstring, "`a ? b : c`: b where a is true, else c."
                 this = parse_next()
                 ...
 
         For grammar no other hook fits. It names sqlglot's own parser methods,
-        which are not stable across sqlglot releases.
+        which are not stable across sqlglot releases. `doc` (default: the
+        first line of the docstring) and `example` say what a query can now
+        write; `asql skill --plugin` shows them, and a layer without them is
+        invisible to whoever writes the queries.
         """
 
         def register(func: F) -> F:
-            self.syntax_layers.append(SyntaxDef(method=method, fn=func))
+            self.syntax_layers.append(
+                SyntaxDef(
+                    method=method, fn=func, doc=summary(func, doc), example=example
+                )
+            )
             return func
 
         return register
@@ -896,11 +919,26 @@ class Registry:
                 stage: [p.name for p in self.passes if p.stage == stage]
                 for stage in ("parse", "compile")
             },
+            "syntax": [
+                {"method": layer.method, "doc": layer.doc, "example": layer.example}
+                for layer in self.syntax_layers()
+            ],
+            "spellings": [
+                {
+                    "node": spelling.node.__name__,
+                    "doc": spelling.doc,
+                    "example": spelling.example,
+                }
+                for plugin in self.plugins
+                for spelling in plugin.spellings
+            ],
             "settings": {
                 name: {
                     "default": setting.default,
                     "choices": list(setting.choices),
                     "group": setting.group,
+                    "doc": setting.description,
+                    "example": setting.example,
                 }
                 for name, setting in self.settings.items()
                 if name != "schema"

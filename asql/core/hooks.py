@@ -252,6 +252,11 @@ class SyntaxDef:
 
     method: str
     fn: t.Callable[..., t.Any]
+    # What the layer lets a query say, in one line, and a query that says
+    # it: for editors and generated documentation. No one can tell from the
+    # method's name.
+    doc: str = ""
+    example: str = ""
 
 
 @dataclass(frozen=True)
@@ -266,6 +271,9 @@ class SpellingDef:
 
     node: type[exp.Expr]
     fn: t.Callable[[t.Any, t.Any], str | None]
+    # One line and one query, for the same readers as a function's.
+    doc: str = ""
+    example: str = ""
 
 
 # Marks a parser-table entry to delete (see `TableDef`).

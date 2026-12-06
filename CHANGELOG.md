@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Plugins: `doc=` and `example=` on `plugin.syntax`, `plugin.spelling` and `plugin.setting`; `asql skill --plugin` lists them, with every plugin setting and its default, and `Registry.describe()` returns them.
 - Plugins: `targets={"bigquery": builder, ...}` on `plugin.function`, `plugin.builder` and `plugin.operator` gives a function another expansion on some targets, applied at the compile stage with `ctx.target` set while the parsed tree and round trips keep the call as written. `day of week d` and `day_of_week(d)` are registered this way (the two per-target passes are gone), and `day_of_week` is now a listed function.
 - Plugins: `guard=` now applies to word steps and `starts_with=` says what follows a step keyword, so a plugin step can share its word with a column (`rank by x` against a column `rank`); `asql.core.followed_by("BY")` builds the check. ASQL's own steps register theirs, and the parser no longer decides by step name.
 - Plugins: `aggregate=True` on `plugin.function`, `builder`, `macro` and `function_parser` declares an aggregate, and a function whose expansion contains a sqlglot aggregate is recognised without it. Either opens an aggregate block unaliased (`group by region (revenue(amount, status))`) and is named after the call (`revenue_amount`). The hard-coded list of aggregate names in the parser is gone; `Registry.aggregate_functions()` replaces it.

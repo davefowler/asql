@@ -39,6 +39,8 @@ class Setting:
     group: Group = "compile"
     inline: bool = True
     description: str = ""
+    # How it is set, for generated documentation: `SET week_start = 'sunday'`.
+    example: str = ""
     validate: t.Callable[[t.Any], t.Any] | None = None
 
     def __post_init__(self) -> None:
