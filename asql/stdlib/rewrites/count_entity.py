@@ -21,7 +21,8 @@ from sqlglot import exp
 
 from asql.config import CompileSettings
 from asql.errors import ASQLResolutionError
-from asql.schema import Schema, Table, singularize
+from asql.inflection import singular_forms
+from asql.schema import Schema, Table
 from asql.stdlib.diagnostics.steps import (
     COUNT_ENTITY_AMBIGUOUS,
     COUNT_ENTITY_NO_KEY,
@@ -133,7 +134,14 @@ def _entity_key(
                 reason=f"relationships via {via}",
             )
 
-    convention = f"{singularize(entity)}_id"
+    # The key named for the entity: `user_id` for `users`. An entity with two
+    # singulars (`bases`: `base`, `basis`) is taken by the first that a table
+    # in scope has a column for.
+    conventions = [f"{singular}_id" for singular in singular_forms(entity)]
+    convention = next(
+        (c for c in conventions if any(tbl.has_column(c) for _, tbl in known)),
+        conventions[0],
+    )
     owners = [(a, convention) for a, tbl in known if tbl.has_column(convention)]
     if len(owners) == 1:
         return owners[0]

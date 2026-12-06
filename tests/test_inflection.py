@@ -1,5 +1,5 @@
-"""Singular and plural of table names (`asql.schema.singularize`,
-`pluralize`), and the join keys the compiler guesses from them.
+"""Singular and plural of table names (`asql.inflection`), and the join
+keys the compiler guesses from them.
 
 The expected forms are English, chosen by hand and not read off any library.
 Where English allows two answers, the one that makes `<singular>_id` match
@@ -15,7 +15,8 @@ import pytest
 
 from asql.config import CompileSettings
 from asql.errors import ASQLResolutionError
-from asql.schema import Schema, Table, pluralize, singularize
+from asql.inflection import plural_forms, pluralize, singular_forms, singularize
+from asql.schema import Schema, Table
 from asql.stdlib.rewrites.join_inference import resolve_join_condition
 
 from .fixtures import transpile
@@ -154,6 +155,286 @@ PAIRS: list[tuple[str, str]] = [
     ("product_category", "product_categories"),
 ]
 
+# The realistic surface: plurals a table is likely to be named, with the
+# singular its key is named for. Every one of these must hold.
+TABLE_NAMES: dict[str, str] = {
+    "warehouses": "warehouse",
+    "databases": "database",
+    "purchases": "purchase",
+    "releases": "release",
+    "responses": "response",
+    "licenses": "license",
+    "expenses": "expense",
+    "courses": "course",
+    "phases": "phase",
+    "leases": "lease",
+    "cases": "case",
+    "bases": "base",
+    "invoices": "invoice",
+    "devices": "device",
+    "services": "service",
+    "prices": "price",
+    "sources": "source",
+    "resources": "resource",
+    "messages": "message",
+    "images": "image",
+    "pages": "page",
+    "stages": "stage",
+    "changes": "change",
+    "exchanges": "exchange",
+    "charges": "charge",
+    "badges": "badge",
+    "types": "type",
+    "notes": "note",
+    "rules": "rule",
+    "roles": "role",
+    "files": "file",
+    "profiles": "profile",
+    "schedules": "schedule",
+    "modules": "module",
+    "articles": "article",
+    "vehicles": "vehicle",
+    "employees": "employee",
+    "attendees": "attendee",
+    "fees": "fee",
+    "movies": "movie",
+    "cookies": "cookie",
+    "categories": "category",
+    "queries": "query",
+    "entries": "entry",
+    "histories": "history",
+    "inventories": "inventory",
+    "deliveries": "delivery",
+    "currencies": "currency",
+    "countries": "country",
+    "cities": "city",
+    "companies": "company",
+    "policies": "policy",
+    "activities": "activity",
+    "opportunities": "opportunity",
+    "facilities": "facility",
+    "hierarchies": "hierarchy",
+    "monarchies": "monarchy",
+    "daisies": "daisy",
+    "sympathies": "sympathy",
+    "courtesies": "courtesy",
+    "smoothies": "smoothie",
+    "zombies": "zombie",
+    "calories": "calorie",
+    "ties": "tie",
+    "batches": "batch",
+    "searches": "search",
+    "matches": "match",
+    "watches": "watch",
+    "patches": "patch",
+    "branches": "branch",
+    "coaches": "coach",
+    "caches": "cache",
+    "niches": "niche",
+    "headaches": "headache",
+    "avalanches": "avalanche",
+    "tranches": "tranche",
+    "attaches": "attach",
+    "boxes": "box",
+    "taxes": "tax",
+    "indexes": "index",
+    "indices": "index",
+    "vertices": "vertex",
+    "matrices": "matrix",
+    "statuses": "status",
+    "addresses": "address",
+    "processes": "process",
+    "classes": "class",
+    "businesses": "business",
+    "losses": "loss",
+    "passes": "pass",
+    "accesses": "access",
+    "aliases": "alias",
+    "analyses": "analysis",
+    "diagnoses": "diagnosis",
+    "leads": "lead",
+    "campaigns": "campaign",
+    "sessions": "session",
+    "events": "event",
+    "logs": "log",
+    "metrics": "metric",
+    "topics": "topic",
+    "analytics": "analytics",
+    "logistics": "logistics",
+    "settings": "setting",
+    "preferences": "preference",
+    "permissions": "permission",
+    "series": "series",
+    "news": "news",
+    "feedback": "feedback",
+    "inventory": "inventory",
+    "equipment": "equipment",
+    "staff": "staff",
+    "media": "media",
+    "children": "child",
+    "people": "person",
+    "men": "man",
+    "women": "woman",
+    "salesmen": "salesman",
+    "specimens": "specimen",
+    "geese": "goose",
+    "feet": "foot",
+    "teeth": "tooth",
+    "mice": "mouse",
+    "leaves": "leaf",
+    "shelves": "shelf",
+    "halves": "half",
+    "knives": "knife",
+    "lives": "life",
+    "wives": "wife",
+    "heroes": "hero",
+    "potatoes": "potato",
+    "photos": "photo",
+    "videos": "video",
+    "memos": "memo",
+    "quizzes": "quiz",
+    "buses": "bus",
+    "gases": "gas",
+    "lenses": "lens",
+    "viruses": "virus",
+    "bonuses": "bonus",
+    "campuses": "campus",
+    "censuses": "census",
+    "consensuses": "consensus",
+    "nexuses": "nexus",
+    "apparatuses": "apparatus",
+    "surpluses": "surplus",
+    "focuses": "focus",
+    "radii": "radius",
+    "menus": "menu",
+    "gurus": "guru",
+    "tofus": "tofu",
+    "skus": "sku",
+    "excuses": "excuse",
+    "fuses": "fuse",
+    "refuses": "refuse",
+    "reuses": "reuse",
+    "causes": "cause",
+    "clauses": "clause",
+    "houses": "house",
+    "uses": "use",
+    "franchises": "franchise",
+    "enterprises": "enterprise",
+    "exercises": "exercise",
+    "promises": "promise",
+    "taxis": "taxi",
+    "apis": "api",
+    "kpis": "kpi",
+    "wikis": "wiki",
+    "emojis": "emoji",
+    "theses": "thesis",
+    "crises": "crisis",
+    "synopses": "synopsis",
+    "emphases": "emphasis",
+    "hypotheses": "hypothesis",
+    "parentheses": "parenthesis",
+    "oases": "oasis",
+    "ellipses": "ellipsis",
+    "axes": "axis",
+    "pelvises": "pelvis",
+    "metropolises": "metropolis",
+    "glottises": "glottis",
+    "uris": "uri",
+    "alibis": "alibi",
+    "safaris": "safari",
+    "sagas": "saga",
+    "yogas": "yoga",
+    "regalias": "regalia",
+    "schematics": "schematic",
+    "statistics": "statistic",
+    "diagnostics": "diagnostic",
+    "economics": "economics",
+    "physics": "physics",
+    "electronics": "electronics",
+    "mathematics": "mathematics",
+    "bayous": "bayou",
+    "keys": "key",
+    "surveys": "survey",
+    "attorneys": "attorney",
+    "moneys": "money",
+    "posses": "posse",
+    "lumens": "lumen",
+    "biceps": "biceps",
+    "subspecies": "subspecies",
+    "clothes": "clothes",
+    "userdata": "userdata",
+    "geodata": "geodata",
+    "electrolyses": "electrolysis",
+    "autolyses": "autolysis",
+}
+
+# Words with one form (`series`), and names that are singular as they stand
+# (`inventory`): `pluralize(singular)` is not the name.
+_NOT_A_PLURAL = {p for p, s in TABLE_NAMES.items() if p == s} | {"inventory"}
+
+# Singular nouns that end like a plural: none is changed by `singularize`.
+SINGULAR_ALREADY: list[str] = [
+    # -is
+    "oasis",
+    "ellipsis",
+    "pelvis",
+    "metropolis",
+    "basis",
+    "analysis",
+    "thesis",
+    "crisis",
+    "axis",
+    "diagnosis",
+    "synopsis",
+    "emphasis",
+    "hypothesis",
+    "parenthesis",
+    "iris",
+    "trellis",
+    # -us
+    "status",
+    "bonus",
+    "campus",
+    "virus",
+    "census",
+    "consensus",
+    "nexus",
+    "apparatus",
+    "surplus",
+    "radius",
+    "focus",
+    "corpus",
+    "syllabus",
+    "cactus",
+    # -ss, -s
+    "address",
+    "class",
+    "business",
+    "process",
+    "access",
+    "loss",
+    "pass",
+    "progress",
+    "success",
+    "lens",
+    "bias",
+    "alias",
+    "canvas",
+    "atlas",
+    "bus",
+    "gas",
+    "chaos",
+    "arthritis",
+    "bronchitis",
+    "tennis",
+    # -men that is not the plural of -man
+    "specimen",
+    "regimen",
+    "kilolumen",
+    # the singulars above
+    *dict.fromkeys(TABLE_NAMES.values()),
+]
+
 # One form for one and for many: neither function changes them.
 UNCHANGED: list[str] = [
     "series",
@@ -236,6 +517,58 @@ class TestWords:
     def test_a_plural_is_its_own_plural(self, singular: str, plural: str) -> None:
         assert pluralize(plural) == plural
 
+    @pytest.mark.parametrize(("plural", "singular"), TABLE_NAMES.items())
+    def test_table_name_to_key_name(self, plural: str, singular: str) -> None:
+        assert singularize(plural) == singular
+        # and a table name is not pluralized again
+        if plural != "inventory":
+            assert pluralize(plural) == plural
+
+    @pytest.mark.parametrize(
+        ("plural", "singular"),
+        [
+            (p, s)
+            for p, s in TABLE_NAMES.items()
+            # `index` has two plurals and `bases` two singulars: see TestForms.
+            if p not in _NOT_A_PLURAL and p not in ("indexes", "bases")
+        ],
+    )
+    def test_key_name_to_table_name(self, plural: str, singular: str) -> None:
+        assert pluralize(singular) == plural
+
+    @pytest.mark.parametrize("word", SINGULAR_ALREADY)
+    def test_a_singular_noun_is_left_alone(self, word: str) -> None:
+        assert singularize(word) == word
+
+    @pytest.mark.parametrize(
+        ("singular", "plural"),
+        [
+            ("oasis", "oases"),
+            ("ellipsis", "ellipses"),
+            ("basis", "bases"),
+            ("analysis", "analyses"),
+            ("thesis", "theses"),
+            ("crisis", "crises"),
+            ("axis", "axes"),
+            ("diagnosis", "diagnoses"),
+            ("synopsis", "synopses"),
+            ("emphasis", "emphases"),
+            ("hypothesis", "hypotheses"),
+            ("parenthesis", "parentheses"),
+            ("pelvis", "pelvises"),
+            ("metropolis", "metropolises"),
+            ("iris", "irises"),
+            ("glottis", "glottises"),
+            ("arthritis", "arthritises"),
+            ("bronchitis", "bronchitises"),
+        ],
+    )
+    def test_is_nouns(self, singular: str, plural: str) -> None:
+        assert pluralize(singular) == plural
+        assert singular in singular_forms(plural)
+        assert pluralize(plural) == plural
+        assert singularize(singular) == singular
+
     @pytest.mark.parametrize("word", UNCHANGED)
     def test_one_form_for_both(self, word: str) -> None:
         assert singularize(word) == word
@@ -262,6 +595,9 @@ class TestWords:
             ("SKUS", "SKU", "SKUS"),
             ("Data", "Data", "Data"),
             ("Event_Data", "Event_Data", "Event_Data"),
+            ("orderItems", "orderItem", "orderItems"),
+            ("Hierarchies", "Hierarchy", "Hierarchies"),
+            ("PEOPLE", "PERSON", "PEOPLE"),
         ],
     )
     def test_case_is_kept(self, word: str, singular: str, plural: str) -> None:
@@ -275,12 +611,69 @@ class TestWords:
         assert singularize("") == "" and pluralize("") == ""
 
     def test_one_implementation(self) -> None:
-        """The passes that guess keys ask `asql.schema`, and nothing else."""
-        from asql.stdlib.rewrites import count_entity, join_inference
+        """Everything that guesses a key asks `asql.inflection`."""
+        from asql import schema
+        from asql.stdlib.rewrites import join_inference
 
-        assert count_entity.singularize is singularize
-        assert join_inference.singularize is singularize
+        assert schema.singularize is singularize
+        assert schema.pluralize is pluralize
         assert not hasattr(join_inference, "_singularize")
+        assert not hasattr(schema, "inflect_engine")
+
+
+class TestForms:
+    """A word with two accepted plurals, or a plural of two words: the
+    standard form first, then the others."""
+
+    @pytest.mark.parametrize(
+        ("singular", "plurals"),
+        [
+            ("index", ("indices", "indexes")),
+            ("matrix", ("matrices", "matrixes")),
+            ("vertex", ("vertices", "vertexes")),
+            ("appendix", ("appendices", "appendixes")),
+            ("schema", ("schemas", "schemata")),
+            ("formula", ("formulas", "formulae")),
+            ("cactus", ("cacti", "cactuses")),
+            ("focus", ("focuses", "foci")),
+            ("radius", ("radii", "radiuses")),
+            ("medium", ("media", "mediums")),
+            ("criterion", ("criteria", "criterions")),
+            ("person", ("people", "persons")),
+            ("user", ("users",)),
+            ("order_item", ("order_items",)),
+            ("tax_index", ("tax_indices", "tax_indexes")),
+        ],
+    )
+    def test_plurals(self, singular: str, plurals: tuple[str, ...]) -> None:
+        assert plural_forms(singular) == plurals
+        assert pluralize(singular) == plurals[0]
+        for plural in plurals:
+            # `media` is its own singular first, and `medium`'s plural second
+            assert singular in singular_forms(plural)
+            if plural != "media":
+                assert singularize(plural) == singular
+            assert pluralize(plural) == plural
+            # from one plural, the others
+            assert set(plural_forms(plural)) == set(plurals)
+
+    @pytest.mark.parametrize(
+        ("plural", "singulars"),
+        [
+            ("bases", ("base", "basis")),
+            ("axes", ("axis", "axe")),
+            ("data", ("data", "datum")),
+            ("media", ("media", "medium")),
+            ("ellipses", ("ellipsis", "ellipse")),
+            ("users", ("user",)),
+            ("user", ("user",)),
+            ("cost_bases", ("cost_base", "cost_basis")),
+            ("INDEXES", ("INDEX",)),
+        ],
+    )
+    def test_singulars(self, plural: str, singulars: tuple[str, ...]) -> None:
+        assert singular_forms(plural) == singulars
+        assert singularize(plural) == singulars[0]
 
 
 # table joined to → the key guessed on the other table
@@ -298,6 +691,14 @@ GUESSED_KEYS: dict[str, str] = {
     "series": "series_id",
     "news": "news_id",
     "data": "data_id",
+    # the standard singular, with no schema to check another against
+    "criteria": "criterion_id",
+    "indexes": "index_id",
+    "indices": "index_id",
+    "warehouses": "warehouse_id",
+    "databases": "database_id",
+    "hierarchies": "hierarchy_id",
+    "caches": "cache_id",
     "ANALYSIS": "analysis_id",
 }
 
@@ -451,6 +852,73 @@ class TestInferredKeysWithSchema:
     )
     def test_then_the_singular(self, name: str, table: str) -> None:
         assert self._named(table)._find_table_by_name(name) == table
+
+    @pytest.mark.parametrize(
+        ("name", "table"),
+        [
+            ("index", "indexes"),
+            ("index", "indices"),
+            ("matrix", "matrixes"),
+            ("vertex", "vertexes"),
+            ("appendix", "appendixes"),
+            ("schema", "schemata"),
+            ("formula", "formulae"),
+            ("formula", "formulas"),
+            ("cactus", "cactuses"),
+            ("focus", "foci"),
+            ("radius", "radiuses"),
+            ("medium", "mediums"),
+            ("criterion", "criterions"),
+            ("person", "persons"),
+            # from one plural to the other
+            ("indexes", "indices"),
+            ("indices", "indexes"),
+            # and to either singular
+            ("bases", "basis"),
+            ("bases", "base"),
+            ("data", "datum"),
+            ("criteria", "criterion"),
+        ],
+    )
+    def test_every_accepted_form(self, name: str, table: str) -> None:
+        assert self._named(table, "orders")._find_table_by_name(name) == table
+
+    def test_standard_form_before_the_others(self) -> None:
+        schema = self._named("indices", "indexes")
+        assert schema._find_table_by_name("index") == "indices"
+        schema = self._named("base", "basis")
+        assert schema._find_table_by_name("bases") == "base"
+
+    @pytest.mark.parametrize(
+        ("table", "key"),
+        [
+            ("indexes", "index_id"),
+            ("indices", "index_id"),
+            ("schemata", "schema_id"),
+            ("criteria", "criterion_id"),
+            ("criteria", "criteria_id"),
+            ("bases", "basis_id"),
+            ("bases", "base_id"),
+            ("data", "datum_id"),
+            ("data", "data_id"),
+            ("media", "medium_id"),
+            ("foci", "focus_id"),
+        ],
+    )
+    def test_inferred_through_any_form(self, table: str, key: str) -> None:
+        schema = Schema()
+        schema.add_table(Table.from_column_list("orders", ["id", key]))
+        schema.add_table(Table.from_column_list(table, ["id", "name"]))
+        schema.infer_relationships()
+        found = schema.find_relationship("orders", table)
+        assert found is not None and found.from_column == key
+        sql = transpile(
+            f"from orders & {table} select orders.id",
+            settings=CompileSettings(schema=schema),
+        )
+        assert f"ON orders.{key} = {table}.id" in sql
+        # the table's own key, named for any of its singulars
+        assert Table.from_column_list(table, [key, "name"]).get_primary_key() == key
 
     def test_plural_before_singular(self) -> None:
         # `bases` is the plural of `basis` and has the singular `base`.

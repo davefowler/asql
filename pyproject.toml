@@ -16,9 +16,10 @@ dependencies = [
     # is a migration, not a re-lock.
     "sqlglot>=30.24.0,<31.0.0",
     "jinja2>=3.0.0",
-    # Singular and plural of table names (asql/schema.py): no dependencies,
-    # and a few milliseconds to import.
-    "pluralizer>=2.0.0",
+    # The rules under asql/inflection.py (singular and plural of table
+    # names): no dependencies, a few milliseconds to import. A new major may
+    # change what a rule gives, and so the keys ASQL guesses.
+    "pluralizer>=2.0.0,<3",
     "pyyaml>=6.0.0",
 ]
 

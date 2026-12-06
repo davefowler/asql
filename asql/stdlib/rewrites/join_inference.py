@@ -15,7 +15,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from asql.errors import ASQLResolutionError
-from asql.schema import Schema, singularize
+from asql.inflection import singular_forms, singularize
+from asql.schema import Schema
 from asql.stdlib.diagnostics.joins import JOIN_AMBIGUOUS_RELATIONSHIP
 
 
@@ -187,8 +188,8 @@ def _resolve_from_convention(
         # The table whose singular name is the column's prefix is the target:
         # `user_id` joins to `users.id`, wherever the column lives.
         prefix = hint_column.removesuffix("_id")
-        right_is_target = singularize(right.lower()) == prefix
-        left_is_target = singularize(left.lower()) == prefix
+        right_is_target = prefix in singular_forms(right.lower())
+        left_is_target = prefix in singular_forms(left.lower())
         if right_is_target == left_is_target:
             return None
         target, source = (right, left) if right_is_target else (left, right)
