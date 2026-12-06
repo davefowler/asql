@@ -591,3 +591,94 @@ class TestRegistryIsTheSourceOfTruth:
         words = vocabulary(REGISTRY.extended([plugin]))
         assert "safe_divide" in words["functions"]
         assert {"top", "within", "range"} <= set(words["keywords"])
+
+    def test_docs_vocabulary_is_generated(self):
+        from asql.editor import DOCS_VOCABULARY_JS, vocabulary_js
+
+        assert DOCS_VOCABULARY_JS.read_text() == vocabulary_js(), (
+            "docs/static/asql-vocabulary.js is out of date: run `just vocabulary`"
+        )
+
+    def test_the_highlighters_keep_no_word_list_of_their_own(self):
+        """The playground's CodeMirror mode and the docs' highlight.js
+        language read their words from the vocabulary script; a name written
+        into either is a second list that will go stale."""
+        import re
+
+        from asql.editor import DOCS_VOCABULARY_JS, VOCABULARY_JS, vocabulary
+
+        words = vocabulary()
+        named = {
+            *words["functions"],
+            *words["builtins"],
+            *words["keywords"],
+            *words["grammar"],
+        }
+        for script in (
+            VOCABULARY_JS.with_name("asql-mode.js"),
+            DOCS_VOCABULARY_JS.with_name("asql-lang.js"),
+        ):
+            text = script.read_text()
+            assert "ASQL_VOCABULARY" in text
+            for line in text.splitlines():
+                # One quoted word is a token style (`return "number"`); a
+                # line of several is a list.
+                quoted = set(re.findall(r"""['"]([a-z_ ]+)['"]""", line))
+                assert len(quoted & named) < 2, f"{script.name} lists words: {line}"
+                # A name spelled into a pattern: `/\b(sum|avg|count)\b/`.
+                piped = set(re.findall(r"[a-z_]+", line)) if "|" in line else set()
+                assert len(piped & set(words["functions"])) < 3, (
+                    f"{script.name} lists functions: {line}"
+                )
+
+    def test_vocabulary_names_every_word_once(self):
+        from asql.editor import vocabulary
+        from asql.stdlib import REGISTRY
+
+        words = vocabulary()
+        assert set(words) == {
+            "keywords",
+            "phrases",
+            "functions",
+            "grammar",
+            "units",
+            "builtins",
+        }
+        assert {"day", "days", "hours"} <= set(words["units"])
+        # A word the registry names is not also written as a grammar word,
+        # and SQL's functions are the ones the registry does not register.
+        assert not set(words["grammar"]) & set(words["keywords"])
+        assert not set(words["builtins"]) & set(words["functions"])
+        assert {"group by", "order by", "starts with", "day of week"} <= set(
+            words["phrases"]
+        )
+        assert {"coalesce", "upper", "row_number"} <= set(words["builtins"])
+        described = REGISTRY.describe()
+        assert set(words["functions"]) == {
+            name
+            for function in described["functions"]
+            for name in (function["name"], *function["aliases"])
+        }
+
+    def test_tokenizer_keywords_are_grammar_words_or_registered_join_symbols(self):
+        """The tokenizer's table is fixed when the module is imported. What
+        it adds to sqlglot's is checked here against the registry: a word is
+        one of the grammar's, a symbol the token of a registered join step."""
+        from sqlglot.tokens import Tokenizer
+
+        from asql.dialect.tokenizer import ASQLTokenizer
+        from asql.editor import GRAMMAR_WORDS
+        from asql.stdlib import REGISTRY
+
+        added = {
+            text: token
+            for text, token in ASQLTokenizer.KEYWORDS.items()
+            if Tokenizer.KEYWORDS.get(text) is not token
+        }
+        words = {text.lower() for text in added if text.isalpha()}
+        symbols = {text for text in added if not text.isalpha()}
+        assert words <= set(GRAMMAR_WORDS)
+        step_tokens = {step.token for step in REGISTRY.steps.values() if step.token}
+        assert {added[symbol] for symbol in symbols} <= step_tokens
+        assert symbols <= {join["symbol"] for join in get_schema()["joins"].values()}
+        assert words | symbols == {"otherwise", "?&?", "&?", "?&"}
