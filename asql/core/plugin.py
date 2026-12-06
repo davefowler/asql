@@ -38,6 +38,7 @@ from asql.core.settings import Group, Setting
 from asql.errors import ASQLCompilationError
 
 F = t.TypeVar("F", bound=t.Callable[..., t.Any])
+_T = t.TypeVar("_T")
 
 
 class Plugin:
@@ -587,8 +588,18 @@ class Registry:
                 claim("pass", declared.name, plugin)
                 all_passes.append(declared)
         self.passes: list[PassDef] = order_passes(all_passes)
+        # Tables derived from the registrations above, built on first use.
+        # A registry is a snapshot of its plugins: one that gains a
+        # registration later is given a new registry (`ASQL.with_plugins`).
+        self._tables: dict[str, t.Any] = {}
         # Longest word sequence first, so `starts with` wins over `starts`.
         self.operators.sort(key=lambda op: -len(op.words))
+
+    def _table(self, name: str, build: t.Callable[[], _T]) -> _T:
+        """`build()`, once per registry. The caller must not mutate it."""
+        if name not in self._tables:
+            self._tables[name] = build()
+        return t.cast(_T, self._tables[name])
 
     def extended(self, plugins: t.Sequence[Plugin]) -> Registry:
         """This registry plus `plugins` (those already present are skipped)."""
@@ -599,11 +610,14 @@ class Registry:
 
     def function_builders(self) -> dict[str, Builder]:
         """`Parser.FUNCTIONS` entries: NAME → builder."""
-        return {
-            written: _remembering(written, function)
-            for written, function in self.functions.items()
-            if function.build is not None and function.call
-        }
+        return self._table(
+            "function_builders",
+            lambda: {
+                written: _remembering(written, function)
+                for written, function in self.functions.items()
+                if function.build is not None and function.call
+            },
+        )
 
     def function_parsers(self) -> dict[str, t.Callable[[t.Any], exp.Expr | None]]:
         """`Parser.FUNCTION_PARSERS` entries: NAME → argument parser."""
@@ -615,19 +629,25 @@ class Registry:
 
     def natural_functions(self) -> dict[str, Builder]:
         """NAME → builder for the prefix-word form (`sum amount`)."""
-        return {
-            written: _remembering(written, function)
-            for written, function in self.functions.items()
-            if function.natural and function.build is not None
-        }
+        return self._table(
+            "natural_functions",
+            lambda: {
+                written: _remembering(written, function)
+                for written, function in self.functions.items()
+                if function.natural and function.build is not None
+            },
+        )
 
     def spoken_functions(self) -> dict[tuple[str, ...], Builder]:
         """(WORD, ...) → builder for the spaced form (`days since x`)."""
-        return {
-            tuple(written.split("_")): _remembering(written, function)
-            for written, function in self.functions.items()
-            if function.spoken and function.build is not None
-        }
+        return self._table(
+            "spoken_functions",
+            lambda: {
+                tuple(written.split("_")): _remembering(written, function)
+                for written, function in self.functions.items()
+                if function.spoken and function.build is not None
+            },
+        )
 
     def spellings(self) -> dict[type[exp.Expr], t.Callable[[t.Any, t.Any], str | None]]:
         """Node type → how to print it as ASQL; a later plugin's entry wins."""

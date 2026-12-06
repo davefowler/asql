@@ -152,3 +152,37 @@ class TestDescribe:
         described = REGISTRY.extended([mine]).describe()
         assert "mine" in described["plugins"]
         assert "safe_divide" in {f["name"] for f in described["functions"]}
+
+
+class TestFunctionTables:
+    """The tables the parser and the shorthand passes read are built once
+    per registry: they wrap every builder, which is not free per statement."""
+
+    @pytest.mark.parametrize(
+        "table", ["function_builders", "natural_functions", "spoken_functions"]
+    )
+    def test_built_once_per_registry(self, table):
+        assert getattr(REGISTRY, table)() is getattr(REGISTRY, table)()
+
+    def test_a_registration_gives_a_new_table(self):
+        import asql
+
+        mine = Plugin("mine")
+
+        @mine.function(natural=True)
+        def half(x):
+            return exp.Div(this=x, expression=exp.Literal.number(2))
+
+        first = asql.ASQL.with_plugins([mine]).REGISTRY
+        assert "HALF" in first.natural_functions()
+
+        @mine.function(natural=True)
+        def third(x):
+            return exp.Div(this=x, expression=exp.Literal.number(3))
+
+        second = asql.ASQL.with_plugins([mine]).REGISTRY
+        assert "THIRD" in second.natural_functions()
+        assert "THIRD" not in first.natural_functions()
+        assert asql.transpile("from t select third x as y", plugins=[mine]) == [
+            "SELECT (x / 3) AS y FROM t"
+        ]
