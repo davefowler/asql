@@ -253,51 +253,30 @@ REFUSED: dict[str, dict[str, dict[str, tuple[int, int]]]] = {
     },
     "limit_set": {
         "asql": {"ERR-STEP-NOT-WRITTEN": (7, 27)},
-        "visual_asql": {
-            "ERR-STEP-NOT-VERIFIED": (2, 7),
-            "ERR-STEP-NOT-WRITTEN": (4, 17),
-        },
+        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (7, 27)},
     },
     "limit_in_place": {
         "asql": {"ERR-STEP-NOT-WRITTEN": (7, 27)},
-        "visual_asql": {
-            "ERR-STEP-NOT-VERIFIED": (2, 7),
-            "ERR-STEP-NOT-WRITTEN": (4, 17),
-        },
+        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (7, 27)},
     },
     "offset_set": {
         "asql": {"ERR-STEP-NOT-WRITTEN": (11, 48)},
-        "visual_asql": {
-            "ERR-STEP-NOT-VERIFIED": (2, 7),
-            "ERR-STEP-NOT-WRITTEN": (8, 37),
-        },
+        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (11, 48)},
     },
     "distinct_set": {
-        "visual_asql": {
-            "ERR-STEP-NOT-VERIFIED": (2, 7),
-            "ERR-STEP-NOT-WRITTEN": (6, 24),
-        },
+        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (9, 34)},
     },
     "group_add": {
         "asql": {"ERR-STEP-NOT-WRITTEN": (8, 40)},
-        "visual_asql": {
-            "ERR-STEP-NOT-VERIFIED": (0, 5),
-            "ERR-STEP-NOT-WRITTEN": (6, 29),
-        },
+        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (8, 40)},
     },
     "group_in_place": {
         "asql": {"ERR-STEP-NOT-WRITTEN": (6, 32)},
-        "visual_asql": {
-            "ERR-STEP-NOT-VERIFIED": (0, 5),
-            "ERR-STEP-NOT-WRITTEN": (4, 21),
-        },
+        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (6, 32)},
     },
     "qualify_add": {
         "asql": {"ERR-STEP-NOT-WRITTEN": (3, 16)},
-        "visual_asql": {
-            "ERR-STEP-NOT-VERIFIED": (0, 1),
-            "ERR-STEP-NOT-WRITTEN": (3, 15),
-        },
+        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (3, 16)},
     },
     "projection_add": {
         "asql": {"ERR-STEP-NOT-WRITTEN": (5, 24)},
@@ -318,8 +297,8 @@ REFUSED: dict[str, dict[str, dict[str, tuple[int, int]]]] = {
     "with_add_and_read": {
         "asql": {"ERR-STEP-NOT-VERIFIED": (15, 70), "ERR-STEP-NOT-WRITTEN": (15, 80)},
         "visual_asql": {
-            "ERR-STEP-NOT-VERIFIED": (16, 73),
-            "ERR-STEP-NOT-WRITTEN": (14, 77),
+            "ERR-STEP-NOT-VERIFIED": (15, 70),
+            "ERR-STEP-NOT-WRITTEN": (15, 80),
         },
     },
     "windows_set": {

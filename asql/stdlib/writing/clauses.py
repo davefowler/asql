@@ -102,20 +102,27 @@ def _select_json(stage: Stage, select: exp.Select, g: t.Any) -> dict[str, t.Any]
     # into `* EXCLUDE (alias), expr AS alias`; only a stage whose columns it
     # knows keeps the plain star. Anything else stays the SELECT it is.
     star, others = exprs[0], exprs[1:]
-    source = stage.source
-    if (
-        any(star.args.values())
-        or not others
-        or not all(isinstance(e, exp.Alias) for e in others)
-        or not (
+    if not all(isinstance(e, exp.Alias) for e in others):
+        return None
+    entries: list[dict[str, t.Any]]
+    if any(star.args.get(key) for key in ("replace", "rename")):
+        return None  # no ASQL keeps the column where it was: the SQL
+    if star.args.get("except_"):
+        # `* EXCLUDE (a)`, with what else is selected: the star as its text,
+        # which is the `select` the ASQL writer writes for it.
+        text = g.text(star)
+        entries = [{"name": text, "expression": text}]
+    else:
+        source = stage.source
+        if not others or not (
             isinstance(source, exp.Table)
             and not source.db
             and source.name in stage.known
-        )
-    ):
-        return None
-    columns = [{"name": "*"}, *(g.aliased_column(alias) for alias in others)]
-    return {"type": "select", "columns": columns, "_columns": columns}
+        ):
+            return None
+        entries = [{"name": "*"}]
+    entries += [g.aliased_column(alias) for alias in others]
+    return {"type": "select", "columns": entries, "_columns": entries}
 
 
 def _select_print(stage: Stage, select: exp.Select, w: t.Any) -> list[str]:

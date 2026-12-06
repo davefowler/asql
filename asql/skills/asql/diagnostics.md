@@ -631,10 +631,10 @@ A step after the limit of a set operation. In `from a union all from b limit 2 w
 
 ### ERR-STEP-NOT-VERIFIED
 
-A plugin step whose text could not be checked. A query a plugin's step ran for is read again after it is written, and where it does not read back as itself the text with the step is compared with the same query written as plain clauses. Here that second text could not be written or read (a DISTINCT ON, for one, has no plain clause), so nothing says whether the step is written right. The text is not handed over unchecked.
+A plugin step whose text could not be checked. A query a plugin's step ran for is read again after it is written, and where it does not read back as itself the text with the step is compared with the same query written as plain clauses. Here that second text could not be read (a DISTINCT ON, for one, has no plain clause), or it reads as another query than the one written, so nothing says whether the step is written right. The text is not handed over unchecked.
 
 - Message: The query with the step `{step}` cannot be checked to read back as itself: {why}
-- Fix: Keep the query as it is written. Nothing here says the step's `print` hook is wrong: what the query holds beside the step has no ASQL the step's text could be compared with.
+- Fix: Write the query without the step, as the clauses it stands for, or keep it in SQL and do not write it as ASQL. Nothing here says the step's `print` hook is wrong: what the query holds beside the step has no ASQL the step's text could be compared with.
 
 ### ERR-STEP-NOT-WRITTEN
 

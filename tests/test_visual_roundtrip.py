@@ -26,7 +26,7 @@ from sqlglot import exp
 
 import asql
 from asql.dialect import ASQL
-from asql.errors import ASQLDialectError, ASQLResolutionError
+from asql.errors import ASQLDialectError, ASQLError, ASQLResolutionError
 from asql.json_schema import json_to_asql
 from asql.playground.examples import get_all_examples_flat
 from asql.playground.schema import PLAYGROUND_SCHEMA
@@ -581,6 +581,63 @@ CASES += [
     ("sql_rename_limit", "SELECT * EXCLUDE (a), a AS z FROM t LIMIT 3 OFFSET 1"),
     ("sql_extend_grouped", "SELECT *, COUNT(*) AS n FROM t GROUP BY ALL"),
 ]
+
+# From the fifth review of #53: a star's exclusions and a key that starts
+# with a minus, through the JSON.
+CASES += [
+    (
+        "sql_exclude_after_cte_null_test",
+        "WITH x AS (SELECT * FROM t WHERE c = NULL) "
+        "SELECT * EXCLUDE (a), a AS z FROM x ORDER BY b",
+    ),
+    ("sql_exclude_null_test", "SELECT * EXCLUDE (b) FROM t WHERE a = NULL"),
+    ("sql_window_key_minus", "SELECT *, RANK() OVER (ORDER BY -y) AS n FROM t"),
+    ("sql_order_minus_desc", "SELECT * FROM t ORDER BY -y DESC"),
+    ("sql_order_minus_desc_nulls", "SELECT * FROM t ORDER BY -y DESC NULLS FIRST"),
+    ("sql_order_minus_sum_desc", "SELECT * FROM t ORDER BY -y + z DESC"),
+    (
+        "sql_except_and_a_column_of_that_name",
+        "from t select * except (a, c), c + 1 as c",
+    ),
+]
+
+# Queries ASQL refuses, with a code: written as JSON and read back, they
+# are refused the same way, never read as a query that compiles.
+_REFUSED_AFTER_THE_JSON = [
+    (
+        "exclude_after_cte_over_join",
+        "WITH x AS (SELECT a, c FROM t) SELECT * EXCLUDE (a) FROM x JOIN u ON u.id = x.c",
+    ),
+    (
+        "exclude_after_grouped_cte_over_left_join",
+        "WITH x AS (SELECT a, c FROM t GROUP BY a, c HAVING COUNT(*) > 1) "
+        "SELECT * EXCLUDE (a) FROM x LEFT JOIN u ON u.id = x.c",
+    ),
+    ("exclude_over_left_join", "SELECT * EXCLUDE (a) FROM t LEFT JOIN u ON u.id = t.a"),
+]
+
+
+def _through_the_json(query: str, read: str) -> list[str]:
+    # Read as ASQL, the writer compiles it, and refuses it there.
+    (visual,) = sqlglot.transpile(query, read=read, write="visual_asql")
+    return asql.transpile(json_to_asql(json.loads(visual)))
+
+
+@pytest.mark.parametrize("read", ["duckdb", "asql"])
+@pytest.mark.parametrize(
+    ("name", "query"),
+    _REFUSED_AFTER_THE_JSON,
+    ids=[c[0] for c in _REFUSED_AFTER_THE_JSON],
+)
+def test_a_refused_query_is_refused_after_the_json(
+    name: str, query: str, read: str
+) -> None:
+    with pytest.raises(ASQLError) as compiled:
+        asql.transpile(query)
+    with pytest.raises(ASQLError) as again:
+        _through_the_json(query, read)
+    assert again.value.code == compiled.value.code == "ERR-STAR-COLUMN-NEEDS-TABLE"
+
 
 # The 42 playground examples (the audit found 19 changed meaning and 5 failed).
 # A function whose builder depends on the target (`targets=`).

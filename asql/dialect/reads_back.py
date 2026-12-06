@@ -6,36 +6,55 @@ part of one SELECT, and a spelling is right only if the text builds the same
 query again. So a statement written with a spelling is parsed again and
 compared.
 
-What a spelling owes is the query the plain clauses give: the text with the
-spelling has to compile to the same SQL as the text of the same tree with
-every step written as the clause that owns its part of the SELECT. Whatever
-the plain clauses themselves say differently from the tree (a name ASQL
-gives an unnamed column, `= NULL` read as a null test) is the plain
-writer's, is the same with and without the spelling, and is no reason to
-refuse or to change what is written.
+What a spelling owes is the query the plain clauses give: a spelling never
+changes what the plain form of the same tree would have meant. The plain
+form is the text with every step written as the clause that owns its part
+of the SELECT. Whatever the plain clauses themselves say differently from
+the tree (`= NULL` read as a null test) is the plain writer's, is the same
+with and without the spelling, and is no reason to refuse.
 
-- A text that reads as the tree itself (equal as parsed, printing the same,
-  or compiling to the same SQL) is right, and nothing more is written.
-- Otherwise, for the spellings of the language: the stages where one was
-  used are written as their clauses. Where the two texts compile to the
-  same SQL the spelling stays; where they do not, or the spelling does not
-  parse, the clauses are written, and each stage gets its spelling back
-  where the text still compiles to the same. (Unless the clauses are the
-  further of the two from the tree: the JSON's plain form of a stage can
-  lose what the spelling keeps.) No error comes of this.
-- For a plugin's steps: the statement is written once more with every
-  plugin step as the clauses it built. Where the text with the steps
-  compiles to something else, a step is the reason:
-  `ERR-STEP-NOT-WRITTEN` when one with no `print` hook ran,
-  `ERR-STEP-PRINT-HOOK` otherwise. Where that other text cannot be written
-  or read (what the step built has no plain clause), or is itself not the
-  query while every step that ran is in the text, nothing says whether
-  the step is right, and the error is `ERR-STEP-NOT-VERIFIED`, which says
-  so and does not call the hook wrong.
+The texts: S, as first written, with the spellings; Q, the stages where the
+language used a spelling written as their clauses; B, every plugin step
+written as the clauses it built, too. "Is the tree": reads as the statement
+(equal as parsed, printing the same, or compiling to the same SQL, the
+names ASQL gives unnamed columns included). "Same": both compile, to the
+same SQL.
 
-A statement nothing of which is written by a spelling, and that no plugin's
-step ran for, is not read again: its text is its clauses, written as they
-are.
+    The language's spellings                       what is written
+    --------------------------------------------   ---------------------
+    1  no spelling written, no plugin step ran     S, not read again
+    2  S is the tree                               S
+    3  S and Q are the same                        S
+    4  Q compiles, S is another query or none      Q (*)
+    5  Q does not parse or compile                 Q, as the clauses fail
+
+    (*) with more than one such stage, each gets its spelling back where
+    the text stays the same as Q.
+
+    A plugin's steps, for W, the text rows 1-5 gave
+    --------------------------------------------   ---------------------
+    6  W is the tree                               W
+    7  a step with no `print` hook ran and is
+       not in W                                    ERR-STEP-NOT-WRITTEN
+    8  B does not parse or compile                 ERR-STEP-NOT-VERIFIED
+    9  W and B are the same, every step that
+       ran is in W                                 W
+    10 W and B are the same, a step that ran
+       is not in W                                 ERR-STEP-NOT-VERIFIED
+    11 W is not B, B is not the tree, every
+       step that ran is in W                       ERR-STEP-NOT-VERIFIED
+    12 W is not B otherwise                        ERR-STEP-NOT-WRITTEN for
+                                                   a step with no hook,
+                                                   else ERR-STEP-PRINT-HOOK
+
+No row refuses a statement no plugin's step ran for, and row 5 writes
+what a writer with no spellings would: a text that fails when it is read,
+for a query the plain clauses cannot say. Rows 7 and 10: the text is what
+the step built, as clauses, and they are not the query (a named window the
+step set, a CTE it added); nothing else can be said for it.
+`ERR-STEP-NOT-VERIFIED` does not call a hook wrong: there is nothing right
+to hold the step's text to. Where a writer has no clause at all for
+something (Q or B cannot be written), its own error leaves as it is.
 
 Only what says a text is not a query is caught here: it does not parse, or
 it is refused when compiled. Anything else raised while reading back is a
@@ -50,7 +69,6 @@ import typing as t
 import sqlglot
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
-from sqlglot.diff import Keep, diff
 from sqlglot.errors import ErrorLevel, SqlglotError
 
 from asql.core.passes import run_passes
@@ -204,18 +222,6 @@ class _Reading:
         """Whether the two texts compile to the same SQL."""
         return self.read(text).same_sql(self.read(other))
 
-    def nearer(self, text: str, other: str) -> bool:
-        """Whether `text`, which compiles to another SQL than `other`, is
-        the nearer of the two to the statement: fewer changes lead from
-        the statement's SQL to its own. (Neither is the statement: the
-        plain clauses say something of it another way. Where they also
-        lose what the spelling keeps, the spelling is the better text.)"""
-        mine, theirs = self.read(text).sql, self.read(other).sql
-        expected = self._expected.sql if self._expected is not None else None
-        if mine is None or theirs is None or expected is None:
-            return False
-        return _changes(expected, mine) < _changes(expected, theirs)
-
 
 class _Read:
     """A text as read: its tree, and the SQL it compiles to when asked."""
@@ -251,12 +257,6 @@ class _Read:
 
     def same_sql(self, other: _Read) -> bool:
         return self.sql is not None and self.sql == other.sql
-
-
-def _changes(source: exp.Expr, target: exp.Expr) -> int:
-    return sum(
-        not isinstance(edit, Keep) for edit in diff(source, target, delta_only=False)
-    )
 
 
 def _first_line(error: Exception) -> str:
@@ -364,33 +364,19 @@ def checked(
     if reading.is_the_tree(text(written)):
         return written
 
-    def attempt() -> _W | None:
-        try:
-            return write()
-        except ASQLCompilationError:
-            return None  # the writer has no clause for something there
-
     if stages:
         spelled.plain = set(stages)
-        clauses = attempt()
-        if clauses is None or (
-            reading.read(text(clauses)).sql is None
-            and reading.read(text(written)).sql is not None
-        ):
-            # Nothing to hold the spellings to: they are what there is.
-            spelled.plain = set()
-        elif reading.same_sql(text(written), text(clauses)) or reading.nearer(
-            text(written), text(clauses)
-        ):
-            spelled.plain = set()
+        clauses = write()
+        if reading.same_sql(text(written), text(clauses)):
+            spelled.plain = set()  # row 3
         else:
+            # Rows 4 and 5.
             written = clauses
-            # Each stage gets its spelling back where the text still
-            # compiles to what the clauses do.
-            for stage in sorted(stages) if len(stages) > 1 else ():
+            compiles = reading.read(text(clauses)).sql is not None
+            for stage in sorted(stages) if compiles and len(stages) > 1 else ():
                 spelled.plain.discard(stage)
-                again = attempt()
-                if again is not None and reading.same_sql(text(again), text(clauses)):
+                again = write()
+                if reading.same_sql(text(again), text(clauses)):
                     written = again
                 else:
                     spelled.plain.add(stage)
@@ -408,12 +394,11 @@ def checked(
     # With every plugin step as the clauses it built: the text with the
     # steps has to compile to the same.
     spelled.as_built = True
-    built = attempt()
-    spelled.as_built = False
+    try:
+        built = write()
+    finally:
+        spelled.as_built = False
     spelled.plugin = noted
-    if built is None:
-        why = "the writer has no plain clauses for what is there"
-        raise _not_verified(plugin, tree, why)
     as_built = reading.read(text(built))
     if as_built.sql is None:
         raise _not_verified(plugin, tree, f"written as plain clauses, {as_built.why}")
