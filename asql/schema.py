@@ -12,43 +12,23 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-if TYPE_CHECKING:
-    import inflect
+from asql.inflection import plural_forms, pluralize, singular_forms, singularize
 
+if TYPE_CHECKING:
     from asql.semantic import SemanticGraph
 
-
-@lru_cache(maxsize=1)
-def inflect_engine() -> inflect.engine:
-    """The engine for plurals and singulars. Importing `inflect` takes most
-    of a second, and only a query that matches table names to keys needs it,
-    so it is loaded at the first such query and not with `import asql`."""
-    import inflect
-
-    return inflect.engine()
-
-
-@lru_cache(maxsize=1000)
-def pluralize(word: str) -> str:
-    """Get the plural form of a word using inflect library."""
-    result = inflect_engine().plural(
-        word  # pyright: ignore[reportArgumentType] — inflect stubs declare Word, but str is accepted at runtime
-    )
-    return result if result else word + "s"
-
-
-@lru_cache(maxsize=1000)
-def singularize(word: str) -> str:
-    """Get the singular form of a word using inflect library."""
-    result = inflect_engine().singular_noun(
-        word  # pyright: ignore[reportArgumentType] — inflect stubs declare Word, but str is accepted at runtime
-    )
-    # singular_noun returns False if word is not a plural
-    return result if result else word
+__all__ = [
+    "Column",
+    "Relationship",
+    "Schema",
+    "SchemaError",
+    "Table",
+    "pluralize",
+    "singularize",
+]
 
 
 class SchemaError(ValueError):
@@ -263,10 +243,10 @@ class Table:
             return "pk"
 
         # 4. Check for '{singular}_id' convention (e.g., users.user_id)
-        singular = singularize(self.name)
-        singular_id = f"{singular}_id"
-        if self.has_column(singular_id):
-            return singular_id
+        for singular in (*singular_forms(self.name), self.name):
+            singular_id = f"{singular}_id"
+            if self.has_column(singular_id):
+                return singular_id
 
         return None
 
@@ -513,8 +493,12 @@ class Schema:
 
         Tries:
         1. Exact match (case-insensitive)
-        2. Plural form (using inflect)
-        3. Singular form (using inflect)
+        2. Its plural forms (`plural_forms`: `index` is tried as `indices`,
+           then `indexes`)
+        3. Its singular forms (`singular_forms`: `bases` is tried as `base`,
+           then `basis`)
+
+        A form is a candidate only: it is returned when a table has that name.
 
         Args:
             name: The table name to search for
@@ -523,22 +507,12 @@ class Schema:
             The actual table name if found, or None
         """
         name_lower = name.lower()
-
-        # 1. Try exact match
-        if self.has_table(name_lower):
-            return name_lower
-
-        # 2. Try plural form
-        plural = pluralize(name_lower)
-        if plural != name_lower and self.has_table(plural):
-            return plural
-
-        # 3. Try singular form (in case input was plural)
-        singular = singularize(name_lower)
-        if singular and singular != name_lower and self.has_table(singular):
-            return singular
-
-        return None
+        candidates = (
+            name_lower,
+            *plural_forms(name_lower),
+            *singular_forms(name_lower),
+        )
+        return next((form for form in candidates if self.has_table(form)), None)
 
     @classmethod
     def from_graph(cls, graph: SemanticGraph) -> Schema:
@@ -861,12 +835,17 @@ class Schema:
 
                     # Try to find the FK column in this model
                     # Look for {to_table_singular}_id pattern
-                    to_singular = (
-                        to_table.rstrip("s") if to_table.endswith("s") else to_table
+                    to_singular = next(
+                        (
+                            form
+                            for form in singular_forms(to_table)
+                            if table.has_column(f"{form}_id")
+                        ),
+                        None,
                     )
                     fk_col = f"{to_singular}_id"
 
-                    if table.has_column(fk_col):
+                    if to_singular is not None:
                         rel = Relationship(
                             from_table=model_name,
                             from_column=fk_col,
