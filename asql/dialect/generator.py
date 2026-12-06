@@ -20,7 +20,9 @@ from asql.core.steps import (
     Stage,
     StepNotWritten,
     lines,
+    stage_continued,
 )
+from asql.dialect.staging import AUTO_CTE_RE
 from asql.errors import ASQLCompilationError
 from asql.functions import ALIAS_FUNC_META, unit_function_arg
 
@@ -502,20 +504,21 @@ class ASQLGenerator(Generator):
                 self._with_clause_sql(expression, ctes), expression, separated=True
             )
 
-        cte_parts: list[str] = []
-
-        for cte in ctes:
-            cte_query = cte.this
-
-            # Generate the inner query
-            inner_sql = self.sql(cte_query)
-
-            # The stage's name is a step too: `stash as name`.
-            named = self.REGISTRY.steps_at(NAME_SLOT)[-1]
-            assert named.print is not None
-            cte_parts.append(f"{inner_sql} {named.print(None, cte, self)}")
-
-        result = "\n\n".join(cte_parts)
+        # The stage's name is a step too: `stash as name`.
+        named = self.REGISTRY.steps_at(NAME_SLOT)[-1]
+        assert named.print is not None
+        written: list[str] = []
+        for index, cte in enumerate(ctes):
+            inner_sql = self.sql(cte.this)
+            reader = (
+                ctes[index + 1].this if index + 1 < len(ctes) else expression.parent
+            )
+            if self.continued(reader) is cte:
+                # The next stage is more steps of this pipeline.
+                written.append(f"{inner_sql}\n")
+            else:
+                written.append(f"{inner_sql} {named.print(None, cte, self)}\n\n")
+        result = "".join(written).rstrip("\n")
 
         # Preserve comments from the WITH clause (e.g., header comments before CTEs)
         return self.maybe_comment(result, expression, separated=True)
@@ -539,6 +542,9 @@ class ASQLGenerator(Generator):
             parts.append(f"{name} as {hint}(\n{self.sql(cte.this)}\n)")
         keyword = "with recursive" if expression.args.get("recursive") else "with"
         return f"{keyword} " + ",\n".join(parts)
+
+    def continued(self, select: exp.Expr | None) -> exp.CTE | None:
+        return continued_stage(select, self.REGISTRY)
 
     def from_sql(self, expression: exp.From) -> str:
         """Generate ASQL-style FROM clause (lowercase 'from')."""
@@ -585,20 +591,24 @@ class ASQLGenerator(Generator):
 
         # CTEs first, each a pipeline that ends in `stash as`, a blank line
         # between them and the query.
+        # ... unless this SELECT is more steps of the last one.
+        continues = self.continued(expression) is not None
         if with_ := expression.args.get("with_"):
             parts.append(self.with_sql(with_))
-            parts.append("")
+            if not continues:
+                parts.append("")
 
         # The steps are written before the source: one found on the source
         # (a pivot over a subquery) says what the source is.
         stage = Stage(expression, self.REGISTRY, name=stage_name)
+        stage.continues = continues
         steps = [
             line
             for slot, node in stage.pieces()
             if not stage.is_taken(node)
             for line in self.step_lines(stage, slot, node)
         ]
-        if stage.source is not None:
+        if stage.source is not None and not continues:
             parts.append(f"from {self.sql(stage.source_left())}")
         parts.extend(steps)
         return "\n".join(parts)
@@ -632,6 +642,18 @@ class ASQLGenerator(Generator):
         """A join on its own, as its step writes it (`& t on ...`)."""
         stage = Stage(exp.Select(), self.REGISTRY)
         return "\n".join(self.step_lines(stage, "joins", expression))
+
+
+def continued_stage(select: exp.Expr | None, registry: Registry) -> exp.CTE | None:
+    """The stage `select` is written as more steps of: one that the step
+    which wrote `select` closed itself (`p.close_stage`), under a name the
+    parser gave it. See `asql.core.steps.stage_continued`."""
+    if not isinstance(select, exp.Select):
+        return None
+    cte = stage_continued(select, registry)
+    if cte is None or not AUTO_CTE_RE.fullmatch(cte.alias):
+        return None
+    return cte
 
 
 def step_not_written(error: StepNotWritten, node: exp.Expr) -> ASQLCompilationError:

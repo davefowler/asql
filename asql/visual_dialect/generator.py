@@ -46,7 +46,12 @@ from asql.core.macros import nested_too_deeply
 from asql.core.provenance import DEFINITIONS_META, SETTINGS_META, origin_of
 from asql.core.steps import SOURCE_SLOTS, Stage, StepNotWritten, lines
 from asql.dialect import ASQL
-from asql.dialect.generator import ASQLGenerator, step_not_written, trunc_sql
+from asql.dialect.generator import (
+    ASQLGenerator,
+    continued_stage,
+    step_not_written,
+    trunc_sql,
+)
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 from asql.functions import (
@@ -401,12 +406,15 @@ class VisualASQLGenerator(Generator):
                 cte_query = cte.this
                 if isinstance(cte_query, exp.Select):
                     pipeline = self._build_single_pipeline(
-                        cte_query, cte_name, frozenset(known_ctes)
+                        cte_query,
+                        cte_name,
+                        frozenset(known_ctes),
+                        self._continues(cte_query, pipelines),
                     )
                 else:
                     pipeline = self._raw_pipeline(cte_query)
                 pipeline["name"] = self.alias_name(cte)
-                pipelines.append(pipeline)
+                self._add_pipeline(pipelines, pipeline)
                 known_ctes.add(cte_name)
 
         # Handle set operations (UNION, INTERSECT, EXCEPT)
@@ -423,14 +431,44 @@ class VisualASQLGenerator(Generator):
                     expression = annotate_types(expression, schema=self._schema)
 
             pipeline = self._build_single_pipeline(
-                expression, None, frozenset(known_ctes)
+                expression,
+                None,
+                frozenset(known_ctes),
+                self._continues(expression, pipelines),
             )
             pipeline["name"] = None  # Final output pipeline
-            pipelines.append(pipeline)
+            self._add_pipeline(pipelines, pipeline)
         else:
             pipelines.append(self._raw_pipeline(expression))
 
         return pipelines
+
+    def _continues(self, select: exp.Select, pipelines: list[dict[str, t.Any]]) -> bool:
+        """Whether `select` is more steps of the last pipeline: the step
+        that wrote it closed that stage itself (`continued_stage`), and the
+        pipeline has transforms to add to."""
+        return bool(
+            pipelines
+            and not pipelines[-1].get("raw")
+            and continued_stage(select, self.REGISTRY) is not None
+        )
+
+    @staticmethod
+    def _add_pipeline(
+        pipelines: list[dict[str, t.Any]], pipeline: dict[str, t.Any]
+    ) -> None:
+        """Add `pipeline`, or its transforms to the one it continues."""
+        if not pipeline.pop("continues", False):
+            pipelines.append(pipeline)
+            return
+        last = pipelines[-1]
+        for transform in pipeline["transforms"]:
+            last["transforms"].append(
+                {**transform, "id": f"t{len(last['transforms'])}"}
+            )
+        last["name"] = pipeline["name"]
+        if pipeline.get("comments"):
+            last["comments"] = [*last.get("comments", []), *pipeline["comments"]]
 
     def _raw_pipeline(
         self, expression: exp.Expr, with_emitted: bool = True
@@ -538,12 +576,15 @@ class VisualASQLGenerator(Generator):
         expression: exp.Select,
         cte_name: str | None = None,
         known_ctes: frozenset[str] = frozenset(),
+        continues: bool = False,
     ) -> dict[str, t.Any]:
         """Build JSON representation of a single SELECT query.
 
         ``cte_name`` is the CTE this SELECT is the body of, if any; a parser
         generated name (`__tmpN`) marks a stage the pipeline closed itself.
         ``known_ctes`` are the CTEs defined before it in the statement.
+        ``continues``: its transforms go on the pipeline before it
+        (`_continues`); the result says so under "continues".
         """
         if any(
             value and key not in _SUPPORTED_SELECT_ARGS
@@ -556,6 +597,7 @@ class VisualASQLGenerator(Generator):
             return self._raw_pipeline(expression)
 
         stage = Stage(expression, self.REGISTRY, name=cte_name, known=known_ctes)
+        stage.continues = continues
         # Column references in the query: the columns of a table no schema has.
         self._inferred = self._extract_columns_from_query(expression)
 
@@ -580,6 +622,8 @@ class VisualASQLGenerator(Generator):
         source = stage.source_left()
         has_joins = any(slot == "joins" for slot, _ in pieces)
         result: dict[str, t.Any] = {"name": None, "from": None, "transforms": []}
+        if continues:
+            result["continues"] = True
         current_columns: list[dict[str, t.Any]] = []
         if source is not None and self.is_plain_table(source):
             table_name = self.table_name(source)

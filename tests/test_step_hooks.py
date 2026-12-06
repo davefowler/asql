@@ -8,7 +8,9 @@ step for a part of a query, and what happens to a step that says nothing.
 from __future__ import annotations
 
 import json
+import re
 import typing as t
+from pathlib import Path
 
 import pytest
 import sqlglot
@@ -147,7 +149,10 @@ class TestAStepWithNoHook:
         ("query", "why"),
         [
             ("from orders order by region newest created_at", "another step wrote"),
-            ("def fresh() = newest created_at\nfrom orders fresh()", "out of a `def`"),
+            (
+                "def fresh() = newest created_at\nfrom orders fresh()",
+                "written with a `def`",
+            ),
         ],
     )
     def test_is_refused_when_its_text_is_not_all_it_did(
@@ -321,3 +326,205 @@ class TestJSONTransforms:
             ]
         )
         assert text.split() == ["from", "t", "where", "a", ">", "1"]
+
+
+# --- review of #53 ---------------------------------------------------------------
+
+
+def _both_ways(query: str, plugin: Plugin) -> list[str]:
+    """`query` as ASQL text and through the visual JSON, each checked to
+    compile to what `query` compiles to."""
+    registry = ASQL.with_plugins([plugin]).REGISTRY
+    (text,) = asql.transpile(query, write="asql", plugins=[plugin])
+    (js,) = asql.transpile(query, write="visual_asql", plugins=[plugin])
+    back = json_to_asql(json.loads(js), registry)
+    expected = asql.transpile(query, plugins=[plugin])
+    for written in (text, back):
+        assert asql.transpile(written, plugins=[plugin]) == expected, written
+    return [text, back]
+
+
+def _docs_plugin() -> Plugin:
+    """The steps of docs/learn-more/plugins.md, "How a step is written back",
+    run as the page has them."""
+    page = Path(__file__).parent.parent / "docs" / "learn-more" / "plugins.md"
+    section = page.read_text().split("#### How a step is written back")[1]
+    section = section.split("\n### ")[0]
+    blocks = re.findall(r"```python\n(.*?)```", section, re.S)
+    assert len(blocks) >= 3
+    names: dict[str, t.Any] = {"asql": asql, "exp": exp, "mine": Plugin("mine")}
+    for block in blocks:
+        exec(block, names)  # noqa: S102
+    return t.cast(Plugin, names["mine"])
+
+
+class TestTheStepsOfThePluginDocs:
+    plugin = _docs_plugin()
+
+    def test_are_written_as_the_page_says(self) -> None:
+        assert asql.transpile(
+            "from orders top 5 by -revenue", write="asql", plugins=[self.plugin]
+        ) == ["from orders\ntop 5 by -revenue"]
+        text, back = _both_ways("from orders recent 7", self.plugin)
+        assert text == "from orders\nrecent 7"
+        assert back.split() == text.split()
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "from orders where amount > 1 recent 7",
+            "from orders recent 7 where amount > 1",
+            "from orders where amount > 1 recent 7 where status = 'paid'",
+        ],
+    )
+    def test_a_hook_never_drops_the_rest_of_its_clause(self, query: str) -> None:
+        # `recent` shares the WHERE with another step: the clause is
+        # written whole, by the step that owns it.
+        for written in _both_ways(query, self.plugin):
+            assert "amount > 1" in written, written
+
+
+class TestAHookStepThatSharesAClause:
+    """A step found only by the record the parser left is not asked to write
+    a clause that holds more than its part."""
+
+    @staticmethod
+    def _plugin() -> Plugin:
+        plugin = Plugin("positive")
+
+        # `print` and nothing to say which WHERE is its own.
+        @plugin.step("positive", print=lambda stage, where, w: "positive")
+        def positive(p: t.Any, query: exp.Query) -> exp.Query:
+            return query.where("amount > 0", copy=False)
+
+        return plugin
+
+    def test_alone_it_is_written_by_its_hook(self) -> None:
+        text, _ = _both_ways("from orders positive", self._plugin())
+        assert text == "from orders\npositive"
+
+    @pytest.mark.parametrize(
+        "query",
+        ["from orders where a = 1 positive", "from orders positive where a = 1"],
+    )
+    def test_with_another_step_the_clause_is_written_whole(self, query: str) -> None:
+        for written in _both_ways(query, self._plugin()):
+            assert "a = 1" in written.replace("==", "="), written
+
+    def test_written_as_is_no_for_a_shared_clause(self) -> None:
+        from asql.core.steps import Stage
+
+        dialect = ASQL.with_plugins([self._plugin()])
+        tree = dialect().parse("from orders where a = 1 positive")[0]
+        assert isinstance(tree, exp.Select)
+        stage = Stage(tree, dialect.REGISTRY)
+        assert not stage.written_as("where", "positive")
+        alone = dialect().parse("from orders positive")[0]
+        assert isinstance(alone, exp.Select)
+        assert Stage(alone, dialect.REGISTRY).written_as("where", "positive")
+
+
+class TestAStepWithNoHookAndADef:
+    def test_operands_that_call_a_def_are_not_written_as_the_call(self) -> None:
+        # `newest f()` without the `def` orders by a function `f`.
+        query = "def f() = x\nfrom t newest f()"
+        plugin = _newest()
+        assert asql.transpile(query, plugins=[plugin]) == [
+            "SELECT * FROM t ORDER BY x DESC"
+        ]
+        for write in ("asql", "visual_asql"):
+            with pytest.raises(ASQLCompilationError) as raised:
+                asql.transpile(query, write=write, plugins=[plugin])
+            assert raised.value.code == "ERR-STEP-NOT-WRITTEN"
+            assert "`def`" in str(raised.value)
+
+    def test_a_def_elsewhere_in_the_query_does_not_matter(self) -> None:
+        query = "def f() = x\nfrom t where f() > 1 newest y"
+        text, _ = _both_ways(query, _newest())
+        assert text.endswith("newest y")
+
+    def test_a_shape_is_written_from_the_operands_as_they_expanded(self) -> None:
+        text, _ = _both_ways("def f() = x\nfrom t top 3 by f()", _top())
+        assert "top 3 by x" in text
+
+
+class TestAStepWithNoHookThatClosesItsStage:
+    """`p.close_stage(query)` and then a clause: the step's text stands for
+    the closing too, so it is written where the stage would have closed."""
+
+    @staticmethod
+    def _plugin() -> Plugin:
+        plugin = Plugin("keep")
+
+        @plugin.step("keep", reads_output=False)
+        def keep(p: t.Any, query: exp.Query) -> exp.Query:
+            condition = p.expect(p.parse_step_expression(), "a condition", after="keep")
+            return t.cast(exp.Query, p.close_stage(query).where(condition, copy=False))
+
+        return plugin
+
+    @pytest.mark.parametrize(
+        ("query", "written"),
+        [
+            ("from t keep a > 0", "from t\nkeep a > 0"),
+            (
+                "from t where b = 1 keep a > 0 order by a limit 3",
+                "from t\nwhere b = 1\nkeep a > 0\norder by a\nlimit 3",
+            ),
+            (
+                "from t keep a > 0 keep b > 0",
+                "from t\nkeep a > 0\nkeep b > 0",
+            ),
+            (
+                "from t keep a > 0 stash as kept where c = 1",
+                "from t\nkeep a > 0 stash as kept\n\nfrom kept\nwhere c = 1",
+            ),
+        ],
+    )
+    def test_is_written_as_it_was(self, query: str, written: str) -> None:
+        text, back = _both_ways(query, self._plugin())
+        assert text == written
+        assert "keep a > 0" in back
+
+    def test_a_later_step_in_its_clause_writes_the_clause(self) -> None:
+        # `where` takes the WHERE over; the stage `keep` closed is a stage.
+        text, _ = _both_ways("from t keep a > 0 where b = 1", self._plugin())
+        assert text == "from t stash as __tmp1\n\nfrom __tmp1\nwhere a > 0 AND b = 1"
+
+    def test_a_join_written_ahead_of_it_is_refused(self) -> None:
+        # The join is in the SELECT `keep` filled and is written before a
+        # WHERE: `keep` after it would close the joined rows.
+        query = "from t keep a > 0 & u on t.id = u.id"
+        with pytest.raises(ASQLCompilationError) as raised:
+            asql.transpile(query, write="asql", plugins=[self._plugin()])
+        assert raised.value.code == "ERR-STEP-NOT-WRITTEN"
+        assert "closed the stage before it" in str(raised.value)
+
+
+class TestALaterStepChangedWhatAHooklessStepBuilt:
+    @staticmethod
+    def _plugin() -> Plugin:
+        plugin = Plugin("bw")
+
+        # Two clauses from one step: a filter and an ordering.
+        @plugin.step("bw", reads_output=False)
+        def bw(p: t.Any, query: exp.Query) -> exp.Query:
+            return query.where("a > 0", copy=False).order_by("a", copy=False)
+
+        return plugin
+
+    def test_alone_it_is_written_as_it_was(self) -> None:
+        text, _ = _both_ways("from orders bw limit 3", self._plugin())
+        assert text == "from orders\nbw\nlimit 3"
+
+    @pytest.mark.parametrize("write", ["asql", "visual_asql"])
+    @pytest.mark.parametrize(
+        "query", ["from orders bw where b > 1", "from orders bw order by b"]
+    )
+    def test_its_text_is_refused(self, query: str, write: str) -> None:
+        # Half of what `bw` built is now part of another step's clause:
+        # `bw` and that clause, both written, would say it twice.
+        with pytest.raises(ASQLCompilationError) as raised:
+            asql.transpile(query, write=write, plugins=[self._plugin()])
+        assert raised.value.code == "ERR-STEP-NOT-WRITTEN"
+        assert "a later step changed" in str(raised.value)

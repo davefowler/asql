@@ -104,14 +104,20 @@ class StepOrigin:
     """A pipeline step as written, kept on every clause it filled.
 
     - `keyword`: the step, as the registry names it (`SAMPLE`).
-    - `text`: the step's source text (`sample 5`), or None where there is
-      none to quote: the step came out of a `def`'s body.
+    - `text`: the step's source text (`sample 5`), or None where the text
+      alone would not say what the step did: it came out of a `def`'s body,
+      or its operands call a `def` of the query.
     - `slots`: the parts of the stage it filled (see `asql.core.steps.SLOTS`).
     - `whole`: the text says all the step did: it filled only parts that
       were empty. A step that added to a clause another step wrote (`where
       a` then `where b` is one WHERE) is not its text alone.
     - `args`: the operands read for a step registered with a `shape`
       (`asql.core.shapes`), by name, as copies.
+    - `shared`: the slots among `slots` that held something before the
+      step: there the clause is this step's and another's.
+    - `closed`: the step closed the stage it was given into a CTE itself
+      and filled the SELECT that reads it, so its text stands where that
+      stage ends.
     """
 
     keyword: str
@@ -119,6 +125,8 @@ class StepOrigin:
     slots: tuple[str, ...]
     whole: bool
     args: t.Mapping[str, t.Any] | None = None
+    shared: frozenset[str] = frozenset()
+    closed: bool = False
 
     def __deepcopy__(self, memo: dict[int, t.Any]) -> StepOrigin:
         """A copied clause shares its origin, as a copied call does."""

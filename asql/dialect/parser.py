@@ -748,6 +748,9 @@ class ASQLParser(Parser):
         # What the plugins' own `def` blocks define is there from the start.
         self.__dict__.update(self._shared_definitions)
         self._definitions: list[str] = []
+        # How many times a `def` of this query was called so far: a step
+        # whose operands call one is not its own text (`_step_text`).
+        self._definition_calls = 0
         # The SET statements read so far: (definitions before it, its text).
         self._settings_written: list[tuple[int, str]] = []
         self._chunk_has_definition = False
@@ -959,6 +962,7 @@ class ASQLParser(Parser):
             if dialect is None:
                 raise TypeError(f"{name}() needs the dialect")
             macros.note_levels(dialect, levels[0])
+            self._definition_calls += 1
             expanded = macros.expand(name, params, body, args, dialect)
             return remember_call(name, args, arguments_checked(expanded))
 
@@ -1442,6 +1446,7 @@ class ASQLParser(Parser):
         order = query.args.get("order")
         projection = list(query.expressions)
         keyword_at = self._index - 1
+        calls = self._definition_calls
         before = stage_steps.snapshot(query)
         # A step with a shape has its operands read for it.
         operands = step.shape.read(self, step.keyword) if step.shape else None
@@ -1451,7 +1456,7 @@ class ASQLParser(Parser):
             # the printers (a `def`'s steps record themselves as they run).
             stage_steps.record_step(
                 transform_name,
-                self._step_text(keyword_at),
+                self._step_text(keyword_at, calls),
                 query,
                 before,
                 result,
@@ -1467,10 +1472,17 @@ class ASQLParser(Parser):
             order.meta[staging.ORDER_BEFORE_PROJECTION] = True
         return result
 
-    def _step_text(self, keyword_at: int) -> str | None:
+    def _step_text(self, keyword_at: int, calls: int) -> str | None:
         """The source text of the step whose keyword is token `keyword_at`
-        and whose last token was just consumed; None for a step out of a
-        `def`'s body, whose tokens are not a stretch of the query."""
+        and whose last token was just consumed.
+
+        None where the text alone is not the step: out of a `def`'s body,
+        its tokens are not a stretch of the query; and with a `def` called
+        in its operands (`calls`: how many were called before it), the text
+        without the `def` names a function nobody has.
+        """
+        if self._definition_calls != calls:
+            return None
         if any(start <= keyword_at < end for _, start, end in self._expansions):
             return None
         first, last = self._tokens[keyword_at], self._prev

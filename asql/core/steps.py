@@ -142,6 +142,9 @@ class Stage:
         self.source: exp.Expr | None = _source(select)
         self._nodes = slot_nodes(select)
         self._taken: set[int] = set()
+        # The writer writes this stage as more steps of the one it reads,
+        # not as a pipeline of its own (see `StepOrigin.closed`).
+        self.continues = False
         # What the hooks running now took: the nodes a writer's comments
         # are collected from.
         self.touched: list[exp.Expr] = []
@@ -233,16 +236,25 @@ class Stage:
         return origin if isinstance(origin, StepOrigin) else None
 
     def written_as(self, slot: str, keyword: str) -> bool:
-        """Whether `slot` was filled by the step `keyword`."""
-        origin = self.origin(slot)
+        """Whether `slot` was filled by the step `keyword`, and by it alone:
+        a clause two steps wrote (`where a` then `recent 7`) is neither's,
+        and is written whole by the step that owns the slot."""
+        origin = self._alone(slot)
         return origin is not None and origin.keyword == keyword.upper()
+
+    def _alone(self, slot: str, node: exp.Expr | None = None) -> StepOrigin | None:
+        """`origin(slot, node)` when that step is all that wrote the slot."""
+        origin = self.origin(slot, node)
+        return None if origin is None or slot in origin.shared else origin
 
     # -- which step ---------------------------------------------------------
 
     def steps_for(self, slot: str, node: exp.Expr) -> t.Iterator[StepDef]:
         """The steps `node` in `slot` may be, most specific first."""
         registry = self.registry
-        origin = self.origin(slot, node)
+        # A clause the step shares with another is not asked of it: its
+        # hook would write its own part and drop the rest.
+        origin = self._alone(slot, node)
         written = registry.steps.get(origin.keyword) if origin else None
         if written is not None and _is_found(written, self, slot, node, True):
             yield written
@@ -274,13 +286,22 @@ class Stage:
             shape = None
             if origin.text is None:
                 raise StepNotWritten(
-                    origin, f"`{name}` came out of a `def`, so there is no text of it"
+                    origin,
+                    f"`{name}` was written with a `def` (it came out of one, or "
+                    "its operands call one), so its own text does not say what "
+                    "it did",
                 )
         if not origin.whole:
             raise StepNotWritten(
                 origin,
                 f"`{name}` added to what another step wrote, so what was "
                 "written for it alone would not say the same",
+            )
+        if origin.closed and not self.continues:
+            raise StepNotWritten(
+                origin,
+                f"`{name}` closed the stage before it, and its text cannot be "
+                "written where that stage ends",
             )
         for slot in origin.slots:
             nodes = [n for n in self._nodes[slot] if self.origin(slot, n) is origin]
@@ -351,31 +372,49 @@ def record_step(
     `args` are the operands of a step read by its `shape`.
     """
     filled: list[tuple[exp.Expr, str, list[exp.Expr]]] = []
-    whole = result is query or _reads_stage_of(result, query)
+    closes = result is not query and _reads_stage_of(result, query)
+    whole = result is query or closes
+    shared: set[str] = set()
+    touched = False  # the step changed the SELECT it was given
     if isinstance(query, exp.Select) and before:
         now = slot_nodes(query)
         after = snapshot(query)
         for slot in SLOTS:
             if after[slot] == before[slot]:
                 continue
+            touched = True
             if slot in _LISTS:
                 fresh = [n for n in now[slot] if id(n) not in before[slot]]
                 whole = whole and set(before[slot]) <= set(after[slot])
             else:
                 fresh = now[slot]
                 whole = whole and not before[slot]
+                if before[slot]:
+                    shared.add(slot)
             if fresh:
                 filled.append((query, slot, fresh))
             else:
                 whole = False  # it emptied a slot: no clause is left to say so
+    beyond: list[tuple[exp.Expr, str, list[exp.Expr]]] = []
     if result is not query and isinstance(result, exp.Select):
-        filled += [
+        beyond = [
             (result, slot, nodes) for slot, nodes in slot_nodes(result).items() if nodes
         ]
+    # Written on both sides of a stage it closed: no one place for its text.
+    whole = whole and not (touched and beyond)
+    filled += beyond
     if not filled:
         return
     slots = tuple(dict.fromkeys(slot for _, slot, _ in filled))
-    origin = StepOrigin(keyword, text, slots, whole, args)
+    origin = StepOrigin(
+        keyword,
+        text,
+        slots,
+        whole,
+        args,
+        frozenset(shared),
+        closed=closes and bool(beyond) and not touched,
+    )
     for select, slot, nodes in filled:
         if slot == "expressions":
             select.meta[PROJECTION_STEP_META] = origin
@@ -385,9 +424,9 @@ def record_step(
 
 
 def _reads_stage_of(result: exp.Expr | None, query: exp.Expr) -> bool:
-    """`result` is `select * from <stage>` and nothing more, the stage being
-    `query` closed into a CTE: the step closed its own stage."""
-    if not isinstance(result, exp.Select) or any(slot_nodes(result).values()):
+    """`result` reads the stage `query` was closed into, and nothing else:
+    the step closed its own stage."""
+    if not isinstance(result, exp.Select):
         return False
     with_ = result.args.get("with_")
     source = _source(result)
@@ -398,6 +437,54 @@ def _reads_stage_of(result: exp.Expr | None, query: exp.Expr) -> bool:
         and isinstance(source, exp.Table)
         and source.name == with_.expressions[-1].alias
     )
+
+
+def stage_continued(select: exp.Select, registry: Registry) -> exp.CTE | None:
+    """The CTE `select` reads, when the step that wrote `select` closed that
+    stage itself and is written as its text (`StepOrigin.closed`).
+
+    Written apart, as `... stash as __tmp1` and `from __tmp1 <the step>`,
+    the step would close the second pipeline as well. The two are one
+    pipeline: the CTE's steps, then the step's text, then the rest.
+
+    None unless that reads back the same: the CTE is the one just before,
+    nothing else reads it, and the step's text is the first thing written
+    of `select`.
+    """
+    stage = Stage(select, registry)
+    pieces = stage.pieces()
+    if not pieces:
+        return None
+    slot, node = pieces[0]
+    origin = stage.unwritten(slot, node)
+    source = stage.source
+    if (
+        origin is None
+        or not origin.closed
+        or not isinstance(source, exp.Table)
+        or source.db
+        or source.alias
+    ):
+        return None
+    parent = select.parent
+    if isinstance(parent, exp.CTE):
+        with_ = parent.parent
+        ctes = list(with_.expressions) if isinstance(with_, exp.With) else []
+        before = ctes[: ctes.index(parent)] if parent in ctes else []
+    else:
+        with_ = select.args.get("with_")
+        before = list(with_.expressions) if with_ is not None else []
+    if not before or before[-1].alias != source.name:
+        return None
+    cte = before[-1]
+    readers = [
+        table
+        for table in select.root().find_all(exp.Table)
+        if table.name == source.name and not table.db
+    ]
+    if len(readers) != 1 or not isinstance(cte.this, exp.Select):
+        return None
+    return t.cast(exp.CTE, cte)
 
 
 def lines(written: str | t.Sequence[str] | None) -> list[str]:
