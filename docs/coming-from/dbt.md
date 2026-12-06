@@ -162,7 +162,7 @@ Converts to lowercase, replaces non-alphanumeric characters with hyphens, and tr
 
 ### `safe_cast()` → `try_cast()` (and defaults with `??`)
 
-The `::type?` form is **not implemented yet**. Write `try_cast(value as integer)`: ASQL compiles it to the target's own form (`TRY_CAST`, BigQuery's `SAFE_CAST`), so there is no need to write the dialect's function yourself. PostgreSQL, MySQL and SQLite have no such cast and raise `ASQLDialectError`; see [Dialect Limitations](../dialect-limitations.md).
+The `::type?` form is **not implemented yet**. Write `try_cast(value as integer)`: ASQL compiles it to the target's own form (`TRY_CAST`, BigQuery's `SAFE_CAST`), so there is no need to write the dialect's function yourself. PostgreSQL, MySQL and SQLite have no such cast and raise `ERR-TARGET-NO-TRY-CAST`; see [Dialect Limitations](../dialect-limitations.md).
 
 ### `coalesce()` → `??`
 

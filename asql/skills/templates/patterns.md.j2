@@ -135,9 +135,10 @@ from user_settings
   select user_id, try_cast(value as int) ?? 0 as value
 ```
 
-It compiles to `TRY_CAST` on DuckDB and `SAFE_CAST` on BigQuery. On Postgres
-and Snowflake it is a plain `CAST`, which fails on a value that does not
-convert.
+It compiles to `TRY_CAST` on DuckDB, Snowflake and Redshift and `SAFE_CAST`
+on BigQuery. Postgres, MySQL and SQLite have no such cast: there it is
+`ERR-TARGET-NO-TRY-CAST`, whose fix gives the test to write before a plain
+cast.
 
 ## Sums across a one-to-many join (fan-out)
 

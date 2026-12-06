@@ -199,7 +199,7 @@ select value::integer? ?? 0 as value_int
 ```
 
 ### Current
-Use `try_cast(value as integer)`, which ASQL compiles to the target's own form (`TRY_CAST`, BigQuery's `SAFE_CAST`) and which raises `ASQLDialectError` on PostgreSQL, MySQL and SQLite, where no such cast exists (see [Dialect Limitations](dialect-limitations.md)). There, use a strict cast (`value::integer`) behind a guard.
+Use `try_cast(value as integer)`, which ASQL compiles to the target's own form (`TRY_CAST`, BigQuery's `SAFE_CAST`) and which raises `ERR-TARGET-NO-TRY-CAST` on PostgreSQL, MySQL and SQLite, where no such cast exists (see [Dialect Limitations](dialect-limitations.md)). There, use a strict cast (`value::integer`) behind a guard.
 
 ---
 

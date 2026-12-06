@@ -103,7 +103,7 @@ timestamp::DATE
 amount::DECIMAL(10,2)
 ```
 
-Safe cast (returns NULL on failure) is the function `try_cast`. It compiles to `TRY_CAST` on DuckDB and `SAFE_CAST` on BigQuery. On PostgreSQL and Snowflake it is a plain `CAST` today, which fails on a value that does not convert. A `?` suffix on the type is not implemented.
+Safe cast (returns NULL on failure) is the function `try_cast`. It compiles to `TRY_CAST` on DuckDB, Snowflake and Redshift and `SAFE_CAST` on BigQuery. PostgreSQL, MySQL and SQLite have no such cast, and `try_cast` raises `ERR-TARGET-NO-TRY-CAST` there (see [Dialect Limitations](../dialect-limitations.md)). A `?` suffix on the type is not implemented.
 
 ```asql
 try_cast(value as INTEGER)        -- NULL if cast fails

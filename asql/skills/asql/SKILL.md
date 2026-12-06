@@ -66,7 +66,7 @@ Each with an example in `asql skill steps`: `distinct`, `except`, `rename`, `rep
 - Relative dates: `7 days ago`, `2 weeks from now`. A date literal: `@2025-01-31`.
 - `cond ? a : b` and `when cond then a otherwise b` are CASE; `a ?? b` is
   COALESCE; `x::int` casts; `try_cast(x as int)` is NULL where `x` does not
-  convert (DuckDB and BigQuery; a plain cast on Postgres and Snowflake).
+  convert (an error on Postgres, MySQL and SQLite, which have no such cast).
 - Both `'text'` and `"text"` are strings. Double quotes do not quote a name.
 - Text tests (`matches` takes a regular expression; a leading `i` ignores
   case): `a contains b`, `a ends with b`, `a icontains b`, `a iends with b`, `a istarts with b`, `a matches b`, `a starts with b`.

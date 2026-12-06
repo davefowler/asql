@@ -50,9 +50,9 @@ from events
 - BigQuery: `SAFE_CAST(value AS INT64)` ✅
 - Redshift: `TRY_CAST(value AS INTEGER)` ✅
 - Snowflake: `TRY_CAST(CAST(value AS VARCHAR) AS INT)` ✅ (Snowflake's `TRY_CAST` takes text only, so an argument that is not known to be text is cast to text first; a string literal, a `::text` cast or a concatenation is passed as written)
-- PostgreSQL: ❌ **Not supported** - raises `ASQLDialectError`
-- MySQL: ❌ **Not supported** - raises `ASQLDialectError`
-- SQLite: ❌ **Not supported** - raises `ASQLDialectError`
+- PostgreSQL: ❌ **Not supported** - raises `ERR-TARGET-NO-TRY-CAST` (an `ASQLDialectError`)
+- MySQL: ❌ **Not supported** - raises `ERR-TARGET-NO-TRY-CAST` (an `ASQLDialectError`)
+- SQLite: ❌ **Not supported** - raises `ERR-TARGET-NO-TRY-CAST` (an `ASQLDialectError`)
 
 These databases have no cast that returns NULL on failure. ASQL raises instead of compiling to `CAST`, which on PostgreSQL and MySQL would fail on the rows `try_cast` is there for, and on SQLite would turn them into 0 (`CAST('abc' AS INTEGER)` is 0 there, `CAST('12abc' AS INTEGER)` is 12).
 
