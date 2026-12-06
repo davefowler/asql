@@ -101,7 +101,7 @@ class VisualASQL(Dialect):
                 return super().parse(sql, **opts)
 
             try:
-                asql_text = json_to_asql(query_json)
+                asql_text = json_to_asql(query_json, self.ASQL_DIALECT.REGISTRY)
                 # Delegate to ASQL parser
                 return self.ASQL_DIALECT(**self.settings).parse(asql_text, **opts)
             except (KeyError, TypeError, ValueError) as e:

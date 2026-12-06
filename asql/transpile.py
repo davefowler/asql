@@ -148,17 +148,20 @@ def compile(
 
         from asql.json_schema import json_to_asql
 
-        sql = json_to_asql(json.loads(sql))
         # With the plugins the visual dialect was given. A visual dialect
         # checks no value itself: what an instance holds is as given, and
         # is given here, once, under whatever this call gives.
         if isinstance(read, str) or read is None:
             read = "asql"
+            reader: t.Any = ASQL
         else:
             if isinstance(read, Dialect):
                 kwargs = {**read.settings, **kwargs}
             visual: t.Any = read if isinstance(read, type) else type(read)
-            read = visual.ASQL_DIALECT
+            read = reader = visual.ASQL_DIALECT
+        # A plugin's steps read their own transforms back.
+        registry = _with_plugins(reader, plugins).REGISTRY
+        sql = json_to_asql(json.loads(sql), registry)
 
     # Every stage (parser transforms included) expects a Schema, never a dict.
     if isinstance(schema, dict):
@@ -205,6 +208,10 @@ def _compile(
     # `sqlglot.transpile(read=ASQL, write=VisualASQL)` gives the same.
     to_asql = _writes_asql(write)
     registry: Registry = asql_dialect.REGISTRY
+    if to_asql and isinstance(write, str):
+        # Written with the plugins the query was read with: their steps
+        # say how they are written.
+        write = _writer(write, registry)
 
     # Refuse a bad ignore_diagnostics whether or not anything is compiled.
     ignored_codes(asql_dialect.settings.get("ignore_diagnostics"), registry.diagnostics)
@@ -317,6 +324,20 @@ def _reads_asql(read: str | Dialect | type[Dialect] | None) -> bool:
     dialect_class = read if isinstance(read, type) else type(read)
     parser_class = getattr(dialect_class, "parser_class", None)
     return isinstance(parser_class, type) and issubclass(parser_class, ASQLParser)
+
+
+def _writer(write: str, registry: Registry) -> type[Dialect]:
+    """The ASQL dialect named `write` (text or visual), with the plugins of
+    `registry`."""
+    from asql.dialect import ASQL
+    from asql.visual_dialect import VisualASQL, VisualASQLGenerator
+
+    named = Dialect.get_or_raise(write)
+    visual = issubclass(named.generator_class, VisualASQLGenerator)
+    base: t.Any = VisualASQL if visual else ASQL
+    if not isinstance(named, base) or named.settings != base().settings:
+        return type(named)  # a dialect of the caller's, or one with settings
+    return t.cast("type[Dialect]", base.with_plugins(registry.plugins))
 
 
 def _writes_asql(write: str | Dialect | type[Dialect] | None) -> bool:

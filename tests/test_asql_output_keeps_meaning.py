@@ -38,12 +38,6 @@ NOT_PRINTED_BACK_YET = {
     "cohort: Revenue Cohort with Running Total": (
         "`running_sum(x) over (...)` is printed with two OVER clauses"
     ),
-    "reshaping: Explode Array": (
-        "`from posts explode tags as tag` is printed `from postscross join UNNEST`"
-    ),
-    "reshaping: Explode and Aggregate": (
-        "`from posts explode tags as tag` is printed `from postscross join UNNEST`"
-    ),
 }
 
 

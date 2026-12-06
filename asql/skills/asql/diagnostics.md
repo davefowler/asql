@@ -615,6 +615,13 @@ A step after the limit of a set operation. In `from a union all from b limit 2 w
 - Message: `{clause}` comes after the limit of a set operation
 - Fix: Put the set operation in parentheses and continue after it (`from (... union all ...) limit 2 {clause} ...`), or move `{clause}` before the limit if it belongs to the last query.
 
+### ERR-STEP-NOT-WRITTEN
+
+A step that does not say how it is written back. Printing a query as ASQL, or as the visual editor's JSON, writes each step the way its registration says. A step registered without a `print` hook is written as the text it was parsed from, and that holds only while the text says all the step did. It does not when the step added to a clause another step wrote, when a later step changed what it built, or when the step came out of a `def` and has no text in the query. Writing the clauses it expanded to instead could print a query that reads differently, so the conversion stops.
+
+- Message: Cannot write the step `{step}` back: {why}
+- Fix: Give the step a `print` hook where it is registered (`plugin.step(..., print=...)`), which writes it from the query as it stands.
+
 ### ERR-STEP-WORD-OR-COLUMN
 
 A word reads as a function's column or as the next step. A function may be written without parentheses (`max amount`), and a column may have the name of a step. A step word after such a function is its column wherever a step does not start: `max sample` is `max(sample)`, and `order by month` followed by `sample 10` is the column `month` and a step. `stash as name` is the one step that starts the way an aliased column ends, so ASQL asks which was meant.

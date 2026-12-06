@@ -1,8 +1,26 @@
-"""Pipeline steps: `recurse`, and the `# name` count."""
+"""Pipeline steps: `recurse`, the `# name` count, and a step that cannot be
+written back."""
 
 from __future__ import annotations
 
+import typing as t
+
+from sqlglot import exp
+
+from asql import Plugin
 from asql.schema import Column, Relationship, Schema, Table
+
+
+def _a_step_without_a_print_hook() -> Plugin:
+    """`newest <column>` sorts, and does not say how it is written back."""
+    plugin = Plugin("newest")
+
+    @plugin.step("newest", reads_output=False)
+    def newest(p: t.Any, query: exp.Query) -> exp.Query:
+        key = p.expect(p._parse_column(), "a column", after="newest")
+        return query.order_by(exp.Ordered(this=key, desc=True), copy=False)
+
+    return plugin
 
 
 def _tables(tables: dict[str, tuple[str, ...]]) -> Schema:
@@ -31,6 +49,13 @@ def _two_user_keys() -> Schema:
 
 
 CASES: dict[str, dict[str, object]] = {
+    # `newest` adds a key to the ORDER BY `order by` wrote: its text alone
+    # would not say the same.
+    "ERR-STEP-NOT-WRITTEN": {
+        "sql": "from orders order by region newest created_at",
+        "plugins": [_a_step_without_a_print_hook()],
+        "write": "asql",
+    },
     "ERR-ORDER-BEFORE-SELECT-NAMES-OUTPUT": {
         "sql": "from orders order by -total select id, amount * 2 as total",
         "schema": _tables({"orders": ("id", "amount")}),

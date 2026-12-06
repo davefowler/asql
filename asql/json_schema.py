@@ -32,15 +32,19 @@ Names versus expressions:
 
 import json
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlglot.parser import Parser
 from sqlglot.tokens import TokenType
 
 from asql.core.macros import nested_too_deeply
+from asql.core.steps import NAME_SLOT, lines as step_lines
 from asql.dialect.tokenizer import ASQLTokenizer
 from asql.errors import ASQLCompilationError
 from asql.stdlib.diagnostics import visual as dx
+
+if TYPE_CHECKING:
+    from asql.core import Registry
 
 _PLAIN_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # Words the ASQL tokenizer reads as keywords (`order`, `select`, `limit`); a
@@ -152,7 +156,10 @@ def _table_sql(table: Any, alias: Any = None) -> str:
     return text
 
 
-def json_to_asql(query_json: dict[str, Any] | list[dict[str, Any]]) -> str:
+def json_to_asql(
+    query_json: dict[str, Any] | list[dict[str, Any]],
+    registry: "Registry | None" = None,
+) -> str:
     """
     Convert JSON representation to ASQL text.
 
@@ -160,18 +167,27 @@ def json_to_asql(query_json: dict[str, Any] | list[dict[str, Any]]) -> str:
         query_json: Either:
             - List of pipeline dicts (new format)
             - Single dict with 'from' and 'transforms' keys (legacy format)
+        registry: The steps that read the transforms back; the standard
+            library's, unless plugins add transform types of their own
+            (`ASQL.with_plugins([...]).REGISTRY`).
 
     Returns:
         ASQL query as string
     """
+    if registry is None:
+        from asql.stdlib import REGISTRY
+
+        registry = REGISTRY
     try:
-        return _json_to_asql(query_json)
+        return _json_to_asql(query_json, registry)
     except RecursionError:
         # The JSON is walked on the Python stack.
         raise nested_too_deeply() from None
 
 
-def _json_to_asql(query_json: dict[str, Any] | list[dict[str, Any]]) -> str:
+def _json_to_asql(
+    query_json: dict[str, Any] | list[dict[str, Any]], registry: "Registry"
+) -> str:
     # Handle legacy single-pipeline format
     pipelines = [query_json] if isinstance(query_json, dict) else query_json
 
@@ -227,7 +243,9 @@ def _json_to_asql(query_json: dict[str, Any] | list[dict[str, Any]]) -> str:
             # Continue the pipeline - just add transforms (no FROM)
             if pipeline.get("comments"):
                 result_lines.append(_comment_sql(pipeline["comments"], inline=False))
-            transforms_lines = _transforms_to_asql_lines(pipeline.get("transforms", []))
+            transforms_lines = _transforms_to_asql_lines(
+                pipeline.get("transforms", []), registry
+            )
             result_lines.extend(transforms_lines)
         else:
             # Start a new pipeline with FROM
@@ -245,193 +263,62 @@ def _json_to_asql(query_json: dict[str, Any] | list[dict[str, Any]]) -> str:
                 # Independent pipelines are separate statements
                 result_lines.append(";")
 
-            pipeline_asql = _pipeline_to_asql(pipeline)
+            pipeline_asql = _pipeline_to_asql(pipeline, registry)
             result_lines.append(pipeline_asql)
 
         # Add stash for named pipelines (CTEs)
         if name:
-            result_lines.append(f"  stash as {_alias_sql(str(name))}")
+            result_lines.append(_named(name, registry))
 
     return "\n".join(result_lines)
 
 
-def _transforms_to_asql_lines(transforms: list[dict[str, Any]]) -> list[str]:
-    """Convert transforms list to ASQL lines (without FROM clause)."""
+class _Reader:
+    """What a step's `from_json` hook spells with: names, expressions."""
+
+    name = staticmethod(name_sql)
+    alias = staticmethod(_alias_sql)
+    table = staticmethod(_table_sql)
+
+    @staticmethod
+    def expression(node: dict[str, Any] | str) -> str:
+        return _expression_to_asql(node)
+
+
+_READER = _Reader()
+
+
+def _named(name: Any, registry: "Registry") -> str:
+    """`stash as name`: the step that names a stage writes it."""
+    step = registry.steps_at(NAME_SLOT)[-1]
+    assert step.from_json is not None
+    return f"  {''.join(step_lines(step.from_json({'name': name}, _READER)))}"
+
+
+def _transforms_to_asql_lines(
+    transforms: list[dict[str, Any]], registry: "Registry"
+) -> list[str]:
+    """Convert transforms list to ASQL lines (without FROM clause).
+
+    Each transform is written by the step registered for its type
+    (`from_json`); a `raw` transform is ASQL text as it is.
+    """
+    steps = registry.json_steps()
     lines: list[str] = []
 
     for transform in transforms:
-        transform_type = transform.get("type")
+        kind = transform.get("type")
         first_line = len(lines)
-
-        # === FILTER TRANSFORMS ===
-        if transform_type == "where":
-            condition = transform.get("condition", {})
-            condition_asql = _expression_to_asql(condition)
-            if condition_asql:
-                lines.append(f"  where {condition_asql}")
-
-        elif transform_type == "having":
-            condition = transform.get("condition", {})
-            condition_asql = _expression_to_asql(condition)
-            if condition_asql:
-                lines.append(f"  having {condition_asql}")
-
-        elif transform_type == "qualify":
-            condition = transform.get("condition", {})
-            condition_asql = _expression_to_asql(condition)
-            if condition_asql:
-                lines.append(f"  qualify {condition_asql}")
-
-        # === JOIN TRANSFORMS ===
-        elif transform_type == "join":
-            join_type = transform.get("join_type", "inner")
-            join_table = _table_sql(transform.get("table", ""), transform.get("alias"))
-            condition = transform.get("condition")
-
-            # Map join type to ASQL symbol
-            join_symbol = {
-                "inner": "&",
-                "left": "&?",
-                "right": "?&",
-                "full": "?&?",
-                "cross": "*",
-            }.get(join_type, "&")
-
-            if condition:
-                condition_asql = _expression_to_asql(condition)
-                lines.append(f"  {join_symbol} {join_table} on {condition_asql}")
-            else:
-                lines.append(f"  {join_symbol} {join_table}")
-
-        # === SELECT TRANSFORMS ===
-        elif transform_type == "select":
-            columns = transform.get("columns", [])
-            if columns:
-                column_strs = _columns_to_asql(columns)
-                lines.append(f"  select {', '.join(column_strs)}")
-
-        elif transform_type == "except":
-            columns = transform.get("columns", [])
-            if columns:
-                col_names = [name_sql(_column_entry_name(c)) for c in columns]
-                lines.append(f"  except {', '.join(col_names)}")
-
-        # === AGGREGATE TRANSFORMS ===
-        elif transform_type == "group_by":
-            dimensions = transform.get("dimensions", [])
-            aggregates = transform.get("aggregates", [])
-
-            if dimensions:
-                dims_str = ", ".join(_dimension_to_asql(d) for d in dimensions)
-
-                if aggregates:
-                    # Use ASQL's inline aggregate syntax
-                    agg_strs = [_aggregate_to_asql(agg) for agg in aggregates]
-                    aggs_str = ",\n    ".join(agg_strs)
-                    lines.append(f"  group by {dims_str} (")
-                    lines.append(f"    {aggs_str}")
-                    lines.append("  )")
-                else:
-                    lines.append(f"  group by {dims_str}")
-
-        # === SORT TRANSFORMS ===
-        elif transform_type == "order_by":
-            expressions = transform.get("expressions", [])
-            if expressions:
-                order_parts = [_ordered_to_asql(expr) for expr in expressions]
-                lines.append(f"  order by {', '.join(order_parts)}")
-
-        # === UTILITY TRANSFORMS ===
-        elif transform_type == "limit":
-            percent = " percent" if transform.get("percent") else ""
-            lines.append(f"  limit {_count_to_asql(transform, 10)}{percent}")
-
-        elif transform_type == "offset":
-            lines.append(f"  offset {_count_to_asql(transform, 0)}")
-
-        elif transform_type == "distinct":
-            lines.append("  distinct")
-
-        elif transform_type == "sample":
-            size = transform.get("size", 100)
-            per = transform.get("per")
-            if per:
-                lines.append(f"  sample {size} per {name_sql(per)}")
-            else:
-                lines.append(f"  sample {size}")
-
-        elif transform_type == "pivot":
-            aggregate = str(transform.get("aggregate", "")).strip()
-            column = name_sql(transform.get("column", ""))
-            values = transform.get("values") or []
-            line = f"  pivot {aggregate} by {column}"
-            if values:
-                value_strs = [_expression_to_asql(v) for v in values]
-                line += f" values ({', '.join(value_strs)})"
-            lines.append(line)
-
-        elif transform_type == "unpivot":
-            columns = [
-                name_sql(_column_entry_name(c)) for c in transform.get("columns", [])
-            ]
-            name = _alias_sql(str(transform.get("name", "name")))
-            value = _alias_sql(str(transform.get("value", "value")))
-            lines.append(f"  unpivot {', '.join(columns)} into {name}, {value}")
-
-        elif transform_type == "stash":
-            name = transform.get("name", "cte")
-            lines.append(f"  stash as {_alias_sql(str(name))}")
-
-        # === COLUMN TRANSFORMS ===
-        elif transform_type == "extend":
-            columns = transform.get("columns", [])
-            if columns:
-                column_strs = _columns_to_asql(columns)
-                lines.append(f"  extend {', '.join(column_strs)}")
-
-        elif transform_type == "rename":
-            mappings = transform.get("mappings", [])
-            if mappings:
-                rename_strs = []
-                for m in mappings:
-                    old_name = m.get("from", m.get("old", ""))
-                    new_name = m.get("to", m.get("new", ""))
-                    rename_strs.append(
-                        f"{name_sql(old_name)} as {_alias_sql(str(new_name))}"
-                    )
-                lines.append(f"  rename {', '.join(rename_strs)}")
-
-        elif transform_type == "replace":
-            columns = transform.get("columns", [])
-            if columns:
-                replace_strs = []
-                for col in columns:
-                    if isinstance(col, dict):
-                        name = name_sql(col.get("name", ""))
-                        expression = col.get("expression") or col.get("name", "")
-                        replace_strs.append(f"{name} with {expression}")
-                    else:
-                        replace_strs.append(str(col))
-                lines.append(f"  replace {', '.join(replace_strs)}")
-
-        elif transform_type == "explode":
-            column = name_sql(transform.get("column", ""))
-            alias = transform.get("alias")
-            if alias:
-                lines.append(f"  explode {column} as {_alias_sql(str(alias))}")
-            else:
-                lines.append(f"  explode {column}")
-
-        # === VERBATIM ===
-        elif transform_type == "raw":
-            text = str(transform.get("asql", "")).strip()
-            if text:
-                lines.append(f"  {text}")
-
+        step = steps.get(kind) if isinstance(kind, str) else None
+        if step is not None and step.from_json is not None:
+            written = step_lines(step.from_json(transform, _READER))
+        elif kind == "raw":
+            written = [str(transform.get("asql", "")).strip()]
         else:
             raise ASQLCompilationError.from_code(
-                dx.JSON_UNKNOWN_TYPE, kind="transform", type=repr(transform_type)
+                dx.JSON_UNKNOWN_TYPE, kind="transform", type=repr(kind)
             )
+        lines.extend(f"  {line}" for line in written if line)
 
         if transform.get("comments"):
             _add_comments(lines, first_line, transform["comments"])
@@ -449,7 +336,7 @@ def _add_comments(lines: list[str], first_line: int, comments: list[Any]) -> Non
         lines.append(text)
 
 
-def _pipeline_to_asql(pipeline: dict[str, Any]) -> str:
+def _pipeline_to_asql(pipeline: dict[str, Any], registry: "Registry") -> str:
     """Convert a single pipeline to ASQL text (including FROM clause)."""
     lines: list[str] = []
     # Comments on the pipeline itself lead it, on lines of their own.
@@ -483,110 +370,12 @@ def _pipeline_to_asql(pipeline: dict[str, Any]) -> str:
         _add_comments(lines, first_line, from_clause["comments"])
 
     # Add transforms
-    transform_lines = _transforms_to_asql_lines(pipeline.get("transforms", []))
+    transform_lines = _transforms_to_asql_lines(
+        pipeline.get("transforms", []), registry
+    )
     lines.extend(transform_lines)
 
     return "\n".join(lines)
-
-
-def _column_entry_name(col: Any) -> str:
-    return str(col.get("name", "")) if isinstance(col, dict) else str(col)
-
-
-def _columns_to_asql(columns: list[Any]) -> list[str]:
-    """Convert column list (select/extend) to ASQL strings.
-
-    {"name": n}: a column name, `t.n` with {"source": t}. {"expression": e,
-    "name": n}: `e as n`, except when the expression is the column itself
-    (`t.n`, `t.*`, or equal to n).
-    """
-    column_strs = []
-    for col in columns:
-        if isinstance(col, dict):
-            expression = col.get("expression")
-            name = col.get("name")
-            source = col.get("source")
-            if not expression and source and name and name != "*":
-                column_strs.append(f"{name_sql(source)}.{name_sql(name)}")
-            elif expression:
-                expression = str(expression).strip()
-                if (
-                    not name
-                    or name == expression
-                    or expression.endswith("*")
-                    or (
-                        expression.endswith(f".{name}")
-                        and name_sql(expression) == expression
-                    )
-                ):
-                    column_strs.append(expression)
-                else:
-                    column_strs.append(f"{expression} as {_alias_sql(str(name))}")
-            else:
-                column_strs.append(name_sql(name or ""))
-        else:
-            column_strs.append(name_sql(col))
-    return column_strs
-
-
-def _dimension_to_asql(dim: Any) -> str:
-    """A GROUP BY key: a name string or {"expression": ..., "alias": ...}."""
-    if isinstance(dim, dict):
-        expression = dim.get("expression")
-        text = str(expression).strip() if expression else name_sql(dim.get("name", ""))
-        alias = dim.get("alias")
-        if alias:
-            text = f"{text} as {_alias_sql(str(alias))}"
-        return text
-    return name_sql(dim)
-
-
-def _aggregate_to_asql(agg: dict[str, Any]) -> str:
-    """One aggregate block entry."""
-    alias = agg.get("alias")
-    expression = agg.get("expression")
-    if expression:
-        text = str(expression).strip()
-    else:
-        func = agg.get("function", "count")
-        col = str(agg.get("column") or "*").strip()  # Empty string -> *
-        distinct = bool(agg.get("distinct"))
-        if col.lower().startswith("distinct "):
-            col, distinct = col[len("distinct ") :].strip(), True
-        col_sql = name_sql(col)
-        text = f"{func}({'distinct ' if distinct else ''}{col_sql})"
-        if not alias:
-            alias = f"{func}_{col}" if col != "*" else None
-    if alias:
-        return f"{text} as {_alias_sql(str(alias))}"
-    return text
-
-
-def _ordered_to_asql(expr: dict[str, Any]) -> str:
-    """One ORDER BY key with ASQL's - prefix for descending."""
-    if expr.get("type") == "raw":
-        return str(expr.get("asql", "")).strip()
-    expression = expr.get("expression")
-    key = str(expression).strip() if expression else name_sql(expr.get("column", ""))
-    direction = expr.get("direction", "asc")
-    nulls = (expr.get("nulls") or "").lower()
-    if direction == "desc":
-        # `-key` reads back as NULLS LAST; spell out NULLS FIRST explicitly.
-        if nulls == "first":
-            return f"{key} DESC NULLS FIRST"
-        # `--x` would start a comment
-        return f"-({key})" if key.startswith("-") else f"-{key}"
-    if nulls == "last":
-        return f"{key} NULLS LAST"
-    return key
-
-
-def _count_to_asql(transform: dict[str, Any], default: int) -> str:
-    expression = transform.get("expression")
-    if expression:
-        return str(expression).strip()
-    count = transform.get("count")
-    return str(default if count is None else count)
 
 
 def _string_literal(value: Any) -> str:

@@ -34,7 +34,9 @@ The code is in two layers.
 | `context.py` | `Context`: settings, schema, target and scratch state for one statement |
 | `passes.py` | Ordering passes by their `after` / `before` constraints, and running them |
 | `macros.py` | Template functions: `def` and `plugin.macro` |
-| `provenance.py` | `Origin`: what the user wrote, recorded on the node it expanded to |
+| `provenance.py` | `Origin`: what the user wrote, recorded on the node it expanded to; `StepOrigin`: the step that filled a part of a `SELECT` |
+| `steps.py` | `Stage`: one `SELECT` as the slots its steps filled, for the writers. Records a `StepOrigin` after each step runs, and finds the step that writes a slot |
+| `shapes.py` | `Shape`: a step described once (`"<n:number> by <key:ordering>"`), read, printed and kept in the JSON from that |
 
 **`asql/stdlib/`** is the language, registered through those hooks.
 
@@ -49,6 +51,7 @@ The code is in two layers.
 | `syntax.py` | Token-shaped expression syntax (`a ? b : c`, `7 days ago`, `when`, slices), as layers on parser methods |
 | `spellings.py` | How node types print back as ASQL |
 | `passes.py` | Which AST passes run, in which stage and order, for which targets |
+| `writing/` | How each step prints as ASQL and goes into and out of the visual JSON: the `print`, `to_json`, `from_json` and `recognise` hooks its registration carries |
 | `rewrites/` | The pass implementations, one module per feature |
 | `targets/` | Passes that exist for one target dialect |
 
@@ -123,10 +126,27 @@ built.
   `asql/json_schema.py` turns that JSON back into ASQL text. The pair must be
   lossless; `tests/test_visual_roundtrip.py` is the contract.
 
-Sugar is parsed straight to its expansion, so the written form is recorded on
-the expansion as an `Origin` (`asql/core/provenance.py`) for these printers to
-spell back. A node type that needs its own ASQL spelling gets one through the
-`spelling` hook.
+None of the three knows a step. Each is a dispatcher over the registry: a
+`SELECT` is read as a `Stage` (`asql/core/steps.py`), and every filled slot
+of it is written by the step registered for it, through that step's `print`
+or `to_json` hook; a transform is read back by the step whose `json` type it
+has. The hooks of ASQL's own steps are in `asql/stdlib/writing/`, attached
+where the steps are registered (`pipeline.py`, `steps.py`).
+
+The parser merges steps into one `SELECT`, so which step wrote a slot is
+recorded when the step runs: `_apply_pipeline_transform` compares the slots
+before and after and leaves a `StepOrigin` on what the step filled. A writer
+asks the origin's step first, then the steps whose `recognise` hook claims
+the node (how `explode` is found in SQL that never was ASQL), then the slot's
+owner (`where`, `select`, ...). A step with no hook is written as its
+recorded text while that text is all it did, and is `ERR-STEP-NOT-WRITTEN`
+otherwise. `recurse` is the one step with no hook: it builds a recursive CTE,
+which is printed as the query it is.
+
+Sugar inside an expression is parsed straight to its expansion, so the
+written form is recorded on the expansion as an `Origin`
+(`asql/core/provenance.py`) for these printers to spell back. A node type
+that needs its own ASQL spelling gets one through the `spelling` hook.
 
 ## Tests that guard the whole path
 
