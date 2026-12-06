@@ -531,35 +531,18 @@ BY_DESIGN: dict[Key, str] = {
 XFAIL: dict[Key, str] = {
     # <known>
     (
-        "cross join one as o{n}",
         "group by grp",
-        "distinct",
-    ): 'the staged form is rejected (Binder Error: column "id" must appear in the GROUP BY clause or must be part of a',
-    (
-        "group by grp",
-        "distinct",
-    ): 'the staged form is rejected (Binder Error: column "id" must appear in the GROUP BY clause or must be part of a',
-    (
-        "group by grp",
-        "limit 3",
-    ): 'the staged form is rejected (Binder Error: column "id" must appear in the GROUP BY clause or must be part of a',
-    (
-        "group by grp",
-        "offset 2",
-    ): 'the staged form is rejected (Binder Error: column "id" must appear in the GROUP BY clause or must be part of a',
-    (
-        "group by grp",
-        "select grp",
-    ): 'the staged form is rejected (Binder Error: column "id" must appear in the GROUP BY clause or must be part of a',
+        "select * |",
+    ): 'the folded form is rejected (Binder Error: column "id" must appear in the GROUP BY clause or must be part of a',
     (
         "group by grp",
         "select sum(val) as val, min(id) as id, max(grp) as grp",
-    ): 'the staged form is rejected (Binder Error: column "id" must appear in the GROUP BY clause or must be part of a',
+    ): 'the staged form is rejected (Binder Error: Referenced column "val" not found in FROM clause!)',
     (
         "group by grp",
         "select sum(val) as val, min(id) as id, max(grp) as grp",
         "replace val with 100 - val",
-    ): 'the staged form is rejected (Binder Error: column "id" must appear in the GROUP BY clause or must be part of a',
+    ): 'the staged form is rejected (Binder Error: Referenced column "val" not found in FROM clause!)',
     ("number by -val, id as rn{n}", "top 2 by id", "offset 2"): "different rows",
     ("order by -val, id", "top 2 by id"): "different rows",
     (
@@ -570,10 +553,15 @@ XFAIL: dict[Key, str] = {
     ("order by id", "number by -val, id as rn{n}", "top 2 by id"): "different rows",
     ("order by id", "top 2 by id"): "different rows",
     (
+        "recurse(parent_id)",
+        "group by grp",
+        "select * |",
+    ): 'the folded form is rejected (Binder Error: column "id" must appear in the GROUP BY clause or must be part of a',
+    (
         "right join u as u{n} on grp = u{n}.g",
         "group by grp",
         "select sum(val) as val, min(id) as id, max(grp) as grp",
-    ): 'the staged form is rejected (Binder Error: column "id" must appear in the GROUP BY clause or must be part of a',
+    ): 'the staged form is rejected (Binder Error: Referenced column "val" not found in FROM clause!)',
     (
         "select grp",
         "top 2 by id",
@@ -881,6 +869,15 @@ class TestStarAfterAJoinHasEverySource:
             "g",
             "name",
         ]
+
+
+def test_a_group_by_without_a_block_closed_into_a_stage_has_its_keys(
+    dup: duckdb.DuckDBPyConnection,
+) -> None:
+    # Was WITH s AS (SELECT * FROM dup GROUP BY g), which no database takes.
+    assert _rows(dup, "from dup group by g stash as s") == [("a",), ("b",)]
+    staged = "from dup group by g stash as s where g = 'b'"
+    assert _rows(dup, staged) == [("b",)]
 
 
 # =============================================================================

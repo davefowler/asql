@@ -1989,6 +1989,9 @@ class ASQLParser(Parser):
     ) -> exp.Select:
         """Never reuse an auto CTE name a `stash as __tmpN` already took, and
         keep the WITH recursive when it was (sqlglot builds a new one)."""
+        # `group by k stash as s`: the stage holds the keys, as the query
+        # would if it ended there.
+        staging.complete_bare_group(query)
         with_ = query.args.get("with_")
         recursive = bool(with_ and with_.args.get("recursive"))
         if alias_cte is None:
