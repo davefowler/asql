@@ -16,19 +16,26 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-import inflect
-
 if TYPE_CHECKING:
+    import inflect
+
     from asql.semantic import SemanticGraph
 
-# Inflect engine for pluralization/singularization
-_inflect_engine = inflect.engine()
+
+@lru_cache(maxsize=1)
+def inflect_engine() -> inflect.engine:
+    """The engine for plurals and singulars. Importing `inflect` takes most
+    of a second, and only a query that matches table names to keys needs it,
+    so it is loaded at the first such query and not with `import asql`."""
+    import inflect
+
+    return inflect.engine()
 
 
 @lru_cache(maxsize=1000)
 def pluralize(word: str) -> str:
     """Get the plural form of a word using inflect library."""
-    result = _inflect_engine.plural(
+    result = inflect_engine().plural(
         word  # pyright: ignore[reportArgumentType] — inflect stubs declare Word, but str is accepted at runtime
     )
     return result if result else word + "s"
@@ -37,7 +44,7 @@ def pluralize(word: str) -> str:
 @lru_cache(maxsize=1000)
 def singularize(word: str) -> str:
     """Get the singular form of a word using inflect library."""
-    result = _inflect_engine.singular_noun(
+    result = inflect_engine().singular_noun(
         word  # pyright: ignore[reportArgumentType] — inflect stubs declare Word, but str is accepted at runtime
     )
     # singular_noun returns False if word is not a plural
