@@ -723,7 +723,7 @@ def recurse(p: ASQLParser, query: exp.Query) -> exp.Query:
         exp.select(
             exp.Column(this=exp.Star(), table=exp.to_identifier(row)),
             exp.Add(
-                this=exp.Column(this=exp.to_identifier("_level"), table=cte_name),
+                this=exp.column("_level", table=cte_name),
                 expression=exp.Literal.number(1),
             ),
         )
@@ -731,14 +731,14 @@ def recurse(p: ASQLParser, query: exp.Query) -> exp.Query:
         .join(
             cte_name,
             on=exp.EQ(
-                this=exp.Column(this=exp.to_identifier(fk_col_name), table=row),
-                expression=exp.Column(this=exp.to_identifier("id"), table=cte_name),
+                this=exp.column(fk_col_name, table=row),
+                expression=exp.column("id", table=cte_name),
             ),
             copy=False,
         )
         .where(
             exp.LT(
-                this=exp.Column(this=exp.to_identifier("_level"), table=cte_name),
+                this=exp.column("_level", table=cte_name),
                 expression=exp.Literal.number(max_depth),
             ),
             copy=False,

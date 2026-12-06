@@ -904,6 +904,38 @@ class TestAPluginStepReadsTheRowsSoFar:
         assert sql == "SELECT * FROM dup WHERE x > 1 ORDER BY x DESC LIMIT 2"
 
 
+class TestALimitAfterAUnion:
+    """`a` has x = 1 to 5 and `b` has x = 11 to 15."""
+
+    @pytest.mark.xfail(
+        strict=True,
+        reason=(
+            "open: the last `limit` is the whole union's, as in SQL, so the "
+            "query is (SELECT * FROM a ... LIMIT 1) UNION ALL SELECT * FROM b "
+            "... LIMIT 1 and returns one row. ERR-STEP-AFTER-LIMIT documents "
+            "that reading (`from a union all from b limit 2`), and the "
+            "baseline case `union_order_limit` records it; giving the limit "
+            "to the last branch, as every other step of it is, changes both."
+        ),
+    )
+    def test_a_limit_on_each_side(self, dup: duckdb.DuckDBPyConnection) -> None:
+        query = "from a order by x limit 1 union all from b order by -x limit 1"
+        assert _rows(dup, query) == [(1,), (15,)]
+
+    def test_an_order_by_alone_sorts_the_union(
+        self, dup: duckdb.DuckDBPyConnection
+    ) -> None:
+        sql = asql.transpile("from b union all from a order by x")[0]
+        rows = [x for (x,) in dup.sql(sql).fetchall()]
+        assert rows == [*range(1, 6), *range(11, 16)]
+
+    def test_sql_first_keeps_sql_s_reading(
+        self, dup: duckdb.DuckDBPyConnection
+    ) -> None:
+        query = "select x from a union all select x from b order by x limit 1"
+        assert _rows(dup, query) == [(1,)]
+
+
 def test_a_group_by_without_a_block_closed_into_a_stage_has_its_keys(
     dup: duckdb.DuckDBPyConnection,
 ) -> None:
@@ -920,9 +952,16 @@ def test_a_group_by_without_a_block_closed_into_a_stage_has_its_keys(
 TARGETS = ("postgres", "bigquery", "snowflake", "mysql")
 
 # Target → why it has cases that crash. Strict, like XFAIL.
-CRASHES: dict[str, str] = {
-    "bigquery": "`recurse(...) explode ...`: AttributeError in the generator",
-}
+CRASHES: dict[str, str] = {}
+
+
+def test_recurse_then_explode_compiles_for_bigquery() -> None:
+    # Was an AttributeError in sqlglot's BigQuery generator: the columns of
+    # the recursive half named their table with a str, not an identifier.
+    (sql,) = asql.transpile(
+        "from t recurse(parent_id) explode tags as tag", write="bigquery"
+    )
+    assert "UNNEST" in sql
 
 
 @pytest.mark.parametrize(
