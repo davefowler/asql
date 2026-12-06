@@ -92,36 +92,62 @@ class ASQL(Dialect):
         `asql.transpile(query, plugins=[my_plugin])` is the short form. The
         class is built once per plugin set.
         """
-        registry = cls.REGISTRY.extended(plugins)
-        if registry is cls.REGISTRY:
+        # Looked up before any registry is built: a registry checks every
+        # registration of every plugin against the others.
+        base = cls.REGISTRY.plugins
+        added = {id(p): p for p in plugins if p not in base}
+        if not added:
             return cls
-        key = (id(cls), *((id(p), p.revision) for p in registry.plugins))
-        if key not in cls._extended:
-            name = f"{cls.__name__}Extended"
-            extended = type(
-                name,
-                (cls,),
-                {
-                    "REGISTRY": registry,
-                    "SUPPORTED_SETTINGS": {
-                        "version",
-                        "normalization_strategy",
-                        *registry.settings,
-                    },
-                    "SETTING_DEFAULTS": registry.setting_defaults(),
-                    "Parser": cls.parser_class.for_registry(registry),  # type: ignore[attr-defined]
-                    "Generator": cls.generator_class.for_registry(registry),  # type: ignore[attr-defined]
-                    "__module__": cls.__module__,
+        key = (id(cls), *((id(p), p.revision) for p in added.values()))
+        found = cls._extended.get(key)
+        if found is not None:
+            return found
+        registry = cls.REGISTRY.extended(plugins)
+        name = f"{cls.__name__}Extended"
+        extended = type(
+            name,
+            (cls,),
+            {
+                "REGISTRY": registry,
+                "SUPPORTED_SETTINGS": {
+                    "version",
+                    "normalization_strategy",
+                    *registry.settings,
                 },
-            )
-            # sqlglot files every Dialect subclass under its lower-cased name;
-            # a generated class is reached through this method, not by name.
-            Dialect.classes.pop(name.lower(), None)
-            # Parse the plugins' `def` blocks now, so a mistake in one is
-            # reported when the plugins are loaded and not at the first query.
-            extended().parser()._load_shared_definitions()
-            cls._extended[key] = extended
-        return cls._extended[key]
+                "SETTING_DEFAULTS": registry.setting_defaults(),
+                "Parser": cls.parser_class.for_registry(registry),  # type: ignore[attr-defined]
+                "Generator": cls.generator_class.for_registry(registry),  # type: ignore[attr-defined]
+                "__module__": cls.__module__,
+            },
+        )
+        # sqlglot files every Dialect subclass under its lower-cased name;
+        # a generated class is reached through this method, not by name.
+        # (`_classes`: the public `classes` imports every dialect sqlglot
+        # ships before it answers.)
+        Dialect._classes.pop(name.lower(), None)
+        # Parse the plugins' `def` blocks now, so a mistake in one is
+        # reported when the plugins are loaded and not at the first query.
+        extended().parser()._load_shared_definitions()
+        # The key holds ids: the class keeps its registry, and so the
+        # plugins, alive for as long as the entry is there.
+        cls._extended[key] = extended
+        return extended
+
+    @classmethod
+    def standing_as(cls, other: Dialect, **given: object) -> ASQL:
+        """A new dialect of this class with the settings `other` has, and
+        `given` on top of them.
+
+        What `other` holds was checked when it was made (or by the `SET`
+        that put it there), or is a default: it is taken as it stands, and
+        only `given` is checked as a value given. `cls(**other.settings)`
+        would show a validator its own result, and the defaults.
+        """
+        dialect = cls(**given)
+        for key, value in other.settings.items():
+            if key not in given:
+                dialect.settings[key] = value
+        return dialect
 
     def __init__(self, **kwargs: object) -> None:
         """Initialize ASQL dialect with settings.
@@ -131,15 +157,17 @@ class ASQL(Dialect):
 
         Settings are stored in self.settings and accessible to parser/generator.
         """
-        # Apply defaults for ASQL-specific settings
+        # What the caller gave is checked against its declaration. A default
+        # is the declaration's own and is taken as it is: a setting's
+        # `validate` runs for a value given, once.
+        for key, value in kwargs.items():
+            kwargs[key] = self.REGISTRY.normalize_setting(key, value)
+
         for key, default in self.SETTING_DEFAULTS.items():
             if key not in kwargs:
                 # Don't set None or empty dict defaults - let them be absent
                 if default is not None and default != {}:
                     kwargs[key] = default
-
-        for key, value in kwargs.items():
-            kwargs[key] = self.REGISTRY.normalize_setting(key, value)
 
         # The parser's transforms call Schema methods, so a dict is converted once here.
         schema = kwargs.get("schema")

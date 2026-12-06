@@ -33,6 +33,119 @@ def unwrap_spine(key: exp.Expr) -> exp.Expr:
     return key
 
 
+def has_aggregate(node: exp.Expr) -> bool:
+    """Whether `node` computes an aggregate of its own query's rows: an
+    aggregate function that is not a window's and not inside a subquery."""
+    for found in node.find_all(exp.AggFunc):
+        current: exp.Expr = found
+        while current is not node and not isinstance(
+            current.parent, (exp.Window, exp.Query)
+        ):
+            assert current.parent is not None
+            current = current.parent
+        if current is node:
+            return True
+    return False
+
+
+def _star_changes(star: exp.Expr) -> tuple[set[str], set[str]]:
+    """The names a `*` with column operators does not pass through as they
+    are: (those it drops or renames away, those it gives to something else)."""
+    gone = {column.name for column in star.args.get("except_") or []}
+    given: set[str] = set()
+    for renamed in star.args.get("rename") or []:
+        gone.add(renamed.this.name)
+        given.add(renamed.alias)
+    for replaced in star.args.get("replace") or []:
+        given.add(replaced.alias)
+    return gone, given
+
+
+def _column_reading(select: exp.Select, column: exp.Column, reads_input: bool) -> str:
+    """How `column`, in an ORDER BY key of `select`, relates to the output
+    of `select`:
+
+    - "name": the output column of that name is this very column;
+    - "alias": the key reads the select's own alias of that name, which the
+      output holds under the same name;
+    - "input": it reads a column of the rows `select` reads, and the output
+      has no column of that name, or gives the name to something else.
+    """
+    joined = bool(select.args.get("joins"))
+    source = select.args.get("from_")
+    source_name = source.this.alias_or_name if source is not None else ""
+    stars = [p for p in select.expressions if p.is_star]
+    named = [p for p in select.expressions if not p.is_star]
+    matches = [p for p in named if p.alias_or_name == column.name]
+    # An unqualified name after the projection is the projection's alias.
+    of_output = not reads_input and not column.table
+    if len(matches) > 1:
+        return "input"
+    if matches:
+        projected = matches[0].unalias()
+        same = (
+            isinstance(projected, exp.Column)
+            and projected.name == column.name
+            and (
+                not column.table
+                or projected.table == column.table
+                or (not projected.table and not joined)
+            )
+        )
+        if same:
+            return "name"
+        return "alias" if of_output else "input"
+    if len(stars) != 1 or not isinstance(stars[0], exp.Star):
+        return "input"  # no `*`, or `orders.*, customers.*`
+    gone, given = _star_changes(stars[0])
+    if column.name in gone:
+        return "input"
+    if column.name in given:
+        return "alias" if of_output else "input"
+    if column.table and (joined or column.table != source_name):
+        return "input"  # under `*`, another table may have the name
+    return "name"
+
+
+def output_reading(
+    select: exp.Select, key: exp.Expr, reads_input: bool = False
+) -> t.Literal["name", "carry"] | None:
+    """How a query that reads the output of `select` (as a subquery, or a
+    stage) can sort by `key`, an ORDER BY expression of `select`.
+
+    - "name": by the same text, less table qualifiers. Every column in the
+      key is an output column of that name, as the same column or as the
+      alias the key read.
+    - "carry": only by a column added to `select` for it. The key reads
+      input columns, and at least one of them the output drops or gives
+      the name of to something else: `orders.id` under `select amount as
+      id`, `customers.id` after a join, `x` under `select x * 2 as y`.
+    - None: neither. The key reads an alias and such an input column at
+      once (`select x * 2 as y order by y + x`), so it is not an expression
+      of the input alone that another projection could compute.
+
+    `reads_input` says the ORDER BY was written before the projection
+    (`ORDER_BEFORE_PROJECTION`): its names are input columns, never aliases.
+    """
+    if key.find(exp.Query):
+        return "carry"
+    readings = {
+        _column_reading(select, column, reads_input)
+        for column in key.find_all(exp.Column)
+    }
+    if "input" not in readings:
+        return "name"
+    return None if "alias" in readings else "carry"
+
+
+def reads_output_by_name(
+    select: exp.Select, key: exp.Expr, reads_input: bool = False
+) -> bool:
+    """Whether `key`, an ORDER BY expression of `select`, means the same
+    read against the output of `select`: `output_reading` is "name"."""
+    return output_reading(select, key, reads_input) == "name"
+
+
 def except_columns(names: set[tuple[str, str]]) -> list[exp.Column]:
     """EXCEPT list entries, qualified as written and in a stable order."""
     return [exp.column(name, table=table or None) for table, name in sorted(names)]
@@ -68,6 +181,38 @@ STASHED = "asql_stashed"
 # projection of the same SELECT (`order by created_at select amount as
 # created_at`), so its names are columns of the rows read, never the aliases.
 ORDER_BEFORE_PROJECTION = "asql_order_before_projection"
+
+# Alias.meta key: a projection the compiler added to carry an ORDER BY key
+# out of its SELECT. It is no alias of the query's: no other projection
+# reads it, and the names in it are columns of the rows read.
+CARRIED_KEY = "asql_carried_key"
+
+
+def helper_name(tree: exp.Expr, base: str, schema: t.Any = None) -> str:
+    """A column name for the compiler's own use in `tree`'s statement:
+    `base`, or `base2`, `base3`, ... It is no name written anywhere in the
+    statement (a column read, an alias, a table), nor, with a schema, a
+    column of any table the statement reads."""
+    root = tree.root()
+    taken = {identifier.name.lower() for identifier in root.find_all(exp.Identifier)}
+    if schema is not None:
+        for table in root.find_all(exp.Table):
+            known = schema.get_table(table.name)
+            if known is not None:
+                taken.update(name.lower() for name in known.columns)
+    name, number = base, 1
+    while name.lower() in taken:
+        number += 1
+        name = f"{base}{number}"
+    return name
+
+
+def carried_key(key: exp.Expr, name: str) -> exp.Expr:
+    """`key AS name`, marked as the compiler's own (`CARRIED_KEY`)."""
+    carried = exp.alias_(key.copy(), name)
+    carried.meta[CARRIED_KEY] = True
+    return carried
+
 
 # Names the pipe parser gives the stages it closes itself.
 AUTO_CTE_RE = re.compile(r"__tmp\d+")

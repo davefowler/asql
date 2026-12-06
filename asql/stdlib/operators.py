@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from sqlglot import exp
 
+from asql import functions as f
 from asql.core import Plugin
 
 plugin = Plugin("asql.operators")
@@ -75,7 +76,14 @@ def _part_example(spelling: str) -> str:
     return f"from orders select id, {spelling} created_at as {spelling.split()[0]}"
 
 
-@plugin.operator("day of week", position="prefix", example=_part_example("day of week"))
+@plugin.operator(
+    "day of week",
+    position="prefix",
+    targets={
+        target: f.extract_part(part) for target, part in f.DAY_OF_WEEK_PARTS.items()
+    },
+    example=_part_example("day of week"),
+)
 def _day_of_week(operand: exp.Expr) -> exp.Expr:
     """The day of the week of a date, as a number: 0 is Sunday, 6 Saturday.
 

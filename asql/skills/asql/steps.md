@@ -11,7 +11,7 @@ target refuses, with the error.
 | `where` | Keep the rows where a condition holds; after `group by` it filters the grouped rows. | `from users where status = 'active' where age >= 18` |
 | `distinct` | Drop duplicate rows. | `from events select user_id, event_type distinct` |
 | `order by` | Sort the rows; `-col` sorts descending. | `from orders order by -amount, created_at` |
-| `limit` | Keep the first N rows. | `from orders order by -amount limit 10` |
+| `limit` | Keep the first N rows; a second `limit` keeps rows of those. | `from orders order by -amount limit 10` |
 | `offset` | Skip the first N rows. | `from orders order by id limit 10 offset 20` |
 | `sample` | Random rows: `sample 100` for a count, `sample 10%` for a share. | `from events sample 100` |
 | `qualify` | Filter on the result of a window function. | `from orders select *, row_number() over (partition by customer_id order by -created_at) as nth qualify nth = 1` |

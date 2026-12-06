@@ -15,6 +15,7 @@ from asql.core.hooks import (
     StepDef,
     SyntaxDef,
     TableDef,
+    followed_by,
 )
 from asql.core.plugin import Plugin, Registry
 from asql.core.settings import Setting
@@ -35,4 +36,5 @@ __all__ = [
     "StepDef",
     "SyntaxDef",
     "TableDef",
+    "followed_by",
 ]

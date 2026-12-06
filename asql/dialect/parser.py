@@ -7,7 +7,7 @@ What this class keeps for itself is the pipeline skeleton:
 - staging: closing the query so far into a CTE when the next step has to
   read its output (`_apply_pipeline_transform`, `_build_pipe_cte`);
 - the payload readers a step uses to take its part of the token stream
-  (`_parse_asql_expression_until_transform_boundary`, `_parse_within`);
+  (`parse_step_expression`, `parse_within`);
 - set operations between pipelines;
 - `def` and `SET` statements;
 - the dispatchers that consult the registry at each precedence level.
@@ -26,7 +26,9 @@ registry is read.
 
 from __future__ import annotations
 
+import contextlib
 import functools
+import re
 import typing as t
 
 from sqlglot import exp
@@ -41,15 +43,23 @@ from asql.core.diagnostics import (
     ignored_codes,
     span_at,
 )
-from asql.core.hooks import OperatorDef, StepDef, takes_dialect
+from asql.core.hooks import (
+    ARGUMENTS_CHECKED_META,
+    OperatorDef,
+    StepDef,
+    arguments_checked,
+    takes_dialect,
+)
 from asql.core.passes import run_passes
 from asql.core.provenance import (
     DEFINITIONS_META,
     SETTINGS_META,
+    origin_of,
     remember,
     remember_call,
 )
 from asql.core.settings import SettingError
+from asql.core.targets import building
 from asql.dialect import staging
 from asql.dialect.staging import (
     GROUP_STAGE,
@@ -60,13 +70,17 @@ from asql.dialect.staging import (
 )
 from asql.errors import ASQLCompilationError, ASQLError, ASQLSyntaxError
 from asql.expressions import Definition
+from asql.functions import ALIAS_FUNC_META
 from asql.stdlib import REGISTRY, grouping
 from asql.stdlib.diagnostics import syntax as dx
 
 _T = t.TypeVar("_T")
+_E = t.TypeVar("_E", bound=exp.Expr)
 
 # The tables a `def` adds to, shadowed per parser instance.
 _DEFINITION_TABLES = ("FUNCTIONS", "STEPS", "WORD_STEPS", "RESERVED_STEP_WORDS")
+# How many settings' worth of a plugin set's `def` blocks are kept parsed.
+_DEFINITION_CACHE_SIZE = 8
 
 
 class ASQLParser(Parser):
@@ -80,6 +94,15 @@ class ASQLParser(Parser):
         SET extend_dialect = 'postgres';
         SET auto_spine = false;
         from orders group by month(date)
+
+    What steps and syntax layers (asql/stdlib, plugins) call besides
+    sqlglot's own methods has no underscore: `raise_coded`, `coded_error`,
+    `expect`, `expect_word`, `unexpected`, `setting`, `close_stage`,
+    `aggregate_block` / `in_aggregate_block`, `step_end`, `parse_within`,
+    `parse_step_expression`, `parse_step_projections`, `word_starts_step`,
+    `starts_join_step`, `parenthesis_ends_step`,
+    `apply_star_column_override`, `advance_past_count_star`. The table in
+    docs/learn-more/plugins.md describes them.
     """
 
     # The plugin set this parser reads its tables from. A parser built for a
@@ -135,13 +158,72 @@ class ASQLParser(Parser):
         """
         raise self.coded_error(definition, token, error, **fields)
 
-    def _unexpected(self, expected: str) -> t.NoReturn:
+    def validate_expression(
+        self, expression: _E, args: list[t.Any] | None = None
+    ) -> _E:
+        """sqlglot checks a built function node against the arguments of the
+        call: more arguments than the node has slots is an error. That holds
+        for `Sum.from_arg_list`; a registered function with parameters of its
+        own (`revenue(amount, status)` → `SUM(...)`) has checked the call
+        against those, and its node is validated for what it requires only."""
+        if expression.meta.pop(ARGUMENTS_CHECKED_META, False):
+            args = None
+        return super().validate_expression(expression, args)
+
+    def unexpected(self, expected: str) -> t.NoReturn:
         """The current token does not belong: `expected` says what would."""
         found = repr(self._curr.text) if self._curr else "end of the query"
         self.raise_coded(dx.UNEXPECTED_TOKEN, found=found, expected=expected)
 
-    def _get_setting(self, name: str, default: t.Any = None) -> t.Any:
-        """Get a setting from dialect.settings with fallback to default."""
+    def expect(self, parsed: _T | None, what: str, after: str) -> _T:
+        """`parsed`, or ERR-MISSING-EXPRESSION where the parser stands.
+
+            n = p.expect(p._parse_number(), "a number", after="top")
+
+        sqlglot's parse methods return None for a part that is not there;
+        a step that goes on with the None fails somewhere else, with a
+        message about the SQL and not the query (`SQL cannot be None`).
+        """
+        if parsed is None:
+            self.raise_coded(dx.MISSING_EXPRESSION, what=what, after=after)
+        return parsed
+
+    def expect_word(self, *words: str, after: str) -> None:
+        """Consume `words`, or ERR-MISSING-KEYWORD where the parser stands.
+
+        p.expect_word("by", after="top 5")
+        """
+        if not self._match_text_seq(*(word.upper() for word in words)):
+            self.raise_coded(
+                dx.MISSING_KEYWORD,
+                keyword=" ".join(word.lower() for word in words),
+                after=f"`{after}`",
+            )
+
+    def close_stage(self, query: exp.Query, name: str | None = None) -> exp.Select:
+        """Close the query so far into a CTE and return `select * from` it.
+
+        What a step does to read the rows of the steps before it when the
+        query cannot take the step as it is (a `where` after a `limit`). The
+        CTE is named `name`, or `__tmpN`.
+        """
+        alias = t.cast("exp.TableAlias | None", name)  # sqlglot takes the name
+        return self._build_pipe_cte(query, [exp.Star()], alias)
+
+    @contextlib.contextmanager
+    def aggregate_block(self) -> t.Iterator[None]:
+        """While the items of `group by k ( ... )` are parsed:
+        `in_aggregate_block` is true, and there `first(x order by k)` is an
+        aggregate and no step starts."""
+        self.in_aggregate_block = True
+        try:
+            yield
+        finally:
+            self.in_aggregate_block = False
+
+    def setting(self, name: str, default: t.Any = None) -> t.Any:
+        """A setting as it stands where the parser is: the keyword argument,
+        or an inline `SET` before this statement; else `default`."""
         if (
             hasattr(self, "dialect")
             and self.dialect
@@ -257,14 +339,14 @@ class ASQLParser(Parser):
                 # e.g., count_alias_prefix = 'num' → alias_prefixes['count'] = 'num'
                 func_name = key[:-13]  # Remove "_alias_prefix"
                 # DEFENSIVE: .copy() prevents mutating SETTING_DEFAULTS shared dict
-                prefixes = self._get_setting("alias_prefixes", {}).copy()
+                prefixes = self.setting("alias_prefixes", {}).copy()
                 prefixes[func_name] = str(value)
                 self._set_setting("alias_prefixes", prefixes)
             elif key.endswith("_alias_template"):
                 # e.g., count_alias_template = '...' → alias_templates['count'] = '...'
                 func_name = key[:-15]  # Remove "_alias_template"
                 # DEFENSIVE: .copy() prevents mutating SETTING_DEFAULTS shared dict
-                templates = self._get_setting("alias_templates", {}).copy()
+                templates = self.setting("alias_templates", {}).copy()
                 templates[func_name] = str(value)
                 self._set_setting("alias_templates", templates)
             else:
@@ -335,7 +417,7 @@ class ASQLParser(Parser):
         follows leaves it for the join parser; no other sqlglot ``_match(STAR)``
         site (``SELECT *`` and ``a * b`` go through ``_match_set``) can see
         that token pair. ASQL's own ``#*`` shorthand steps past its star with
-        ``_advance_past_count_star`` so an implicit alias after it is not
+        ``advance_past_count_star`` so an implicit alias after it is not
         mistaken for a joined table.
         """
         if (
@@ -346,7 +428,7 @@ class ASQLParser(Parser):
             return False
         return super()._match(token_type, advance, expression)
 
-    def _advance_past_count_star(self) -> bool:
+    def advance_past_count_star(self) -> bool:
         """Consume the ``*`` of ``#*``/``##*`` without the cross-join hook."""
         if self._curr.token_type != TokenType.STAR:
             return False
@@ -379,7 +461,7 @@ class ASQLParser(Parser):
         return aliased
 
     @staticmethod
-    def _apply_star_column_override(
+    def apply_star_column_override(
         select_expressions: list[exp.Expr],
         source_columns: set[str] | None = None,
     ) -> None:
@@ -581,6 +663,9 @@ class ASQLParser(Parser):
     # paren-free spellings.
     NATURAL_FUNCTIONS: t.ClassVar[dict[str, t.Callable[..., exp.Expr]]]
     SPOKEN_FUNCTIONS: t.ClassVar[dict[tuple[str, ...], t.Callable[..., exp.Expr]]]
+    # The names of the functions registered `aggregate=True`: what opens an
+    # aggregate block without an alias.
+    AGGREGATE_FUNCTIONS: t.ClassVar[frozenset[str]]
 
     @classmethod
     def for_registry(cls, registry: Registry) -> type[ASQLParser]:
@@ -592,8 +677,8 @@ class ASQLParser(Parser):
         return extended
 
     # True while the items of `group by k ( ... )` / `spine by k ( ... )` are
-    # parsed: there `first(x order by k)` is an aggregate, not a window.
-    _in_aggregate_block = False
+    # parsed (see `aggregate_block`).
+    in_aggregate_block = False
 
     def _match_transform(self) -> str | None:
         """Consume a step keyword and return the step's name, else None."""
@@ -621,6 +706,7 @@ class ASQLParser(Parser):
         if self._chunk_has_definition and not self._curr:
             return Definition()  # nothing but `def` lines up to the `;`
         start = self._curr
+        first = self._index
         with macros.expansion_scope(self.dialect):
             statement = self._parse_statement_unvalidated()
         if isinstance(statement, exp.Set):
@@ -632,8 +718,8 @@ class ASQLParser(Parser):
                 self._settings_written.append((len(self._definitions), written))
             self._reload_shared_definitions()
         elif statement is not None:
-            self._reject_aggregates_in_group_by(statement)
-            staging.repoint_stage_references(statement, self._get_setting("schema"))
+            self._reject_aggregates_in_group_by(statement, first)
+            staging.repoint_stage_references(statement, self.setting("schema"))
             if self._definitions:
                 statement.meta[DEFINITIONS_META] = list(self._definitions)
             if self._settings_written:
@@ -679,6 +765,14 @@ class ASQLParser(Parser):
         kept = getattr(dialect, "_definition_tables", None)
         if kept is not None and kept[0] == settings:
             return t.cast("dict[str, t.Any]", kept[1])
+        # Read before, by another dialect instance with these settings (a
+        # compile makes a new instance each time): what a `def` builds is
+        # handed the calling dialect and keeps none of its own.
+        cache = type(self)._definition_cache()
+        for cached_settings, cached in cache:
+            if cached_settings == settings:
+                dialect._definition_tables = (settings, cached)
+                return cached
         tables: dict[str, t.Any] = {}
         loader = type(self)(dialect=dialect)
         try:
@@ -702,7 +796,19 @@ class ASQLParser(Parser):
             dialect._definition_tables = None
             raise
         dialect._definition_tables = (settings, tables)
+        cache.append((settings, tables))
+        del cache[:-_DEFINITION_CACHE_SIZE]
         return tables
+
+    @classmethod
+    def _definition_cache(cls) -> list[tuple[dict[str, t.Any], dict[str, t.Any]]]:
+        """(settings, tables) pairs read so far by parsers of this class,
+        the most recent last. A class has one registry, so one set of blocks."""
+        if "_definitions_read" not in cls.__dict__:
+            cls._definitions_read = []
+        return cls._definitions_read
+
+    _definitions_read: t.ClassVar[list[tuple[dict[str, t.Any], dict[str, t.Any]]]]
 
     def parse_into(
         self,
@@ -775,7 +881,7 @@ class ASQLParser(Parser):
             if not self._match(TokenType.COMMA) and not (
                 self._curr and self._curr.token_type == TokenType.R_PAREN
             ):
-                self._unexpected(f"`,` or `)` in the parameter list of def {name}")
+                self.unexpected(f"`,` or `)` in the parameter list of def {name}")
         if not self._match(TokenType.EQ):
             self.raise_coded(
                 dx.MISSING_KEYWORD,
@@ -805,7 +911,7 @@ class ASQLParser(Parser):
                 start,
                 ASQLCompilationError,
                 name=name,
-                taken="defined",
+                taken=self._holder_of(upper),
             )
         try:
             macros.check_params(name, params)
@@ -837,15 +943,42 @@ class ASQLParser(Parser):
                     name=name,
                 )
 
-        def build(args: list[t.Any]) -> exp.Expr:
-            macros.note_levels(self.dialect, levels[0])
-            return remember_call(
-                name, args, macros.expand(name, params, body, args, self.dialect)
-            )
+        def build(args: list[t.Any], dialect: t.Any = None) -> exp.Expr:
+            # The dialect of the query that calls it, whose expansion budget
+            # it is charged to: a plugin's definition outlives the dialect
+            # instance it was read under.
+            if dialect is None:
+                raise TypeError(f"{name}() needs the dialect")
+            macros.note_levels(dialect, levels[0])
+            expanded = macros.expand(name, params, body, args, dialect)
+            return remember_call(name, args, arguments_checked(expanded))
 
         self.FUNCTIONS = {**self.FUNCTIONS, upper: build}  # type: ignore[misc]
         assert self._prev is not None
         self._definitions.append(self.sql[start.start : self._prev.end + 1])
+
+    def _holder_of(self, upper: str) -> str:
+        """Who has the name a `def` asks for, for ERR-DEF-NAME-TAKEN: ASQL
+        itself, a plugin (by registration or by a `def` of its own), or an
+        earlier `def` of this query."""
+        for kind, what in (("function", "function"), ("step", "pipeline step")):
+            owner = self.REGISTRY.owner(kind, upper)
+            if owner is None:
+                continue
+            if owner.startswith("asql."):
+                return f"one of ASQL's own {what}s"
+            return f"a {what} of the plugin {owner!r}"
+        shared = self._shared_definitions
+        if upper in shared.get("STEPS", {}) or (
+            shared.get("FUNCTIONS", {}).get(upper)
+            is not type(self).FUNCTIONS.get(upper)
+        ):
+            defines = re.compile(rf"\bdef\s+{re.escape(upper)}\s*\(", re.IGNORECASE)
+            for plugin_name, source in self.REGISTRY.definitions():
+                if defines.search(source):
+                    return f"defined by the plugin {plugin_name!r}"
+            return "defined by a plugin"
+        return "defined earlier in this query"
 
     def _is_step_definition(self, word: str) -> bool:
         """`word` names a step a `def` made (in the query or in a plugin)."""
@@ -874,9 +1007,7 @@ class ASQLParser(Parser):
         step = self.TOKEN_STEPS.get(current.token_type)
         if step is not None:
             return step.guard is None
-        return word in self.WORD_STEPS and self._ranking_keyword_starts_step(
-            self._index
-        )
+        return word in self.WORD_STEPS and self._word_may_start_step(self._index)
 
     def _with_starts_query(self, index: int) -> bool:
         """The `with` at `index` opens a query's CTEs (`with name as (`); the
@@ -931,7 +1062,7 @@ class ASQLParser(Parser):
                 start,
                 ASQLCompilationError,
                 name=name,
-                taken="a pipeline step",
+                taken=self._holder_of(upper),
             )
         end = self._step_body_end()
         body = list(self._tokens[self._index : end])
@@ -993,13 +1124,32 @@ class ASQLParser(Parser):
             entry[2] += size - (last - call)
         self._expansions = [*inside, [name, call, call + size]]
 
-    def _reject_aggregates_in_group_by(self, statement: exp.Expr) -> None:
+    def _statement_is_from_first(self, first: int) -> bool:
+        """The statement whose first token is at index `first` starts with
+        `from`, after its `with name as (...)` list if it has one. Asked
+        only when a message has to say which."""
+        depth = 0
+        for token in self._tokens[first:]:
+            kind = token.token_type
+            depth += (kind == TokenType.L_PAREN) - (kind == TokenType.R_PAREN)
+            if depth == 0 and kind in (TokenType.FROM, TokenType.SELECT):
+                return bool(kind == TokenType.FROM)
+            if kind == TokenType.SEMICOLON:
+                break
+        return False
+
+    def _reject_aggregates_in_group_by(
+        self, statement: exp.Expr, first: int = 0
+    ) -> None:
         """Reject aggregate functions inside GROUP BY expressions.
 
-        No SQL dialect allows aggregates in GROUP BY, so this only fires on the
-        SELECT-first misparse of an ASQL aggregate block: `select * from orders
-        group by region ( sum(amount) as rev )` parses as the function call
-        REGION(SUM(amount) AS rev) and would silently emit wrong SQL.
+        No SQL dialect allows aggregates in GROUP BY. After a SELECT-first
+        query this is the misparse of an ASQL aggregate block: `select * from
+        orders group by region ( sum(amount) as rev )` parses as the function
+        call REGION(SUM(amount) AS rev) and would silently emit wrong SQL. In
+        a FROM-first query (it starts at token `first`) the aggregate was a key,
+        or the parenthesis after the last key was read as a call
+        (`group by left ( sum(x) )`); the message says which.
         """
         for group in statement.find_all(exp.Group):
             for group_expr in group.expressions:
@@ -1009,12 +1159,54 @@ class ASQLParser(Parser):
                 key_expr: exp.Expr = group_expr
                 for node in key_expr.walk(prune=lambda n: isinstance(n, exp.Select)):
                     if isinstance(node, exp.AggFunc):
+                        aggregate = node.sql(dialect="duckdb")
                         raise ASQLSyntaxError.at_node(
                             dx.AGGREGATE_IN_GROUP_BY,
                             node,
                             self.sql,
-                            aggregate=node.sql(dialect="duckdb"),
+                            aggregate=aggregate,
+                            **self._aggregate_key_reading(
+                                unwrap_spine(key_expr),
+                                node,
+                                aggregate,
+                                self._statement_is_from_first(first),
+                            ),
                         )
+
+    @staticmethod
+    def _aggregate_key_reading(
+        key: exp.Expr, node: exp.Expr, aggregate: str, from_first: bool
+    ) -> dict[str, str]:
+        """The `reading` and `remedy` of ERR-AGGREGATE-IN-GROUP-BY."""
+        if not from_first:
+            return {
+                "reading": "this looks like an ASQL aggregate block after a "
+                "SELECT query",
+                "remedy": "Start the query with `from` to use an aggregate block "
+                "(`from orders group by region ( sum(amount) as rev )`), or "
+                f"write standard SQL with {aggregate} in the SELECT list and "
+                "plain keys in GROUP BY.",
+            }
+        call: exp.Expr = key.this if isinstance(key, exp.Alias) else key
+        # The name as the user wrote it: `year (...)` is a DATE_TRUNC by now.
+        origin = origin_of(call, "call")
+        written = origin.name if origin else call.meta.get(ALIAS_FUNC_META)
+        if not written and isinstance(call, exp.Func):
+            written = call.name if isinstance(call, exp.Anonymous) else call.sql_name()
+        if call is not node and written:
+            name = str(written).lower()
+            return {
+                "reading": f"`{name} (...)` was read as a call to the function "
+                f"`{name}`, not as a key named `{name}` and an aggregate block",
+                "remedy": "Name the aggregate, which only an aggregate block "
+                f"allows: `group by {name} ( {aggregate} as total )`; or quote "
+                f"the key (``group by `{name}` ( {aggregate} )``).",
+            }
+        return {
+            "reading": "a grouping key cannot be an aggregate",
+            "remedy": "Put the aggregate in the block after the keys: "
+            f"`group by region ( {aggregate} as total )`.",
+        }
 
     def _parse_statement_unvalidated(self) -> exp.Expr | None:
         """Parse a single statement.
@@ -1062,7 +1254,7 @@ class ASQLParser(Parser):
         self._retreat(index)
         return super()._parse_statement()
 
-    def _parse_within(self, end: int, parse: t.Callable[[], _T]) -> _T:
+    def parse_within(self, end: int, parse: t.Callable[[], _T]) -> _T:
         """Run `parse` as if the token list ended at index `end`.
 
         Whatever follows `end` is invisible to it, so sqlglot's own methods
@@ -1087,9 +1279,9 @@ class ASQLParser(Parser):
         end = step_index
         if end > self._index and self._tokens[end - 1].token_type == TokenType.COMMA:
             end -= 1  # a trailing comma before the step
-        parsed = self._parse_within(end, self._parse_statement_unvalidated)
+        parsed = self.parse_within(end, self._parse_statement_unvalidated)
         if self._index < end:
-            self._unexpected("the end of the SQL query or a pipeline step")
+            self.unexpected("the end of the SQL query or a pipeline step")
         if not isinstance(parsed, exp.Query):
             self.raise_error("Pipeline steps can only follow a query")
             return parsed
@@ -1310,7 +1502,7 @@ class ASQLParser(Parser):
         )
         if step_index is None:
             return super()._parse_query_modifiers(this)
-        parsed = self._parse_within(
+        parsed = self.parse_within(
             step_index, lambda: Parser._parse_query_modifiers(self, this)
         )
         if self._index != step_index:
@@ -1469,7 +1661,7 @@ class ASQLParser(Parser):
             return True
         return text.upper() in self.STEPS
 
-    def _starts_join_step(self, i: int) -> bool:
+    def starts_join_step(self, i: int) -> bool:
         """Return True if tokens at ``i`` open a join step (`& table ...`).
 
         `&` and `*` are also expression operators, so an operator only starts a
@@ -1523,11 +1715,11 @@ class ASQLParser(Parser):
         after = tokens[j]
         return (
             after.token_type in (TokenType.ON, TokenType.ALIAS)
-            or self._starts_join_step(j)
+            or self.starts_join_step(j)
             or self._is_transform_boundary_token(after.token_type, after.text)
         )
 
-    def _find_transform_boundary_index(self, stop_at_join: bool = False) -> int:
+    def step_end(self, stop_at_join: bool = False) -> int:
         """Find token index where a transform payload should stop.
 
         With ``stop_at_join``, a join operator that opens a join step also ends
@@ -1560,10 +1752,10 @@ class ASQLParser(Parser):
                 and (
                     (
                         self._is_transform_boundary_token(tok.token_type, tok.text)
-                        and self._ranking_keyword_starts_step(i)
+                        and self._word_may_start_step(i)
                         and not self._is_natural_function_column(i)
                     )
-                    or (stop_at_join and self._starts_join_step(i))
+                    or (stop_at_join and self.starts_join_step(i))
                 )
             ):
                 return i
@@ -1572,26 +1764,31 @@ class ASQLParser(Parser):
 
         return self._tokens_size
 
-    def _ranking_keyword_starts_step(self, i: int) -> bool:
-        """`rank by x` / `number by x` / `dense rank by x` / `spine by x` start
-        a step; `rank()`, `spine(x)` or `number` as a column do not."""
-        tokens = self._tokens
-        word = tokens[i].text.upper()
-        if word not in ("RANK", "NUMBER", "DENSE", "SPINE"):
+    def _asked_at(self, i: int, check: t.Callable[[t.Any], bool]) -> bool:
+        """A step's `guard` or `starts_with` check, asked with the parser
+        standing on the token at `i`."""
+        index = self._index
+        self._retreat(i)
+        try:
+            return bool(check(self))
+        finally:
+            self._retreat(index)
+
+    def _word_may_start_step(self, i: int) -> bool:
+        """The word at `i` passes its step's `guard`: `rank by x` and `spine
+        by x` start a step; `rank()`, `spine(x)` or `rank` as a column do
+        not."""
+        step = self.STEPS.get(self._tokens[i].text.upper())
+        if step is None or step.token is not None or step.guard is None:
             return True
-        after = i + 2 if word == "DENSE" else i + 1
-        if word == "DENSE" and not (
-            i + 1 < len(tokens) and tokens[i + 1].text.upper() == "RANK"
-        ):
-            return False
-        return after < len(tokens) and tokens[after].text.upper() == "BY"
+        return self._asked_at(i, step.guard)
 
     def _consume_tokens_until_index(self, end_index: int) -> None:
         """Advance tokens until self._index == end_index."""
         while self._curr and self._index < end_index:
             self._advance()
 
-    def _parse_asql_expression_until_transform_boundary(self) -> exp.Expr | None:
+    def parse_step_expression(self) -> exp.Expr | None:
         """Parse an expression until the next step keyword.
 
         This enables indentation/newline pipelines without requiring explicit `|`.
@@ -1599,7 +1796,7 @@ class ASQLParser(Parser):
         if not self._curr:
             return None
 
-        end_index = self._find_transform_boundary_index(stop_at_join=True)
+        end_index = self.step_end(stop_at_join=True)
         if self._index >= end_index:
             return None
 
@@ -1612,20 +1809,20 @@ class ASQLParser(Parser):
             # ends the expression by itself, and may also be a column name
             # (`t.sample`), which the expression parser knows and the
             # boundary scan does not.
-            condition = self._parse_within(end_index, self._parse_assignment)
+            condition = self.parse_within(end_index, self._parse_assignment)
         else:
             condition = self._parse_assignment()
         self._reject_leftover_tokens(end_index)
         return condition
 
-    def _parse_asql_select_expressions_until_transform_boundary(
+    def parse_step_projections(
         self,
     ) -> list[exp.Expr]:
         """Parse SELECT projections until the next transform keyword."""
         if not self._curr:
             return []
 
-        end_index = self._find_transform_boundary_index()
+        end_index = self.step_end()
         expressions: list[exp.Expr] = []
 
         while self._curr and self._index < end_index:
@@ -1649,7 +1846,7 @@ class ASQLParser(Parser):
             ):
                 # `select a, left(name, 2)`: after a comma, a step word
                 # followed by `(` is a function call, not the next step.
-                end_index = self._find_transform_boundary_index()
+                end_index = self.step_end()
             if not self._curr or self._index >= end_index:
                 staging.trailing_comma(self)
 
@@ -1663,9 +1860,9 @@ class ASQLParser(Parser):
         current = self._tokens[self._index]
         if self._is_transform_boundary_token(
             current.token_type, current.text
-        ) and self._ranking_keyword_starts_step(self._index):
+        ) and self._word_may_start_step(self._index):
             return self._index
-        return self._find_transform_boundary_index()
+        return self.step_end()
 
     def _reject_leftover_tokens(self, end_index: int) -> None:
         """Raise if a payload parse stopped before the next pipeline step.
@@ -1675,24 +1872,7 @@ class ASQLParser(Parser):
         silently changed the query.
         """
         if self._curr and self._index < end_index:
-            self._unexpected("a comma, an operator or the next pipeline step")
-
-    # True aggregate names for unaliased aggregate-block detection. Subset of
-    # NATURAL_AGG_FUNCS: date parts like MONTH are group keys, not aggregates.
-    _AGG_BLOCK_FUNCS = frozenset(
-        {
-            "SUM",
-            "TOTAL",
-            "AVG",
-            "AVERAGE",
-            "COUNT",
-            "UNIQ",
-            "MIN",
-            "MINIMUM",
-            "MAX",
-            "MAXIMUM",
-        }
-    )
+            self.unexpected("a comma, an operator or the next pipeline step")
 
     def _parse_table(
         self,
@@ -1802,6 +1982,20 @@ class ASQLParser(Parser):
             staged.args["with_"].set("recursive", True)
         return staged
 
+    @staticmethod
+    def _build_operator(
+        operator: OperatorDef, operands: tuple[exp.Expr, ...]
+    ) -> exp.Expr:
+        if not operator.targets:
+            return operator.build(*operands)
+        built: exp.Expr = building(
+            operator.position,
+            operator.spelling,
+            operands,
+            lambda: operator.build(*operands),
+        )
+        return built
+
     def _parse_comparison(self, this: exp.Expr | None = None) -> exp.Expr | None:
         """Comparison level, with the registered infix word operators
         (`name contains 'x'`, `name starts with 'J'`, ...)."""
@@ -1819,7 +2013,7 @@ class ASQLParser(Parser):
                         what="an expression",
                         after=operator.spelling,
                     )
-                built = operator.build(left, right)
+                built = self._build_operator(operator, (left, right))
                 return remember(built, "infix", operator.spelling, (left, right))
 
         # The operand already read is handed on, not parsed again: read twice
@@ -1854,7 +2048,7 @@ class ASQLParser(Parser):
                         what="an expression",
                         after=operator.spelling,
                     )
-                built = operator.build(argument)
+                built = self._build_operator(operator, (argument,))
                 return remember(built, "prefix", operator.spelling, (argument,))
 
         self._retreat(start_index)
@@ -1934,12 +2128,15 @@ class ASQLParser(Parser):
                 token.token_type == TokenType.VAR
                 and token.text.lower() not in self._NOT_AN_ARGUMENT
             )
-        if not self._word_starts_step(self._index):
+        if not self.word_starts_step(self._index):
             return True
+        # `stash as v` after a function word reads as its column and alias.
+        starts = self.STEPS[word].starts_with
+        aliases = isinstance(starts, tuple) and starts[:1] == ("AS",)
         if (
-            word == "STASH"
+            aliases
             and not of
-            and not self._in_aggregate_block
+            and not self.in_aggregate_block
             and not self._paren_depth_at(self._index)
         ):
             # `max stash as v`: `max(stash)` with an alias, or the column
@@ -1951,7 +2148,7 @@ class ASQLParser(Parser):
                 word=token.text,
             )
         # `sum of` has to have an argument, and no step starts inside a block.
-        return of or word == "STASH"
+        return of or aliases
 
     def _paren_depth_at(self, index: int) -> int:
         """How many parentheses are open before the token at `index`."""
@@ -1963,16 +2160,9 @@ class ASQLParser(Parser):
                 depth -= 1
         return depth
 
-    # What follows a step word when it starts its step; for the others, the
-    # start of an operand (`extend total * 2 as double`, `per customer_id ...`).
-    _STEP_STARTS_WITH: t.ClassVar[dict[str, tuple[str, ...]]] = {
-        "DEDUPLICATE": ("BY",),
-        "DENSE": ("RANK", "BY"),
-        "NUMBER": ("BY",),
-        "RANK": ("BY",),
-        "SPINE": ("BY",),
-        "STASH": ("AS",),
-    }
+    # What a step starts with when its registration does not say
+    # (`StepDef.starts_with`): the start of an operand
+    # (`extend total * 2 as double`, `per customer_id ...`).
     _OPERAND_START = frozenset(
         {
             TokenType.VAR,
@@ -1983,35 +2173,31 @@ class ASQLParser(Parser):
         }
     )
 
-    def _word_starts_step(self, i: int) -> bool:
+    def word_starts_step(self, i: int) -> bool:
         """The step word at `i` is followed by what its step starts with, so
         it is the step and not a column of that name."""
         tokens = self._tokens
-        word = tokens[i].text.upper()
-        following = self._STEP_STARTS_WITH.get(word)
-        if following is not None:
-            texts = [
-                token.text.upper() for token in tokens[i + 1 : i + 1 + len(following)]
-            ]
-            return texts == list(following)
+        step = self.STEPS.get(tokens[i].text.upper())
+        starts = step.starts_with if step is not None else None
+        if step is not None and step.token is None and step.guard is not None:
+            if not self._asked_at(i, step.guard):
+                return False
+            if starts is None:
+                return True
+        if isinstance(starts, tuple):
+            following = tokens[i + 1 : i + 1 + len(starts)]
+            return tuple(token.text.upper() for token in following) == starts
+        if starts is not None:
+            return self._asked_at(i, starts)
         if i + 1 >= len(tokens):
             return False
         after = tokens[i + 1]
-        if word == "SAMPLE":
-            return after.token_type == TokenType.NUMBER
-        if word == "RECURSE":
-            # `recurse(parent_id)`; `group by month recurse (sum(x) as s)`,
-            # with a space, is a key and its aggregate block.
-            return after.token_type == TokenType.L_PAREN and (
-                tokens[i].end + 1 == after.start
-                or not self._parenthesis_ends_the_step(i + 1)
-            )
         if after.token_type not in self._OPERAND_START:
             return False
         if after.token_type == TokenType.L_PAREN:
             # `group by month extend (sum(x) as s)`: a parenthesis that ends
             # the step is its aggregate block; `extend (a + b) as c` goes on.
-            return not self._parenthesis_ends_the_step(i + 1)
+            return not self.parenthesis_ends_step(i + 1)
         if after.token_type != TokenType.VAR:
             return True
         text = after.text.upper()
@@ -2020,9 +2206,9 @@ class ASQLParser(Parser):
         ):
             return False
         # `max extend rename a as b`: the word after is itself a step.
-        return not (text in self.WORD_STEPS and self._word_starts_step(i + 1))
+        return not (text in self.WORD_STEPS and self.word_starts_step(i + 1))
 
-    def _parenthesis_ends_the_step(self, opening: int) -> bool:
+    def parenthesis_ends_step(self, opening: int) -> bool:
         """After the `)` that closes the `(` at `opening` comes the next step,
         a closing parenthesis or the end of the query."""
         tokens, depth = self._tokens, 0
@@ -2053,16 +2239,18 @@ class ASQLParser(Parser):
             and tokens[name].token_type == TokenType.VAR
             and tokens[name].text.upper() in self.NATURAL_FUNCTIONS
             and tokens[i].text.upper() in self.WORD_STEPS
-            and not self._word_starts_step(i)
+            and not self.word_starts_step(i)
         )
 
     def _call_builder(
         self, build: t.Callable[..., exp.Expr], args: list[exp.Expr]
     ) -> exp.Expr:
         """Call a function builder the way sqlglot does for `name(args)`."""
-        if takes_dialect(build):
-            return build(args, dialect=self.dialect)
-        return build(args)
+        built = (
+            build(args, dialect=self.dialect) if takes_dialect(build) else build(args)
+        )
+        built.meta.pop(ARGUMENTS_CHECKED_META, None)
+        return built
 
 
 def _reads_a_pivot(query: exp.Query) -> bool:
@@ -2098,6 +2286,7 @@ def _bind(
         "FUNCTION_PARSERS": {**Parser.FUNCTION_PARSERS, **registry.function_parsers()},
         "NATURAL_FUNCTIONS": registry.natural_functions(),
         "SPOKEN_FUNCTIONS": registry.spoken_functions(),
+        "AGGREGATE_FUNCTIONS": registry.aggregate_functions(),
         "STEPS": registry.steps,
         "TOKEN_STEPS": registry.token_steps(),
         "WORD_STEPS": registry.word_steps(),

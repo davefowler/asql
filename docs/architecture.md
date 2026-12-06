@@ -66,7 +66,7 @@ pipeline skeleton:
 - staging: closing the query so far into a CTE when the next step has to read
   its output (`_apply_pipeline_transform`, `_build_pipe_cte`);
 - the payload readers a step uses to take its part of the token stream
-  (`_parse_asql_expression_until_transform_boundary`, `_parse_within`);
+  (`parse_step_expression`, `parse_within`);
 - `def` and `SET` statements;
 - the dispatchers that consult the registry at each precedence level.
 

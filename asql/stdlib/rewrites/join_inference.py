@@ -16,16 +16,11 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
-import inflect
-
 from asql.errors import ASQLResolutionError
 from asql.stdlib.diagnostics.joins import JOIN_AMBIGUOUS_RELATIONSHIP
 
 if TYPE_CHECKING:
     from asql.schema import Schema
-
-# Module-level cached inflect engine for performance
-_inflect_engine = inflect.engine()
 
 
 @dataclass
@@ -227,9 +222,11 @@ def _resolve_from_convention(
 def _singularize(name: str) -> str:
     """Singularize table names using inflect library for accuracy.
 
-    Uses module-level cached engine and lru_cache for performance.
+    The engine is shared and loaded on first use (`asql.schema`).
     """
-    result = _inflect_engine.singular_noun(
+    from asql.schema import inflect_engine
+
+    result = inflect_engine().singular_noun(
         name.lower()  # pyright: ignore[reportArgumentType] — inflect stubs declare Word, but str is accepted at runtime
     )
     return result if result else name.lower()

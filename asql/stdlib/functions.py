@@ -105,40 +105,56 @@ plugin.builder(
     "date_sub('day', order_date, delivered_date) as days_to_deliver",
 )
 
-# -- running and rolling aggregates ------------------------------------------
-# SUM returns 0 for an empty window (COALESCE); the others return NULL.
+# -- SQL's aggregates ---------------------------------------------------------
 
-_WINDOW_AGGREGATES: list[tuple[str, tuple[str, ...], type[exp.AggFunc], bool]] = [
-    ("SUM", ("TOTAL",), exp.Sum, True),
-    ("AVG", ("AVERAGE",), exp.Avg, False),
-    ("COUNT", (), exp.Count, False),
-    ("MIN", ("MINIMUM",), exp.Min, False),
-    ("MAX", ("MAXIMUM",), exp.Max, False),
+
+class _Aggregate(t.NamedTuple):
+    """One of the aggregates SQL has, as ASQL registers it: the call and its
+    paren-free spellings, a second name, the running and rolling forms."""
+
+    name: str
+    second_name: str | None
+    node: type[exp.AggFunc]
+    word: str
+    doc: str
+    # What a running or rolling window of no rows gives: 0, else NULL.
+    zero_when_empty: bool = False
+
+
+_AGGREGATES = [
+    _Aggregate("SUM", "TOTAL", exp.Sum, "sum", "Sum of a column", True),
+    _Aggregate("AVG", "AVERAGE", exp.Avg, "average", "Average of a column"),
+    _Aggregate(
+        "COUNT",
+        None,
+        exp.Count,
+        "count",
+        "Number of rows with a value (`#` counts every row)",
+    ),
+    _Aggregate("MIN", "MINIMUM", exp.Min, "minimum", "Smallest value of a column"),
+    _Aggregate("MAX", "MAXIMUM", exp.Max, "maximum", "Largest value of a column"),
 ]
-_AGGREGATE_WORDS = {
-    "SUM": "sum",
-    "AVG": "average",
-    "COUNT": "count",
-    "MIN": "minimum",
-    "MAX": "maximum",
-}
+
+# -- running and rolling aggregates ------------------------------------------
 
 for _kind, _factory in (
     ("RUNNING", f.build_running_agg),
     ("ROLLING", f.build_rolling_agg),
 ):
-    for _agg, _aliases, _class, _safe in _WINDOW_AGGREGATES:
-        _written = f"{_kind}_{_agg}".lower()
+    for _aggregate in _AGGREGATES:
+        _written = f"{_kind}_{_aggregate.name}".lower()
         plugin.builder(
-            f"{_kind}_{_agg}",
-            _factory(_class, safe=_safe),
-            aliases=[f"{_kind}_{alias}" for alias in _aliases],
+            f"{_kind}_{_aggregate.name}",
+            _factory(_aggregate.node, safe=_aggregate.zero_when_empty),
+            aliases=(
+                [f"{_kind}_{_aggregate.second_name}"] if _aggregate.second_name else []
+            ),
             remember=True,
             doc=(
-                f"Cumulative {_AGGREGATE_WORDS[_agg]} from the first row to the "
+                f"Cumulative {_aggregate.word} from the first row to the "
                 "current one, in `order by` order."
                 if _kind == "RUNNING"
-                else f"Moving {_AGGREGATE_WORDS[_agg]} over the current row and "
+                else f"Moving {_aggregate.word} over the current row and "
                 f"the N - 1 rows before it, in `order by` order: `{_written}(col, N)`."
             ),
             example=(
@@ -170,45 +186,37 @@ plugin.builder(
 # -- aggregates --------------------------------------------------------------
 # sqlglot parses the call form of these; ASQL adds `sum amount` / `sum_amount`.
 
-for _name, _class, _doc in (
-    ("SUM", exp.Sum, "Sum of a column"),
-    ("AVG", exp.Avg, "Average of a column"),
-    ("COUNT", exp.Count, "Number of rows with a value (`#` counts every row)"),
-    ("MIN", exp.Min, "Smallest value of a column"),
-    ("MAX", exp.Max, "Largest value of a column"),
-):
-    _written = _name.lower()
+for _aggregate in _AGGREGATES:
+    _written = _aggregate.name.lower()
     plugin.builder(
-        _name,
-        f.build_natural_agg(_class),
+        _aggregate.name,
+        f.build_natural_agg(_aggregate.node),
         natural=True,
         call=False,
-        doc=f"{_doc}; also written `{_written} amount` or `{_written}_amount`.",
+        aggregate=True,
+        doc=f"{_aggregate.doc}; also written `{_written} amount` or "
+        f"`{_written}_amount`.",
         example=f"from orders group by region ({_written}(amount) as amount)",
     )
+    if _aggregate.second_name:
+        # sqlglot does not know this name, so its call form is registered too.
+        plugin.builder(
+            _aggregate.second_name,
+            _aggregate.node.from_arg_list,
+            natural=True,
+            aggregate=True,
+            alias_of=_aggregate.name,
+            doc=f"Another name for `{_written}`.",
+            example="from orders group by region "
+            f"({_aggregate.second_name.lower()}(amount) as amount)",
+        )
 
-
-def _second_name(name: str, of: str, build: t.Callable[..., t.Any]) -> None:
-    plugin.builder(
-        name.upper(),
-        build,
-        natural=True,
-        alias_of=of.upper(),
-        doc=f"Another name for `{of}`.",
-        example=f"from orders group by region ({name}(amount) as amount)",
-    )
-
-
-# sqlglot does not know these names, so their call form is registered too.
-_second_name("minimum", "min", exp.Min.from_arg_list)
-_second_name("maximum", "max", exp.Max.from_arg_list)
-_second_name("total", "sum", exp.Sum.from_arg_list)
-_second_name("average", "avg", exp.Avg.from_arg_list)
 # uniq(col) → COUNT(DISTINCT col)
 plugin.builder(
     "UNIQ",
     f.build_count_distinct,
     natural=True,
+    aggregate=True,
     doc="Number of distinct values: `count(distinct col)`.",
     example="from orders group by region (uniq(customer_id) as customers)",
 )
@@ -254,6 +262,27 @@ plugin.builder(
 )
 
 # -- misc --------------------------------------------------------------------
+
+
+def _of_first_argument(
+    build: t.Callable[[exp.Expr], exp.Expr],
+) -> t.Callable[[list[t.Any]], exp.Expr]:
+    return lambda args: build(args[0])
+
+
+# sqlglot parses the call; registered for the targets that spell it otherwise
+# (as the `day of week d` operator is, in operators.py).
+plugin.builder(
+    "DAY_OF_WEEK",
+    exp.DayOfWeek.from_arg_list,
+    aliases=["DAYOFWEEK"],
+    targets={
+        target: _of_first_argument(f.extract_part(part))
+        for target, part in f.DAY_OF_WEEK_PARTS.items()
+    },
+    doc="Day of week of a date, as a number; also written `day of week d`.",
+    example="from orders select id, day_of_week(created_at) as weekday",
+)
 
 
 def _now(args: list[exp.Expr]) -> exp.Expr:
@@ -369,7 +398,7 @@ def _arg_extreme(is_max: bool) -> t.Callable[[t.Any], exp.Expr]:
         value, key = seq_get(args, 0), seq_get(args, 1)
         if not value or not key:
             return exp.Anonymous(this=name, expressions=args)
-        if p._in_aggregate_block:
+        if p.in_aggregate_block:
             return (exp.ArgMax if is_max else exp.ArgMin)(this=value, expression=key)
         order = exp.Order(expressions=[exp.Ordered(this=key, desc=is_max)])
         return exp.Window(this=exp.FirstValue(this=value), order=order)

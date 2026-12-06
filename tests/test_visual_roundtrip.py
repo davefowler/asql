@@ -205,6 +205,24 @@ CASES: list[tuple[str, str]] = [
     ("order_nulls", "from t order by a nulls last, b DESC NULLS FIRST"),
     ("order_expression", "from t order by -upper(name), lower(x)"),
     ("limit_only", "from t limit 10"),
+    ("limit_twice", "from t order by a limit 10 limit 2"),
+    ("limit_offset_twice", "from t order by a limit 5 offset 2 limit 10 offset 1"),
+    (
+        "limit_twice_order_before_shadowing_select",
+        "from t order by a select -a as a limit 10 limit 2",
+    ),
+    (
+        "limit_twice_order_after_select",
+        "from t select -a as a order by a limit 10 limit 2",
+    ),
+    (
+        "limit_twice_order_key_not_selected",
+        "from t order by a, -b select b, a * 2 as c limit 10 limit 2",
+    ),
+    (
+        "offset_twice_order_before_shadowing_select",
+        "from t order by a select -a as a offset 2 offset 3",
+    ),
     # --- misc stages ---------------------------------------------------
     ("sample_n", "from orders sample 100"),
     ("sample_pct", "from orders sample 10%"),
@@ -490,6 +508,13 @@ CASES: list[tuple[str, str]] = [
 ]
 
 # The 42 playground examples (the audit found 19 changed meaning and 5 failed).
+# A function whose builder depends on the target (`targets=`).
+CASES += [
+    ("day_of_week_call", "from t select day_of_week(d) as dow"),
+    ("day_of_week_spoken", "from t select day of week d as dow"),
+    ("day_of_week_group", "from t group by day_of_week(d) (# as n)"),
+]
+
 CASES += [
     (f"playground:{category}:{title}", query)
     for category, title, query in get_all_examples_flat()

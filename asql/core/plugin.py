@@ -12,6 +12,7 @@ import inspect
 import typing as t
 from dataclasses import replace
 from pathlib import Path
+from types import MappingProxyType
 
 from sqlglot import exp
 from sqlglot.tokens import Tokenizer, TokenType
@@ -20,6 +21,7 @@ from asql.core import macros
 from asql.core.context import Context
 from asql.core.diagnostics import ARGUMENT_COUNT, ARGUMENTS_REFUSED, DiagnosticDef
 from asql.core.hooks import (
+    AGGREGATE_META,
     Builder,
     FunctionDef,
     OperatorDef,
@@ -29,15 +31,23 @@ from asql.core.hooks import (
     StepDef,
     SyntaxDef,
     TableDef,
+    arguments_checked,
     summary,
     takes_dialect,
 )
 from asql.core.passes import order_passes
 from asql.core.provenance import remember_call
 from asql.core.settings import Group, Setting
+from asql.core.targets import (
+    TargetBuilder,
+    building,
+    named_targets,
+    normalize_targets,
+)
 from asql.errors import ASQLCompilationError
 
 F = t.TypeVar("F", bound=t.Callable[..., t.Any])
+_T = t.TypeVar("_T")
 
 
 class Plugin:
@@ -117,9 +127,27 @@ class Plugin:
         group: Group = "compile",
         inline: bool = True,
         description: str = "",
+        doc: str | None = None,
+        example: str = "",
+        validate: t.Callable[[t.Any], t.Any] | None = None,
     ) -> Setting:
         """Declare an option, readable as `ctx.get(name)` and settable with
-        `SET name = value` or as a dialect keyword argument."""
+        `SET name = value`, as a dialect keyword argument, or under
+        `compile:` in `asql.config.yaml`.
+
+        `doc` says in one line what it changes and `example` how it is set
+        (`SET fiscal_year_start = 7`), as for the other hooks; `description`
+        is the older name of `doc`.
+
+        `validate(value)` refuses a value by raising `ValueError` with the
+        reason; it may return the value to keep in its place:
+
+            def month_number(value):
+                if not 1 <= value <= 12:
+                    raise ValueError("must be a month number, 1 to 12")
+
+            plugin.setting("fiscal_year_start", 1, validate=month_number)
+        """
         declared = Setting(
             name=name,
             default=default,
@@ -127,7 +155,9 @@ class Plugin:
             boolean=boolean or isinstance(default, bool),
             group=group,
             inline=inline,
-            description=description,
+            description=doc if doc is not None else description,
+            example=example,
+            validate=validate,
         )
         self.settings.append(declared)
         return declared
@@ -185,6 +215,8 @@ class Plugin:
         name: str | None = None,
         aliases: t.Sequence[str] = (),
         natural: bool = False,
+        aggregate: bool = False,
+        targets: t.Mapping[t.Any, t.Callable[..., t.Any]] | None = None,
         doc: str | None = None,
         example: str = "",
     ) -> t.Callable[[F], F]: ...
@@ -196,6 +228,8 @@ class Plugin:
         name: str | None = None,
         aliases: t.Sequence[str] = (),
         natural: bool = False,
+        aggregate: bool = False,
+        targets: t.Mapping[t.Any, t.Callable[..., t.Any]] | None = None,
         doc: str | None = None,
         example: str = "",
     ) -> F | t.Callable[[F], F]:
@@ -208,9 +242,26 @@ class Plugin:
             @plugin.function
             def pct(num, den):
                 return 100 * num / exp.Nullif(this=den, expression=exp.Literal.number(0))
+
+        `aggregate=True` declares a function that folds rows into one value
+        (see `FunctionDef.aggregate`).
+
+        `targets` gives the function another expansion on some targets. The
+        function itself runs in the parser, which does not know the target
+        (`ctx.target` is None there); a target's builder takes the same
+        arguments and runs once the target is known:
+
+            @plugin.function(targets={
+                "bigquery": lambda d: FORMAT_DATE('%A', d),
+                ("postgres", "redshift"): lambda d: TO_CHAR(d, 'Day'),
+            })
+            def weekday_name(d):
+                return DAYNAME(d)
         """
 
         written_name = fn if isinstance(fn, str) else name
+        # Checked now, not when the decorator is applied.
+        targets = named_targets(targets)
 
         def register(func: F) -> F:
             written = written_name or func.__name__
@@ -220,7 +271,12 @@ class Plugin:
                     build=_positional_builder(written, func),
                     aliases=tuple(aliases),
                     natural=natural,
+                    aggregate=aggregate,
+                    targets=normalize_targets(
+                        targets, lambda fn: _positional_call(written, fn)[0]
+                    ),
                     remember=True,
+                    checks_arguments=True,
                     doc=summary(func, doc),
                     example=example,
                 )
@@ -240,13 +296,16 @@ class Plugin:
         natural: bool = False,
         spoken: bool = False,
         call: bool = True,
+        aggregate: bool = False,
+        targets: t.Mapping[t.Any, t.Callable[[list[t.Any]], t.Any]] | None = None,
         remember: bool = False,
         alias_of: str | None = None,
         doc: str = "",
         example: str = "",
     ) -> None:
         """Register a builder that takes the raw argument list (sqlglot's
-        `Parser.FUNCTIONS` protocol). `function` is the friendlier form."""
+        `Parser.FUNCTIONS` protocol). `function` is the friendlier form.
+        The builders in `targets` take the argument list too."""
         self.functions.append(
             FunctionDef(
                 name=name,
@@ -255,7 +314,13 @@ class Plugin:
                 natural=natural,
                 spoken=spoken,
                 call=call,
-                remember=remember,
+                aggregate=aggregate,
+                targets=normalize_targets(
+                    targets, lambda fn: lambda args, ctx: fn(args)
+                ),
+                # A call with targets is printed back as written: its
+                # expansion alone would not be rebuilt for another target.
+                remember=remember or bool(targets),
                 alias_of=alias_of,
                 doc=doc,
                 example=example,
@@ -267,6 +332,7 @@ class Plugin:
         name: str,
         parse: t.Callable[[t.Any], exp.Expr | None],
         *,
+        aggregate: bool = False,
         doc: str | None = None,
         example: str = "",
     ) -> None:
@@ -274,12 +340,22 @@ class Plugin:
         `Parser.FUNCTION_PARSERS` protocol)."""
         self.functions.append(
             FunctionDef(
-                name=name, parse=parse, doc=summary(parse, doc), example=example
+                name=name,
+                parse=parse,
+                aggregate=aggregate,
+                doc=summary(parse, doc),
+                example=example,
             )
         )
 
     def macro(
-        self, signature: str, body: str, *, doc: str | None = None, example: str = ""
+        self,
+        signature: str,
+        body: str,
+        *,
+        aggregate: bool = False,
+        doc: str | None = None,
+        example: str = "",
     ) -> None:
         """Register a template function whose body is ASQL.
 
@@ -293,7 +369,9 @@ class Plugin:
             FunctionDef(
                 name=name,
                 build=macros.template_builder(name, params, body),
+                aggregate=aggregate,
                 remember=True,
+                checks_arguments=True,
                 doc=doc if doc is not None else f"{signature} = {body}",
                 example=example,
             )
@@ -310,17 +388,25 @@ class Plugin:
         trailing: bool = False,
         token: t.Any = None,
         guard: t.Callable[[t.Any], bool] | None = None,
+        starts_with: t.Sequence[str] | t.Callable[[t.Any], bool] | None = None,
         doc: str | None = None,
         example: str = "",
     ) -> t.Callable[[F], F]:
-        """Register a pipeline step (see `StepDef` for the staging flags).
+        """Register a pipeline step (see `StepDef` for the staging flags, and
+        for `guard` and `starts_with`, which say where the keyword is the
+        step and where a column of that name).
 
         @plugin.step("top", reads_output=False)
         def top(p, query):          # top 5 by revenue
-            n = p._parse_number()
-            p._match_text_seq("BY")
-            key = exp.Ordered(this=p._parse_column(), desc=True)
+            n = p.expect(p._parse_number(), "a number", after="top")
+            p.expect_word("by", after=f"top {n.name}")
+            key = p.expect(p._parse_column(), "a column", after="by")
+            key = exp.Ordered(this=key, desc=True)
             return query.order_by(key, copy=False).limit(n, copy=False)
+
+        `p` is the parser: sqlglot's methods (underscored), and ASQL's own
+        without an underscore (`expect`, `close_stage`, `step_end`,
+        `parse_step_expression`, ...; see `ASQLParser`).
         """
 
         if token is None and len(keyword.split()) != 1:
@@ -328,6 +414,14 @@ class Plugin:
                 f"a step keyword is one word, not {keyword!r}: the rest of the "
                 "phrase is for the step's parser to match"
             )
+
+        if isinstance(starts_with, str):
+            starts_with = starts_with.split()
+        starts: tuple[str, ...] | t.Callable[[t.Any], bool] | None = (
+            starts_with
+            if starts_with is None or callable(starts_with)
+            else tuple(word.upper() for word in starts_with)
+        )
 
         def register(func: F) -> F:
             self.steps.append(
@@ -341,6 +435,7 @@ class Plugin:
                     doc=summary(func, doc),
                     example=example,
                     guard=guard,
+                    starts_with=starts,
                 )
             )
             return func
@@ -354,10 +449,12 @@ class Plugin:
         words: str,
         *,
         position: t.Literal["infix", "prefix"] = "infix",
+        targets: t.Mapping[t.Any, t.Callable[..., t.Any]] | None = None,
         doc: str | None = None,
         example: str = "",
     ) -> t.Callable[[F], F]:
-        """Register word syntax that is not a function call.
+        """Register word syntax that is not a function call. `targets` is as
+        for `function`: builders with the operator's operands as parameters.
 
         @plugin.operator("contains")
         def contains(left, right): ...          # `name contains 'x'`
@@ -370,6 +467,7 @@ class Plugin:
             raise ValueError(f"position must be 'infix' or 'prefix', not {position!r}")
         if not words.split():
             raise ValueError("an operator needs at least one word")
+        targets = named_targets(targets)
 
         def register(func: F) -> F:
             self.operators.append(
@@ -378,6 +476,9 @@ class Plugin:
                     build=func,
                     position=position,
                     level="comparison" if position == "infix" else "unary",
+                    targets=normalize_targets(
+                        targets, lambda fn: lambda args, ctx: fn(*args)
+                    ),
                     doc=summary(func, doc),
                     example=example,
                 )
@@ -388,38 +489,54 @@ class Plugin:
 
     # -- printing ASQL back -----------------------------------------------
 
-    def spelling(self, node: type[exp.Expr]) -> t.Callable[[F], F]:
+    def spelling(
+        self, node: type[exp.Expr], *, doc: str | None = None, example: str = ""
+    ) -> t.Callable[[F], F]:
         """Say how a node type is printed as ASQL.
 
             @plugin.spelling(exp.Abs)
             def absolute(node, gen):
                 return f"absolute {gen.sql(node, 'this')}"
 
-        Return None to print that node the default way.
+        Return None to print that node the default way. `doc` (default: the
+        first line of the docstring) and `example` are shown by
+        `asql skill --plugin`.
         """
 
         def register(func: F) -> F:
-            self.spellings.append(SpellingDef(node=node, fn=func))
+            self.spellings.append(
+                SpellingDef(node=node, fn=func, doc=summary(func, doc), example=example)
+            )
             return func
 
         return register
 
     # -- escape hatches ---------------------------------------------------
 
-    def syntax(self, method: str) -> t.Callable[[F], F]:
+    def syntax(
+        self, method: str, *, doc: str | None = None, example: str = ""
+    ) -> t.Callable[[F], F]:
         """Layer a function around one of the parser's methods.
 
-            @plugin.syntax("_parse_assignment")
-            def ternary(p, parse_next):         # a ? b : c
+            @plugin.syntax("_parse_assignment", example="from t select a ? b : c")
+            def ternary(p, parse_next):
+                # doc: its docstring, "`a ? b : c`: b where a is true, else c."
                 this = parse_next()
                 ...
 
         For grammar no other hook fits. It names sqlglot's own parser methods,
-        which are not stable across sqlglot releases.
+        which are not stable across sqlglot releases. `doc` (default: the
+        first line of the docstring) and `example` say what a query can now
+        write; `asql skill --plugin` shows them, and a layer without them is
+        invisible to whoever writes the queries.
         """
 
         def register(func: F) -> F:
-            self.syntax_layers.append(SyntaxDef(method=method, fn=func))
+            self.syntax_layers.append(
+                SyntaxDef(
+                    method=method, fn=func, doc=summary(func, doc), example=example
+                )
+            )
             return func
 
         return register
@@ -477,8 +594,10 @@ def _names(value: str | t.Sequence[str]) -> tuple[str, ...]:
     return (value,) if isinstance(value, str) else tuple(value)
 
 
-def _positional_builder(name: str, func: t.Callable[..., t.Any]) -> Builder:
-    """Adapt `func(a, b, ctx)` to sqlglot's `build(args[, dialect])` protocol."""
+def _positional_call(
+    name: str, func: t.Callable[..., t.Any]
+) -> tuple[t.Callable[[list[t.Any], Context | None], t.Any], bool]:
+    """`func(a, b, ctx)` as `call(args, ctx)`, and whether it takes the context."""
     # Arguments are passed by position: keyword-only parameters are the
     # function's own options, not something a query can supply.
     positional = (
@@ -512,6 +631,13 @@ def _positional_builder(name: str, func: t.Callable[..., t.Any]) -> Builder:
         args = [macros.as_operand(a) if isinstance(a, exp.Expr) else a for a in args]
         built = func(*args, ctx=ctx) if wants_ctx else func(*args)
         return macros.as_operand(built) if isinstance(built, exp.Expr) else built
+
+    return call, wants_ctx
+
+
+def _positional_builder(name: str, func: t.Callable[..., t.Any]) -> Builder:
+    """Adapt `func(a, b, ctx)` to sqlglot's `build(args[, dialect])` protocol."""
+    call, wants_ctx = _positional_call(name, func)
 
     if wants_ctx:
         # sqlglot passes the dialect to builders that name a `dialect` parameter.
@@ -549,7 +675,9 @@ class Registry:
         self.steps: dict[str, StepDef] = {}
         self.operators: list[OperatorDef] = []
         self.diagnostics: dict[str, DiagnosticDef] = {}
+        # (kind, key) → the name of the plugin that registered it.
         owners: dict[tuple[str, str], str] = {}
+        self._owners = owners
 
         def claim(kind: str, key: str, plugin: Plugin) -> None:
             holder = owners.get((kind, key))
@@ -581,14 +709,30 @@ class Registry:
                 self.steps[step.keyword] = step
             for operator in plugin.operators:
                 claim(f"{operator.position} operator", operator.spelling, plugin)
-                _check_operator_words(operator)
+                _check_operator_words(operator, plugin.name)
                 self.operators.append(operator)
             for declared in plugin.passes:
                 claim("pass", declared.name, plugin)
                 all_passes.append(declared)
         self.passes: list[PassDef] = order_passes(all_passes)
+        # Tables derived from the registrations above, built on first use.
+        # A registry is a snapshot of its plugins: one that gains a
+        # registration later is given a new registry (`ASQL.with_plugins`).
+        self._tables: dict[str, t.Any] = {}
         # Longest word sequence first, so `starts with` wins over `starts`.
         self.operators.sort(key=lambda op: -len(op.words))
+
+    def _table(self, name: str, build: t.Callable[[], _T]) -> _T:
+        """`build()`, once per registry. The caller must not mutate it."""
+        if name not in self._tables:
+            self._tables[name] = build()
+        return t.cast(_T, self._tables[name])
+
+    def owner(self, kind: str, key: str) -> str | None:
+        """The name of the plugin that registered `key` ("function", "step",
+        "setting", "pass", "diagnostic"; a function or step by its upper-case
+        name), or None."""
+        return self._owners.get((kind, key))
 
     def extended(self, plugins: t.Sequence[Plugin]) -> Registry:
         """This registry plus `plugins` (those already present are skipped)."""
@@ -597,13 +741,19 @@ class Registry:
 
     # -- tables the parser reads ------------------------------------------
 
-    def function_builders(self) -> dict[str, Builder]:
-        """`Parser.FUNCTIONS` entries: NAME → builder."""
-        return {
-            written: _remembering(written, function)
-            for written, function in self.functions.items()
-            if function.build is not None and function.call
-        }
+    def function_builders(self) -> t.Mapping[str, Builder]:
+        """`Parser.FUNCTIONS` entries: NAME → builder. Read-only, like the
+        other function tables: one is built per registry and shared."""
+        return self._table(
+            "function_builders",
+            lambda: MappingProxyType(
+                {
+                    written: _remembering(written, function)
+                    for written, function in self.functions.items()
+                    if function.build is not None and function.call
+                }
+            ),
+        )
 
     def function_parsers(self) -> dict[str, t.Callable[[t.Any], exp.Expr | None]]:
         """`Parser.FUNCTION_PARSERS` entries: NAME → argument parser."""
@@ -613,21 +763,60 @@ class Registry:
             if function.parse is not None
         }
 
-    def natural_functions(self) -> dict[str, Builder]:
+    def natural_functions(self) -> t.Mapping[str, Builder]:
         """NAME → builder for the prefix-word form (`sum amount`)."""
-        return {
-            written: _remembering(written, function)
-            for written, function in self.functions.items()
-            if function.natural and function.build is not None
-        }
+        return self._table(
+            "natural_functions",
+            lambda: MappingProxyType(
+                {
+                    written: _remembering(written, function)
+                    for written, function in self.functions.items()
+                    if function.natural and function.build is not None
+                }
+            ),
+        )
 
-    def spoken_functions(self) -> dict[tuple[str, ...], Builder]:
+    def aggregate_functions(self) -> frozenset[str]:
+        """The NAMEs (second names included) of the functions declared
+        `aggregate=True`."""
+        return self._table(
+            "aggregate_functions",
+            lambda: frozenset(
+                written
+                for written, function in self.functions.items()
+                if function.aggregate
+            ),
+        )
+
+    def target_builders(self, target: str) -> dict[tuple[str, str], TargetBuilder]:
+        """What has an expansion of its own on `target`: ("call", NAME) for a
+        function, ("infix" | "prefix", spelling) for an operator → builder."""
+
+        def table() -> dict[str, dict[tuple[str, str], TargetBuilder]]:
+            found: dict[str, dict[tuple[str, str], TargetBuilder]] = {}
+            for function in self.functions.values():
+                for name, build in function.targets.items():
+                    found.setdefault(name, {})[("call", function.name.upper())] = build
+            for operator in self.operators:
+                for name, build in operator.targets.items():
+                    key = (operator.position, operator.spelling)
+                    found.setdefault(name, {})[key] = build
+            return found
+
+        return self._table("target_builders", table).get(target.lower(), {})
+
+    def spoken_functions(self) -> t.Mapping[tuple[str, ...], Builder]:
         """(WORD, ...) → builder for the spaced form (`days since x`)."""
-        return {
-            tuple(written.split("_")): _remembering(written, function)
-            for written, function in self.functions.items()
-            if function.spoken and function.build is not None
-        }
+        return self._table(
+            "spoken_functions",
+            lambda: MappingProxyType(
+                {
+                    tuple(written.split("_")): _remembering(written, function)
+                    for written, function in self.functions.items()
+                    if function.spoken and function.build is not None
+                }
+            ),
+        )
 
     def spellings(self) -> dict[type[exp.Expr], t.Callable[[t.Any, t.Any], str | None]]:
         """Node type → how to print it as ASQL; a later plugin's entry wins."""
@@ -709,6 +898,7 @@ class Registry:
                 ),
                 "natural": function.natural,
                 "spoken": function.spoken,
+                "aggregate": function.aggregate,
                 "doc": function.doc,
                 "example": function.example,
             }
@@ -745,11 +935,26 @@ class Registry:
                 stage: [p.name for p in self.passes if p.stage == stage]
                 for stage in ("parse", "compile")
             },
+            "syntax": [
+                {"method": layer.method, "doc": layer.doc, "example": layer.example}
+                for layer in self.syntax_layers()
+            ],
+            "spellings": [
+                {
+                    "node": spelling.node.__name__,
+                    "doc": spelling.doc,
+                    "example": spelling.example,
+                }
+                for plugin in self.plugins
+                for spelling in plugin.spellings
+            ],
             "settings": {
                 name: {
                     "default": setting.default,
                     "choices": list(setting.choices),
                     "group": setting.group,
+                    "doc": setting.description,
+                    "example": setting.example,
                 }
                 for name, setting in self.settings.items()
                 if name != "schema"
@@ -774,15 +979,20 @@ class Registry:
         return setting.normalize(value) if setting else value
 
 
-def _check_operator_words(operator: OperatorDef) -> None:
+def _check_operator_words(operator: OperatorDef, plugin: str) -> None:
     """An operator is recognized where a plain word can appear, so its first
     word cannot be one the tokenizer already reads as a SQL keyword."""
     first = operator.words[0]
     token = Tokenizer.KEYWORDS.get(first)
     if token is not None and token is not TokenType.VAR:
         raise ValueError(
-            f"operator {operator.spelling!r} cannot start with {first.lower()!r}: "
-            "it is a SQL keyword"
+            f"operator {operator.spelling!r} cannot start with "
+            f"{first.lower()!r} (plugin {plugin!r}): it is a SQL keyword, and the tokenizer "
+            "reads it as that keyword before any operator is looked for. An "
+            "operator's first word must be a plain word; the words after it "
+            "may be anything (`marked internal`, `not within`). For syntax "
+            "that has to start at a keyword, layer the parser method that "
+            "reads the keyword with plugin.syntax(...)."
         )
 
 
@@ -802,7 +1012,17 @@ def _remembering(written: str, function: FunctionDef) -> Builder:
     def builder(args: list[t.Any], dialect: t.Any = None) -> t.Any:
         if wants_dialect and dialect is None:
             raise TypeError(f"{written.lower()}() needs the dialect")
-        built = build(args, dialect) if wants_dialect else build(args)
+        if function.targets:
+            # Where the arguments are in what is built, for the target's
+            # builder to find them (asql/core/targets.py).
+            built = building(
+                "call",
+                function.name.upper(),
+                args,
+                lambda: build(args, dialect) if wants_dialect else build(args),
+            )
+        else:
+            built = build(args, dialect) if wants_dialect else build(args)
         if built is None:
             raise ASQLCompilationError.from_code(
                 ARGUMENTS_REFUSED, name=written.lower()
@@ -813,6 +1033,10 @@ def _remembering(written: str, function: FunctionDef) -> Builder:
                 f"{written.lower()}() returned {type(built).__name__}, "
                 "not a sqlglot expression"
             )
+        if function.checks_arguments:
+            arguments_checked(built)
+        if function.aggregate:
+            built.meta[AGGREGATE_META] = True
         return remember_call(written, args, built) if function.remember else built
 
     return builder

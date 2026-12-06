@@ -45,8 +45,30 @@ because it is installed: a plugin applies only where it is named, in
 
 ```python
 config = asql.ASQLConfig.load()
-asql.transpile(query, plugins=config.load_plugins(), write=config.dialect)
+asql.transpile(
+    query,
+    plugins=config.load_plugins(),
+    write=config.dialect,
+    **config.compile_kwargs(),
+)
 ```
+
+`compile_kwargs()` is the file's `compile:` section: ASQL's own settings and
+the ones the plugins declare, each checked against its declaration.
+
+```yaml
+# asql.config.yaml
+dialect: postgres
+plugins:
+  - acme_asql.finance:plugin
+compile:
+  week_start: sunday
+  fiscal_year_start: 7        # declared by the plugin
+```
+
+A key that nothing declares is an error that names it (`unknown setting
+compile.fiscal_yaer_start`), as is a value the setting refuses. The `asql`
+command reads the same file: see [Command Line](../integrating.md).
 
 A plugin can also carry `def` statements itself, in any of the three shapes:
 
@@ -91,15 +113,106 @@ has: `half amount`, `half of amount` and `half_amount`.
 `mine.macro(signature, body)` is the template form: the body is ASQL, and it
 is what `def` uses.
 
+#### One function, several targets
+
+A function runs in the parser, and the parser does not know what the query
+will be compiled to: there `ctx.target` is `None`. For a function that is
+spelled differently on some warehouse, give those targets a builder of their
+own:
+
+```python
+def call(name, *args):
+    return exp.Anonymous(this=name, expressions=list(args))
+
+@mine.function(targets={
+    "bigquery": lambda d: call("FORMAT_DATE", exp.Literal.string("%A"), d),
+    ("postgres", "redshift"): lambda d: call("TO_CHAR", d, exp.Literal.string("Day")),
+})
+def weekday_name(d):
+    return call("DAYNAME", d)
+```
+
+```text
+weekday_name(d)     duckdb, snowflake, ...   DAYNAME(d)
+                    bigquery                 FORMAT_DATE('%A', d)
+                    postgres, redshift       TO_CHAR(d, 'Day')
+```
+
+A key is a dialect by any name `write=` takes (`"postgresql"` is
+`"postgres"`), or a tuple of them; a name that is no dialect is a `ValueError`
+when the plugin registers the function. The function itself is the expansion
+for every target not named. A target's
+builder takes the same arguments, and `ctx` if it asks for it, with
+`ctx.target` set. `asql.transpile` applies it as the first step of the
+compile stage, to the arguments as the parse-stage passes left them. The
+tree the parser returns, and with it SQL to ASQL and the visual editor, has
+the function's own expansion and the call as written, so a query round-trips
+the same whatever it is compiled to next.
+
+`targets=` is also accepted by `mine.builder` (the builders take the argument
+list) and `mine.operator` (they take the operands). ASQL's `day of week d`
+and `day_of_week(d)` are registered this way: `DAYOFWEEK(d)` by default,
+`EXTRACT(DOW FROM d)` on PostgreSQL and Redshift, `EXTRACT(DAYOFWEEK FROM d)`
+on BigQuery. Not supported on `mine.macro` or an in-query `def`, whose bodies
+are ASQL and the same for every target.
+
+#### Aggregates
+
+A function that folds a group of rows into one value is an aggregate. One
+whose expansion is a sqlglot aggregate (`exp.Sum`, `exp.Max`, any
+`exp.AggFunc`, or an expression with one in it) is recognised by what it
+returns, and so is a `def` or a macro whose body has an aggregate:
+
+```python
+@mine.function
+def paid_total(amount, status):
+    paid = exp.EQ(this=status, expression=exp.Literal.string("paid"))
+    return exp.Sum(this=exp.If(this=paid, true=amount))
+```
+
+```asql
+from orders group by region (paid_total(amount, status))
+```
+
+`aggregate=True` declares it, on `function`, `builder`, `macro` and
+`function_parser`. Declare a function when
+
+- it returns a node sqlglot does not know as an aggregate, such as
+  `exp.Anonymous("MY_UDAF", ...)`: without the declaration
+  `group by region (my_udaf(x))` reads as a call to a function named `region`;
+- it is `natural=True` and should open a block in its paren-free spellings
+  (`group by region (net amount)`): those are found by name, before anything
+  is built;
+- it should always be named after itself.
+
+```python
+@mine.function(aggregate=True, natural=True)
+def net(amount):
+    return exp.Anonymous(this="NET_OF_FEES", expressions=[amount])
+```
+
+An unaliased call is named as the built-in aggregates are, from the function
+and its first argument: `net(amount)` is `net_amount`, which a later step can
+read (`order by -net_amount`). The alias settings apply to the name as
+written (`SET net_alias_template = '{prefix}'` names it `net`). A function
+that is not declared is named this way only where its expansion has no name
+of its own; `total(amount)`, which expands to `SUM(amount)`, stays
+`sum_amount`.
+
+ASQL's own aggregates are registered the same way, and
+`Registry.aggregate_functions()` lists the declared names.
+
 ### Steps
 
 ```python
 @mine.step("top", reads_output=False)
 def top(p, query):                      # top 5 by revenue
-    n = p._parse_number()
-    p._match_text_seq("BY")
-    key = exp.Ordered(this=p._parse_column(), desc=True)
-    return query.order_by(key, copy=False).limit(n, copy=False)
+    n = p.expect(p._parse_number(), "a number", after="top")
+    p.expect_word("by", after=f"top {n.name}")
+    key = p.expect(p._parse_column(), "a column", after="by")
+    return query.order_by(exp.Ordered(this=key, desc=True), copy=False).limit(
+        n, copy=False
+    )
 ```
 
 A step receives the parser, positioned after its keyword, and the `SELECT`
@@ -112,8 +225,73 @@ built so far. Two flags say how it is staged:
 - `after_limit=True` lets the step attach to a `SELECT` that already has a
   `limit`.
 
-Steps use sqlglot's parser methods directly, which are not a stable API across
-sqlglot releases.
+A step's keyword is reserved where a step can start, and a table may still
+have a column of that name. Two more arguments say where the word is the
+step; ASQL's own steps use them (`rank by`, `stash as`, `sample 10`):
+
+```python
+from sqlglot.tokens import TokenType
+
+from asql.core import followed_by
+
+@mine.step("score", guard=followed_by("BY"))        # score by points
+def score(p, query): ...
+
+def a_number_follows(p):
+    return p._next is not None and p._next.token_type == TokenType.NUMBER
+
+@mine.step("tail", starts_with=a_number_follows)    # tail 5
+def tail(p, query): ...
+```
+
+- `guard` is asked wherever the word appears: where it says no, the word is a
+  name. With the guard above `order by score` and `select id, score` read the
+  column.
+- `starts_with` is asked only where a column is as likely as the step, which
+  is after a paren-free function: `max tail` is `max(tail)`, and
+  `max size tail 5` the step. It takes the words that follow the keyword
+  (`starts_with=("AS",)`) or a check. Without it a step is taken to start
+  with an operand: a name, a number, a string, a parenthesis.
+
+Both checks get the parser standing on the keyword and must not consume
+anything.
+
+#### The parser a step receives
+
+`p` is ASQL's parser, a subclass of sqlglot's. Its underscore methods
+(`p._parse_number()`, `p._match_text_seq("BY")`, `p._curr`) are sqlglot's and
+are not a stable API across sqlglot releases. The names without an underscore
+are ASQL's own, and are what the built-in steps are written with:
+
+| Name | What it does |
+|---|---|
+| `p.expect(parsed, what, after=)` | `parsed`, or `ERR-MISSING-EXPRESSION` at the parser's position when it is `None` |
+| `p.expect_word(*words, after=)` | consume the words, or `ERR-MISSING-KEYWORD` |
+| `p.unexpected(expected)` | `ERR-UNEXPECTED-TOKEN` for the current token |
+| `p.raise_coded(diagnostic, token=None, **fields)` | stop with a diagnostic the plugin [declared](#errors-and-warnings), at a token (default: the current one) |
+| `p.coded_error(diagnostic, token=None, **fields)` | the same error, returned and not raised |
+| `p.setting(name, default=None)` | a setting as it stands at this point of the query |
+| `p.close_stage(query, name=None)` | close the query so far into a CTE (`__tmpN`, or `name`) and return `select * from` it |
+| `p.step_end(stop_at_join=False)` | the token index where this step's text ends: the next step, a closing parenthesis, or the end |
+| `p.parse_step_expression()` | one expression, up to the end of the step; anything left over is an error |
+| `p.parse_step_projections()` | a comma-separated list of expressions with aliases, up to the end of the step |
+| `p.parse_within(end, parse)` | run `parse()` with the tokens cut off at index `end` |
+| `p.aggregate_block()` | a context manager for parsing the items of an aggregate block; `p.in_aggregate_block` is true inside it |
+| `p.word_starts_step(i)` | whether the step word at token `i` starts its step there (its `guard` and `starts_with`) |
+| `p.starts_join_step(i)` | whether the operator at token `i` (`&`, `*`) opens a join step |
+| `p.parenthesis_ends_step(i)` | whether the parenthesis opened at token `i` is the last thing in the step |
+| `p.apply_star_column_override(projections, columns=None)` | `select *, upper(name) as name`: make the `*` leave out what the list redefines |
+| `p.advance_past_count_star()` | consume the `*` of `#*` |
+
+Without `expect`, a step that goes on with the `None` sqlglot returns for a
+part that is not there fails later, with a message about the SQL:
+`top five by amount` was `ERR-SYNTAX: SQL cannot be None`, and is now
+
+```text
+error[ERR-MISSING-EXPRESSION]: Expected a number after `top`
+```
+
+at `five`.
 
 ### Operators
 
@@ -166,10 +344,26 @@ mine.setting("rounding", "half_up", choices=("half_up", "half_even"))
 ```
 
 A declared setting is accepted as a keyword argument
-(`asql.transpile(q, plugins=[mine], pct_scale=1)`) and inline
-(`SET pct_scale = 1;`), and read with `ctx.get("pct_scale")`. A setting with
+(`asql.transpile(q, plugins=[mine], pct_scale=1)`), inline
+(`SET pct_scale = 1;`) and under `compile:` in `asql.config.yaml`, and read
+with `ctx.get("pct_scale")`. A setting with
 `choices` accepts only those; one with `boolean=True` only true or false; one
 whose default is a number takes a number, also when set inline.
+
+For any other rule, give a validator. It raises `ValueError` with the reason,
+which the user sees whichever way the value was given; it may return the
+value to keep in place of the one given. It runs once for each value given,
+and not for the default:
+
+```python
+def month_number(value):
+    if not 1 <= value <= 12:
+        raise ValueError("must be a month number, 1 to 12")
+
+mine.setting("fiscal_year_start", 1, validate=month_number)
+# SET fiscal_year_start = 99
+# error[ERR-SETTING-VALUE]: Invalid value for fiscal_year_start: '99' - must be a month number, 1 to 12
+```
 
 ### Errors and warnings
 
@@ -219,6 +413,55 @@ def house_rules(ast, ctx):
 
 Write the message for someone who sees nothing else: say what is wrong using
 the names from the query, and put what to write in the fix.
+
+### Saying what a hook adds: `doc=` and `example=`
+
+Every registration takes a line of description and a query that uses it:
+
+```python
+@mine.function(example="from orders select pct(tax, total) as tax_share")
+def pct(num, den):
+    """Share of a total, in percent."""
+    ...
+
+@mine.step("top", example="from orders top 5 by total")
+def top(p, query):
+    """The first N rows by a key, largest first."""
+    ...
+
+@mine.syntax("_parse_unary", example="from t select total 50 percent as half")
+def percent(p, parse_next):
+    """`N percent` after a number: `50 percent` is 0.5."""
+    ...
+
+@mine.spelling(exp.Sqrt, doc="`SQRT(x)` is printed `root(x)`.")
+def root(node, gen): ...
+
+mine.setting(
+    "fiscal_year_start",
+    1,
+    doc="The month the fiscal year starts in, 1 to 12.",
+    example="SET fiscal_year_start = 7",
+)
+```
+
+`doc=` defaults to the first line of the function's docstring; `example=` is
+one query that compiles with the plugin loaded (for a setting, how it is
+set). They are accepted by `function`, `builder`, `macro`, `function_parser`,
+`step`, `operator`, `syntax`, `spelling` and `setting`, and are what
+`Registry.describe()` returns for editors and what the generated guide is
+written from:
+
+```bash
+asql skill --plugin mine_plugin:mine
+```
+
+prints the language guide with a section for the plugins loaded: a table of
+their functions, steps and operators, the syntax layers and spellings that
+say something about themselves, every setting with its default, and their
+`def` blocks. An agent, or a person, writing queries against the plugin reads
+that page; a hook with no `doc` is one they cannot know about. A syntax layer
+most of all: `_parse_unary` says nothing about what a query may now write.
 
 ## The context
 

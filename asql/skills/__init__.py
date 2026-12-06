@@ -188,6 +188,15 @@ def _code(text: str) -> str:
     return f"`{_cell(text)}`" if text else ""
 
 
+def _setting_value(value: t.Any) -> str:
+    """A setting's default as it is written after `SET name =`."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str):
+        return f"'{value}'"
+    return "null" if value is None else str(value)
+
+
 def _table(header: tuple[str, ...], rows: t.Iterable[tuple[str, ...]]) -> str:
     lines = [
         "| " + " | ".join(header) + " |",
@@ -424,6 +433,38 @@ class _Page:
         ]
         if operators:
             parts += ["", _table(("Operator", "What it does", "Example"), operators)]
+        # Syntax that is neither a function, a step nor an operator, and how
+        # nodes are printed back: only what the plugin said about them.
+        other = [
+            (_cell(entry["doc"]), _code(entry["example"]) if entry["example"] else "")
+            for entry in (*described["syntax"], *described["spellings"])
+            if entry["doc"] or entry["example"]
+        ]
+        if other:
+            parts += ["", _table(("Other syntax", "Example"), other)]
+        settings = [
+            (
+                _code(name),
+                _code(_setting_value(setting["default"])),
+                _cell(
+                    setting["doc"]
+                    + (
+                        " One of: "
+                        + ", ".join(f"`{choice}`" for choice in setting["choices"])
+                        + "."
+                        if setting["choices"]
+                        else ""
+                    )
+                ).strip(),
+                _code(setting["example"]) if setting["example"] else "",
+            )
+            for name, setting in sorted(described["settings"].items())
+        ]
+        if settings:
+            parts += [
+                "",
+                _table(("Setting", "Default", "What it does", "Example"), settings),
+            ]
         for _, source in self.extra.definitions():
             parts += ["", "```asql", textwrap.dedent(source).strip(), "```"]
         if described["diagnostics"]:

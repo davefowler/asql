@@ -132,6 +132,30 @@ MISSING_NUMBER = plugin.diagnostic(
     ),
 )
 
+ORDER_NOT_KEPT = plugin.diagnostic(
+    "ERR-ORDER-NOT-KEPT",
+    title="A second limit or offset cannot keep the order of the first",
+    message=(
+        "This `{step}` cuts the rows the one before it kept, in their order, "
+        "and they cannot be read in the order of `{key}`: {why}"
+    ),
+    fix=(
+        "Put the `order by` after the `select` and order by a column the "
+        "select outputs, or add `{key}` to the select under a name."
+    ),
+    doc=(
+        "A `limit` or `offset` after another reads the rows the first kept "
+        "as a table, and a table has no order: the ordering is given again "
+        "on the query that reads it. A key the first query's output holds "
+        "is read there by name, and a key the select leaves out is carried "
+        "along in a column that is not selected. That cannot be done for a "
+        "left-out key when the query is a `*`, has `distinct` or a "
+        "`group by`, or has a column without a name, nor for a key that "
+        "mixes a select's alias with a column the select leaves out "
+        "(`order by created_at select distinct status limit 5 limit 2`)."
+    ),
+)
+
 ORDER_DIRECTION_TWICE = plugin.diagnostic(
     "ERR-ORDER-DIRECTION-TWICE",
     title="An ordering column has its direction twice",
@@ -290,20 +314,18 @@ HIVE_ORDERING = plugin.diagnostic(
 AGGREGATE_IN_GROUP_BY = plugin.diagnostic(
     "ERR-AGGREGATE-IN-GROUP-BY",
     title="An aggregate inside GROUP BY",
-    message=(
-        "{aggregate} is an aggregate inside GROUP BY: this looks like an ASQL "
-        "aggregate block after a SELECT query"
-    ),
-    fix=(
-        "Start the query with `from` to use an aggregate block (`from orders "
-        "group by region ( sum(amount) as rev )`), or write standard SQL "
-        "with {aggregate} in the SELECT list and plain keys in GROUP BY."
-    ),
+    message="{aggregate} is an aggregate inside GROUP BY: {reading}",
+    fix="{remedy}",
     doc=(
-        "After a query that starts with SELECT, `group by region ( "
-        "sum(amount) as rev )` is read by SQL's rules, as a call to a "
-        "function named `region`. No database accepts an aggregate as a "
-        "grouping key, and the aggregate block was almost certainly meant."
+        "No database accepts an aggregate as a grouping key. After a query "
+        "that starts with SELECT, `group by region ( sum(amount) as rev )` "
+        "is read by SQL's rules, as a call to a function named `region`, "
+        "where the aggregate block was almost certainly meant: start the "
+        "query with `from`. In a query that starts with `from`, the "
+        "aggregate was written among the keys, or the parenthesis after the "
+        "last key was read as the arguments of a function of that name "
+        "(`group by year ( sum(amount) )`): name the aggregate with `as`, "
+        "which only an aggregate block allows."
     ),
 )
 
@@ -466,8 +488,10 @@ DEF_NAME_TAKEN = plugin.diagnostic(
     fix="Choose another name for the definition.",
     doc=(
         "A `def` may stand in for a plain SQL function, but not for one of "
-        "ASQL's own functions or steps, nor for an earlier definition: the "
-        "meaning of a name does not change part-way through a file."
+        "ASQL's own functions or steps, for one a loaded plugin registers "
+        "or defines, nor for an earlier definition: the meaning of a name "
+        "does not change part-way through a file. The message says which of "
+        "these has the name."
     ),
 )
 

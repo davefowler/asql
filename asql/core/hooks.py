@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import inspect
 import typing as t
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sqlglot import exp
 
@@ -29,6 +29,21 @@ if t.TYPE_CHECKING:
 # dialect, so that retry never hides a TypeError raised inside a plugin.)
 Builder = t.Callable[..., t.Any]
 Stage = t.Literal["parse", "compile"]
+
+
+# On a node a function built: the call's argument count was checked against
+# the function's own parameters (see `FunctionDef.checks_arguments`).
+ARGUMENTS_CHECKED_META = "asql_arguments_checked"
+
+
+def arguments_checked(node: exp.Expr) -> exp.Expr:
+    """Mark `node` as built by a function that checked the call's arguments."""
+    node.meta[ARGUMENTS_CHECKED_META] = True
+    return node
+
+
+# On a node a function declared `aggregate=True` built.
+AGGREGATE_META = "asql_aggregate"
 
 
 def takes_dialect(build: Builder) -> bool:
@@ -67,12 +82,28 @@ class FunctionDef:
     natural: bool = False
     spoken: bool = False
     call: bool = True
+    # The function folds a group of rows into one value. Its name opens an
+    # aggregate block (`group by region (revenue(amount, status))`) and an
+    # unaliased call is named after it. A function whose builder returns a
+    # sqlglot `AggFunc` needs no declaration; this is for one that returns
+    # something else (`exp.Anonymous("SUM", ...)`, an expression of several
+    # aggregates) and for the paren-free spellings in a block (`net amount`).
+    aggregate: bool = False
+    # Target dialect → `build(args, ctx)`, the expansion on that target; the
+    # function's own builder is the one for every other (asql/core/targets.py).
+    targets: t.Mapping[str, t.Callable[..., exp.Expr]] = field(default_factory=dict)
     # Another registered function this one is a second name for (`total` for
     # `sum`), when the two cannot share one registration. Descriptive only.
     alias_of: str | None = None
     # Tag the built node with the written call so SQL → ASQL and the visual
     # editor print `name(args)` and not its expansion.
     remember: bool = False
+    # The builder checks the number of arguments of the call itself (as the
+    # ones `Plugin.function` and `Plugin.macro` make do, against the
+    # function's parameters). The node it returns is then validated for what
+    # that node requires, not against the call: sqlglot would refuse
+    # `revenue(amount, status)` returning a one-argument SUM.
+    checks_arguments: bool = False
     # One line for editors and generated documentation.
     doc: str = ""
     # One runnable ASQL query that uses it, for the same readers.
@@ -102,9 +133,24 @@ class StepDef:
     - `trailing`: the step may also follow a SELECT-first SQL query.
 
     `token`: the keyword is a SQL keyword token (WHERE, `&`), recognized by
-    token type; without it the keyword is matched as a word. `guard(parser)`
-    decides whether such a token really starts the step here, for tokens with
-    another meaning (`*` is also multiplication).
+    token type; without it the keyword is matched as a word.
+
+    A keyword can mean something else too. Two hooks say where it is the
+    step; both are called with the parser standing on the keyword (`_curr`),
+    and neither may consume anything:
+
+    - `guard(parser)`: whether the keyword starts the step here at all. For a
+      token with another meaning (`*` is also multiplication), and for a word
+      that is as good a column name as a step (`rank`, `number`): where the
+      guard says no, the word is read as a name.
+    - `starts_with`: what follows the keyword when it starts its step, as
+      words (`("BY",)`, `("AS",)`) or as a check like `guard`. It is asked
+      where a column of that name could be meant just as well, which is
+      after a paren-free function: `max sample` is `max(sample)`, and
+      `max price sample 10` a step. Without it the step is taken to start
+      with an operand (`extend total * 2 as double`).
+
+    `followed_by("BY")` makes a check from words.
     """
 
     keyword: str
@@ -114,10 +160,26 @@ class StepDef:
     trailing: bool = False
     token: t.Any = None
     guard: t.Callable[[t.Any], bool] | None = None
+    starts_with: tuple[str, ...] | t.Callable[[t.Any], bool] | None = None
     # One line for editors and generated documentation.
     doc: str = ""
     # One runnable ASQL query that uses it, for the same readers.
     example: str = ""
+
+
+def followed_by(*words: str) -> t.Callable[[t.Any], bool]:
+    """A step's `guard` or `starts_with` check: these words follow the keyword.
+
+    @plugin.step("score", guard=followed_by("BY"))      # score by points
+    """
+    expected = [word.upper() for word in words]
+
+    def check(parser: t.Any) -> bool:
+        first = parser._index + 1
+        following = parser._tokens[first : first + len(expected)]
+        return [token.text.upper() for token in following] == expected
+
+    return check
 
 
 @dataclass(frozen=True)
@@ -135,6 +197,8 @@ class OperatorDef:
     build: t.Callable[..., exp.Expr]
     position: t.Literal["infix", "prefix"] = "infix"
     level: t.Literal["comparison", "unary"] = "comparison"
+    # Target dialect → `build(args, ctx)`, as for a function.
+    targets: t.Mapping[str, t.Callable[..., exp.Expr]] = field(default_factory=dict)
     # One line for editors and generated documentation.
     doc: str = ""
     # One runnable ASQL query that uses it, for the same readers.
@@ -188,6 +252,11 @@ class SyntaxDef:
 
     method: str
     fn: t.Callable[..., t.Any]
+    # What the layer lets a query say, in one line, and a query that says
+    # it: for editors and generated documentation. No one can tell from the
+    # method's name.
+    doc: str = ""
+    example: str = ""
 
 
 @dataclass(frozen=True)
@@ -202,6 +271,9 @@ class SpellingDef:
 
     node: type[exp.Expr]
     fn: t.Callable[[t.Any, t.Any], str | None]
+    # One line and one query, for the same readers as a function's.
+    doc: str = ""
+    example: str = ""
 
 
 # Marks a parser-table entry to delete (see `TableDef`).

@@ -14,7 +14,7 @@ import typing as t
 from sqlglot import exp
 from sqlglot.tokens import TokenType
 
-from asql.core import Plugin
+from asql.core import Plugin, followed_by
 from asql.dialect.staging import (
     except_columns,
     expression_list,
@@ -57,10 +57,7 @@ def extend(p: ASQLParser, query: exp.Query) -> exp.Query:
 
     # EXTEND adds columns: SELECT *, new_col
     all_exprs = [exp.Star()] + list(expressions)
-    return p._build_pipe_cte(
-        query=query.select(*all_exprs, append=False, copy=False),
-        expressions=[exp.Star()],
-    )
+    return p.close_stage(query.select(*all_exprs, append=False, copy=False))
 
 
 def explode(p: ASQLParser, query: exp.Select) -> exp.Select:
@@ -375,7 +372,7 @@ def pivot(p: ASQLParser, query: exp.Query) -> exp.Query:
     if node is None:
         p.raise_coded(dx.MISSING_EXPRESSION, what="what to pivot", after=keyword)
     if passthrough_cte_name(query) is None:
-        query = p._build_pipe_cte(query=query, expressions=[exp.Star()])
+        query = p.close_stage(query)
     query.args["from_"].this.set("pivots", [node])
     return query
 
@@ -561,7 +558,7 @@ def sample(p: ASQLParser, query: exp.Select) -> exp.Query:
         or not is_plain_star_projection(query)
         or (percent and query.args.get("joins"))
     ):
-        query = t.cast(exp.Select, p._build_pipe_cte(query, [exp.Star()]))
+        query = p.close_stage(query)
 
     if percent:
         # A filter and a per-row sample commute, so the table is sampled in
@@ -591,7 +588,7 @@ def sample(p: ASQLParser, query: exp.Select) -> exp.Query:
             "size": n.this,
             "per": partition_col.copy(),
         }
-        return p._build_pipe_cte(query=sampled_query, expressions=[exp.Star()])
+        return p.close_stage(sampled_query)
 
     # sample N
     rand = exp.Rand()
@@ -599,7 +596,7 @@ def sample(p: ASQLParser, query: exp.Select) -> exp.Query:
         exp.Order(expressions=[exp.Ordered(this=rand)]), copy=False
     ).limit(n, copy=False)
     sampled_query.meta[SAMPLE_META] = {"size": n.this, "per": None}
-    return p._build_pipe_cte(query=sampled_query, expressions=[exp.Star()])
+    return p.close_stage(sampled_query)
 
 
 # What `recurse` cannot carry into the recursion, and how the user wrote it.
@@ -646,6 +643,17 @@ def _recursion_source(query: exp.Query) -> exp.Table:
     ):
         raise ASQLCompilationError.from_code(RECURSE_NEEDS_TABLE)
     return source
+
+
+def _recurse_starts(p: ASQLParser) -> bool:
+    """`recurse(parent_id)`; `group by month recurse (sum(x) as s)`, with a
+    space, is a key named `recurse` and its aggregate block."""
+    word, after = p._curr, p._next
+    return bool(
+        after
+        and after.token_type == TokenType.L_PAREN
+        and (word.end + 1 == after.start or not p.parenthesis_ends_step(p._index + 1))
+    )
 
 
 def recurse(p: ASQLParser, query: exp.Query) -> exp.Query:
@@ -807,6 +815,7 @@ plugin.step(
 plugin.step(
     "SAMPLE",
     reads_output=False,
+    starts_with=lambda p: bool(p._next and p._next.token_type == TokenType.NUMBER),
     doc="Random rows: `sample 100` for a count, `sample 10%` for a share.",
     example="from events sample 100",
 )(sample)
@@ -818,23 +827,29 @@ plugin.step(
     "`rank by`) numbers them.",
     example="from orders per customer_id first by -created_at",
 )(per)
+# `rank`, `number` and `spine` are a step before `by` and names elsewhere
+# (`rank()`, `spine(x)`, a column `number`).
 plugin.step(
     "NUMBER",
+    guard=followed_by("BY"),
     doc="Add a row number in the given order: `number by -col [as name]`.",
     example="from orders number by -amount as position",
 )(lambda p, query: _rank_step(p, query, exp.RowNumber, "row_num"))
 plugin.step(
     "RANK",
+    guard=followed_by("BY"),
     doc="Add a rank, ties sharing a rank and leaving gaps: `rank by -col [as name]`.",
     example="from orders rank by -amount as amount_rank",
 )(lambda p, query: _rank_step(p, query, exp.Rank, "rank"))
 plugin.step(
     "DENSE",
+    guard=followed_by("RANK", "BY"),
     doc="Add a rank with no gaps after ties: `dense rank by -col [as name]`.",
     example="from orders dense rank by -amount as amount_rank",
 )(dense_rank)
 plugin.step(
     "DEDUPLICATE",
+    starts_with=("BY",),
     doc="Keep one row per key, the first by the ordering: `deduplicate by keys "
     "order by -col`.",
     example="from events deduplicate by user_id, event_type order by -created_at",
@@ -843,6 +858,7 @@ plugin.step(
 plugin.step(
     "RECURSE",
     reads_output=False,
+    starts_with=_recurse_starts,
     doc="Walk a hierarchy down from the rows so far: "
     "`recurse(parent_key [, max_depth])`; adds a `_level` column.",
     example="from employees where id = 1 recurse(manager_id)",
@@ -850,6 +866,7 @@ plugin.step(
 # spine by month(date) ( aggregates ): group by, with gaps filled
 plugin.step(
     "SPINE",
+    guard=followed_by("BY"),
     doc="`spine by key ( aggregate, ... )`: a `group by` that fills gaps, so "
     "every period in the range gets a row.",
     example="from orders spine by month(created_at) (sum(amount) as revenue)",

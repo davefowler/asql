@@ -14,7 +14,7 @@ import sqlglot
 
 import asql
 from asql import skills
-from asql.core import Plugin
+from asql.core import Plugin, Registry
 from asql.playground.schema import PLAYGROUND_SCHEMA
 from asql.stdlib import REGISTRY
 
@@ -155,6 +155,7 @@ def test_plugin_registrations_take_an_example():
         "aliases": [],
         "natural": False,
         "spoken": False,
+        "aggregate": False,
         "doc": "Twice the value.",
         "example": "from t select double(a)",
     }
@@ -178,3 +179,109 @@ def test_describe_carries_stdlib_docs_and_examples():
     prefix = {o["spelling"]: o for o in described["operators"]["prefix"]}
     assert prefix["day of week"]["example"]
     assert all(f["doc"] and f["example"] for f in described["functions"])
+
+
+def _documented_plugin() -> Plugin:
+    from sqlglot import exp
+
+    plugin = Plugin("documented")
+
+    @plugin.syntax("_parse_unary", example="from t select total 50% as half")
+    def percent(p, parse_next):
+        """`N%` after a number: `50%` is 0.5."""
+        this = parse_next()
+        if this is not None and p._match_text_seq("PERCENT"):
+            return exp.Div(this=this, expression=exp.Literal.number(100))
+        return this
+
+    @plugin.syntax("_parse_bracket", doc="", example="")
+    def undocumented(p, parse_next, *args, **kwargs):
+        return parse_next(*args, **kwargs)
+
+    @plugin.spelling(exp.Abs, example="from t select absolute delta")
+    def absolute(node, gen):
+        """`ABS(x)` is printed `absolute x`."""
+        return f"absolute {gen.sql(node, 'this')}"
+
+    plugin.setting(
+        "fiscal_year_start",
+        1,
+        doc="The month the fiscal year starts in, 1 to 12.",
+        example="SET fiscal_year_start = 7",
+    )
+    plugin.setting("quiet", False)
+    return plugin
+
+
+class TestSyntaxSpellingsAndSettingsAreDocumented:
+    def test_the_registrations_keep_them(self):
+        plugin = _documented_plugin()
+        layer = plugin.syntax_layers[0]
+        assert layer.doc == "`N%` after a number: `50%` is 0.5."
+        assert layer.example == "from t select total 50% as half"
+        spelling = plugin.spellings[0]
+        assert spelling.doc == "`ABS(x)` is printed `absolute x`."
+        assert spelling.example == "from t select absolute delta"
+        setting = plugin.settings[0]
+        assert setting.description == "The month the fiscal year starts in, 1 to 12."
+        assert setting.example == "SET fiscal_year_start = 7"
+
+    def test_describe_lists_them(self):
+        described = Registry([_documented_plugin()]).describe()
+        assert described["syntax"] == [
+            {
+                "method": "_parse_unary",
+                "doc": "`N%` after a number: `50%` is 0.5.",
+                "example": "from t select total 50% as half",
+            },
+            {"method": "_parse_bracket", "doc": "", "example": ""},
+        ]
+        assert described["spellings"] == [
+            {
+                "node": "Abs",
+                "doc": "`ABS(x)` is printed `absolute x`.",
+                "example": "from t select absolute delta",
+            }
+        ]
+        assert described["settings"]["fiscal_year_start"] == {
+            "default": 1,
+            "choices": [],
+            "group": "compile",
+            "doc": "The month the fiscal year starts in, 1 to 12.",
+            "example": "SET fiscal_year_start = 7",
+        }
+
+    def test_the_skill_page_shows_them(self):
+        from asql import skills
+        from asql.stdlib import REGISTRY
+
+        page = skills.render("asql", REGISTRY.extended([_documented_plugin()]))
+        added = page.split("## From the plugins loaded here")[1].split("\n## ")[0]
+        assert "`N%` after a number: `50%` is 0.5." in added
+        assert "`from t select total 50% as half`" in added
+        assert "`ABS(x)` is printed `absolute x`." in added
+        assert "`from t select absolute delta`" in added
+        assert "| `fiscal_year_start` | `1` |" in added
+        assert "The month the fiscal year starts in, 1 to 12." in added
+        assert "`SET fiscal_year_start = 7`" in added
+        # A setting with nothing said about it is still a setting to know of.
+        assert "| `quiet` | `false` |" in added
+        # A layer with nothing said about it has nothing to show.
+        assert "_parse_bracket" not in added
+
+    def test_the_command_shows_them(self, tmp_path, capsys, monkeypatch):
+        from asql.cli import main
+
+        monkeypatch.syspath_prepend(tmp_path)
+        module = tmp_path / "documented_settings_plugin.py"
+        module.write_text(
+            "from asql import Plugin\n"
+            "plugin = Plugin('documented')\n"
+            "plugin.setting('fiscal_year_start', 1, doc='The first month.',\n"
+            "               example='SET fiscal_year_start = 7')\n"
+        )
+        named = "documented_settings_plugin:plugin"
+        assert main(["skill", "--no-config", "--plugin", named]) == 0
+        out = capsys.readouterr().out
+        assert "The first month." in out
+        assert "`SET fiscal_year_start = 7`" in out
