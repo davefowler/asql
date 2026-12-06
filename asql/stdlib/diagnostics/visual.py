@@ -49,6 +49,23 @@ JSON_UNKNOWN_TYPE = plugin.diagnostic(
     ),
 )
 
+JSON_MISSING_OPERAND = plugin.diagnostic(
+    "ERR-JSON-MISSING-OPERAND",
+    title="A transform in the visual JSON lacks part of its step",
+    message=(
+        "The {type} transform in the visual JSON has no `{operand}`; the "
+        "step is written `{step}`"
+    ),
+    fix="Give the transform `{operand}`, as text.",
+    doc=(
+        "A plugin's step registered with a `shape` is kept in the visual "
+        "JSON as a transform that holds each operand of the step as text. "
+        "One without an operand the step requires has no step to be read "
+        "back as: writing the rest would print a step that does not parse, "
+        "or another step."
+    ),
+)
+
 STAR_MODIFIER = plugin.diagnostic(
     "ERR-STAR-MODIFIER",
     title="`* REPLACE` or `* RENAME` in SQL read into the visual form",
@@ -61,5 +78,28 @@ STAR_MODIFIER = plugin.diagnostic(
         "ASQL reads `replace` and `rename` after a star as steps of their "
         "own, which without a schema put the column last, so the text would "
         "not mean what the SQL did."
+    ),
+)
+
+JSON_WRONG_VALUE = plugin.diagnostic(
+    "ERR-JSON-WRONG-VALUE",
+    title="A value of the wrong kind in the visual JSON",
+    message="{where} in the visual JSON holds {problem}",
+    fix=(
+        "Give the field a value of the kind the visual schema lists for it: "
+        "text for a name or an expression, a list where there may be "
+        'several, an object with a `type` for a node. A node of type "raw" '
+        'carries ASQL text as it is, under "asql".'
+    ),
+    doc=(
+        "Each field of the visual JSON is read as one kind of value: a "
+        "name or an expression as text, the columns of a `select` as a "
+        "list, a condition as text or as a node object. A number where a "
+        "condition belongs, or a list where a name does, has no ASQL to be "
+        "written as, and is refused where it is found. So is nothing (null, "
+        "empty text) where a step needs a value: a `where` with no "
+        "condition is not left out. The message names the field by its "
+        "path from the top of the JSON (`[0].transforms[2].condition`: the "
+        "first pipeline, its third transform)."
     ),
 )

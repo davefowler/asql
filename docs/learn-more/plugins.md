@@ -293,6 +293,159 @@ error[ERR-MISSING-EXPRESSION]: Expected a number after `top`
 
 at `five`.
 
+#### How a step is written back
+
+A query is also printed: as ASQL text (`write="asql"`) and as the visual
+editor's JSON (`write="visual_asql"`), which is read back into ASQL. A step's
+registration says how, in one of three ways.
+
+**A shape.** A step that is words and operands in a fixed order is described
+once, and parsed, printed and kept in the JSON from that description. The
+function is called with the operands by name and only builds the query:
+
+```python
+@mine.step("top", shape="<n:number> by <key:ordering>", reads_output=False)
+def top(p, query, n, key):              # top 5 by -revenue, id
+    return query.order_by(*key, copy=False).limit(n, copy=False)
+```
+
+```python
+asql.transpile("from orders top 5 by -revenue", write="asql", plugins=[mine])
+# ['from orders\ntop 5 by -revenue']
+```
+
+In the JSON it is a transform of its own, `{"type": "top", "n": "5", "key":
+["revenue DESC"]}`. An operand is `<name:kind>`, and a part in `[...]` is
+optional and starts with a word (`[as <name:name>]`). A missing word or
+operand is `ERR-MISSING-KEYWORD` or `ERR-MISSING-EXPRESSION` at its place.
+
+| Kind | Reads | Example |
+|---|---|---|
+| `expression` | one expression | `amount * 2` |
+| `expressions` | expressions, each with an optional alias | `amount * 2 as double, tax` |
+| `column` | a column | `region` |
+| `columns` | columns | `region, city` |
+| `ordered` | a sort key | `-revenue` |
+| `ordering` | sort keys | `-revenue, id` |
+| `number` | a number | `5` |
+| `name` | a name | `band` |
+
+**Hooks.** A step that a shape cannot describe writes itself from the query
+as it stands:
+
+```python
+def days(where):
+    return where.find(exp.Interval).this.name
+
+@mine.step(
+    "recent",                           # recent 7
+    recognise=lambda stage, where: stage.written_as("where", "recent"),
+    print=lambda stage, where, w: f"recent {days(where)}",
+    json="recent",
+    to_json=lambda stage, where, g: {"type": "recent", "days": days(where)},
+    from_json=lambda transform, r: f"recent {transform['days']}",
+)
+def recent(p, query):
+    n = p.expect(p._parse_number(), "a number of days", after="recent")
+    cutoff = exp.Interval(this=exp.Literal.string(n.name), unit=exp.var("DAY"))
+    since = exp.Sub(this=exp.CurrentDate(), expression=cutoff)
+    return query.where(exp.column("created_at") >= since, copy=False)
+```
+
+| Argument | What it is |
+|---|---|
+| `print(stage, node, w)` | the step as ASQL: a line, a list of lines, or `None` to leave the node to the next step that may have written it. `w.sql(x)` prints an expression |
+| `to_json(stage, node, g)` | the step as a transform (a dict), several, or `None`. Without it a step with `print` is a `{"type": "raw", "asql": ...}` transform holding the printed text |
+| `json`, `from_json(transform, r)` | the transform type the step reads back, and the ASQL text for one. Give both or neither. `raw` is taken: it is the transform that holds ASQL text |
+| `slot` | the part of a `SELECT` the step writes when nothing says which step wrote it (SQL read as ASQL): `where`, `group`, `having`, `expressions`, `distinct`, `qualify`, `order`, `limit`, `offset`, `joins`, `sample`, `pivots`. One step owns a slot; a second step for it needs `recognise` |
+| `recognise(stage, node)` | whether `node` is this step's. `stage.written_as(slot, keyword)` says that the parser recorded that step there, and no other |
+
+`node` is what fills the slot (the `Where`, the `Limit`; the `Select` itself
+for the projection), and `stage` is the `SELECT` being written:
+`stage.get(slot)` is another part of it, and `stage.take(slot)` says this
+step writes that part too, so that no other step does (`deduplicate` takes
+the `qualify` and the ordering it built).
+
+The parser records which step filled which part of the query, so a step is
+written by its own registration without marking anything itself. That record
+is all that tells `recent 7` from the `where` it expands to; SQL read as ASQL
+has none, and there a step is found only through `slot` and `recognise`.
+
+A hook writes a clause that is all its step's. `where amount > 1 recent 7`
+is one `WHERE` that two steps wrote: `stage.written_as("where", "recent")`
+is false for it, the hooks of `recent` are not asked, and `where`, which
+owns the slot, writes the clause whole. So a hook need not check what else
+its clause holds, and cannot drop it.
+
+**Neither.** A step with no hook and no shape is written as the text it was
+parsed from, and as a `raw` transform in the JSON. A step that closes the
+stage before it (`p.close_stage(query)`) and writes into the next is written
+where that stage ends, the two as one pipeline. All that holds while the
+text says all the step did. Writing the query raises `ERR-STEP-NOT-WRITTEN`
+when it does not:
+
+- the step added to a clause another step wrote (`order by region` then a
+  step that adds a sort key);
+- a later step changed part of what it built, and not all of it;
+- it came out of a `def`, or its operands call a `def` of the query: the
+  text without the `def` names a function nobody has;
+- it closed the stage before it, and something else in its `SELECT` is
+  written ahead of it (a join).
+
+Where a later step takes a clause over entirely (`newest x` then
+`order by y`), that step writes the clause, both keys in it. A step that is
+the whole body of a `def` your plugin carries
+(`plugin.define("def fresh() = newest created_at")`) is written as the call,
+`fresh()`: whoever reads the query back with the plugin has the `def`.
+
+**What is written is read again.** A step is a function from a query to a
+query, and no record lists every way it can change one: it may edit a
+clause another step wrote on the node that is there, add a CTE, return
+another `SELECT`. So a query a plugin's step ran for is parsed again after
+it is written, as ASQL or as the JSON, and compared with the query itself.
+When they differ, the text with your step is held to the same query
+written once more with every plugin step as the clauses it built (your
+`newest created_at` as `order by -created_at`): the two have to compile to
+the same SQL. What the plain clauses say differently from the query
+elsewhere is the same in both and does not count against you. If the two
+differ, a step is the reason: `ERR-STEP-NOT-WRITTEN` if one with no `print`
+hook ran, `ERR-STEP-PRINT-HOOK` otherwise (the hook wrote text that reads
+as something else). If the step's text cannot be held to anything (what
+your step built has no plain clauses that read, as a DISTINCT ON, or they
+read as another query too), the error is `ERR-STEP-NOT-VERIFIED`: the text
+could not be checked, which is not to say the hook is wrong; write the
+query without the step, or keep it in SQL. Where the writer has no text
+at all for what your step built (a `* REPLACE` in the visual JSON), its
+own error is raised instead. A `print` hook that returns an
+empty text raises `ERR-STEP-PRINT-HOOK` too; `None` is how it leaves a node
+to another step.
+A spelling never changes what the plain form of the query would have
+meant: where the two differ, the plain clauses are written, or the query is
+refused. (What the plain clauses themselves say differently, a `= NULL`
+read as a null test, is written as it is, with or without your step.) An
+exception your step or
+hook raises while the text is read again is not a mismatch: it reaches you
+as it is.
+
+In `from_json`, read a transform's fields through the reader: `r.text(x)`
+for ASQL text (a number is its digits), `r.items(x)` for a list, `r.node(x)`
+for an object, `r.flag(x)` for a switch, beside `r.name`, `r.alias` and
+`r.expression`. A value of another kind is then `ERR-JSON-WRONG-VALUE`,
+which names the field by its path (`[0].transforms[1].n`) and says what was
+found, where a plain `str(x)` would write Python's rendering of it into the
+query. Say what a value is when the step cannot do without it
+(`r.text(x, "a number of rows", needed=True)`, `r.name(x, "a column")`,
+`r.expression(x, "a condition")`): an empty one is then refused too, where
+`if x:` would leave the step out for a `0`. `r.nothing(x)` is true for a
+field that is absent or empty text, and `raise r.wrong(x, "what is read
+there")` refuses a value by a rule of your own. Text, numbers, lists and
+objects know where they are in the JSON; `null`, `true` and `false` do not,
+so check such a field before you read the next one, or say where it is
+(`r.wrong(x, "...", at=r.place(transform, "n"))`). Only these are reported as
+the JSON being wrong: any other exception `from_json` raises (a `KeyError`
+from a bug in it) leaves as itself. A transform of a step with a `shape` is
+checked for you, operand by operand.
+
 ### Operators
 
 ```python
@@ -552,5 +705,10 @@ expansions. To read that JSON back,
 and to have spellings apply in it, use the dialects with the same plugins:
 `ASQL.with_plugins([...])` and `VisualASQL.with_plugins([...])`.
 
-A plugin's step round-trips by meaning: the JSON shows the steps it expanded
-to.
+A plugin's step is written back by its registration: its `shape`, its
+`print` / `to_json` / `from_json` hooks, or the text it was parsed from (see
+[How a step is written back](#how-a-step-is-written-back)).
+`json_to_asql(json, registry)` takes the registry whose steps read the
+transforms: `ASQL.with_plugins([...]).REGISTRY`. `asql.transpile(query,
+write=..., plugins=[...])` writes with the plugins whatever names the output:
+`"asql"`, `"asql, equality=double"`, `ASQL`, `VisualASQL()`.

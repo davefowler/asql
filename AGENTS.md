@@ -48,6 +48,12 @@ recipes pin the locked environment (`uv run --all-extras --locked`).
   `steps.py` (sugar steps), `operators.py` (word operators) and `passes.py`
   (which AST passes run, in what order, for which targets). A new function, step, operator, pass
   or setting is a registration here, not a new parser table.
+- `asql/stdlib/writing/` holds how each step prints as ASQL and goes into
+  and out of the Visual ASQL JSON (`print`, `to_json`, `from_json`,
+  `recognise`), attached where the step is registered. The writers
+  (`asql/dialect/generator.py`, `asql/visual_dialect/generator.py`,
+  `asql/json_schema.py`) only dispatch on the registry: a new step is
+  written back by its registration, not by a branch in them.
 - `asql/stdlib/rewrites/` holds the AST pass implementations, one module per
   feature (auto aliases, join inference, spine, alias reuse, fanout, ...);
   `asql/stdlib/targets/` holds the ones that exist for a single target
