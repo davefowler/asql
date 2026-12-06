@@ -56,7 +56,7 @@ def join(p: ASQLParser, query: exp.Select, kind: str = "INNER") -> exp.Select:
             exp.From(
                 this=exp.Subquery(
                     this=filtered,
-                    alias=exp.TableAlias(this=exp.to_identifier(source.alias_or_name)),
+                    alias=exp.TableAlias(this=_name_of(source)),
                 )
             ),
         )
@@ -73,19 +73,30 @@ def join(p: ASQLParser, query: exp.Select, kind: str = "INNER") -> exp.Select:
     return query
 
 
+def _name_of(source: exp.Expr) -> exp.Identifier:
+    """The name `source` is read by (its alias, else its name), quoted as
+    it was written."""
+    alias = source.args.get("alias")
+    name = alias.this if isinstance(alias, exp.TableAlias) else alias
+    if not isinstance(name, exp.Identifier) and isinstance(source, exp.Table):
+        name = source.this
+    if isinstance(name, exp.Identifier):
+        return name.copy()
+    return exp.to_identifier(source.alias_or_name)
+
+
 def _qualify_with_source(where: exp.Where, source: exp.Expr) -> None:
     """Qualify the unqualified columns of ``where`` with ``source``'s name."""
     if not isinstance(source, (exp.Table, exp.Subquery)):
         return
-    name = source.alias_or_name
-    if not name:
+    if not source.alias_or_name:
         return
     for column in where.find_all(exp.Column):
         if column.table or isinstance(column.this, exp.Star):
             continue
         if column.find_ancestor(exp.Select, exp.Where) is not where:
             continue  # belongs to a nested subquery
-        column.set("table", exp.to_identifier(name))
+        column.set("table", _name_of(source))
 
 
 def join_kind(

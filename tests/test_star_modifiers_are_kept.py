@@ -235,21 +235,30 @@ class TestAStarWithAColumnOfAnExcludedName:
         assert _kept(sql, "except_", {"a", "c"})
 
     @pytest.mark.parametrize(
-        ("query", "names"),
+        ("query", "target", "names"),
         [
             # An unquoted name is folded by every target: `A` is `a`.
-            ("from t select * except (A, c), a + 1 as a", {"A", "c"}),
-            ("from t select * except (a, c), A + 1 as A", {"a", "c"}),
-            ("from t except A, a", {"A"}),
-            ("from t select *, upper(A) as a", {"a"}),
-            # A quoted one is not.
-            ("from t select * except (`A`, c), a + 1 as a", {"A", "c", "a"}),
+            ("from t select * except (A, c), a + 1 as a", "duckdb", {"A", "c"}),
+            ("from t select * except (a, c), A + 1 as A", "duckdb", {"a", "c"}),
+            ("from t except A, a", "duckdb", {"A"}),
+            ("from t select *, upper(A) as a", "duckdb", {"a"}),
+            # A quoted one as the target reads it: DuckDB ignores case
+            # quoted or not; Snowflake raises an unquoted name, so `a` is
+            # `"A"` and not `"a"`.
+            ("from t select * except (`A`, c), a + 1 as a", "duckdb", {"A", "c"}),
+            ("from t select * except (`a`, c), A + 1 as A", "duckdb", {"a", "c"}),
+            ("from t select * except (`A`, c), a + 1 as a", "snowflake", {"A", "c"}),
+            (
+                "from t select * except (`a`, c), A + 1 as A",
+                "snowflake",
+                {"a", "c", "A"},
+            ),
         ],
     )
     def test_names_are_compared_as_the_target_folds_them(
-        self, query: str, names: set[str]
+        self, query: str, target: str, names: set[str]
     ) -> None:
-        (sql,) = asql.transpile(query)
+        (sql,) = asql.transpile(query, write=target)
         assert _kept(sql, "except_", names), sql
 
     def test_adds_to_them(self) -> None:

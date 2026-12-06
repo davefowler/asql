@@ -3951,22 +3951,22 @@
  },
  "quoted_plain_names_grouped": {
   "duckdb": [
-   "SELECT \"Foo\", \"Bar\" AS \"G\", SUM(\"Amt\") AS \"S\", COUNT(\"x y\") AS n FROM t WHERE \"Foo\" = 1 GROUP BY \"Foo\", G ORDER BY \"Foo\" DESC"
+   "SELECT \"Foo\", \"Bar\" AS \"G\", SUM(\"Amt\") AS \"S\", COUNT(\"x y\") AS n FROM t WHERE \"Foo\" = 1 GROUP BY \"Foo\", \"G\" ORDER BY \"Foo\" DESC"
   ],
   "postgres": [
-   "SELECT \"Foo\", \"Bar\" AS \"G\", SUM(\"Amt\") AS \"S\", COUNT(\"x y\") AS n FROM t WHERE \"Foo\" = 1 GROUP BY \"Foo\", G ORDER BY \"Foo\" DESC NULLS LAST"
+   "SELECT \"Foo\", \"Bar\" AS \"G\", SUM(\"Amt\") AS \"S\", COUNT(\"x y\") AS n FROM t WHERE \"Foo\" = 1 GROUP BY \"Foo\", \"G\" ORDER BY \"Foo\" DESC NULLS LAST"
   ],
   "snowflake": [
-   "SELECT \"Foo\", \"Bar\" AS \"G\", SUM(\"Amt\") AS \"S\", COUNT(\"x y\") AS n FROM t WHERE \"Foo\" = 1 GROUP BY \"Foo\", G ORDER BY \"Foo\" DESC NULLS LAST"
+   "SELECT \"Foo\", \"Bar\" AS \"G\", SUM(\"Amt\") AS \"S\", COUNT(\"x y\") AS n FROM t WHERE \"Foo\" = 1 GROUP BY \"Foo\", \"G\" ORDER BY \"Foo\" DESC NULLS LAST"
   ],
   "bigquery": [
-   "SELECT `Foo`, `Bar` AS `G`, SUM(`Amt`) AS `S`, COUNT(`x y`) AS n FROM t WHERE `Foo` = 1 GROUP BY `Foo`, G ORDER BY `Foo` DESC"
+   "SELECT `Foo`, `Bar` AS `G`, SUM(`Amt`) AS `S`, COUNT(`x y`) AS n FROM t WHERE `Foo` = 1 GROUP BY `Foo`, `G` ORDER BY `Foo` DESC"
   ],
   "mysql": [
-   "SELECT `Foo`, `Bar` AS `G`, SUM(`Amt`) AS `S`, COUNT(`x y`) AS n FROM t WHERE `Foo` = 1 GROUP BY `Foo`, G ORDER BY `Foo` DESC"
+   "SELECT `Foo`, `Bar` AS `G`, SUM(`Amt`) AS `S`, COUNT(`x y`) AS n FROM t WHERE `Foo` = 1 GROUP BY `Foo`, `G` ORDER BY `Foo` DESC"
   ],
   "asql<-duckdb": [
-   "from t\nwhere `Foo` = 1\ngroup by `Foo`, G\nselect `Foo`,\n    `Bar` AS `G`,\n    SUM(`Amt`) AS `S`,\n    COUNT(`x y`) AS n\norder by -`Foo`"
+   "from t\nwhere `Foo` = 1\ngroup by `Foo`, `G`\nselect `Foo`,\n    `Bar` AS `G`,\n    SUM(`Amt`) AS `S`,\n    COUNT(`x y`) AS n\norder by -`Foo`"
   ]
  },
  "quoted_operator_names": {

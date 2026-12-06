@@ -39,6 +39,13 @@ def _merge_into(target: exp.Window, outer: exp.Window, written: str) -> None:
         target.set(key, value)
 
 
+def _column(name: exp.Expr) -> exp.Column:
+    """The column `over <name>` partitions by, quoted as it was written."""
+    if isinstance(name, exp.Identifier):
+        return exp.Column(this=name.copy())
+    return exp.column(name.name)
+
+
 def apply_over_shorthand(stmt: exp.Expr) -> exp.Expr:
     """Read `<window> over <col>` as a partition on that column, wherever no
     WINDOW clause defines a window of that name (see the module docstring).
@@ -69,7 +76,7 @@ def apply_over_shorthand(stmt: exp.Expr) -> exp.Expr:
             continue  # a WINDOW clause definition, not a reference
 
         written = f"over {alias.name}"
-        shorthand = exp.Window(partition_by=[exp.column(alias.name)])
+        shorthand = exp.Window(partition_by=[_column(alias)])
         targets = (
             [inner]
             if isinstance(inner, exp.Window)

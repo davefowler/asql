@@ -222,17 +222,16 @@ def stash(p: ASQLParser, query: exp.Query) -> exp.Query:
     # Pass the alias name as a string, not TableAlias, so that the staging
     # creates a proper Table node in FROM (not TableAlias). This is needed for
     # eliminate_ctes to correctly handle the CTE reference.
-    alias_name = alias.name
+    # As SQL text: the name keeps the quotes it was written with.
+    alias_name = alias.sql(comments=False)
     passthrough = staging.passthrough_cte_name(query)
     if passthrough is not None and AUTO_CTE_RE.fullmatch(passthrough):
         # `extend x as y stash as foo`: the extend already closed its stage
         # into __tmpN, so name that CTE instead of chaining `foo AS (SELECT *
         # FROM __tmpN)` behind it.
         with_ = query.args["with_"]
-        with_.expressions[-1].set(
-            "alias", exp.TableAlias(this=exp.to_identifier(alias_name))
-        )
-        query.args["from_"].this.set("this", exp.to_identifier(alias_name))
+        with_.expressions[-1].set("alias", exp.TableAlias(this=alias.copy()))
+        query.args["from_"].this.set("this", alias.copy())
         stashed: exp.Query = query
     else:
         stashed = p.close_stage(query, alias_name)

@@ -4,41 +4,33 @@ from __future__ import annotations
 
 from sqlglot import exp
 
+from asql.dialect.staging import folded
 from asql.errors import ASQLCompilationError
 from asql.stdlib.diagnostics.joins import STAR_COLUMN_NEEDS_TABLE
 
 
-def _collect_joined_tables(expression: exp.Expr) -> list[tuple[str, str | None]]:
-    """
-    Collect all table names and aliases from a query with joins.
-
-    Returns list of (table_name, alias) tuples.
-    """
-    tables: list[tuple[str, str | None]] = []
-
-    if isinstance(expression, exp.Select):
-        # Only this SELECT's own FROM/JOINs: a closed pipeline stage (CTE) is a
-        # table to the SELECT reading it, not its joined tables.
-        # Get the FROM table
-        from_expr = expression.args.get("from_")
-        if from_expr:
-            from_table = from_expr.this
-            if isinstance(from_table, exp.Table):
-                tables.append((from_table.name, from_table.alias))
-            elif isinstance(from_table, exp.Alias):
-                if isinstance(from_table.this, exp.Table):
-                    tables.append((from_table.this.name, from_table.alias))
-
-        # Get all joined tables
-        for join in expression.args.get("joins") or []:
-            join_table = join.this
-            if isinstance(join_table, exp.Table):
-                tables.append((join_table.name, join_table.alias))
-            elif isinstance(join_table, exp.Alias):
-                if isinstance(join_table.this, exp.Table):
-                    tables.append((join_table.this.name, join_table.alias))
-
-    return tables
+def _collect_joined_tables(expression: exp.Expr) -> list[exp.Identifier]:
+    """The name each table of a query with joins is read by, as written
+    (its alias, else its name), quoted as it was."""
+    refs: list[exp.Identifier] = []
+    if not isinstance(expression, exp.Select):
+        return refs
+    # Only this SELECT's own FROM/JOINs: a closed pipeline stage (CTE) is a
+    # table to the SELECT reading it, not its joined tables.
+    from_expr = expression.args.get("from_")
+    sources = [from_expr.this] if from_expr else []
+    sources += [join.this for join in expression.args.get("joins") or []]
+    for source in sources:
+        table = source.this if isinstance(source, exp.Alias) else source
+        if not isinstance(table, exp.Table):
+            continue
+        alias = source.args.get("alias")
+        name = alias.this if isinstance(alias, exp.TableAlias) else alias
+        if not isinstance(name, exp.Identifier):
+            name = table.this
+        if isinstance(name, exp.Identifier):
+            refs.append(name)
+    return refs
 
 
 def _has_joins(expression: exp.Expr) -> bool:
@@ -101,9 +93,20 @@ def _expand_select_star_with_qualification(select: exp.Select) -> None:
             star_args = expr.args if isinstance(expr, exp.Star) else {}
             excluded = list(star_args.get("except_") or [])
             renamed = list(star_args.get("rename") or [])
-            refs = [alias if alias else table_name for table_name, alias in tables]
+            names = [ref.name for ref in tables]
+
+            def ref_of(column: exp.Column) -> exp.Identifier | None:
+                # `T.a` is a column of `t`: every target folds both alike.
+                table = column.args.get("table")
+                for ref in tables:
+                    if isinstance(table, exp.Identifier) and folded(table) == folded(
+                        ref
+                    ):
+                        return ref
+                return None
+
             for column in [*excluded, *(entry.this for entry in renamed)]:
-                if not column.table or column.table not in refs:
+                if ref_of(column) is None:
                     raise _needs_table(
                         column,
                         column.name,
@@ -111,28 +114,34 @@ def _expand_select_star_with_qualification(select: exp.Select) -> None:
                         "a table of this query"
                         if column.table
                         else "does not say which table it belongs to",
-                        refs,
+                        names,
                     )
             for entry in star_args.get("replace") or []:
                 raise _needs_table(
                     entry,
                     entry.alias,
                     "is the name a REPLACE gives, which cannot say a table",
-                    refs,
+                    names,
                 )
-            # Replace first * with table.* for each table
-            for table_ref in refs:
-                own = [exp.column(c.name) for c in excluded if c.table == table_ref]
+            # Replace first * with table.* for each table; each name keeps
+            # the quotes it was written with.
+            for ref in tables:
+                own = [
+                    exp.Column(this=c.this.copy()) for c in excluded if ref_of(c) is ref
+                ]
                 renames = [
-                    exp.alias_(exp.column(entry.this.name), entry.alias)
+                    exp.Alias(
+                        this=exp.Column(this=entry.this.this.copy()),
+                        alias=entry.args["alias"].copy(),
+                    )
                     for entry in renamed
-                    if entry.this.table == table_ref
+                    if ref_of(entry.this) is ref
                 ]
                 star = exp.Star(except_=own or None, rename=renames or None)
                 new_expressions.append(
                     # The same node a written `t.*` parses to; a Column whose
                     # name is the identifier "*" gets aliased as a column later.
-                    exp.Column(this=star, table=exp.to_identifier(table_ref))
+                    exp.Column(this=star, table=ref.copy())
                 )
             star_replaced = True
         elif not is_star:

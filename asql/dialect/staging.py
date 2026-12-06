@@ -148,28 +148,30 @@ def reads_output_by_name(
 
 
 def folded(name: exp.Expr | str) -> str:
-    """A column name as every target compares it: unquoted, without its
-    case (DuckDB ignores it, PostgreSQL lowers it, Snowflake raises it);
-    quoted, as written."""
+    """A name as it is the same on every target. Two unquoted names that
+    differ only in case are one column on every target (DuckDB ignores the
+    case, PostgreSQL lowers it, Snowflake raises it); a quoted name is the
+    same as another only where both are quoted the same. Whether a quoted
+    and an unquoted name are one column depends on the target: the compile
+    pass `column_operators` decides that with the target's normalisation."""
     identifier = name.this if isinstance(name, exp.Column) else name
     if isinstance(identifier, exp.Identifier):
-        return identifier.this if identifier.quoted else identifier.this.lower()
-    return str(
-        identifier.name if isinstance(identifier, exp.Expr) else identifier
-    ).lower()
+        text = identifier.this
+        return f'"{text}"' if identifier.quoted else text.lower()
+    text = identifier.name if isinstance(identifier, exp.Expr) else identifier
+    return str(text).lower()
 
 
 def except_columns(columns: t.Iterable[exp.Expr]) -> list[exp.Column]:
     """EXCEPT list entries, qualified as written and in a stable order: one
-    per name (as the target folds it), the column as it was first written
-    (where it was written)."""
+    per name (`folded`), the column as it was first written (where it was
+    written, quoted as it was)."""
     kept: dict[tuple[str, str], exp.Column] = {}
     for column in columns:
         if isinstance(column, exp.Column) and column.name:
-            kept.setdefault(
-                (folded(column.args.get("table") or ""), folded(column)), column
-            )
-    return [kept[key] for key in sorted(kept)]
+            key = (folded(column.args.get("table") or ""), folded(column))
+            kept.setdefault(key, column)
+    return sorted(kept.values(), key=lambda column: (column.table, column.name))
 
 
 def is_plain_star_projection(query: exp.Query) -> bool:

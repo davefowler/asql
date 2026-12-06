@@ -2001,8 +2001,8 @@ class ASQLParser(Parser):
             unnest = exp.Unnest(
                 expressions=[array_expr],
                 alias=exp.TableAlias(
-                    this=exp.to_identifier(alias.name),
-                    columns=[exp.to_identifier(alias.name)],
+                    this=alias.copy(),
+                    columns=[alias.copy()],
                 ),
             )
             join = exp.Join(this=unnest, kind="CROSS")

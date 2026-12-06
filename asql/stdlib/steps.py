@@ -83,8 +83,8 @@ def explode(p: ASQLParser, query: exp.Select) -> exp.Select:
         # The name is the element's: with only a table alias, DuckDB reads
         # `tag` as the row (a struct) and Snowflake has no such column.
         alias=exp.TableAlias(
-            this=exp.to_identifier(alias.name),
-            columns=[exp.to_identifier(alias.name)],
+            this=alias.copy(),
+            columns=[alias.copy()],
         ),
     )
 
@@ -217,11 +217,11 @@ def _order_columns(p: ASQLParser) -> list[exp.Ordered]:
             return ordering
 
 
-def _alias_after_as(p: ASQLParser) -> str | None:
-    """Parse optional AS alias."""
+def _alias_after_as(p: ASQLParser) -> exp.Identifier | None:
+    """Parse optional AS alias, as written (quoted or not)."""
     if p._match(TokenType.ALIAS):
         alias_expr = p._parse_id_var()
-        return alias_expr.this if alias_expr else None
+        return alias_expr if isinstance(alias_expr, exp.Identifier) else None
     return None
 
 
@@ -252,7 +252,7 @@ def _add_window(
     window_func: type[exp.Func],
     partition_cols: list[exp.Expr],
     ordering: list[exp.Ordered],
-    alias: str,
+    alias: str | exp.Identifier,
 ) -> exp.Query:
     """Add a window function to the SELECT list."""
     # Build window: func() OVER (PARTITION BY ... ORDER BY ...)
@@ -512,8 +512,7 @@ def replace(p: ASQLParser, query: exp.Query) -> exp.Query:
     star.set("except_", except_columns([*existing, *replaced]))
 
     expressions.extend(
-        exp.Alias(this=expr, alias=exp.to_identifier(col.name))
-        for col, expr in replace_pairs
+        exp.Alias(this=expr, alias=col.this.copy()) for col, expr in replace_pairs
     )
     query.set("expressions", expressions)
     return query
