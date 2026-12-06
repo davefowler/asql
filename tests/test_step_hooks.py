@@ -448,6 +448,47 @@ class TestAStepWithNoHookAndADef:
         assert "top 3 by x" in text
 
 
+class TestAStepWithNoHookInAPluginDef:
+    """A `def` of a plugin is there for whoever reads the query back, so a
+    call to it is written as the call."""
+
+    @staticmethod
+    def _plugin() -> Plugin:
+        plugin = _newest()
+        plugin.define("def fresh() = newest created_at\ndef latest(c) = newest c")
+        plugin.define("def fresh_three() = newest created_at limit 3")
+        return plugin
+
+    @pytest.mark.parametrize(
+        ("query", "written"),
+        [
+            ("from t fresh()", "from t\nfresh()"),
+            (
+                "from t where a > 1 latest(b) limit 2",
+                "from t\nwhere a > 1\nlatest(b)\nlimit 2",
+            ),
+        ],
+    )
+    def test_is_written_as_the_call(self, query: str, written: str) -> None:
+        text, back = _both_ways(query, self._plugin())
+        assert text == written
+        assert back.split() == written.split()
+
+    @pytest.mark.parametrize("write", ["asql", "visual_asql"])
+    def test_a_def_of_the_query_is_not_there_for_the_reader(self, write: str) -> None:
+        query = "def mine() = newest created_at\nfrom t mine()"
+        with pytest.raises(ASQLCompilationError) as raised:
+            asql.transpile(query, write=write, plugins=[self._plugin()])
+        assert raised.value.code == "ERR-STEP-NOT-WRITTEN"
+
+    @pytest.mark.parametrize("write", ["asql", "visual_asql"])
+    def test_a_def_of_several_steps_is_written_or_refused(self, write: str) -> None:
+        # The call stands for one step; with more in the body it is the
+        # steps that are written, and the one with no hook has no text.
+        written = _written_or_refused("from t fresh_three()", [self._plugin()], write)
+        assert written is None
+
+
 class TestAStepWithNoHookThatClosesItsStage:
     """`p.close_stage(query)` and then a clause: the step's text stands for
     the closing too, so it is written where the stage would have closed."""
@@ -754,6 +795,40 @@ class TestAShapeTransformWithoutAnOperand:
             json_to_asql([pipeline], registry)
         assert raised.value.code == "ERR-JSON-MISSING-OPERAND"
         assert "`key`" in str(raised.value) and "top" in str(raised.value)
+
+    @pytest.mark.parametrize(
+        ("transform", "code"),
+        [
+            ({"n": "5", "key": [None]}, "ERR-JSON-MISSING-OPERAND"),
+            ({"n": "5", "key": ["a", ""]}, "ERR-JSON-MISSING-OPERAND"),
+            ({"n": "5", "key": [{"column": "a"}]}, "ERR-JSON-WRONG-VALUE"),
+            ({"n": "5", "key": {"column": "a"}}, "ERR-JSON-WRONG-VALUE"),
+            ({"n": ["5"], "key": ["a"]}, "ERR-JSON-WRONG-VALUE"),
+            ({"n": "5", "key": ["a"], "name": {"x": 1}}, "ERR-JSON-WRONG-VALUE"),
+            ({"n": True, "key": ["a"]}, "ERR-JSON-WRONG-VALUE"),
+        ],
+    )
+    def test_each_operand_is_checked_item_by_item(
+        self, transform: dict[str, t.Any], code: str
+    ) -> None:
+        registry = ASQL.with_plugins([_top()]).REGISTRY
+        pipeline = {
+            "from": {"table": "t"},
+            "transforms": [{"type": "top", **transform}],
+        }
+        with pytest.raises(ASQLCompilationError) as raised:
+            json_to_asql([pipeline], registry)
+        assert raised.value.code == code
+        # What it holds is said in words, never as Python prints it.
+        assert "{'" not in str(raised.value) and "None" not in str(raised.value)
+
+    def test_a_number_is_text(self) -> None:
+        registry = ASQL.with_plugins([_top()]).REGISTRY
+        transform = {"type": "top", "n": 5, "key": ["a"]}
+        text = json_to_asql(
+            [{"from": {"table": "t"}, "transforms": [transform]}], registry
+        )
+        assert text.split() == ["from", "t", "top", "5", "by", "a"]
 
     def test_an_optional_one_may_be_missing(self) -> None:
         registry = ASQL.with_plugins([_top()]).REGISTRY

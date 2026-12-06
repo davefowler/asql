@@ -152,7 +152,7 @@ def columns_text(columns: list[t.Any], r: t.Any) -> list[str]:
         if not expression and source and name and name != "*":
             written.append(f"{r.name(source)}.{r.name(name)}")
         elif expression:
-            expression = str(expression).strip()
+            expression = r.text(expression)
             if (
                 not name
                 or name == expression
@@ -163,14 +163,14 @@ def columns_text(columns: list[t.Any], r: t.Any) -> list[str]:
             ):
                 written.append(expression)
             else:
-                written.append(f"{expression} as {r.alias(str(name))}")
+                written.append(f"{expression} as {r.alias(name)}")
         else:
             written.append(r.name(name or ""))
     return written
 
 
 def _select_text(transform: dict[str, t.Any], r: t.Any) -> list[str]:
-    columns = transform.get("columns") or []
+    columns = r.items(transform.get("columns"))
     return [f"select {', '.join(columns_text(columns, r))}"] if columns else []
 
 
@@ -347,11 +347,12 @@ def _order_json(stage: Stage, order: exp.Order, g: t.Any) -> dict[str, t.Any]:
 
 def ordered_text(key: dict[str, t.Any], r: t.Any) -> str:
     """One ORDER BY key with ASQL's - prefix for descending."""
+    key = r.node(key, "an ordering key object")
     if key.get("type") == "raw":
-        return str(key.get("asql", "")).strip()
+        return str(r.text(key.get("asql", "")))
     expression = key.get("expression")
-    written = str(expression).strip() if expression else r.name(key.get("column", ""))
-    nulls = (key.get("nulls") or "").lower()
+    written = r.text(expression) if expression else r.name(key.get("column", ""))
+    nulls = r.text(key.get("nulls") or "").lower()
     if key.get("direction", "asc") == "desc":
         # `-key` reads back as NULLS LAST; spell out NULLS FIRST explicitly.
         if nulls == "first":
@@ -364,7 +365,7 @@ def ordered_text(key: dict[str, t.Any], r: t.Any) -> str:
 
 
 def _order_text(transform: dict[str, t.Any], r: t.Any) -> list[str]:
-    keys = [ordered_text(key, r) for key in (transform.get("expressions") or [])]
+    keys = [ordered_text(key, r) for key in r.items(transform.get("expressions"))]
     return [f"order by {', '.join(keys)}"] if keys else []
 
 
@@ -447,10 +448,10 @@ def count(keyword: str, default: int) -> Hooks:
     def from_json(transform: dict[str, t.Any], r: t.Any) -> str:
         expression = transform.get("expression")
         if expression:
-            written = str(expression).strip()
+            written = r.text(expression)
         else:
             given = transform.get("count")
-            written = str(default if given is None else given)
+            written = r.text(default if given is None else given, "a number")
         percent = " percent" if keyword == "limit" and transform.get("percent") else ""
         return f"{keyword} {written}{percent}"
 
@@ -480,6 +481,6 @@ STASH: Hooks = {
     "json": "stash",
     "print": _stash_print,
     "from_json": lambda transform, r: (
-        f"stash as {r.alias(str(transform.get('name', 'cte')))}"
+        f"stash as {r.alias(transform.get('name', 'cte'))}"
     ),
 }

@@ -106,6 +106,52 @@ _COMPARISON_NODES = frozenset(
 )
 
 
+class WrongValue(Exception):
+    """A value of the visual JSON of a kind that is not read where it is."""
+
+    def __init__(self, found: Any, expected: str) -> None:
+        super().__init__(f"{kind_of(found)} where {expected} is read")
+
+
+def kind_of(value: Any) -> str:
+    """What a JSON value is, in words."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true or false"
+    if isinstance(value, (int, float)):
+        return "a number"
+    if isinstance(value, str):
+        return "text"
+    if isinstance(value, list):
+        return "a list"
+    return "an object" if isinstance(value, dict) else type(value).__name__
+
+
+def text_of(value: Any, expected: str = "text") -> str:
+    """A value read as text: text, or a number as it is written."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    raise WrongValue(value, expected)
+
+
+def items_of(value: Any, expected: str = "a list") -> list[Any]:
+    """A value read as a list; one that is absent (null) is empty."""
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return value
+    raise WrongValue(value, expected)
+
+
+def node_of(value: Any, expected: str = "an object") -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    raise WrongValue(value, expected)
+
+
 def quote_identifier(name: str) -> str:
     """Backtick-quote a single identifier unless it is plain and not reserved."""
     if _PLAIN_IDENTIFIER.fullmatch(name) and name.upper() not in _RESERVED:
@@ -115,7 +161,7 @@ def quote_identifier(name: str) -> str:
 
 def name_sql(name: Any) -> str:
     """ASQL for a name slot: `col`, `t.col`, `db.table`, `t.*`, or expression text."""
-    text = str(name).strip()
+    text = text_of(name, "a name").strip()
     if not text or text == "*":
         return text
     if "`" in text:
@@ -128,21 +174,26 @@ def name_sql(name: Any) -> str:
     return ".".join(quote_identifier(p) for p in parts)
 
 
-def _alias_sql(name: str) -> str:
+def _alias_sql(name: Any) -> str:
     """One identifier (an alias, a column node's name): quoted unless plain.
 
     The generator backtick-quotes a name that was written quoted although it
     is plain (`Total`, case-sensitive on some engines); that is kept as is.
     """
+    name = text_of(name, "a name")
     if len(name) > 2 and name.startswith("`") and name.endswith("`"):
         return name
     return quote_identifier(name)
 
 
-def _comment_sql(comments: list[Any], inline: bool) -> str:
+def _comment_sql(comments: Any, inline: bool) -> str:
     """Comments as ASQL: `-- text`, or `/* text */` where a line comment
     cannot stand (several on one line, or text with a line break)."""
-    texts = [str(comment).strip() for comment in comments if str(comment).strip()]
+    texts = [
+        text
+        for comment in items_of(comments, "a list of comments")
+        if (text := text_of(comment, "the text of a comment").strip())
+    ]
     if all("\n" not in text for text in texts) and (len(texts) == 1 or not inline):
         return "\n".join(f"-- {text}" for text in texts)
     blocks = [f"/* {text.replace('*/', '* /')} */" for text in texts]
@@ -152,7 +203,7 @@ def _comment_sql(comments: list[Any], inline: bool) -> str:
 def _table_sql(table: Any, alias: Any = None) -> str:
     text = name_sql(table)
     if alias:
-        text = f"{text} as {_alias_sql(str(alias))}"
+        text = f"{text} as {_alias_sql(alias)}"
     return text
 
 
@@ -183,6 +234,32 @@ def json_to_asql(
     except RecursionError:
         # The JSON is walked on the Python stack.
         raise nested_too_deeply() from None
+    except (WrongValue, *_NOT_READ) as error:
+        raise _wrong_value("A pipeline", error) from error
+
+
+# What reading a value of the wrong kind raises where nothing checked it.
+_NOT_READ = (AttributeError, TypeError, KeyError, IndexError)
+
+
+def _wrong_value(
+    where: str, error: Exception, holder: Any = None
+) -> ASQLCompilationError:
+    """The coded error for a value of the wrong kind in `where`."""
+    if isinstance(error, WrongValue):
+        problem = str(error)
+    else:
+        problem = "a value of a kind that is not read there"
+        if isinstance(holder, dict):
+            fields = ", ".join(
+                f"`{name}`: {kind_of(value)}"
+                for name, value in holder.items()
+                if name not in ("type", "id", "output_columns")
+            )
+            problem += f" (it has {fields})" if fields else ""
+    return ASQLCompilationError.from_code(
+        dx.JSON_WRONG_VALUE, where=where, problem=problem
+    )
 
 
 def _json_to_asql(
@@ -201,19 +278,23 @@ def _json_to_asql(
 
     # `SET` statements and the `def` lines the pipelines' function calls rely
     # on, verbatim. A SET goes after the definitions written before it.
+    pipelines = [node_of(pipeline, "a pipeline object") for pipeline in pipelines]
     definitions = [
-        definition
+        text_of(definition, "the text of a `def`")
         for pipeline in pipelines
-        for definition in pipeline.get("definitions", [])
+        for definition in items_of(pipeline.get("definitions"))
     ]
     settings: list[tuple[int, str]] = []
     for pipeline in pipelines:
-        for setting in pipeline.get("settings", []):
+        for setting in items_of(pipeline.get("settings")):
             entry = setting if isinstance(setting, dict) else {"asql": setting}
-            text = str(entry.get("asql", "")).strip().rstrip(";").strip()
+            text = text_of(entry.get("asql", ""), "the text of a `SET`")
+            text = text.strip().rstrip(";").strip()
             if text:
-                after = min(int(entry.get("after_definitions") or 0), len(definitions))
-                settings.append((after, f"{text};"))
+                place = entry.get("after_definitions") or 0
+                if isinstance(place, bool) or not isinstance(place, int):
+                    raise WrongValue(place, "a number of `def` lines")
+                settings.append((min(place, len(definitions)), f"{text};"))
     for index in range(len(definitions) + 1):
         result_lines.extend(text for after, text in settings if after == index)
         if index < len(definitions):
@@ -252,7 +333,8 @@ def _json_to_asql(
             # Handle set operations (UNION, INTERSECT, EXCEPT) before this pipeline
             set_op = previous.get("set_operation") if previous else None
             if set_op:
-                op_type = set_op.get("type", "union").upper()
+                set_op = node_of(set_op, "a set operation object")
+                op_type = text_of(set_op.get("type", "union")).upper()
                 if set_op.get("all"):
                     op_type += " ALL"
                 result_lines.append(op_type)
@@ -274,11 +356,20 @@ def _json_to_asql(
 
 
 class _Reader:
-    """What a step's `from_json` hook spells with: names, expressions."""
+    """What a step's `from_json` hook spells with: names, expressions, and
+    the values of a transform read as what they have to be. A value of
+    another kind is refused (`ERR-JSON-WRONG-VALUE`)."""
 
     name = staticmethod(name_sql)
     alias = staticmethod(_alias_sql)
     table = staticmethod(_table_sql)
+    items = staticmethod(items_of)
+    node = staticmethod(node_of)
+
+    @staticmethod
+    def text(value: Any, expected: str = "text") -> str:
+        """ASQL text a field holds (a number is its digits), trimmed."""
+        return text_of(value, expected).strip()
 
     @staticmethod
     def expression(node: dict[str, Any] | str) -> str:
@@ -306,31 +397,61 @@ def _transforms_to_asql_lines(
     steps = registry.json_steps()
     lines: list[str] = []
 
-    for transform in transforms:
+    for transform in items_of(transforms, "a list of transforms"):
+        transform = node_of(transform, "a transform object")
         kind = transform.get("type")
         first_line = len(lines)
         step = steps.get(kind) if isinstance(kind, str) else None
-        if step is not None and step.from_json is not None:
-            if step.shape is not None and (lacks := step.shape.missing(transform)):
+        try:
+            if step is not None and step.from_json is not None:
+                if step.shape is not None:
+                    _check_operands(step, kind, transform)
+                written = step_lines(step.from_json(transform, _READER))
+            elif kind == RAW_TRANSFORM:
+                written = [text_of(transform.get("asql", "")).strip()]
+            else:
                 raise ASQLCompilationError.from_code(
-                    dx.JSON_MISSING_OPERAND,
-                    type=repr(kind),
-                    operand=lacks[0],
-                    step=f"{step.keyword.lower()} {step.shape.text}",
+                    dx.JSON_UNKNOWN_TYPE, kind="transform", type=repr(kind)
                 )
-            written = step_lines(step.from_json(transform, _READER))
-        elif kind == RAW_TRANSFORM:
-            written = [str(transform.get("asql", "")).strip()]
-        else:
-            raise ASQLCompilationError.from_code(
-                dx.JSON_UNKNOWN_TYPE, kind="transform", type=repr(kind)
-            )
-        lines.extend(f"  {line}" for line in written if line)
+            lines.extend(f"  {line}" for line in written if line)
 
-        if transform.get("comments"):
-            _add_comments(lines, first_line, transform["comments"])
+            if transform.get("comments"):
+                _add_comments(lines, first_line, transform["comments"])
+        except (WrongValue, *_NOT_READ) as error:
+            raise _wrong_value(f"The {kind!r} transform", error, transform) from error
 
     return lines
+
+
+def _check_operands(step: Any, kind: Any, transform: dict[str, Any]) -> None:
+    """Refuse a transform of a step with a `shape` whose operands are not
+    all there as text: each one, and each item of one that takes several."""
+    from asql.core.shapes import KINDS
+
+    shape = step.shape
+
+    def lacks(operand: str) -> ASQLCompilationError:
+        return ASQLCompilationError.from_code(
+            dx.JSON_MISSING_OPERAND,
+            type=repr(kind),
+            operand=operand,
+            step=f"{step.keyword.lower()} {shape.text}",
+        )
+
+    for operand in shape.operands:
+        value = transform.get(operand.name)
+        if value is None:
+            continue
+        expected = f"text for `{operand.name}`"
+        if not KINDS[operand.kind].several:
+            text_of(value, expected)
+            continue
+        for item in items_of(value, f"a list of texts for `{operand.name}`"):
+            if item is None or item == "":
+                raise lacks(operand.name)
+            text_of(item, expected)
+    if missing := shape.missing(transform):
+        raise lacks(missing[0])
 
 
 def _add_comments(lines: list[str], first_line: int, comments: list[Any]) -> None:
@@ -352,7 +473,7 @@ def _pipeline_to_asql(pipeline: dict[str, Any], registry: "Registry") -> str:
 
     raw = pipeline.get("raw")
     if raw:
-        return "\n".join([*lines, str(raw).strip()])
+        return "\n".join([*lines, text_of(raw, "the text of a pipeline").strip()])
 
     # FROM clause
     written = pipeline.get("from")
@@ -361,7 +482,7 @@ def _pipeline_to_asql(pipeline: dict[str, Any], registry: "Registry") -> str:
     source = from_clause.get("raw")
     first_line = len(lines)
     if source:
-        lines.append(f"from {str(source).strip()}")
+        lines.append(f"from {text_of(source, 'the text of a source').strip()}")
     elif table:
         lines.append(f"from {_table_sql(table, from_clause.get('alias'))}")
     else:
@@ -401,7 +522,7 @@ def _binary_operand(parent_op: str, operand: dict[str, Any] | str, right: bool) 
     parent_prec = _PRECEDENCE.get(parent_op.upper(), 4)
     child_type = operand.get("type")
     if child_type in ("binary", "binary_op"):
-        child_op = str(operand.get("op") or operand.get("operator", "=")).upper()
+        child_op = text_of(operand.get("op") or operand.get("operator", "=")).upper()
         child_prec = _PRECEDENCE.get(child_op, 4)
         same_associative_op = child_op == parent_op.upper() and child_op in _ASSOCIATIVE
         if child_prec < parent_prec or (
@@ -422,18 +543,19 @@ def _expression_to_asql(expr: dict[str, Any] | str) -> str:
         expr: Either a dict with 'type' field for structured expressions,
               or a plain string that gets returned as-is.
     """
-    if not expr:
+    if not expr and not isinstance(expr, bool):
         return ""
 
     # If it's already a string (plain SQL condition), return as-is
     if isinstance(expr, str):
         return expr
+    expr = node_of(expr, "an expression (text, or an object with a `type`)")
 
     expr_type = expr.get("type")
 
     if expr_type == "column":
         table = expr.get("table", "")
-        name = str(expr.get("name", ""))
+        name = text_of(expr.get("name", ""), "a name")
         column_sql = "*" if name == "*" else _alias_sql(name)
         if table:
             return f"{name_sql(table)}.{column_sql}"
@@ -465,7 +587,7 @@ def _expression_to_asql(expr: dict[str, Any] | str) -> str:
 
     elif expr_type == "binary" or expr_type == "binary_op":
         # Support both 'op' (generator format) and 'operator' (legacy format)
-        operator = str(expr.get("op") or expr.get("operator", "="))
+        operator = text_of(expr.get("op") or expr.get("operator", "="))
         left = _binary_operand(operator, expr.get("left", {}), right=False)
         right = _binary_operand(operator, expr.get("right", {}), right=True)
 
@@ -506,14 +628,14 @@ def _expression_to_asql(expr: dict[str, Any] | str) -> str:
     # IN operator
     elif expr_type == "in":
         operand = _expression_to_asql(expr.get("operand", {}))
-        values = expr.get("values", [])
+        values = items_of(expr.get("values"))
         value_strs = [_expression_to_asql(v) for v in values]
         return f"{operand} in ({', '.join(value_strs)})"
 
     # NOT IN operator
     elif expr_type == "not_in":
         operand = _expression_to_asql(expr.get("operand", {}))
-        values = expr.get("values", [])
+        values = items_of(expr.get("values"))
         value_strs = [_expression_to_asql(v) for v in values]
         return f"{operand} not in ({', '.join(value_strs)})"
 
@@ -570,8 +692,8 @@ def _expression_to_asql(expr: dict[str, Any] | str) -> str:
 
     # Function call
     elif expr_type == "function":
-        name = expr.get("name", "")
-        args = expr.get("args", [])
+        name = text_of(expr.get("name", ""), "a name")
+        args = items_of(expr.get("args"))
         arg_strs = [_expression_to_asql(a) for a in args]
         distinct = "distinct " if expr.get("distinct") else ""
         text = f"{name}({distinct}{', '.join(arg_strs)})"
@@ -582,11 +704,11 @@ def _expression_to_asql(expr: dict[str, Any] | str) -> str:
 
     # Verbatim ASQL text for anything the visual form cannot model
     elif expr_type == "raw":
-        return str(expr.get("asql", "")).strip()
+        return text_of(expr.get("asql", "")).strip()
 
     elif expr_type == "unknown":
         # Legacy spelling of `raw`
-        return str(expr.get("value", "")).strip()
+        return text_of(expr.get("value", "")).strip()
 
     else:
         raise ASQLCompilationError.from_code(

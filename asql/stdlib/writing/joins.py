@@ -109,7 +109,8 @@ def _to_json(stage: Stage, join: exp.Join, g: t.Any) -> dict[str, t.Any] | None:
 
 
 def _from_json(transform: dict[str, t.Any], r: t.Any) -> str:
-    symbol = _JSON_SYMBOLS.get(transform.get("join_type", "inner"), "&")
+    kind = r.text(transform.get("join_type") or "inner", "the name of a join type")
+    symbol = _JSON_SYMBOLS.get(kind, "&")
     table = r.table(transform.get("table", ""), transform.get("alias"))
     condition = transform.get("condition")
     if condition:
@@ -170,9 +171,7 @@ def _explode_json(stage: Stage, join: exp.Join, g: t.Any) -> dict[str, t.Any]:
 def _explode_text(transform: dict[str, t.Any], r: t.Any) -> str:
     column = r.name(transform.get("column", ""))
     alias = transform.get("alias")
-    return (
-        f"explode {column} as {r.alias(str(alias))}" if alias else f"explode {column}"
-    )
+    return f"explode {column} as {r.alias(alias)}" if alias else f"explode {column}"
 
 
 EXPLODE: Hooks = {

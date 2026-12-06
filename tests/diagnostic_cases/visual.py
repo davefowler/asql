@@ -37,6 +37,13 @@ CASES: dict[str, dict[str, object]] = {
         ),
         "plugins": [_a_shape_step()],
     },
+    # A number where the condition of a `where` belongs.
+    "ERR-JSON-WRONG-VALUE": _json(
+        {
+            "from": {"table": "orders"},
+            "transforms": [{"type": "where", "condition": 5}],
+        }
+    ),
     "ERR-STAR-MODIFIER": {
         "sql": "SELECT * REPLACE (a + 1 AS a) FROM t",
         "read": "duckdb",

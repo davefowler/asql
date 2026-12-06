@@ -1132,7 +1132,9 @@ class ASQLParser(Parser):
         A body may use another step definition anywhere, also one defined
         after it, so two can use each other; that would be spliced in
         forever. `_expansions` holds the spliced bodies so far, as
-        [name, start index, end index].
+        [name, start index, end index, the call as written]. The last is
+        there for a `def` of a plugin called in the query's own text: who
+        reads the query back has that `def` (see `_step_text`).
         """
         inside = [e for e in self._expansions if e[1] <= call < e[2]]
         if any(entry[0] == name for entry in inside):
@@ -1140,7 +1142,12 @@ class ASQLParser(Parser):
             self.raise_coded(dx.DEF_STEP_CYCLE, error=ASQLCompilationError, chain=chain)
         for entry in inside:
             entry[2] += size - (last - call)
-        self._expansions = [*inside, [name, call, call + size]]
+        written = None
+        if not inside and name.upper() in self._shared_definitions.get("STEPS", ()):
+            written = self.sql[
+                self._tokens[call].start : self._tokens[last - 1].end + 1
+            ]
+        self._expansions = [*inside, [name, call, call + size, written]]
 
     def _statement_is_from_first(self, first: int) -> bool:
         """The statement whose first token is at index `first` starts with
@@ -1488,11 +1495,16 @@ class ASQLParser(Parser):
         its tokens are not a stretch of the query; and with a `def` called
         in its operands (`calls`: how many were called before it), the text
         without the `def` names a function nobody has.
+
+        A step that is the whole body of a plugin's `def` is the call to
+        it, as written: `fresh()` for `def fresh() = newest created_at`.
         """
         if self._definition_calls != calls:
             return None
-        if any(start <= keyword_at < end for _, start, end in self._expansions):
-            return None
+        for _, start, end, written in self._expansions:
+            if start <= keyword_at < end:
+                whole = keyword_at == start and self._index == end
+                return t.cast("str | None", written) if whole else None
         first, last = self._tokens[keyword_at], self._prev
         if last.end < first.start:
             return None

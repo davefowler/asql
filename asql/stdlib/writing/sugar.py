@@ -98,7 +98,7 @@ def _sample_json(stage: Stage, node: exp.Expr, g: t.Any) -> dict[str, t.Any]:
 
 
 def _sample_text(transform: dict[str, t.Any], r: t.Any) -> str:
-    size = transform.get("size", 100)
+    size = r.text(transform.get("size", 100), "a number of rows")
     per = transform.get("per")
     return f"sample {size} per {r.name(per)}" if per else f"sample {size}"
 
@@ -282,18 +282,18 @@ def _pivot_json(
 
 
 def _pivot_text(transform: dict[str, t.Any], r: t.Any) -> str:
-    aggregate = str(transform.get("aggregate", "")).strip()
+    aggregate = r.text(transform.get("aggregate", ""), "an aggregate")
     line = f"pivot {aggregate} by {r.name(transform.get('column', ''))}"
-    values = transform.get("values") or []
+    values = r.items(transform.get("values"))
     if values:
         line += f" values ({', '.join(r.expression(v) for v in values)})"
     return line
 
 
 def _unpivot_text(transform: dict[str, t.Any], r: t.Any) -> str:
-    columns = [r.name(entry_name(c)) for c in (transform.get("columns") or [])]
-    name = r.alias(str(transform.get("name", "name")))
-    value = r.alias(str(transform.get("value", "value")))
+    columns = [r.name(entry_name(c)) for c in r.items(transform.get("columns"))]
+    name = r.alias(transform.get("name", "name"))
+    value = r.alias(transform.get("value", "value"))
     return f"unpivot {', '.join(columns)} into {name}, {value}"
 
 

@@ -300,6 +300,13 @@ An unknown node type in the visual JSON. Each transform and each expression in t
 - Message: Unknown {kind} type {type} in visual JSON
 - Fix: Use a {kind} type the visual schema lists, or carry text the form cannot model in a node of type "raw", with the text under "asql".
 
+### ERR-JSON-WRONG-VALUE
+
+A value of the wrong kind in the visual JSON. Each field of the visual JSON is read as one kind of value: a name or an expression as text, the columns of a `select` as a list, a condition as text or as a node object. A number where a condition belongs, or a list where a name does, has no ASQL to be written as, and is refused where it is found.
+
+- Message: {where} in the visual JSON holds {problem}
+- Fix: Give the field a value of the kind the visual schema lists for it: text for a name or an expression, a list where there may be several, an object with a `type` for a node. A node of type "raw" carries ASQL text as it is, under "asql".
+
 ### ERR-METRIC-IN-WHERE
 
 A metric is used in a `where` before the grouping. A `where` before `group by` filters rows one at a time, and a metric has a value only for a group of rows. A `where` written after the group by block filters the groups.

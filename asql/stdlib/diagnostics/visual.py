@@ -80,3 +80,22 @@ STAR_MODIFIER = plugin.diagnostic(
         "not mean what the SQL did."
     ),
 )
+
+JSON_WRONG_VALUE = plugin.diagnostic(
+    "ERR-JSON-WRONG-VALUE",
+    title="A value of the wrong kind in the visual JSON",
+    message="{where} in the visual JSON holds {problem}",
+    fix=(
+        "Give the field a value of the kind the visual schema lists for it: "
+        "text for a name or an expression, a list where there may be "
+        'several, an object with a `type` for a node. A node of type "raw" '
+        'carries ASQL text as it is, under "asql".'
+    ),
+    doc=(
+        "Each field of the visual JSON is read as one kind of value: a "
+        "name or an expression as text, the columns of a `select` as a "
+        "list, a condition as text or as a node object. A number where a "
+        "condition belongs, or a list where a name does, has no ASQL to be "
+        "written as, and is refused where it is found."
+    ),
+)

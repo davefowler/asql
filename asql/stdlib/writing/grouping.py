@@ -216,35 +216,36 @@ def _dimension(dim: t.Any, r: t.Any) -> str:
     if not isinstance(dim, dict):
         return str(r.name(dim))
     expression = dim.get("expression")
-    text = str(expression).strip() if expression else r.name(dim.get("name", ""))
+    text = r.text(expression) if expression else r.name(dim.get("name", ""))
     alias = dim.get("alias")
-    return f"{text} as {r.alias(str(alias))}" if alias else str(text)
+    return f"{text} as {r.alias(alias)}" if alias else str(text)
 
 
 def _aggregate_text(aggregate: dict[str, t.Any], r: t.Any) -> str:
     """One aggregate block entry."""
+    aggregate = r.node(aggregate, "an aggregate object")
     alias = aggregate.get("alias")
     expression = aggregate.get("expression")
     if expression:
-        text = str(expression).strip()
+        text = r.text(expression)
     else:
-        function = aggregate.get("function", "count")
-        column = str(aggregate.get("column") or "*").strip()  # Empty string -> *
+        function = r.text(aggregate.get("function", "count"), "a function name")
+        column = r.text(aggregate.get("column") or "*")  # Empty string -> *
         distinct = bool(aggregate.get("distinct"))
         if column.lower().startswith("distinct "):
             column, distinct = column[len("distinct ") :].strip(), True
         text = f"{function}({'distinct ' if distinct else ''}{r.name(column)})"
         if not alias:
             alias = f"{function}_{column}" if column != "*" else None
-    return f"{text} as {r.alias(str(alias))}" if alias else text
+    return f"{text} as {r.alias(alias)}" if alias else str(text)
 
 
 def _from_json(transform: dict[str, t.Any], r: t.Any) -> list[str]:
-    dimensions = transform.get("dimensions") or []
+    dimensions = r.items(transform.get("dimensions"))
     if not dimensions:
         return []
     keys = ", ".join(_dimension(dim, r) for dim in dimensions)
-    aggregates = [_aggregate_text(a, r) for a in (transform.get("aggregates") or [])]
+    aggregates = [_aggregate_text(a, r) for a in r.items(transform.get("aggregates"))]
     if not aggregates:
         return [f"group by {keys}"]
     return [f"group by {keys} (", "  " + ",\n    ".join(aggregates), ")"]
