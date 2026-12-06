@@ -14,6 +14,7 @@ from sqlglot.dialects.dialect import Dialect
 from sqlglot.optimizer.qualify_columns import qualify_columns
 
 from asql.config import CompileSettings
+from asql.dialect.staging import read_by
 from asql.dialect_features import supports_column_exclude
 from asql.errors import ASQLDialectError
 from asql.stdlib.diagnostics.targets import TARGET_STAR_NEEDS_SCHEMA
@@ -108,12 +109,8 @@ def _quote_tables_as_written(stmt: exp.Expr) -> None:
         for source in sources:
             if source is None:
                 continue
-            relation = source.this
-            alias = relation.args.get("alias")
-            name = alias.this if isinstance(alias, exp.TableAlias) else alias
-            if not isinstance(name, exp.Identifier) and isinstance(relation, exp.Table):
-                name = relation.this
-            if isinstance(name, exp.Identifier) and name.quoted:
+            name = read_by(source.this)
+            if name is not None and name.quoted:
                 quoted[name.name] = name
         if not quoted:
             continue

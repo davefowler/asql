@@ -147,16 +147,22 @@ def reads_output_by_name(
     return output_reading(select, key, reads_input) == "name"
 
 
-def _read_by(source: exp.Expr) -> exp.Identifier:
-    """The name `source` is read by (its alias, else its name), quoted as
-    it was written."""
+def read_by(source: exp.Expr) -> exp.Identifier | None:
+    """The name a source of a FROM or a join is read by: its alias, else
+    (for a table) its name; the node as written, quoted or not. None where
+    it has neither."""
     alias = source.args.get("alias")
     name = alias.this if isinstance(alias, exp.TableAlias) else alias
-    if not isinstance(name, exp.Identifier) and isinstance(source, exp.Table):
-        name = source.this
-    if isinstance(name, exp.Identifier):
-        return name.copy()
-    return exp.to_identifier(source.alias_or_name)
+    if not isinstance(name, exp.Identifier):
+        table = source.this if isinstance(source, exp.Alias) else source
+        name = table.this if isinstance(table, exp.Table) else None
+    return name if isinstance(name, exp.Identifier) else None
+
+
+def read_by_name(source: exp.Expr) -> exp.Identifier:
+    """A copy of `read_by(source)`, or the name sqlglot gives it."""
+    name = read_by(source)
+    return name.copy() if name is not None else exp.to_identifier(source.alias_or_name)
 
 
 def folded(name: exp.Expr | str) -> str:
@@ -553,7 +559,9 @@ def _repoint(column: exp.Column, schema: t.Any) -> None:
             # name next to a join or from inside a subquery.
             bare = direct and not scope.args.get("joins")
             column.set("this", output.copy())
-            column.set("table", None if bare else _read_by(scope.args["from_"].this))
+            column.set(
+                "table", None if bare else read_by_name(scope.args["from_"].this)
+            )
             column.set("db", None)
             column.set("catalog", None)
             return

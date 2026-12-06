@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from sqlglot import exp
 
-from asql.dialect.staging import folded
+from asql.dialect.staging import folded, read_by
 from asql.errors import ASQLCompilationError
 from asql.stdlib.diagnostics.joins import STAR_COLUMN_NEEDS_TABLE
 
@@ -22,13 +22,8 @@ def _collect_joined_tables(expression: exp.Expr) -> list[exp.Identifier]:
     sources += [join.this for join in expression.args.get("joins") or []]
     for source in sources:
         table = source.this if isinstance(source, exp.Alias) else source
-        if not isinstance(table, exp.Table):
-            continue
-        alias = source.args.get("alias")
-        name = alias.this if isinstance(alias, exp.TableAlias) else alias
-        if not isinstance(name, exp.Identifier):
-            name = table.this
-        if isinstance(name, exp.Identifier):
+        name = read_by(source) if isinstance(table, exp.Table) else None
+        if name is not None:
             refs.append(name)
     return refs
 
