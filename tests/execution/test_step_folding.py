@@ -816,6 +816,36 @@ class TestSelectDistinctOn:
         assert [g for g, _ in _rows(dup, query)] == ["a", "b"]
 
 
+class TestAPivotInsideAJoinedSubquery:
+    """`join b pivot ...` leaves the pivot to be the next step. A query in
+    parentheses in the joined source is a query of its own: its pivots are
+    its own."""
+
+    ON = "as bb on dup.g = bb.g select dup.x, bb.g"
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "(from names pivot count(*) by name values ('A') group by g)",
+            "(select * from names pivot (count(*) for name in ('A')))",
+        ],
+    )
+    def test_is_that_subquery_s(
+        self, dup: duckdb.DuckDBPyConnection, source: str
+    ) -> None:
+        # Was ERR-SYNTAX: Expecting ).
+        rows = _rows(dup, f"from dup & {source} {self.ON}")
+        assert rows == [(1, "a"), (1, "a"), (2, "a")]
+
+    def test_after_the_subquery_it_is_the_next_step(self) -> None:
+        (sql,) = asql.transpile(
+            "from dup & (from names) as bb on dup.g = bb.g "
+            "pivot count(*) by name values ('A')"
+        )
+        tree = sqlglot.parse_one(sql, read="duckdb")
+        assert not any(join.this.args.get("pivots") for join in tree.find_all(exp.Join))
+
+
 class TestHavingBelongsToItsGroupBy:
     @pytest.mark.parametrize(
         "query",

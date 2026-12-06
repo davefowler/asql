@@ -235,6 +235,17 @@ class ASQLParser(Parser):
 
     _pivots_are_steps = False
 
+    @contextlib.contextmanager
+    def _nested_query(self) -> t.Iterator[None]:
+        """A query inside another starts with none of what the parser holds
+        about the place the outer one was at: `join (from b pivot ...) as b`
+        is inside `pivots_as_steps`, and the pivot is the inner query's."""
+        before, self._pivots_are_steps = self._pivots_are_steps, False
+        try:
+            yield
+        finally:
+            self._pivots_are_steps = before
+
     def _parse_pivots(self) -> list[exp.Pivot] | None:
         if self._pivots_are_steps:
             return None
@@ -1548,9 +1559,10 @@ class ASQLParser(Parser):
         return self._parse_asql_trailing_transforms(parsed)
 
     def _parse_wrapped_select(self, table: bool = False) -> exp.Expr | None:
-        if self._curr and self._curr.token_type == TokenType.FROM:
-            return self._parse_query(nested=True)
-        return super()._parse_wrapped_select(table=table)
+        with self._nested_query():
+            if self._curr and self._curr.token_type == TokenType.FROM:
+                return self._parse_query(nested=True)
+            return super()._parse_wrapped_select(table=table)
 
     def _parse_select_query(
         self,
@@ -1567,9 +1579,10 @@ class ASQLParser(Parser):
             and self._curr
             and self._curr.token_type == TokenType.FROM
         ):
-            return self._parse_query(
-                nested=True, parse_set_operation=parse_set_operation
-            )
+            with self._nested_query():
+                return self._parse_query(
+                    nested=True, parse_set_operation=parse_set_operation
+                )
         return super()._parse_select_query(
             nested=nested,
             table=table,
