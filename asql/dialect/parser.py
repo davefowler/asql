@@ -67,6 +67,8 @@ _T = t.TypeVar("_T")
 
 # The tables a `def` adds to, shadowed per parser instance.
 _DEFINITION_TABLES = ("FUNCTIONS", "STEPS", "WORD_STEPS", "RESERVED_STEP_WORDS")
+# How many settings' worth of a plugin set's `def` blocks are kept parsed.
+_DEFINITION_CACHE_SIZE = 8
 
 
 class ASQLParser(Parser):
@@ -687,6 +689,14 @@ class ASQLParser(Parser):
         kept = getattr(dialect, "_definition_tables", None)
         if kept is not None and kept[0] == settings:
             return t.cast("dict[str, t.Any]", kept[1])
+        # Read before, by another dialect instance with these settings (a
+        # compile makes a new instance each time): what a `def` builds is
+        # handed the calling dialect and keeps none of its own.
+        cache = type(self)._definition_cache()
+        for cached_settings, cached in cache:
+            if cached_settings == settings:
+                dialect._definition_tables = (settings, cached)
+                return cached
         tables: dict[str, t.Any] = {}
         loader = type(self)(dialect=dialect)
         try:
@@ -710,7 +720,19 @@ class ASQLParser(Parser):
             dialect._definition_tables = None
             raise
         dialect._definition_tables = (settings, tables)
+        cache.append((settings, tables))
+        del cache[:-_DEFINITION_CACHE_SIZE]
         return tables
+
+    @classmethod
+    def _definition_cache(cls) -> list[tuple[dict[str, t.Any], dict[str, t.Any]]]:
+        """(settings, tables) pairs read so far by parsers of this class,
+        the most recent last. A class has one registry, so one set of blocks."""
+        if "_definitions_read" not in cls.__dict__:
+            cls._definitions_read = []
+        return cls._definitions_read
+
+    _definitions_read: t.ClassVar[list[tuple[dict[str, t.Any], dict[str, t.Any]]]]
 
     def parse_into(
         self,
@@ -845,10 +867,15 @@ class ASQLParser(Parser):
                     name=name,
                 )
 
-        def build(args: list[t.Any]) -> exp.Expr:
-            macros.note_levels(self.dialect, levels[0])
+        def build(args: list[t.Any], dialect: t.Any = None) -> exp.Expr:
+            # The dialect of the query that calls it, whose expansion budget
+            # it is charged to: a plugin's definition outlives the dialect
+            # instance it was read under.
+            if dialect is None:
+                raise TypeError(f"{name}() needs the dialect")
+            macros.note_levels(dialect, levels[0])
             return remember_call(
-                name, args, macros.expand(name, params, body, args, self.dialect)
+                name, args, macros.expand(name, params, body, args, dialect)
             )
 
         self.FUNCTIONS = {**self.FUNCTIONS, upper: build}  # type: ignore[misc]

@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The limits on a query have codes: `ERR-DEF-EXPANSION-LIMIT` and `ERR-DEF-TOO-DEEP` for definitions that multiply or stand too deep, `ERR-NESTED-TOO-DEEPLY` for a query deeper than can be compiled, `ERR-SETTING-NOT-INLINE` for `SET max_def_expansion`; `SELECT *` over `JOIN ... USING` in SQL → ASQL is `ERR-SQL-JOIN-USING`. The playground's own refusals of a request are `ERR-REQUEST-SERVER-SETTING` and `ERR-REQUEST-DIALECT-NAME`
 
 ### Changed
+- `ASQL.with_plugins` / `VisualASQL.with_plugins` look a known plugin set up without building a registry, no longer import every sqlglot dialect the first time, and a plugin's `def` blocks are parsed once per plugin set and settings, not once per compile (a definition is charged to the expansion budget of the query that calls it, as before)
 - `import asql` no longer imports `inflect` (about 560 ms of a 640 ms import): it is loaded by the first query that matches a table name to a key (`asql.schema.inflect_engine()`)
 - The registry builds its function tables (`function_builders()`, `natural_functions()`, `spoken_functions()`) once: the shorthand passes asked for them per statement, wrapping every builder again each time
 - A ranking step refuses a direction given twice (`first by -created_at desc`, `ERR-ORDER-DIRECTION-TWICE`); `except ((a))` asks for column names instead of a query

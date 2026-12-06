@@ -92,36 +92,46 @@ class ASQL(Dialect):
         `asql.transpile(query, plugins=[my_plugin])` is the short form. The
         class is built once per plugin set.
         """
-        registry = cls.REGISTRY.extended(plugins)
-        if registry is cls.REGISTRY:
+        # Looked up before any registry is built: a registry checks every
+        # registration of every plugin against the others.
+        base = cls.REGISTRY.plugins
+        added = {id(p): p for p in plugins if p not in base}
+        if not added:
             return cls
-        key = (id(cls), *((id(p), p.revision) for p in registry.plugins))
-        if key not in cls._extended:
-            name = f"{cls.__name__}Extended"
-            extended = type(
-                name,
-                (cls,),
-                {
-                    "REGISTRY": registry,
-                    "SUPPORTED_SETTINGS": {
-                        "version",
-                        "normalization_strategy",
-                        *registry.settings,
-                    },
-                    "SETTING_DEFAULTS": registry.setting_defaults(),
-                    "Parser": cls.parser_class.for_registry(registry),  # type: ignore[attr-defined]
-                    "Generator": cls.generator_class.for_registry(registry),  # type: ignore[attr-defined]
-                    "__module__": cls.__module__,
+        key = (id(cls), *((id(p), p.revision) for p in added.values()))
+        found = cls._extended.get(key)
+        if found is not None:
+            return found
+        registry = cls.REGISTRY.extended(plugins)
+        name = f"{cls.__name__}Extended"
+        extended = type(
+            name,
+            (cls,),
+            {
+                "REGISTRY": registry,
+                "SUPPORTED_SETTINGS": {
+                    "version",
+                    "normalization_strategy",
+                    *registry.settings,
                 },
-            )
-            # sqlglot files every Dialect subclass under its lower-cased name;
-            # a generated class is reached through this method, not by name.
-            Dialect.classes.pop(name.lower(), None)
-            # Parse the plugins' `def` blocks now, so a mistake in one is
-            # reported when the plugins are loaded and not at the first query.
-            extended().parser()._load_shared_definitions()
-            cls._extended[key] = extended
-        return cls._extended[key]
+                "SETTING_DEFAULTS": registry.setting_defaults(),
+                "Parser": cls.parser_class.for_registry(registry),  # type: ignore[attr-defined]
+                "Generator": cls.generator_class.for_registry(registry),  # type: ignore[attr-defined]
+                "__module__": cls.__module__,
+            },
+        )
+        # sqlglot files every Dialect subclass under its lower-cased name;
+        # a generated class is reached through this method, not by name.
+        # (`_classes`: the public `classes` imports every dialect sqlglot
+        # ships before it answers.)
+        Dialect._classes.pop(name.lower(), None)
+        # Parse the plugins' `def` blocks now, so a mistake in one is
+        # reported when the plugins are loaded and not at the first query.
+        extended().parser()._load_shared_definitions()
+        # The key holds ids: the class keeps its registry, and so the
+        # plugins, alive for as long as the entry is there.
+        cls._extended[key] = extended
+        return extended
 
     def __init__(self, **kwargs: object) -> None:
         """Initialize ASQL dialect with settings.

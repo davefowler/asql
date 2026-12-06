@@ -60,8 +60,8 @@ class VisualASQL(Dialect):
         asql_dialect = cls.ASQL_DIALECT.with_plugins(plugins)
         if asql_dialect is cls.ASQL_DIALECT:
             return cls
-        registry = asql_dialect.REGISTRY
-        key = (id(cls), *((id(p), p.revision) for p in registry.plugins))
+        # One ASQL class per plugin set (it holds the plugins), so it is the key.
+        key = (id(cls), id(asql_dialect))
         if key not in cls._extended:
             name = f"{cls.__name__}Extended"
             cls._extended[key] = type(
@@ -70,11 +70,13 @@ class VisualASQL(Dialect):
                 {
                     "ASQL_DIALECT": asql_dialect,
                     "Parser": asql_dialect.parser_class,
-                    "Generator": VisualASQLGenerator.for_registry(registry),
+                    "Generator": VisualASQLGenerator.for_registry(
+                        asql_dialect.REGISTRY
+                    ),
                     "__module__": cls.__module__,
                 },
             )
-            Dialect.classes.pop(name.lower(), None)
+            Dialect._classes.pop(name.lower(), None)
         return cls._extended[key]
 
     def parse(self, sql: str, **opts: t.Any) -> list[exp.Expr | None]:
