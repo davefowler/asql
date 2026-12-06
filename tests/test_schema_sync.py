@@ -8,6 +8,8 @@ hand-written overlay (`asql/ui-overlay.json`) by `asql.ui_schema`;
 import json
 from pathlib import Path
 
+import pytest
+
 from asql.ui_schema import get_schema
 
 
@@ -600,13 +602,13 @@ class TestRegistryIsTheSourceOfTruth:
             "docs/static/asql-vocabulary.js is out of date: run `just vocabulary`"
         )
 
-    def test_the_highlighters_keep_no_word_list_of_their_own(self):
-        """The playground's CodeMirror mode and the docs' highlight.js
-        language read their words from the vocabulary script; a name written
-        into either is a second list that will go stale."""
+    @staticmethod
+    def _words_written_into(text: str) -> set[str]:
+        """The words and phrases of the language that a highlighter script
+        spells out itself, however it lays them out."""
         import re
 
-        from asql.editor import DOCS_VOCABULARY_JS, VOCABULARY_JS, vocabulary
+        from asql.editor import vocabulary
 
         words = vocabulary()
         named = {
@@ -614,33 +616,68 @@ class TestRegistryIsTheSourceOfTruth:
             *words["builtins"],
             *words["keywords"],
             *words["grammar"],
+            *words["phrases"],
             *(word for phrase in words["phrases"] for word in phrase.split()),
         }
         # CodeMirror and highlight.js style names that are also ASQL words,
         # and the literal `null` (of `is null`).
         styles = {"number", "def", "null"}
+        # Comments describe the language in its own words.
+        code = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+        code = "\n".join(
+            line for line in code.splitlines() if not line.lstrip().startswith("//")
+        )
+        found: set[str] = set()
+        # A quoted word or phrase, in either case: `'sum'`, `'GROUP BY'`.
+        found |= set(re.findall(r"""['"]([A-Za-z_ ]+)['"]""", code))
+        # A word as the key of a set: `{ from: true, sum: 1 }`.
+        found |= set(re.findall(r"([A-Za-z_]+)\s*:\s*(?:true|1)\b", code))
+        # A word spelled into a pattern: `/^group\s+by/`, `(sum|avg)`.
+        found |= set(
+            re.findall(r"(?<![A-Za-z_.$])([A-Za-z_]+)(?=\\+s[+*]|\|[A-Za-z(])", code)
+        )
+        found |= set(re.findall(r"(?:\\+s[+*]|[A-Za-z)]\|)([A-Za-z_]+)", code))
+        # What a regex literal spells, escapes and character classes aside:
+        # `/^group by/i`.
+        for literal in re.findall(
+            r"/(?![/*\s])((?:\\.|\[(?:\\.|[^\]\n])*\]|[^/\\\n\[])+)/[gimsuy]*", code
+        ):
+            bare = re.sub(r"\\.|\[(?:\\.|[^\]])*\]", "\x00", literal)
+            for run in re.findall(r"[A-Za-z_]+(?: [A-Za-z_]+)*", bare):
+                found |= {run, *run.split()}
+        return ({word.lower() for word in found} & named) - styles
+
+    def test_the_highlighters_keep_no_word_list_of_their_own(self):
+        """The playground's CodeMirror mode and the docs' highlight.js
+        language read their words from the vocabulary script; a name written
+        into either is a second list that will go stale."""
+        from asql.editor import DOCS_VOCABULARY_JS, VOCABULARY_JS
+
         for script in (
             VOCABULARY_JS.with_name("asql-mode.js"),
             DOCS_VOCABULARY_JS.with_name("asql-lang.js"),
         ):
             text = script.read_text()
             assert "ASQL_VOCABULARY" in text
-            # Comments describe the language in its own words.
-            code = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-            code = "\n".join(
-                line for line in code.splitlines() if not line.lstrip().startswith("//")
-            )
-            # A quoted word of the language, however the list is laid out.
-            # The few allowed are token styles the script returns.
-            quoted = set(re.findall(r"""['"]([a-z_ ]+)['"]""", code)) & named
-            assert quoted <= styles, f"{script.name} lists {sorted(quoted - styles)}"
-            # A word spelled into a pattern: `/^group\s+by/`, `(sum|avg)`.
-            in_patterns = set(
-                re.findall(r"(?<![A-Za-z_.$])([a-z_]+)(?=\\+s[+*]|\|[a-z(])", code)
-            ) | set(re.findall(r"(?:\\+s[+*]|[a-z)]\|)([a-z_]+)", code))
-            assert not in_patterns & named, (
-                f"{script.name} spells {sorted(in_patterns & named)} into a pattern"
-            )
+            written = self._words_written_into(text)
+            assert not written, f"{script.name} spells out {sorted(written)}"
+
+    @pytest.mark.parametrize(
+        ("added", "caught"),
+        [
+            ("const more = ['group by', 'not in'];", {"group by", "not in"}),
+            ("const more = { from: true, sum: true };", {"from", "sum"}),
+            ("const more = ['FROM', 'Sum'];", {"from", "sum"}),
+            ("if (stream.match(/^group by/i)) return 'keyword';", {"group by"}),
+            ("const more = [\n  'from',\n  'sum'\n];", {"from", "sum"}),
+            ("const more = /^(sum|avg)\\b/;", {"sum", "avg"}),
+        ],
+    )
+    def test_a_word_list_added_to_a_highlighter_is_caught(self, added, caught):
+        from asql.editor import VOCABULARY_JS
+
+        text = VOCABULARY_JS.with_name("asql-mode.js").read_text()
+        assert caught <= self._words_written_into(f"{text}\n{added}\n")
 
     def test_vocabulary_names_every_word_once(self):
         from asql.editor import vocabulary
