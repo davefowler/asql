@@ -13,6 +13,7 @@ from sqlglot import exp
 from sqlglot.tokens import TokenType
 
 from asql.core.diagnostics import Declared
+from asql.core.steps import ORDER_BEFORE_PROJECTION as _ORDER_BEFORE_PROJECTION
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 
@@ -178,9 +179,9 @@ GROUP_STAGE = "asql_group_stage"
 STASHED = "asql_stashed"
 
 # Order.meta key: the `order by` was written before a step that set the
-# projection of the same SELECT (`order by created_at select amount as
-# created_at`), so its names are columns of the rows read, never the aliases.
-ORDER_BEFORE_PROJECTION = "asql_order_before_projection"
+# projection of the same SELECT (see `asql.core.steps`, which writes such
+# an ordering back where it was).
+ORDER_BEFORE_PROJECTION = _ORDER_BEFORE_PROJECTION
 
 # Alias.meta key: a projection the compiler added to carry an ORDER BY key
 # out of its SELECT. It is no alias of the query's: no other projection

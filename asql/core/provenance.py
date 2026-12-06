@@ -5,6 +5,10 @@ Sugar parses straight to its expansion: `days_since(x)` to `DATEDIFF(...)`,
 form on the expansion as an `Origin`, for every function call and word
 operator, whichever plugin defined it. The printers that give ASQL back
 (SQL → ASQL, the visual editor) read it to spell what was written.
+
+A pipeline step is recorded the same way, as a `StepOrigin` on each clause
+it filled (`asql.core.steps` says which those are): `sample 5` is an ORDER BY
+and a LIMIT that both say they were written as one `sample` step.
 """
 
 from __future__ import annotations
@@ -86,3 +90,36 @@ def origin_of(node: exp.Expr, kind: Kind | None = None) -> Origin | None:
     if isinstance(origin, Origin) and (kind is None or origin.kind == kind):
         return origin
     return None
+
+
+# On a clause node (Where, Order, Join, ...): the step that put it there.
+STEP_META = "asql_step"
+
+# On a Select: the step that set its projection, which has no node of its own.
+PROJECTION_STEP_META = "asql_projection_step"
+
+
+@dataclass(frozen=True, eq=False)
+class StepOrigin:
+    """A pipeline step as written, kept on every clause it filled.
+
+    - `keyword`: the step, as the registry names it (`SAMPLE`).
+    - `text`: the step's source text (`sample 5`), or None where there is
+      none to quote: the step came out of a `def`'s body.
+    - `slots`: the parts of the stage it filled (see `asql.core.steps.SLOTS`).
+    - `whole`: the text says all the step did: it filled only parts that
+      were empty. A step that added to a clause another step wrote (`where
+      a` then `where b` is one WHERE) is not its text alone.
+    - `args`: the operands read for a step registered with a `shape`
+      (`asql.core.shapes`), by name, as copies.
+    """
+
+    keyword: str
+    text: str | None
+    slots: tuple[str, ...]
+    whole: bool
+    args: t.Mapping[str, t.Any] | None = None
+
+    def __deepcopy__(self, memo: dict[int, t.Any]) -> StepOrigin:
+        """A copied clause shares its origin, as a copied call does."""
+        return self

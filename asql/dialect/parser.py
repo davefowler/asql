@@ -35,7 +35,7 @@ from sqlglot import exp
 from sqlglot.parser import Parser
 from sqlglot.tokens import Token, TokenType
 
-from asql.core import REMOVE, Context, Registry, macros
+from asql.core import REMOVE, Context, Registry, macros, steps as stage_steps
 from asql.core.diagnostics import (
     DEFINITION_RECURSION,
     SPAN_META,
@@ -59,6 +59,7 @@ from asql.core.provenance import (
     remember_call,
 )
 from asql.core.settings import SettingError
+from asql.core.shapes import kept
 from asql.core.targets import building
 from asql.dialect import staging
 from asql.dialect.staging import (
@@ -1440,7 +1441,22 @@ class ASQLParser(Parser):
             query = self._build_pipe_cte(query, [exp.Star()])
         order = query.args.get("order")
         projection = list(query.expressions)
-        result = t.cast("exp.Query | None", step.parse(self, query))
+        keyword_at = self._index - 1
+        before = stage_steps.snapshot(query)
+        # A step with a shape has its operands read for it.
+        operands = step.shape.read(self, step.keyword) if step.shape else None
+        result = t.cast("exp.Query | None", step.parse(self, query, **(operands or {})))
+        if transform_name in self.REGISTRY.steps:
+            # What the step filled says it was written as this step, for
+            # the printers (a `def`'s steps record themselves as they run).
+            stage_steps.record_step(
+                transform_name,
+                self._step_text(keyword_at),
+                query,
+                before,
+                result,
+                kept(operands) if operands is not None else None,
+            )
         if (
             order is not None
             and result is query
@@ -1450,6 +1466,18 @@ class ASQLParser(Parser):
         ):
             order.meta[staging.ORDER_BEFORE_PROJECTION] = True
         return result
+
+    def _step_text(self, keyword_at: int) -> str | None:
+        """The source text of the step whose keyword is token `keyword_at`
+        and whose last token was just consumed; None for a step out of a
+        `def`'s body, whose tokens are not a stretch of the query."""
+        if any(start <= keyword_at < end for _, start, end in self._expansions):
+            return None
+        first, last = self._tokens[keyword_at], self._prev
+        if last.end < first.start:
+            return None
+        text = self.sql[first.start : last.end + 1]
+        return text if text.upper().startswith(first.text.upper()) else None
 
     # sqlglot reads these clauses of a SELECT in whatever order they come.
     _ROW_LIMITS = frozenset({TokenType.LIMIT, TokenType.OFFSET, TokenType.FETCH})

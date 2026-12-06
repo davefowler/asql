@@ -38,6 +38,7 @@ from asql.core.hooks import (
 from asql.core.passes import order_passes
 from asql.core.provenance import remember_call
 from asql.core.settings import Group, Setting
+from asql.core.shapes import Shape
 from asql.core.targets import (
     TargetBuilder,
     building,
@@ -391,10 +392,18 @@ class Plugin:
         starts_with: t.Sequence[str] | t.Callable[[t.Any], bool] | None = None,
         doc: str | None = None,
         example: str = "",
+        slot: str | t.Sequence[str] | None = None,
+        recognise: t.Callable[[t.Any, t.Any], bool] | None = None,
+        print: t.Callable[[t.Any, t.Any, t.Any], t.Any] | None = None,  # noqa: A002
+        json: str | None = None,
+        to_json: t.Callable[[t.Any, t.Any, t.Any], t.Any] | None = None,
+        from_json: t.Callable[[dict[str, t.Any], t.Any], t.Any] | None = None,
+        shape: str | None = None,
     ) -> t.Callable[[F], F]:
-        """Register a pipeline step (see `StepDef` for the staging flags, and
-        for `guard` and `starts_with`, which say where the keyword is the
-        step and where a column of that name).
+        """Register a pipeline step (see `StepDef` for the staging flags, for
+        `guard` and `starts_with`, which say where the keyword is the step
+        and where a column of that name, and for the hooks that write the
+        step back: `print`, `to_json` / `from_json`, `slot`, `recognise`).
 
         @plugin.step("top", reads_output=False)
         def top(p, query):          # top 5 by revenue
@@ -407,12 +416,34 @@ class Plugin:
         `p` is the parser: sqlglot's methods (underscored), and ASQL's own
         without an underscore (`expect`, `close_stage`, `step_end`,
         `parse_step_expression`, ...; see `ASQLParser`).
+
+        A step that is words and operands in a fixed order says so in
+        `shape` (`asql.core.shapes`), and is parsed, printed back and kept
+        in the visual JSON from that:
+
+        @plugin.step("top", shape="<n:number> by <key:ordered>", reads_output=False)
+        def top(p, query, n, key):
+            return query.order_by(key, copy=False).limit(n, copy=False)
         """
 
         if token is None and len(keyword.split()) != 1:
             raise ValueError(
                 f"a step keyword is one word, not {keyword!r}: the rest of the "
                 "phrase is for the step's parser to match"
+            )
+        described = Shape(shape) if shape is not None else None
+        if described is not None and print is None and to_json is None:
+            # Kept in the JSON as a transform named after the step, its
+            # operands as text.
+            name = keyword.lower()
+            json = json or name
+            from_json = from_json or (
+                lambda transform, reader: described.spell(name, transform)
+            )
+        if (json is None) != (from_json is None):
+            raise ValueError(
+                f"step {keyword.lower()!r}: `json` names the transform type "
+                "`from_json` reads back; give both or neither"
             )
 
         if isinstance(starts_with, str):
@@ -436,6 +467,13 @@ class Plugin:
                     example=example,
                     guard=guard,
                     starts_with=starts,
+                    slot=slot if slot is None or isinstance(slot, str) else tuple(slot),
+                    recognise=recognise,
+                    print=print,
+                    json=json,
+                    to_json=to_json,
+                    from_json=from_json,
+                    shape=described,
                 )
             )
             return func
@@ -721,6 +759,10 @@ class Registry:
         self._tables: dict[str, t.Any] = {}
         # Longest word sequence first, so `starts with` wins over `starts`.
         self.operators.sort(key=lambda op: -len(op.words))
+        # Two steps that would write the same part of a query, or read the
+        # same JSON transform, are refused here, not when a query is printed.
+        self.steps_at("")
+        self.json_steps()
 
     def _table(self, name: str, build: t.Callable[[], _T]) -> _T:
         """`build()`, once per registry. The caller must not mutate it."""
@@ -867,6 +909,53 @@ class Registry:
                 )
             table[step.token] = step
         return table
+
+    def steps_at(self, slot: str) -> tuple[StepDef, ...]:
+        """The steps a node in `slot` of a stage may be when nothing says
+        which wrote it: those that `recognise` their own, then the slot's
+        own step. A plugin's are asked before the ones it was added to."""
+
+        def build() -> dict[str, tuple[StepDef, ...]]:
+            recognisers: dict[str, list[StepDef]] = {}
+            owners: dict[str, StepDef] = {}
+            for step in self.steps.values():
+                for at in step.slots:
+                    if step.recognise is not None:
+                        recognisers.setdefault(at, []).insert(0, step)
+                    elif at in owners:
+                        raise ValueError(
+                            f"steps {owners[at].keyword.lower()!r} and "
+                            f"{step.keyword.lower()!r} both write the {at!r} "
+                            "slot; give one a `recognise` hook"
+                        )
+                    else:
+                        owners[at] = step
+            return {
+                at: (*recognisers.get(at, []), *([owners[at]] if at in owners else []))
+                for at in {*recognisers, *owners}
+            }
+
+        return self._table("steps_at", build).get(slot, ())
+
+    def json_steps(self) -> t.Mapping[str, StepDef]:
+        """Visual JSON transform type → the step that reads it back."""
+
+        def build() -> dict[str, StepDef]:
+            table: dict[str, StepDef] = {}
+            for step in self.steps.values():
+                if step.json is None:
+                    continue
+                holder = table.get(step.json)
+                if holder is not None and holder.from_json is not step.from_json:
+                    raise ValueError(
+                        f"steps {holder.keyword.lower()!r} and "
+                        f"{step.keyword.lower()!r} both read the JSON "
+                        f"transform {step.json!r}"
+                    )
+                table.setdefault(step.json, step)
+            return table
+
+        return self._table("json_steps", build)
 
     def word_steps(self) -> frozenset[str]:
         """Keywords of the steps matched as words."""
