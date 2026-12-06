@@ -253,7 +253,11 @@ def _from_json(transform: dict[str, t.Any], r: t.Any) -> list[str]:
     if not dimensions:
         if aggregates:
             # The aggregates would be left out without a word.
-            raise r.wrong(given, "the keys of a `group by` with aggregates")
+            raise r.wrong(
+                given,
+                "the keys of a `group by` with aggregates",
+                at=r.place(transform, "dimensions"),
+            )
         return []
     keys = ", ".join(_dimension(dim, r) for dim in dimensions)
     if not aggregates:

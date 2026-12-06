@@ -218,9 +218,10 @@ def _replace_text(transform: dict[str, t.Any], r: t.Any) -> list[str]:
     for column in r.items(transform.get("columns")):
         if isinstance(column, dict):
             name = column.get("name")
+            column_name = r.name(name, "a column")
             expression = column.get("expression")
             expression = r.text(name if r.nothing(expression) else expression)
-            replaced.append(f"{r.name(name, 'a column')} with {expression}")
+            replaced.append(f"{column_name} with {expression}")
         else:
             replaced.append(r.text(column, "a replacement", needed=True))
     return [f"replace {', '.join(replaced)}"] if replaced else []

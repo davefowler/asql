@@ -454,7 +454,8 @@ class ASQLGenerator(Generator):
                 # `--y` would start a comment
                 return f"-({col}){nulls}" if col.startswith("-") else f"-{col}{nulls}"
             return f"{col} DESC{nulls}"
-        return f"{col}{nulls}"
+        # An ascending `-y` would read as `y`, descending.
+        return f"({col}){nulls}" if col.startswith("-") else f"{col}{nulls}"
 
     def cast_sql(self, expression: exp.Cast, safe_prefix: str | None = None) -> str:
         """Generate ASQL cast syntax based on settings.

@@ -603,9 +603,11 @@ def _in_place() -> Plugin:
     return plugin
 
 
-def _written_or_refused(query: str, plugins: list[Plugin], write: str) -> str | None:
+def _written_or_refused(
+    query: str, plugins: list[Plugin], write: str, refused_with: str | None = None
+) -> str | None:
     """`query` written as `write` and read back: checked to compile to what
-    `query` does, or None when the writer refuses it with a code."""
+    `query` does, or None when the writer refuses it with `refused_with`."""
     registry = ASQL.with_plugins(plugins).REGISTRY
     expected = asql.transpile(query, plugins=plugins)
     code = None
@@ -614,16 +616,13 @@ def _written_or_refused(query: str, plugins: list[Plugin], write: str) -> str | 
     except ASQLCompilationError as refused:
         code = refused.code
     if code is not None:
-        assert code in _REFUSALS
+        assert code == refused_with
         return None
     if write == "visual_asql":
         written = json_to_asql(json.loads(written), registry)
     again = asql.transpile(written, plugins=plugins)
     assert _sql_trees(again) == _sql_trees(expected), written
     return written
-
-
-_REFUSALS = ("ERR-STEP-NOT-WRITTEN", "ERR-STEP-PRINT-HOOK", "ERR-ASQL-NOT-READ-BACK")
 
 
 def _sql_trees(statements: list[str]) -> list[exp.Expr]:
@@ -655,10 +654,73 @@ def _newest_with_a_hook() -> Plugin:
     return plugin
 
 
-class TestWhatIsComparedWhenReadingBack:
-    """Like with like: SQL that was never ASQL is not held to the SQL ASQL
-    would compile it to where the two say the same."""
+def _dedupe_on() -> Plugin:
+    """`dedupe_on <column>`: DISTINCT ON, which has no plain clause."""
+    plugin = Plugin("dedupe")
 
+    def written(stage: t.Any, distinct: exp.Distinct, w: t.Any) -> str:
+        return "dedupe_on " + ", ".join(w.sql(e) for e in distinct.args["on"])
+
+    @plugin.step(
+        "dedupe_on",
+        reads_output=False,
+        slot="distinct",
+        recognise=lambda stage, distinct: distinct.args.get("on") is not None,
+        print=written,
+    )
+    def dedupe_on(p: t.Any, query: exp.Query) -> exp.Query:
+        key = p.expect(p._parse_column(), "a column", after="dedupe_on")
+        return t.cast(exp.Select, query).distinct(key, copy=False)
+
+    return plugin
+
+
+# What the plain writer writes as ASQL that reads as something else: older
+# than the check, and no business of a spelling beside it (issue 47).
+_NOT_FAITHFUL = {
+    "a comparison with NULL": "SELECT * FROM t WHERE b = NULL",
+    "a column ASQL names": "SELECT upper(a), b FROM t",
+    "an aggregate ASQL names": "SELECT a, sum(b) FROM t GROUP BY a",
+    "?? under an operator": "SELECT COALESCE(x, 0) / y AS r, a FROM t",
+}
+
+
+@pytest.mark.parametrize("inner", list(_NOT_FAITHFUL.values()), ids=list(_NOT_FAITHFUL))
+class TestWhatASpellingIsHeldTo:
+    """The plain clauses of the same tree, not the tree: what the plain
+    writer says differently is the same with and without the spelling, and
+    neither refuses the query nor changes what is written beside it."""
+
+    def test_a_spelling_of_the_language_is_written_as_without_it(
+        self, inner: str
+    ) -> None:
+        without = f"WITH x AS ({inner}) SELECT * FROM x"
+        sql = f"WITH x AS ({inner}) SELECT * EXCLUDE (a) FROM x"
+        (plain,) = sqlglot.transpile(without, read="duckdb", write="asql")
+        assert sqlglot.transpile(sql, read="duckdb", write="asql") == [
+            f"{plain}\nexcept a"
+        ]
+
+        # The JSON is what it is without the step, and the step.
+        def through_json(sql: str) -> str:
+            (visual,) = sqlglot.transpile(sql, read="duckdb", write="visual_asql")
+            return json_to_asql(json.loads(visual))
+
+        assert through_json(sql) == f"{through_json(without)}\n  except a"
+
+    def test_a_plugins_hook_is_written_as_the_clause_it_stands_for(
+        self, inner: str
+    ) -> None:
+        sql = f"{inner} ORDER BY a DESC"
+        (plain,) = sqlglot.transpile(sql, read="duckdb", write="asql")
+        assert plain.endswith("\norder by -a")
+        dialect = ASQL.with_plugins([_newest_with_a_hook()])
+        assert sqlglot.transpile(sql, read="duckdb", write=dialect) == [
+            plain.removesuffix("order by -a") + "newest a"
+        ]
+
+
+class TestWhatIsComparedWhenReadingBack:
     def test_a_star_over_a_join_is_the_tables_stars(self) -> None:
         # ASQL writes `*` over a join as `t.*, u.*`.
         dialect = ASQL.with_plugins([_newest_with_a_hook()])
@@ -666,16 +728,6 @@ class TestWhatIsComparedWhenReadingBack:
         assert sqlglot.transpile(sql, read="duckdb", write=dialect) == [
             "from t\n& u on t.id = u.id\nnewest a"
         ]
-
-    def test_a_mismatch_the_hook_did_not_make_does_not_name_it(self) -> None:
-        # `b = NULL` is written `b = NULL`, which ASQL reads as IS NULL
-        # (older than the check): not what `newest` wrote.
-        dialect = ASQL.with_plugins([_newest_with_a_hook()])
-        sql = "SELECT * FROM t WHERE b = NULL ORDER BY a DESC"
-        with pytest.raises(ASQLCompilationError) as raised:
-            sqlglot.transpile(sql, read="duckdb", write=dialect)
-        assert raised.value.code == "ERR-ASQL-NOT-READ-BACK"
-        assert "newest" not in str(raised.value)
 
     def test_a_hook_that_wrote_another_query_is_named(self) -> None:
         plugin = Plugin("newest")
@@ -692,32 +744,53 @@ class TestWhatIsComparedWhenReadingBack:
             return query.order_by(exp.Ordered(this=key, desc=True), copy=False)
 
         dialect = ASQL.with_plugins([plugin])
-        with pytest.raises(ASQLCompilationError) as raised:
-            sqlglot.transpile(
-                "SELECT * FROM t ORDER BY a", read="duckdb", write=dialect
-            )
-        assert raised.value.code == "ERR-STEP-PRINT-HOOK"
-        assert "`newest`" in str(raised.value)
-
-
-class TestAStatementThatCannotBeWrittenToReadBack:
-    """Checked, and found to read as another query however it is written:
-    refused, not handed over."""
-
-    SQL = "WITH x AS (SELECT * FROM t WHERE b = NULL) SELECT * EXCLUDE (a) FROM x"
-
-    @pytest.mark.parametrize("write", ["asql", "visual_asql"])
-    def test_is_a_coded_error_that_says_what_differs(self, write: str) -> None:
-        with pytest.raises(ASQLCompilationError) as raised:
-            sqlglot.transpile(self.SQL, read="duckdb", write=write)
-        assert raised.value.code == "ERR-ASQL-NOT-READ-BACK"
-        assert "IS NULL" in str(raised.value) and "= NULL" in str(raised.value)
+        for sql in ("SELECT * FROM t ORDER BY a", "SELECT upper(a) FROM t ORDER BY a"):
+            with pytest.raises(ASQLCompilationError) as raised:
+                sqlglot.transpile(sql, read="duckdb", write=dialect)
+            assert raised.value.code == "ERR-STEP-PRINT-HOOK"
+            assert "`newest`" in str(raised.value)
 
     def test_a_statement_of_plain_clauses_is_not_checked(self) -> None:
         # Not in this change: the plain writer is as it was (issue 47).
         assert sqlglot.transpile(
             "SELECT * FROM t WHERE b = NULL", read="duckdb", write="asql"
         ) == ["from t\nwhere b = NULL"]
+
+
+class TestAHookWithNothingToBeHeldTo:
+    """What the step built has no plain clauses that read as the query:
+    the hook is not called wrong, and its text is not handed over
+    unchecked."""
+
+    def test_a_hook_that_reads_back_is_written(self) -> None:
+        dialect = ASQL.with_plugins([_dedupe_on()])
+        sql = "SELECT DISTINCT ON (a) * FROM t"
+        assert sqlglot.transpile(sql, read="duckdb", write=dialect) == [
+            "from t\ndedupe_on a"
+        ]
+
+    SQL = "SELECT DISTINCT ON (a) * FROM t WHERE b = NULL"
+
+    def test_one_that_cannot_be_checked_is_refused_and_not_blamed(self) -> None:
+        # `b = NULL` reads as IS NULL, and DISTINCT ON as plain clauses is a
+        # `per ... first by`, which compiles to another SQL.
+        dialect = ASQL.with_plugins([_dedupe_on()])
+        with pytest.raises(ASQLCompilationError) as raised:
+            sqlglot.transpile(self.SQL, read="duckdb", write=dialect)
+        assert raised.value.code == "ERR-STEP-NOT-VERIFIED"
+        assert "`dedupe_on`" in str(raised.value)
+        assert "cannot be checked" in str(raised.value)
+        assert "ERR-STEP-PRINT-HOOK" not in str(raised.value)
+
+    def test_the_json_has_the_sql_to_hold_it_to(self) -> None:
+        # Its plain form of a DISTINCT ON is the SQL, which compiles to
+        # what the step's text does.
+        visual = sqlglot.Dialect.get_or_raise("visual_asql").with_plugins(
+            [_dedupe_on()]
+        )
+        (written,) = sqlglot.transpile(self.SQL, read="duckdb", write=visual)
+        registry = ASQL.with_plugins([_dedupe_on()]).REGISTRY
+        assert json_to_asql(json.loads(written), registry).endswith("\n  dedupe_on a")
 
 
 class TestACrashWhileReadingBack:
@@ -742,11 +815,27 @@ class TestEverySpellingIsReadBack:
     """Not only the steps found by what a SELECT looks like: whatever a
     hook of the language writes that is not the plain clause."""
 
-    def test_a_descending_key_that_starts_with_a_minus(self) -> None:
-        # `--y` would start a comment.
-        sql = "SELECT * FROM t ORDER BY -y DESC"
-        (text,) = sqlglot.transpile(sql, read="duckdb", write="asql")
-        assert _sql_trees(asql.transpile(text)) == _sql_trees([sql])
+    @pytest.mark.parametrize("write", ["asql", "visual_asql"])
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "-y DESC",  # `--y` would start a comment
+            "-y DESC NULLS FIRST",
+            # Ascending: a leading `-` would read as descending.
+            "-y",
+            "-y + z",
+            "-y NULLS FIRST",
+            "-y NULLS LAST",
+        ],
+    )
+    def test_a_key_that_starts_with_a_minus(self, key: str, write: str) -> None:
+        sql = f"SELECT * FROM t ORDER BY {key}"
+        (text,) = sqlglot.transpile(sql, read="duckdb", write=write)
+        assert _sql_trees(asql.transpile(text, read=write)) == _sql_trees([sql])
+
+    def test_a_ranking_key_that_starts_with_a_minus(self) -> None:
+        (text,) = asql.transpile("from t per a first by (-y)", write="asql")
+        assert asql.transpile(text) == asql.transpile("from t per a first by (-y)")
 
     def test_a_join_written_by_its_word_is_noted(self) -> None:
         from asql.dialect.reads_back import Spelled
@@ -786,7 +875,10 @@ class TestAStepThatLeavesNoRecord:
 
     def test_one_that_adds_a_cte(self, write: str) -> None:
         # Its CTE is written as a pipeline, and its text would add it again.
-        assert _written_or_refused("from t withc", [_in_place()], write) is None
+        refused = "ERR-STEP-NOT-WRITTEN"
+        assert (
+            _written_or_refused("from t withc", [_in_place()], write, refused) is None
+        )
 
     def test_one_that_leaves_the_query_alone_is_written(self, write: str) -> None:
         written = _written_or_refused("from t newest x", [_in_place()], write)

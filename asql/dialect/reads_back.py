@@ -1,33 +1,45 @@
 """A writer reads what it wrote before it hands it over.
 
-A step is written by its spelling (`except a`, `sample 5`, a plugin's
-`newest x`) where a hook or the parser's record says the query holds one.
-Whether that text builds the same query again depends on everything around
-it: the clauses beside it, the stage before it, what another step did to the
-same nodes. The hooks check what they can see. The guarantee is here: the
-text is parsed again, and the tree it gives is compared with the tree being
-written.
+A step is written back by its spelling (`except a`, `sample 5`, a plugin's
+`top 3 by -x`) where a hook says the SELECT is that step. A hook sees one
+part of one SELECT, and a spelling is right only if the text builds the same
+query again. So a statement written with a spelling is parsed again and
+compared.
 
-When they differ:
+What a spelling owes is the query the plain clauses give: the text with the
+spelling has to compile to the same SQL as the text of the same tree with
+every step written as the clause that owns its part of the SELECT. Whatever
+the plain clauses themselves say differently from the tree (a name ASQL
+gives an unnamed column, `= NULL` read as a null test) is the plain
+writer's, is the same with and without the spelling, and is no reason to
+refuse or to change what is written.
 
-- the stages where the language wrote something by a spelling are written
-  as their clauses instead (`select * EXCEPT (a)`, `order by a DESC`), which
-  is checked the same way, and each such stage gets its spelling back where
-  the text still reads as the query with it;
-- a plugin's step is not written another way. Where the text reads as
-  something else once every plugin step is written as the clauses it
-  built, the step is the reason: `ERR-STEP-NOT-WRITTEN` when one with no
-  `print` hook ran, `ERR-STEP-PRINT-HOOK` otherwise;
-- anything else is `ERR-ASQL-NOT-READ-BACK`, which says what differs and
-  names no step: the text would be another query, and is not handed over.
+- A text that reads as the tree itself (equal as parsed, printing the same,
+  or compiling to the same SQL) is right, and nothing more is written.
+- Otherwise, for the spellings of the language: the stages where one was
+  used are written as their clauses. Where the two texts compile to the
+  same SQL the spelling stays; where they do not, or the spelling does not
+  parse, the clauses are written, and each stage gets its spelling back
+  where the text still compiles to the same. (Unless the clauses are the
+  further of the two from the tree: the JSON's plain form of a stage can
+  lose what the spelling keeps.) No error comes of this.
+- For a plugin's steps: the statement is written once more with every
+  plugin step as the clauses it built. Where the text with the steps
+  compiles to something else, a step is the reason:
+  `ERR-STEP-NOT-WRITTEN` when one with no `print` hook ran,
+  `ERR-STEP-PRINT-HOOK` otherwise. Where that other text cannot be written
+  or read (what the step built has no plain clause), or is itself not the
+  query while every step that ran is in the text, nothing says whether
+  the step is right, and the error is `ERR-STEP-NOT-VERIFIED`, which says
+  so and does not call the hook wrong.
 
-A query nothing of which is written by a spelling, and that no plugin's
+A statement nothing of which is written by a spelling, and that no plugin's
 step ran for, is not read again: its text is its clauses, written as they
 are.
 
-Only what says a text is not the query is caught here: it does not parse,
-or it is refused when compiled. Anything else raised while reading back is
-a defect, in this package or in a plugin, and leaves as it is.
+Only what says a text is not a query is caught here: it does not parse, or
+it is refused when compiled. Anything else raised while reading back is a
+defect, in this package or in a plugin, and leaves as it is.
 """
 
 from __future__ import annotations
@@ -38,6 +50,7 @@ import typing as t
 import sqlglot
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
+from sqlglot.diff import Keep, diff
 from sqlglot.errors import ErrorLevel, SqlglotError
 
 from asql.core.passes import run_passes
@@ -141,16 +154,17 @@ class _Reading:
         if with_settings:
             written = tree.meta.get(SETTINGS_META) or ()
             self.prefix = "".join(f"{text};\n" for _, text in written)
-        self._compiled: tuple[exp.Expr | None, str] | None = None
+        self._expected: _Read | None = None
         self._printed: str | None = None
-        # Why the last text given to `same` is not the statement, and the
-        # SQL it compiled to (None: it did not get that far).
-        self.why = ""
-        self.read: exp.Expr | None = None
+        self._texts: dict[str, _Read] = {}
 
-    def parsed(self, text: str) -> tuple[exp.Expr, Dialect] | None:
-        """The one statement `text` is, and the dialect that read it; None
-        (and `why`) when it does not parse, or is not one statement."""
+    def read(self, text: str) -> _Read:
+        """`text` parsed and compiled (once for a text)."""
+        if text not in self._texts:
+            self._texts[text] = self._read(text)
+        return self._texts[text]
+
+    def _read(self, text: str) -> _Read:
         reader = reading_dialect(self.writer)
         try:
             statements = [
@@ -159,56 +173,95 @@ class _Reading:
                 if statement is not None and not isinstance(statement, Definition)
             ]
         except (SqlglotError, ASQLError) as error:
-            self.why = f"what was written does not parse ({_first_line(error)})"
-            return None
+            return _Read(why=f"it does not parse ({_first_line(error)})")
         if len(statements) != 1:
-            self.why = f"what was written reads as {len(statements)} statements"
-            return None
-        return statements[0], reader
+            return _Read(why=f"it reads as {len(statements)} statements")
+        return _Read(statements[0], reader, self.registry)
 
-    def same(self, text: str) -> bool:
-        """Whether `text` reads as the statement: the same tree as parsed
-        (or one that prints the same: a tree read from SQL holds a join or
-        an alias another way), or, compiled, the same SQL."""
-        self.read = None
-        found = self.parsed(text)
-        if found is None:
+    def is_the_tree(self, text: str) -> bool:
+        """Whether `text` reads as the statement itself: the same tree as
+        parsed (or one that prints the same: a tree read from SQL holds a
+        join or an alias another way), or, compiled, the same SQL."""
+        read = self.read(text)
+        if read.tree is None:
             return False
-        again, reader = found
-        if again == self.tree:
+        if read.tree == self.tree:
             return True
         if self._printed is None:
             self._printed = _printed(self.tree)
-        if _printed(again) == self._printed:
+        if _printed(read.tree) == self._printed:
             return True
-        if self._compiled is None:
-            self._compiled = _compiled(
-                self.tree, reader, self.registry, STATEMENT_META in self.tree.meta
+        if self._expected is None:
+            self._expected = _Read(
+                self.tree,
+                read.reader,
+                self.registry,
+                read_as_asql=STATEMENT_META in self.tree.meta,
             )
-        expected, expected_sql = self._compiled
-        compiled, sql = _compiled(again, reader, self.registry, True)
-        self.read = compiled
-        if compiled is None:
-            self.why = f"what was written does not compile ({sql})"
-        elif expected is None:
-            self.why = f"the query has no SQL to compare with ({expected_sql})"
-        elif compiled != expected:
-            self.why = (
-                f"what was written compiles to `{_short(sql)}`, and the query "
-                f"is `{_short(expected_sql)}`"
+        return read.same_sql(self._expected)
+
+    def same_sql(self, text: str, other: str) -> bool:
+        """Whether the two texts compile to the same SQL."""
+        return self.read(text).same_sql(self.read(other))
+
+    def nearer(self, text: str, other: str) -> bool:
+        """Whether `text`, which compiles to another SQL than `other`, is
+        the nearer of the two to the statement: fewer changes lead from
+        the statement's SQL to its own. (Neither is the statement: the
+        plain clauses say something of it another way. Where they also
+        lose what the spelling keeps, the spelling is the better text.)"""
+        mine, theirs = self.read(text).sql, self.read(other).sql
+        expected = self._expected.sql if self._expected is not None else None
+        if mine is None or theirs is None or expected is None:
+            return False
+        return _changes(expected, mine) < _changes(expected, theirs)
+
+
+class _Read:
+    """A text as read: its tree, and the SQL it compiles to when asked."""
+
+    def __init__(
+        self,
+        tree: exp.Expr | None = None,
+        reader: Dialect | None = None,
+        registry: Registry | None = None,
+        read_as_asql: bool = True,
+        why: str = "",
+    ) -> None:
+        self.tree = tree
+        self.reader = reader
+        self.registry = registry
+        self.read_as_asql = read_as_asql
+        # Why there is no SQL for it.
+        self.why = why
+        self._sql: exp.Expr | None = None
+
+    @property
+    def sql(self) -> exp.Expr | None:
+        """The SQL it compiles to, less what carries no meaning; None (and
+        `why`) when it does not parse or is refused."""
+        if self._sql is None and not self.why:
+            assert self.tree is not None
+            assert self.reader is not None
+            assert self.registry is not None
+            self._sql, self.why = _compiled(
+                self.tree, self.reader, self.registry, self.read_as_asql
             )
-        else:
-            return True
-        return False
+        return self._sql
+
+    def same_sql(self, other: _Read) -> bool:
+        return self.sql is not None and self.sql == other.sql
+
+
+def _changes(source: exp.Expr, target: exp.Expr) -> int:
+    return sum(
+        not isinstance(edit, Keep) for edit in diff(source, target, delta_only=False)
+    )
 
 
 def _first_line(error: Exception) -> str:
     lines = str(error).strip().splitlines()
     return lines[0] if lines else type(error).__name__
-
-
-def _short(sql: str, limit: int = 300) -> str:
-    return sql if len(sql) <= limit else f"{sql[:limit]}..."
 
 
 def _printed(tree: exp.Expr) -> str:
@@ -222,20 +275,23 @@ def _printed(tree: exp.Expr) -> str:
 def _compiled(
     tree: exp.Expr, reader: Dialect, registry: Registry, read_as_asql: bool
 ) -> tuple[exp.Expr | None, str]:
-    """`tree` as the SQL it is for a target: parsed and less what carries
-    no meaning, and as text. A tree the ASQL parser read goes through the
-    compile-stage passes; one read from SQL is that SQL. (None, why) when
-    it is refused."""
+    """`tree` as the SQL it is for a target, parsed and less what carries
+    no meaning; (None, why) when it is refused. A tree the ASQL parser read
+    goes through the compile-stage passes. One read from SQL is that SQL,
+    with the names ASQL gives the columns the SQL left unnamed."""
     from asql.core import Context
+    from asql.stdlib.rewrites.auto_alias import apply_auto_aliasing
 
     try:
+        context = Context.from_dialect(reader, target=_TARGET)
         if read_as_asql:
-            context = Context.from_dialect(reader, target=_TARGET)
             tree = run_passes(tree.copy(), registry.passes, "compile", context)
+        else:
+            tree = apply_auto_aliasing(tree.copy(), context.compile)
         sql = tree.sql(dialect=_TARGET, unsupported_level=ErrorLevel.RAISE)
+        return sqlglot.parse_one(sql, read=_TARGET).transform(_cosmetic), ""
     except (SqlglotError, ASQLError) as error:
-        return None, _first_line(error)
-    return sqlglot.parse_one(sql, read=_TARGET).transform(_cosmetic), sql
+        return None, f"it does not compile ({_first_line(error)})"
 
 
 def _cosmetic(node: exp.Expr) -> exp.Expr:
@@ -287,7 +343,8 @@ def checked(
     registry: Registry,
     with_settings: bool = True,
 ) -> _W:
-    """What `write()` gives for `tree`, checked to read back as it.
+    """What `write()` gives for `tree`, with every spelling in it checked
+    against the plain clauses of the same tree (see the module).
 
     `write` writes the statement, noting in `spelled` what it wrote by a
     spelling and leaving out what `spelled.skip` says; `text` is the ASQL
@@ -299,13 +356,13 @@ def checked(
     written = write()
     ran: tuple[str, ...] = tree.meta.get(STATEMENT_META) or ()
     stages = set(spelled.stages)
-    plugin = [*spelled.plugin, *(name for name in ran if name not in spelled.plugin)]
+    noted = list(spelled.plugin)
+    plugin = [*noted, *(name for name in ran if name not in noted)]
     if not stages and not plugin:
         return written
     reading = _Reading(tree, writer, registry, with_settings)
-    if reading.same(text(written)):
+    if reading.is_the_tree(text(written)):
         return written
-    why, read = reading.why, reading.read
 
     def attempt() -> _W | None:
         try:
@@ -316,36 +373,79 @@ def checked(
     if stages:
         spelled.plain = set(stages)
         clauses = attempt()
-        if clauses is not None and reading.same(text(clauses)):
-            # Each stage gets its spelling back where the query still
-            # reads the same with it.
+        if clauses is None or (
+            reading.read(text(clauses)).sql is None
+            and reading.read(text(written)).sql is not None
+        ):
+            # Nothing to hold the spellings to: they are what there is.
+            spelled.plain = set()
+        elif reading.same_sql(text(written), text(clauses)) or reading.nearer(
+            text(written), text(clauses)
+        ):
+            spelled.plain = set()
+        else:
+            written = clauses
+            # Each stage gets its spelling back where the text still
+            # compiles to what the clauses do.
             for stage in sorted(stages) if len(stages) > 1 else ():
                 spelled.plain.discard(stage)
                 again = attempt()
-                if again is not None and reading.same(text(again)):
-                    clauses = again
+                if again is not None and reading.same_sql(text(again), text(clauses)):
+                    written = again
                 else:
                     spelled.plain.add(stage)
-            return clauses
-        if clauses is not None:
-            why, read = reading.why, reading.read
-    if plugin:
-        # With every plugin step as the clauses it built: does the text
-        # read as something else? Then the step is the reason.
-        noted = list(spelled.plugin)
-        spelled.as_built = True
-        built = attempt()
-        spelled.as_built = False
-        if (
-            built is None
-            or reading.same(text(built))
-            or (reading.read != read if read and reading.read else reading.why != why)
-        ):
-            spelled.plugin = noted
-            raise _refusal(plugin, ran, spelled, registry, tree)
+            if plugin and reading.is_the_tree(text(written)):
+                return written
+    if not plugin:
+        return written
+    spelled.plugin = noted
+    # A step that ran and is nowhere in the text: the text is what it
+    # built, as clauses, and they are not the query (a named window the
+    # step set, a CTE it added). Nothing else can be said for the text.
+    unseen = [name for name in ran if name not in noted]
+    if any(_hookless(name, registry) for name in unseen):
+        raise _refusal(plugin, ran, spelled, registry, tree)
+    # With every plugin step as the clauses it built: the text with the
+    # steps has to compile to the same.
+    spelled.as_built = True
+    built = attempt()
+    spelled.as_built = False
+    spelled.plugin = noted
+    if built is None:
+        why = "the writer has no plain clauses for what is there"
+        raise _not_verified(plugin, tree, why)
+    as_built = reading.read(text(built))
+    if as_built.sql is None:
+        raise _not_verified(plugin, tree, f"written as plain clauses, {as_built.why}")
+    same = reading.read(text(written)).same_sql(as_built)
+    if same and not unseen:
+        return written
+    if same or (not unseen and not reading.is_the_tree(text(built))):
+        # The plain clauses are not the query either: no telling which of
+        # the two texts a step is to answer for.
+        raise _not_verified(
+            plugin,
+            tree,
+            "written as plain clauses the query reads as another query "
+            "too, so there is nothing to hold the step's text to",
+        )
+    raise _refusal(plugin, ran, spelled, registry, tree)
+
+
+def _not_verified(plugin: list[str], tree: exp.Expr, why: str) -> ASQLCompilationError:
     from asql.stdlib.diagnostics import reverse as dx
 
-    raise ASQLCompilationError.from_code(dx.ASQL_NOT_READ_BACK, node=tree, why=why)
+    return ASQLCompilationError.from_code(
+        dx.STEP_NOT_VERIFIED,
+        node=tree,
+        step="`, `".join(name.lower() for name in plugin),
+        why=why,
+    )
+
+
+def _hookless(keyword: str, registry: Registry) -> bool:
+    step = registry.steps.get(keyword)
+    return step is None or not step.written
 
 
 def _refusal(
@@ -358,8 +458,7 @@ def _refusal(
     from asql.stdlib.diagnostics import reverse as dx
 
     def hookless(keyword: str) -> bool:
-        step = registry.steps.get(keyword)
-        return step is None or not step.written
+        return _hookless(keyword, registry)
 
     # A step that ran and is nowhere in what was written is the likeliest
     # to have changed what another step built.
@@ -380,5 +479,5 @@ def _refusal(
         dx.STEP_PRINT_HOOK,
         node=tree,
         step="`, `".join(name.lower() for name in plugin),
-        why="what it wrote does not read back as the query",
+        why=("what it wrote compiles to another query than the clauses the step built"),
     )

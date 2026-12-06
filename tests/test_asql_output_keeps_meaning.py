@@ -320,19 +320,25 @@ class _Refused(Exception):
 
 
 # A writer that cannot print a query says so; it does not print another.
-_REFUSALS = (
-    "ERR-NO-ASQL-SPELLING",
-    "ERR-SQL-",
-    "ERR-STEP-NOT-WRITTEN",
-    "ERR-ASQL-NOT-READ-BACK",
-)
+# These are the queries of the corpus a writer refuses, each with the code
+# it gives: a query that starts to be refused, or is refused with another
+# code, fails.
+REFUSED: dict[tuple[str, str], str] = {
+    ("limit_percent", "asql_as_asql"): "ERR-SQL-LIMIT-VARIANT",
+    ("limit_percent", "sql_as_asql"): "ERR-SQL-LIMIT-VARIANT",
+    ("limit_percent_sql", "asql_as_asql"): "ERR-SQL-LIMIT-VARIANT",
+    ("limit_percent_sql", "sql_as_asql"): "ERR-SQL-LIMIT-VARIANT",
+    ("fetch_with_ties", "asql_as_asql"): "ERR-SQL-LIMIT-VARIANT",
+    ("sql_extend_grouped", "asql_as_asql"): "ERR-SQL-ALL-SHORTHAND",
+    ("sql_extend_grouped", "sql_as_asql"): "ERR-SQL-ALL-SHORTHAND",
+}
 
 
 def _written(write: t.Callable[[], list[str]]) -> list[str]:
     try:
         return [text for text in write() if not _only_a_comment(text)]
     except ASQLCompilationError as error:
-        if (error.code or "").startswith(_REFUSALS):
+        if error.code:
             raise _Refused(error.code) from error
         raise
 
@@ -391,10 +397,14 @@ WAYS = {
 
 
 def _printed_back(name: str, query: str, way: str) -> None:
+    expected_code = REFUSED.get((name, way))
     try:
         found = WAYS[way](query)
     except _Refused as refused:
+        if str(refused) != expected_code:
+            raise  # not a refusal the list has: an error (also for an xfail)
         pytest.skip(f"the writer refuses it: {refused}")
+    assert expected_code is None, f"listed as refused with {expected_code}"
     if found is None:
         pytest.skip("the query does not compile to DuckDB")
     printed, again, expected = found
@@ -418,5 +428,7 @@ def test_every_query_printed_back_compiles_to_the_same(name, query, way):
 
 def test_the_list_of_wrong_ones_names_cases_that_exist():
     names = {name for name, _ in CASES}
+    assert {name for name, _ in REFUSED} <= names
+    assert not set(REFUSED) & set(PRINTED_BACK_WRONG)
     assert {name for name, _ in PRINTED_BACK_WRONG} <= names
     assert {way for _, way in PRINTED_BACK_WRONG} <= set(WAYS)

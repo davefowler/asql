@@ -149,10 +149,10 @@ def columns_text(columns: list[t.Any], r: t.Any) -> list[str]:
             continue
         expression = column.get("expression")
         name = column.get("name")
-        source = column.get("source")
-        source = "" if r.nothing(source) else r.name(source)
         if r.nothing(expression):
             column_name = r.name(name, "the name of a column")
+            source = column.get("source")
+            source = "" if r.nothing(source) else r.name(source)
             if source and column_name != "*":
                 column_name = f"{source}.{column_name}"
             written.append(column_name)
@@ -358,6 +358,12 @@ def _one_of(value: t.Any, words: tuple[str, ...], r: t.Any) -> str:
     return word
 
 
+def _not_a_prefix(key: str) -> str:
+    """A key whose own text starts with a minus, in parentheses: a leading
+    `-` is how ASQL writes descending."""
+    return f"({key})" if key.startswith("-") else str(key)
+
+
 def ordered_text(key: dict[str, t.Any], r: t.Any) -> str:
     """One ORDER BY key with ASQL's - prefix for descending."""
     key = r.node(key, "an ordering key object")
@@ -372,12 +378,11 @@ def ordered_text(key: dict[str, t.Any], r: t.Any) -> str:
     if _one_of(key.get("direction"), ("asc", "desc"), r) == "desc":
         # `-key` reads back as NULLS LAST; spell out NULLS FIRST explicitly.
         if nulls == "first":
-            return f"{written} DESC NULLS FIRST"
+            return f"{_not_a_prefix(written)} DESC NULLS FIRST"
         # `--x` would start a comment
         return f"-({written})" if written.startswith("-") else f"-{written}"
-    if nulls == "last":
-        return f"{written} NULLS LAST"
-    return str(written)
+    written = _not_a_prefix(written)
+    return f"{written} NULLS LAST" if nulls == "last" else written
 
 
 def _order_text(transform: dict[str, t.Any], r: t.Any) -> list[str]:

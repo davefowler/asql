@@ -4419,6 +4419,38 @@
    "from t\nselect * EXCEPT (a, b, c), b AS z, c + 1 AS c"
   ]
  },
+ "sql_exclude_unaliased_function": {
+  "duckdb": [
+   "WITH x AS (SELECT UPPER(a) AS upper_a, b FROM t) SELECT * EXCLUDE (b) FROM x"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "WITH x AS (SELECT UPPER(a) AS upper_a, b FROM t) SELECT * EXCLUDE (b) FROM x"
+  ],
+  "bigquery": [
+   "WITH x AS (SELECT UPPER(a) AS upper_a, b FROM t) SELECT * EXCEPT (b) FROM x"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\nselect UPPER(a) AS upper_a, b stash as x\n\nfrom x\nexcept b"
+  ]
+ },
+ "sql_exclude_unaliased_aggregate": {
+  "duckdb": [
+   "WITH x AS (SELECT a, SUM(b) AS sum_b FROM t GROUP BY a) SELECT * EXCLUDE (a) FROM x"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "WITH x AS (SELECT a, SUM(b) AS sum_b FROM t GROUP BY a) SELECT * EXCLUDE (a) FROM x"
+  ],
+  "bigquery": [
+   "WITH x AS (SELECT a, SUM(b) AS sum_b FROM t GROUP BY a) SELECT * EXCEPT (a) FROM x"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\ngroup by a\nselect a, SUM(b) AS sum_b stash as x\n\nfrom x\nexcept a"
+  ]
+ },
  "sql_exclude_grouped": {
   "duckdb": [
    "SELECT * EXCLUDE (a) FROM t GROUP BY b, c"

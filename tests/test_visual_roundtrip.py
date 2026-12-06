@@ -548,6 +548,16 @@ CASES += [
     # A star projection beside another clause: `except`, `rename` and
     # `replace` after a `group by` (or reading a DISTINCT, QUALIFY or LIMIT)
     # are another query.
+    # A step spelling beside a column ASQL names for itself: the name is
+    # the plain writer's, with and without the spelling.
+    (
+        "sql_exclude_unaliased_function",
+        "WITH x AS (SELECT upper(a), b FROM t) SELECT * EXCLUDE (b) FROM x",
+    ),
+    (
+        "sql_exclude_unaliased_aggregate",
+        "WITH x AS (SELECT a, sum(b) FROM t GROUP BY a) SELECT * EXCLUDE (a) FROM x",
+    ),
     ("sql_exclude_grouped", "SELECT * EXCLUDE (a) FROM t GROUP BY b, c"),
     ("sql_rename_grouped", "SELECT * EXCLUDE (a), a AS z FROM t GROUP BY a, b"),
     ("sql_replace_grouped", "SELECT * EXCLUDE (a), SUM(a) AS a FROM t GROUP BY b"),

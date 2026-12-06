@@ -202,18 +202,18 @@ def _compiled(query: str) -> list[exp.Expr] | None:
     return trees
 
 
-def _written(query: str, write: str) -> str | None:
-    """`query` written as `write`, as ASQL text; None when the writer
-    refuses it with a code."""
+def _written(query: str, write: str) -> tuple[str | None, str | None]:
+    """`query` written as `write`, as ASQL text; or (None, the code) when
+    the writer refuses it with one."""
     try:
         (written,) = asql.transpile(query, write=write, plugins=[PLUGIN])
     except ASQLError as refused:
         if not refused.code:
             raise
-        return None
+        return None, refused.code
     if write == "visual_asql":
-        return json_to_asql(json.loads(written), REGISTRY)
-    return written
+        return json_to_asql(json.loads(written), REGISTRY), None
+    return written, None
 
 
 QUERIES = [
@@ -224,88 +224,167 @@ QUERIES = [
 ]
 
 
-# How many of a change's queries the writers refuse, the two writers
-# together: in the sample every `just test` runs, and in all of QUERIES. The
+# How many of a change's queries each writer refuses, by the code it refuses
+# them with: in the sample every `just test` runs, and in all of QUERIES. The
 # counts of the day this was written, as ceilings: a writer that starts to
-# refuse what it wrote before fails here, for the change it does it for.
-REFUSED: dict[str, tuple[int, int]] = {
-    "where_add": (6, 28),
-    "where_in_place": (0, 0),
-    "where_replace": (6, 28),
-    "where_remove": (0, 0),
-    "order_add": (14, 52),
-    "order_in_place": (8, 26),
-    "order_replace": (14, 52),
-    "order_remove": (0, 0),
-    "limit_set": (13, 51),
-    "limit_in_place": (13, 51),
-    "limit_remove": (0, 0),
-    "offset_set": (21, 92),
-    "distinct_set": (8, 31),
-    "distinct_remove": (0, 0),
-    "group_add": (14, 74),
-    "group_in_place": (10, 58),
-    "having_add": (0, 0),
-    "qualify_add": (6, 32),
-    "projection_add": (8, 40),
-    "projection_replace": (8, 40),
-    "projection_in_place": (10, 48),
-    "join_add": (0, 0),
-    "join_in_place": (0, 0),
-    "join_remove": (0, 0),
-    "with_add": (34, 162),
-    "with_add_and_read": (60, 300),
-    "windows_set": (41, 200),
-    "from_replace": (0, 0),
-    "from_sample": (0, 0),
-    "wrapped": (0, 0),
-    "nothing": (0, 0),
+# refuse what it wrote before, or to refuse with another code, fails here,
+# for the change it does it for. A change, a writer or a code that is not
+# listed has a ceiling of none.
+REFUSED: dict[str, dict[str, dict[str, tuple[int, int]]]] = {
+    "where_add": {
+        "asql": {"ERR-STEP-NOT-WRITTEN": (3, 14)},
+        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (3, 14)},
+    },
+    "where_replace": {
+        "asql": {"ERR-STEP-NOT-WRITTEN": (3, 14)},
+        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (3, 14)},
+    },
+    "order_add": {
+        "asql": {"ERR-STEP-NOT-WRITTEN": (7, 28)},
+        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (7, 24)},
+    },
+    "order_in_place": {
+        "asql": {"ERR-STEP-NOT-WRITTEN": (4, 14)},
+        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (4, 12)},
+    },
+    "order_replace": {
+        "asql": {"ERR-STEP-NOT-WRITTEN": (7, 28)},
+        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (7, 24)},
+    },
+    "limit_set": {
+        "asql": {"ERR-STEP-NOT-WRITTEN": (7, 27)},
+        "visual_asql": {
+            "ERR-STEP-NOT-VERIFIED": (2, 7),
+            "ERR-STEP-NOT-WRITTEN": (4, 17),
+        },
+    },
+    "limit_in_place": {
+        "asql": {"ERR-STEP-NOT-WRITTEN": (7, 27)},
+        "visual_asql": {
+            "ERR-STEP-NOT-VERIFIED": (2, 7),
+            "ERR-STEP-NOT-WRITTEN": (4, 17),
+        },
+    },
+    "offset_set": {
+        "asql": {"ERR-STEP-NOT-WRITTEN": (11, 48)},
+        "visual_asql": {
+            "ERR-STEP-NOT-VERIFIED": (2, 7),
+            "ERR-STEP-NOT-WRITTEN": (8, 37),
+        },
+    },
+    "distinct_set": {
+        "visual_asql": {
+            "ERR-STEP-NOT-VERIFIED": (2, 7),
+            "ERR-STEP-NOT-WRITTEN": (6, 24),
+        },
+    },
+    "group_add": {
+        "asql": {"ERR-STEP-NOT-WRITTEN": (8, 40)},
+        "visual_asql": {
+            "ERR-STEP-NOT-VERIFIED": (0, 5),
+            "ERR-STEP-NOT-WRITTEN": (6, 29),
+        },
+    },
+    "group_in_place": {
+        "asql": {"ERR-STEP-NOT-WRITTEN": (6, 32)},
+        "visual_asql": {
+            "ERR-STEP-NOT-VERIFIED": (0, 5),
+            "ERR-STEP-NOT-WRITTEN": (4, 21),
+        },
+    },
+    "qualify_add": {
+        "asql": {"ERR-STEP-NOT-WRITTEN": (3, 16)},
+        "visual_asql": {
+            "ERR-STEP-NOT-VERIFIED": (0, 1),
+            "ERR-STEP-NOT-WRITTEN": (3, 15),
+        },
+    },
+    "projection_add": {
+        "asql": {"ERR-STEP-NOT-WRITTEN": (5, 24)},
+        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (3, 16)},
+    },
+    "projection_replace": {
+        "asql": {"ERR-STEP-NOT-WRITTEN": (5, 24)},
+        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (3, 16)},
+    },
+    "projection_in_place": {
+        "asql": {"ERR-STEP-NOT-WRITTEN": (5, 24)},
+        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (5, 24)},
+    },
+    "with_add": {
+        "asql": {"ERR-STEP-NOT-WRITTEN": (17, 80)},
+        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (17, 82)},
+    },
+    "with_add_and_read": {
+        "asql": {"ERR-STEP-NOT-VERIFIED": (15, 70), "ERR-STEP-NOT-WRITTEN": (15, 80)},
+        "visual_asql": {
+            "ERR-STEP-NOT-VERIFIED": (16, 73),
+            "ERR-STEP-NOT-WRITTEN": (14, 77),
+        },
+    },
+    "windows_set": {
+        "asql": {"ERR-STEP-NOT-WRITTEN": (5, 24)},
+        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (36, 176)},
+    },
 }
 
 # One query in five: every BEFORE, AFTER and place still meets every change.
 SAMPLE = QUERIES[::5]
+WRITES = ["asql", "visual_asql"]
 
 
-def _written_as_itself_or_refused(change: str, queries: list[str]) -> int:
-    """Checks every query of `queries` with `change` in it, as both writers
-    write it; the number they refused."""
+def _written_as_itself_or_refused(
+    change: str, write: str, queries: list[str]
+) -> dict[str, int]:
+    """Checks every query of `queries` with `change` in it, as `write`
+    writes it; how many it refused, by code."""
     wrong: list[str] = []
-    refused = 0
+    refused: dict[str, int] = {}
     for template in queries:
         query = template.format(change)
         expected = _compiled(query)
         if expected is None:
             continue  # the query itself is refused
-        for write in ("asql", "visual_asql"):
-            written = _written(query, write)
-            if written is None:
-                refused += 1
-            elif _compiled(written) != expected:
-                wrong.append(f"{query}\n  written as {write}: {written!r}")
+        written, code = _written(query, write)
+        if written is None:
+            assert code is not None
+            refused[code] = refused.get(code, 0) + 1
+        elif _compiled(written) != expected:
+            wrong.append(f"{query}\n  written: {written!r}")
     assert not wrong, f"{len(wrong)} written as another query:\n" + "\n".join(wrong)
     return refused
 
 
-def test_every_change_has_its_ceiling() -> None:
-    assert set(REFUSED) == set(CHANGES)
+def _within(refused: dict[str, int], change: str, write: str, whole: bool) -> None:
+    ceilings = REFUSED.get(change, {}).get(write, {})
+    for code, count in refused.items():
+        ceiling = ceilings.get(code, (0, 0))[whole]
+        assert count <= ceiling, f"{count} refused with {code}; there were {ceiling}"
 
 
+def test_the_ceilings_name_changes_and_writers_that_exist() -> None:
+    assert set(REFUSED) <= set(CHANGES)
+    assert {write for by_write in REFUSED.values() for write in by_write} <= set(WRITES)
+
+
+@pytest.mark.parametrize("write", WRITES)
 @pytest.mark.parametrize("change", list(CHANGES))
 def test_a_query_with_a_plugin_step_is_written_as_itself_or_refused(
-    change: str,
+    change: str, write: str
 ) -> None:
-    refused = _written_as_itself_or_refused(change, SAMPLE)
-    assert refused <= REFUSED[change][0], "more queries are refused than were"
+    refused = _written_as_itself_or_refused(change, write, SAMPLE)
+    _within(refused, change, write, whole=False)
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("write", WRITES)
 @pytest.mark.parametrize("change", list(CHANGES))
 def test_every_query_with_a_plugin_step_is_written_as_itself_or_refused(
-    change: str,
+    change: str, write: str
 ) -> None:
     # `just test -m slow tests/test_plugin_steps_written_back.py`
-    refused = _written_as_itself_or_refused(change, QUERIES)
-    assert refused <= REFUSED[change][1], "more queries are refused than were"
+    refused = _written_as_itself_or_refused(change, write, QUERIES)
+    _within(refused, change, write, whole=True)
 
 
 def test_a_step_that_changes_nothing_is_written_as_its_text() -> None:

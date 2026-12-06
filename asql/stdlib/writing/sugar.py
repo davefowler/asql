@@ -296,7 +296,7 @@ def _unpivot_text(transform: dict[str, t.Any], r: t.Any) -> str:
     given = transform.get("columns")
     columns = [r.name(entry_name(c), "a column") for c in r.items(given)]
     if not columns:
-        raise r.wrong(given, "the columns to unpivot")
+        raise r.wrong(given, "the columns to unpivot", at=r.place(transform, "columns"))
     name, value = transform.get("name"), transform.get("value")
     name = r.alias("name" if name is None else name, "a name")
     value = r.alias("value" if value is None else value, "a name")

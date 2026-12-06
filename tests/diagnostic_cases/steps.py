@@ -34,6 +34,28 @@ def _a_print_hook_that_writes_another_step() -> Plugin:
     return plugin
 
 
+def _a_step_with_no_plain_clause() -> Plugin:
+    """`dedupe_on <column>` is DISTINCT ON, and writes itself. The plain
+    clauses for it are a `per ... first by`, which is other SQL."""
+    plugin = Plugin("dedupe")
+
+    def written(stage: t.Any, distinct: exp.Distinct, w: t.Any) -> str:
+        return "dedupe_on " + ", ".join(w.sql(e) for e in distinct.args["on"])
+
+    @plugin.step(
+        "dedupe_on",
+        reads_output=False,
+        slot="distinct",
+        recognise=lambda stage, distinct: distinct.args.get("on") is not None,
+        print=written,
+    )
+    def dedupe_on(p: t.Any, query: exp.Query) -> exp.Query:
+        key = p.expect(p._parse_column(), "a column", after="dedupe_on")
+        return t.cast(exp.Select, query).distinct(key, copy=False)
+
+    return plugin
+
+
 def _tables(tables: dict[str, tuple[str, ...]]) -> Schema:
     schema = Schema()
     for name, columns in tables.items():
@@ -70,6 +92,17 @@ CASES: dict[str, dict[str, object]] = {
     "ERR-STEP-PRINT-HOOK": {
         "sql": "from orders positive",
         "plugins": [_a_print_hook_that_writes_another_step()],
+        "write": "asql",
+    },
+    # `(discount ?? 0) / amount` is written without its parentheses (older
+    # than the check), so the text is not the query, and neither are the
+    # plain clauses the step's text could be held to.
+    "ERR-STEP-NOT-VERIFIED": {
+        "sql": (
+            "from orders select (discount ?? 0) / amount as rate, region "
+            "dedupe_on region"
+        ),
+        "plugins": [_a_step_with_no_plain_clause()],
         "write": "asql",
     },
     "ERR-ORDER-BEFORE-SELECT-NAMES-OUTPUT": {

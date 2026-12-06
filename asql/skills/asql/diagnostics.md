@@ -55,13 +55,6 @@ A function that cannot take these arguments. The function exists and has no read
 - Message: {name}() cannot be called with these arguments
 - Fix: Check what {name}() takes in the function reference: an argument is missing, or is of a kind the function does not accept.
 
-### ERR-ASQL-NOT-READ-BACK
-
-A query that cannot be written as ASQL that reads back the same. A query written as ASQL, or as the visual editor's JSON, with a step written by its own spelling (`except a`, `sample 5`, a plugin's step) is read again before it is returned. This one read back as another query, also with every such step written as its plain clauses: some part of it has no ASQL that means the same. The text is not handed over, since compiling it would give other rows without a word.
-
-- Message: This query cannot be written as ASQL that reads back the same: {why}
-- Fix: Keep the query as it is written. If it came from SQL, change the part named above to something ASQL reads the same way (`x IS NULL` for a comparison with NULL) and convert again.
-
 ### ERR-ATTRIBUTE-AMBIGUOUS
 
 An attribute is declared on several models. `buyer.country` is read from the one model whose grain is the relationship's entity and that declares the attribute. With two such models the values could differ, and ASQL does not pick one.
@@ -635,6 +628,13 @@ A step after the limit of a set operation. In `from a union all from b limit 2 w
 
 - Message: `{clause}` comes after the limit of a set operation
 - Fix: Put the set operation in parentheses and continue after it (`from (... union all ...) limit 2 {clause} ...`), or move `{clause}` before the limit if it belongs to the last query.
+
+### ERR-STEP-NOT-VERIFIED
+
+A plugin step whose text could not be checked. A query a plugin's step ran for is read again after it is written, and where it does not read back as itself the text with the step is compared with the same query written as plain clauses. Here that second text could not be written or read (a DISTINCT ON, for one, has no plain clause), so nothing says whether the step is written right. The text is not handed over unchecked.
+
+- Message: The query with the step `{step}` cannot be checked to read back as itself: {why}
+- Fix: Keep the query as it is written. Nothing here says the step's `print` hook is wrong: what the query holds beside the step has no ASQL the step's text could be compared with.
 
 ### ERR-STEP-NOT-WRITTEN
 

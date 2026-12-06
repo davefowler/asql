@@ -114,9 +114,11 @@ class WrongValue(Exception):
     else a reader raises is its own defect and is left as it is.
     """
 
-    def __init__(self, found: Any, expected: str) -> None:
+    def __init__(self, found: Any, expected: str, at: str | None = None) -> None:
         super().__init__(f"{kind_of(found)} where {expected} is read")
         self.found = found
+        # The path of the field, where the reader gives it (`r.place`).
+        self.at = at
 
 
 def kind_of(value: Any) -> str:
@@ -172,6 +174,24 @@ class _Node(dict[str, Any]):
         return self._read(key, super().__getitem__(key))
 
 
+class _Text(str):
+    """Text of the JSON being read, which knows where it is."""
+
+    path: str
+
+
+class _Whole(int):
+    """A whole number of the JSON being read, which knows where it is."""
+
+    path: str
+
+
+class _Real(float):
+    """A number of the JSON being read, which knows where it is."""
+
+    path: str
+
+
 class _Items(list[Any]):
     """A list of the JSON being read (see `_Node`)."""
 
@@ -193,17 +213,40 @@ _Trail = list[tuple[str, Any]]
 
 
 def _tracked(value: Any, path: str, trail: _Trail) -> Any:
+    """`value` as one that knows its place. Text and numbers are copies of
+    their own kind that carry it; `null`, `true` and `false` cannot."""
     if isinstance(value, dict):
         return _Node(value, path, trail)
     if isinstance(value, list):
         return _Items(value, path, trail)
-    return value
+    placed: Any
+    if isinstance(value, str):
+        placed = _Text(value)
+    elif isinstance(value, bool) or not isinstance(value, (int, float)):
+        return value
+    else:
+        placed = _Whole(value) if isinstance(value, int) else _Real(value)
+    placed.path = path
+    return placed
 
 
-def _place(found: Any, trail: _Trail) -> str | None:
-    """Where in the JSON `found` is: its own place for an object or a list,
-    else the last place a reader took that very value from."""
-    if isinstance(found, (_Node, _Items)):
+def place_of(holder: Any, key: Any) -> str | None:
+    """The path of `holder[key]` in the JSON being read (None for an
+    object that is not part of it)."""
+    if isinstance(holder, _Node):
+        return f"{holder.path}.{key}" if holder.path else str(key)
+    return f"{holder.path}[{key}]" if isinstance(holder, _Items) else None
+
+
+def _place(error: WrongValue, trail: _Trail) -> str | None:
+    """Where in the JSON the refused value is: where the reader says, or
+    the value's own place. `null`, `true` and `false` have none: theirs is
+    the last place a reader took one from, so a reader checks such a field
+    before it reads the next, or says where it is."""
+    found = error.found
+    if error.at is not None:
+        return error.at
+    if isinstance(found, (_Node, _Items, _Text, _Whole, _Real)):
         return found.path or None
     for path, value in reversed(trail):
         if value is found:
@@ -338,7 +381,7 @@ class _Wrong(Exception):
 def _wrong_value(where: str, error: WrongValue, trail: _Trail) -> ASQLCompilationError:
     """The coded error for a wrong value: the field it is in (its path
     from the top of the JSON), and `where` (the transform) when known."""
-    place = _place(error.found, trail)
+    place = _place(error, trail)
     named = f"`{place}`" if place else "A value"
     if where:
         named = f"{named} ({where})" if place else where[0].upper() + where[1:]
@@ -452,7 +495,10 @@ class _Reader:
     flag = staticmethod(flag_of)
     nothing = staticmethod(is_nothing)
     # `raise r.wrong(value, "what is read there")`: the value is at fault.
+    # `at=r.place(transform, "field")` says where, for a `null` or a switch
+    # that was read before another field.
     wrong = WrongValue
+    place = staticmethod(place_of)
 
     # `needed` (what the value is, in words): an empty one is refused too.
 
@@ -567,7 +613,8 @@ def _add_comments(lines: list[str], first_line: int, comments: list[Any]) -> Non
     keeps them with the step; a step that printed nothing leaves them on a
     line of their own."""
     if len(lines) > first_line:
-        lines[-1] += f"  {_comment_sql(comments, inline=True)}"
+        if text := _comment_sql(comments, inline=True):
+            lines[-1] += f"  {text}"
     elif text := _comment_sql(comments, inline=False):
         lines.append(text)
 

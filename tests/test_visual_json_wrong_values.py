@@ -211,6 +211,51 @@ def test_the_error_names_the_field(transform: dict[str, t.Any], path: str) -> No
     assert f"`{path}`" in str(raised.value)
 
 
+@pytest.mark.parametrize(
+    ("transform", "path"),
+    [
+        # `null` in more fields than the one that is refused.
+        (
+            {"type": "group_by", "aggregates": [{"function": "sum", "column": "a"}]},
+            "dimensions",
+        ),
+        ({"type": "join", "table": None, "alias": None, "condition": None}, "table"),
+        (
+            {"type": "select", "columns": [{"name": None, "source": None}]},
+            "columns[0].name",
+        ),
+        (
+            {"type": "replace", "columns": [{"name": None, "expression": None}]},
+            "columns[0].name",
+        ),
+        ({"type": "unpivot", "name": None, "value": None}, "columns"),
+        # The same wrong text or number in two fields.
+        ({"type": "limit", "count": "", "expression": ""}, "count"),
+        ({"type": "explode", "column": [], "alias": []}, "column"),
+        (
+            {
+                "type": "order_by",
+                "expressions": [{"column": "a", "direction": 7, "nulls": 7}],
+            },
+            "expressions[0].nulls",
+        ),
+    ],
+)
+def test_the_field_is_named_by_where_it_is(
+    transform: dict[str, t.Any], path: str
+) -> None:
+    with pytest.raises(ASQLError) as raised:
+        json_to_asql([{"from": {"table": "t"}, "transforms": [transform]}])
+    assert raised.value.code == "ERR-JSON-WRONG-VALUE"
+    assert f"`[0].transforms[0].{path}`" in str(raised.value)
+
+
+def test_comments_that_are_an_empty_list_add_nothing() -> None:
+    transform = {"type": "limit", "count": 3, "comments": []}
+    text = json_to_asql([{"from": {"table": "t"}, "transforms": [transform]}])
+    assert text == "from t\n  limit 3"
+
+
 class TestAReaderThatRaises:
     """An exception that is not about a value is a defect in the reader:
     it is not reported as the JSON being wrong."""
@@ -250,6 +295,19 @@ class TestAReaderThatRaises:
             json_to_asql(self.DOCUMENT, registry)
         assert raised.value.code == "ERR-JSON-WRONG-VALUE"
         assert "`[0].transforms[0].n`" in str(raised.value)
+
+    def test_a_value_is_named_by_where_it_is_not_by_what_it_is(self) -> None:
+        # Two fields hold the same empty text; the first is the one refused.
+        def from_json(transform: t.Any, r: t.Any) -> str:
+            first, second = transform.get("a"), transform.get("b")
+            return f"limit {r.text(first, 'a number', needed=True)} {second}"
+
+        document = [
+            {"from": {"table": "t"}, "transforms": [{"type": "bump", "a": "", "b": ""}]}
+        ]
+        with pytest.raises(ASQLError) as raised:
+            json_to_asql(document, self._registry(from_json))
+        assert "`[0].transforms[0].a`" in str(raised.value)
 
     def test_a_bug_in_a_reader_of_the_language_surfaces_as_itself(
         self, monkeypatch: pytest.MonkeyPatch

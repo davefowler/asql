@@ -10,21 +10,8 @@ from asql.errors import ASQLCompilationError
 
 from .diagnostic_cases import reverse
 
-# Not a clause with no spelling: text that would read as another query.
-_NOT_A_CLAUSE = {"ERR-ASQL-NOT-READ-BACK"}
 
-
-def test_text_that_reads_as_another_query_is_refused_with_what_differs() -> None:
-    case = reverse.CASES["ERR-ASQL-NOT-READ-BACK"]
-    with pytest.raises(ASQLCompilationError) as raised:
-        sqlglot.transpile(str(case["sql"]), read=str(case["read"]), write="asql")
-    error = raised.value
-    assert error.code == "ERR-ASQL-NOT-READ-BACK"
-    assert error.diagnostic is not None
-    assert error.diagnostic.fields["why"] in error.diagnostic.message
-
-
-@pytest.mark.parametrize("code", sorted(set(reverse.CASES) - _NOT_A_CLAUSE))
+@pytest.mark.parametrize("code", sorted(reverse.CASES))
 def test_code_fires_from_sqlglot_transpile(code: str) -> None:
     case = reverse.CASES[code]
     with pytest.raises(ASQLCompilationError) as raised:

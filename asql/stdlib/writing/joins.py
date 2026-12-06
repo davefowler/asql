@@ -116,7 +116,8 @@ def _from_json(transform: dict[str, t.Any], r: t.Any) -> str:
         symbol = _JSON_SYMBOLS.get(str(r.text(kind, expected)).lower(), "")
         if not symbol:
             raise r.wrong(kind, expected)
-    table = r.table(transform.get("table"), transform.get("alias"))
+    table = r.name(transform.get("table"), "the name of a table")
+    table = r.table(table, transform.get("alias"))
     condition = transform.get("condition")
     if r.nothing(condition):
         return f"{symbol} {table}"

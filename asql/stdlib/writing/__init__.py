@@ -35,7 +35,8 @@ def descending(ordered: exp.Ordered, w: t.Any) -> str:
     """One key of a ranking step: `-col` or `col`."""
     key = w.sql(ordered.this)
     if not ordered.args.get("desc"):
-        return str(key)
+        # An ascending `-x` would read as `x`, descending.
+        return f"({key})" if key.startswith("-") else str(key)
     # `--x` would start a comment
     return f"-({key})" if key.startswith("-") else f"-{key}"
 
