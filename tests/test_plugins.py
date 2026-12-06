@@ -971,6 +971,7 @@ PARSER_SURFACE = (
     "unexpected",
     "setting",
     "close_stage",
+    "stage_for",
     "aggregate_block",
     "in_aggregate_block",
     "step_end",

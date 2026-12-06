@@ -123,13 +123,19 @@ class StepDef:
 
     How the step is staged against the query built so far:
 
-    - `reads_output` (default): the step reads the previous step's rows as a
-      table. After an aggregate block or a projection, that query is closed
-      into a CTE first, so `where` filters the grouped rows and not the input.
-      False for steps that complete the current SELECT (`order by`, `limit`).
-    - `after_limit`: the step may attach to a SELECT that already has
-      `limit`/`offset` (a projection, or more paging). Any other step after a
-      `limit` reads the limited rows from a CTE.
+    - `writes`: the parts of the SELECT the step writes, in the names of
+      `asql.dialect.staging.STAGE_BEFORE` ("where", "joins", "group",
+      "window", "projection", "having", "qualify", "distinct", "order",
+      "limit", "offset"). A step reads the rows of the step before it, so
+      where the SELECT already has something those parts cannot be merged
+      past (a `where` after a `limit`), the query is closed into a stage
+      first and the step gets `select * from` it. `()` for a step that
+      writes none of them, or that stages the query itself
+      (`parser.stage_for`, `parser.close_stage`).
+    - `reads_output` and `after_limit` are what a step without `writes` is
+      staged by: with `reads_output` (the default) after a `group by`, a
+      projection or a keep-one-per-group; without `after_limit` (the
+      default) after a `limit` or `offset`.
     - `trailing`: the step may also follow a SELECT-first SQL query.
 
     `token`: the keyword is a SQL keyword token (WHERE, `&`), recognized by
@@ -155,6 +161,7 @@ class StepDef:
 
     keyword: str
     parse: t.Callable[[t.Any, t.Any], t.Any]
+    writes: tuple[str, ...] | None = None
     reads_output: bool = True
     after_limit: bool = False
     trailing: bool = False

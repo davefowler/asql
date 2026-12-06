@@ -383,6 +383,7 @@ class Plugin:
         self,
         keyword: str,
         *,
+        writes: t.Sequence[str] | None = None,
         reads_output: bool = True,
         after_limit: bool = False,
         trailing: bool = False,
@@ -428,6 +429,7 @@ class Plugin:
                 StepDef(
                     keyword=keyword.upper(),
                     parse=func,
+                    writes=None if writes is None else tuple(writes),
                     reads_output=reads_output,
                     after_limit=after_limit,
                     trailing=trailing,

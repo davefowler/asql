@@ -161,6 +161,116 @@ def is_plain_star_projection(query: exp.Query) -> bool:
     return not any(star.args.get(k) for k in ("except_", "except", "replace", "rename"))
 
 
+# =============================================================================
+# Folding: which steps a SELECT can take, and which need a stage first
+# =============================================================================
+# A step reads the rows of the step before it. The steps are folded into one
+# SELECT as long as SQL's own order of evaluation (FROM and joins, WHERE,
+# GROUP BY, HAVING, windows and QUALIFY, the projection, DISTINCT, ORDER BY,
+# LIMIT and OFFSET) gives the rows the steps give when read one after
+# another. A step says which parts of the SELECT it writes (`StepDef.writes`);
+# `STAGE_BEFORE` says, per part, what must not be on the SELECT already. If
+# it is, the query so far is closed into a stage and the step reads that.
+
+# What is on a SELECT, by the names used in `STAGE_BEFORE`: the clauses, and
+# - "projection": anything but a bare `*`;
+# - "source": the FROM is pivoted, unpivoted or sampled in place.
+_CLAUSES = (
+    "joins",
+    "where",
+    "group",
+    "having",
+    "qualify",
+    "distinct",
+    "order",
+    "limit",
+    "offset",
+)
+
+
+def clauses(query: exp.Query) -> frozenset[str]:
+    """What `query` has already, in the names of `STAGE_BEFORE`."""
+    found = {name for name in _CLAUSES if query.args.get(name)}
+    if not is_plain_star_projection(query):
+        found.add("projection")
+    from_ = query.args.get("from_")
+    source = from_.this if from_ is not None else None
+    if source is not None and (source.args.get("pivots") or source.args.get("sample")):
+        found.add("source")
+    return frozenset(found)
+
+
+# What fixes the rows, or their names, for a step that reads them.
+_ROWS = frozenset({"group", "having", "qualify", "projection", "limit", "offset"})
+_PAGED = frozenset({"limit", "offset"})
+
+# What a step writes → what on the SELECT forces a stage before it.
+STAGE_BEFORE: t.Final[t.Mapping[str, frozenset[str]]] = {
+    # A filter on the rows so far. (Before a DISTINCT or an ORDER BY of the
+    # same SELECT it keeps the same rows.)
+    "where": _ROWS,
+    # A join, or an UNNEST of a column of the rows so far.
+    "joins": _ROWS,
+    # GROUP BY and its projection.
+    "group": _ROWS,
+    # A window function over the rows so far, in the projection or QUALIFY.
+    "window": _ROWS,
+    # The output columns, each computed from one row. It may follow a limit:
+    # it changes the columns, not the rows kept.
+    "projection": frozenset({"group", "having", "qualify", "projection"}),
+    # A filter on the groups of the GROUP BY of this SELECT.
+    "having": _PAGED,
+    # A filter on the windows this SELECT already computes (`qualify nth = 1`).
+    "qualify": _PAGED,
+    "distinct": _PAGED,
+    "order": _PAGED,
+    # Another step's own limit or offset. (`limit` and `offset` themselves
+    # are SQL's pair, and stage themselves: see asql/stdlib/pipeline.py.)
+    "limit": frozenset(),
+    "offset": frozenset(),
+    # The FROM itself, pivoted or unpivoted: it reads the rows of everything
+    # the SELECT has.
+    "source": frozenset({*_CLAUSES, "projection", "source"}),
+}
+
+
+def stage_before(query: exp.Query, writes: t.Iterable[str]) -> frozenset[str]:
+    """What `query` has that a step writing `writes` cannot be merged past:
+    empty when the step folds into the SELECT."""
+    present = clauses(query)
+    blocking: set[str] = set()
+    for part in writes:
+        blocking |= present & STAGE_BEFORE[part]
+    return frozenset(blocking)
+
+
+def undeclared_stage_before(
+    query: exp.Query, reads_output: bool, after_limit: bool
+) -> frozenset[str]:
+    """`stage_before` for a step that declares no `writes`, by the two flags
+    it has instead."""
+    blocking: set[str] = set()
+    if reads_output:
+        blocking |= {"group", "having", "projection", "qualify"}
+    if not after_limit:
+        blocking |= _PAGED
+    return clauses(query) & blocking
+
+
+def complete_bare_group(query: exp.Query) -> None:
+    """`group by a` with nothing reading it: the distinct keys. (After a
+    pivot the keys are the pivot's own, set by its pass.)"""
+    if query.meta.get(GROUP_STAGE) != "bare" or query.find(exp.Pivot):
+        return
+    group = query.args["group"]
+    query.select(
+        *(unwrap_spine(key).copy() for key in group.expressions),
+        append=False,
+        copy=False,
+    )
+    query.meta[GROUP_STAGE] = "selected"
+
+
 def select_all(table: exp.Expr) -> exp.Select:
     """Create SELECT * FROM table expression.
 

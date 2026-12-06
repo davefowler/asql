@@ -693,6 +693,8 @@ def recurse(p: ASQLParser, query: exp.Query) -> exp.Query:
     if not p._match(TokenType.R_PAREN):
         p.raise_coded(dx.UNCLOSED, closer=")", opened="`recurse(`")
 
+    if query.args.get("limit") or query.args.get("offset"):
+        query = p.close_stage(query)  # the walk is over the rows kept
     source = _recursion_source(query)
     where = query.args.get("where")
     earlier = query.args.get("with_")
@@ -760,17 +762,20 @@ def recurse(p: ASQLParser, query: exp.Query) -> exp.Query:
 
 plugin.step(
     "EXTEND",
+    writes=("window",),
     doc="Add computed columns and keep the existing ones: `extend expr as name, ...`.",
     example="from orders extend amount * 1.1 as amount_with_tax",
 )(extend)
 plugin.step(
     "EXPLODE",
+    writes=("joins",),
     doc="One row per element of an array column: `explode tags as tag`.",
     example="from posts explode tags as tag",
 )(explode)
 
 plugin.step(
     "PIVOT",
+    writes=("source",),
     token=TokenType.PIVOT,
     doc="Rows to columns, one per listed value: `pivot aggregate by col values "
     "('a', 'b')`, then `group by` the columns that stay as rows.",
@@ -781,6 +786,7 @@ plugin.step(
 )(pivot)
 plugin.step(
     "UNPIVOT",
+    writes=("source",),
     token=TokenType.UNPIVOT,
     doc="Columns to rows: `unpivot jan, feb into month, amount`.",
     example="from quarterly_metrics unpivot q1, q2, q3, q4 into quarter, value",
@@ -790,23 +796,23 @@ plugin.step(
 # and may trail a SELECT-first query.
 plugin.step(
     "EXCEPT",
+    writes=("projection",),
     token=TokenType.EXCEPT,
     guard=lambda p: not _except_is_set_operation(p),
-    after_limit=True,
     trailing=True,
     doc="Drop the named columns and keep the rest.",
     example="from users except password_hash, internal_notes",
 )(except_)
 plugin.step(
     "RENAME",
-    after_limit=True,
+    writes=("projection",),
     trailing=True,
     doc="Rename columns and keep the rest: `rename old as new, ...`.",
     example="from users rename id as user_id, name as full_name",
 )(rename)
 plugin.step(
     "REPLACE",
-    after_limit=True,
+    writes=("projection",),
     trailing=True,
     doc="Recompute a column in place and keep the rest: `replace col with expr, ...`.",
     example="from users replace email with lower(email)",
@@ -814,7 +820,7 @@ plugin.step(
 
 plugin.step(
     "SAMPLE",
-    reads_output=False,
+    writes=(),
     starts_with=lambda p: bool(p._next and p._next.token_type == TokenType.NUMBER),
     doc="Random rows: `sample 100` for a count, `sample 10%` for a share.",
     example="from events sample 100",
@@ -822,6 +828,7 @@ plugin.step(
 
 plugin.step(
     "PER",
+    writes=("window",),
     doc="Within each group of rows: `per keys first by -col, -id` keeps one row "
     "per group (the second column breaks ties); `per keys number by col` (or "
     "`rank by`) numbers them.",
@@ -831,24 +838,28 @@ plugin.step(
 # (`rank()`, `spine(x)`, a column `number`).
 plugin.step(
     "NUMBER",
+    writes=("window",),
     guard=followed_by("BY"),
     doc="Add a row number in the given order: `number by -col [as name]`.",
     example="from orders number by -amount as position",
 )(lambda p, query: _rank_step(p, query, exp.RowNumber, "row_num"))
 plugin.step(
     "RANK",
+    writes=("window",),
     guard=followed_by("BY"),
     doc="Add a rank, ties sharing a rank and leaving gaps: `rank by -col [as name]`.",
     example="from orders rank by -amount as amount_rank",
 )(lambda p, query: _rank_step(p, query, exp.Rank, "rank"))
 plugin.step(
     "DENSE",
+    writes=("window",),
     guard=followed_by("RANK", "BY"),
     doc="Add a rank with no gaps after ties: `dense rank by -col [as name]`.",
     example="from orders dense rank by -amount as amount_rank",
 )(dense_rank)
 plugin.step(
     "DEDUPLICATE",
+    writes=("window",),
     starts_with=("BY",),
     doc="Keep one row per key, the first by the ordering: `deduplicate by keys "
     "order by -col`.",
@@ -857,7 +868,7 @@ plugin.step(
 
 plugin.step(
     "RECURSE",
-    reads_output=False,
+    writes=(),
     starts_with=_recurse_starts,
     doc="Walk a hierarchy down from the rows so far: "
     "`recurse(parent_key [, max_depth])`; adds a `_level` column.",
@@ -866,6 +877,7 @@ plugin.step(
 # spine by month(date) ( aggregates ): group by, with gaps filled
 plugin.step(
     "SPINE",
+    writes=("group",),
     guard=followed_by("BY"),
     doc="`spine by key ( aggregate, ... )`: a `group by` that fills gaps, so "
     "every period in the range gets a row.",

@@ -64,7 +64,6 @@ from asql.dialect import staging
 from asql.dialect.staging import (
     GROUP_STAGE,
     STASHED,
-    is_plain_star_projection,
     select_all,
     unwrap_spine,
 )
@@ -98,6 +97,7 @@ class ASQLParser(Parser):
     What steps and syntax layers (asql/stdlib, plugins) call besides
     sqlglot's own methods has no underscore: `raise_coded`, `coded_error`,
     `expect`, `expect_word`, `unexpected`, `setting`, `close_stage`,
+    `stage_for`,
     `aggregate_block` / `in_aggregate_block`, `step_end`, `parse_within`,
     `parse_step_expression`, `parse_step_projections`, `word_starts_step`,
     `starts_join_step`, `parenthesis_ends_step`,
@@ -209,6 +209,18 @@ class ASQLParser(Parser):
         """
         alias = t.cast("exp.TableAlias | None", name)  # sqlglot takes the name
         return self._build_pipe_cte(query, [exp.Star()], alias)
+
+    def stage_for(self, query: exp.Query, *writes: str) -> exp.Query:
+        """`query`, closed into a stage first if a step that writes these
+        parts of a SELECT cannot be merged into it (the names and the rule
+        are `asql.dialect.staging.STAGE_BEFORE`).
+
+        For a step that finds out what it writes while it parses: a `select`
+        with an aggregate in it, a `qualify` with a window of its own.
+        """
+        if staging.stage_before(query, writes):
+            return self.close_stage(query)
+        return query
 
     @contextlib.contextmanager
     def aggregate_block(self) -> t.Iterator[None]:
@@ -1108,9 +1120,7 @@ class ASQLParser(Parser):
 
         # The call itself changes nothing; the steps it expands to stage
         # themselves against the query.
-        step = StepDef(
-            keyword=upper, parse=expand, reads_output=False, after_limit=True
-        )
+        step = StepDef(keyword=upper, parse=expand, writes=())
         self.STEPS = {**self.STEPS, upper: step}  # type: ignore[misc]
         self.WORD_STEPS = self.WORD_STEPS | {upper}  # type: ignore[misc]
         self.RESERVED_STEP_WORDS = self.RESERVED_STEP_WORDS | {upper}  # type: ignore[misc]
@@ -1408,36 +1418,29 @@ class ASQLParser(Parser):
         and raises.
         """
         step = self.STEPS[transform_name]
-        if query.args.get("group") and step.reads_output:
-            stage = query.meta.get(GROUP_STAGE)
-            if stage == "bare" and _reads_a_pivot(query):
-                # `pivot ... group by k`: the pivot makes the columns, so
-                # the grouped rows are complete without a `select`.
-                query = self._build_pipe_cte(query, [exp.Star()])
-            elif stage == "bare" and transform_name == "SELECT":
-                query.meta[GROUP_STAGE] = "selected"
-            elif stage == "bare":
-                self.raise_coded(
-                    dx.STEP_AFTER_BARE_GROUP,
-                    self._prev,
-                    ASQLCompilationError,
-                    step=transform_name.lower(),
-                )
-            else:
-                query = self._build_pipe_cte(query, [exp.Star()])
-        elif (
-            query.args.get("limit") or query.args.get("offset")
-        ) and not step.after_limit:
+        blocking = (
+            staging.stage_before(query, step.writes)
+            if step.writes is not None
+            else staging.undeclared_stage_before(
+                query, step.reads_output, step.after_limit
+            )
+        )
+        # A `group by k` without a block awaits its `select`. (Not after a
+        # pivot: the pivot makes the columns, so the grouped rows are
+        # complete as they are.)
+        bare = query.meta.get(GROUP_STAGE) == "bare" and not _reads_a_pivot(query)
+        if bare and "group" in blocking and transform_name == "SELECT":
+            query.meta[GROUP_STAGE] = "selected"
+        elif bare and "group" in blocking:
+            self.raise_coded(
+                dx.STEP_AFTER_BARE_GROUP,
+                self._prev,
+                ASQLCompilationError,
+                step=transform_name.lower(),
+            )
+        elif blocking:
             # `limit 10 where x = 1` filters the ten rows, not the table.
-            query = self._build_pipe_cte(query, [exp.Star()])
-        elif not is_plain_star_projection(query) and step.reads_output:
-            # An earlier select (or except/rename/replace) fixed the
-            # projection; this step reads it.
-            query = self._build_pipe_cte(query, [exp.Star()])
-        elif query.args.get("qualify") and step.reads_output:
-            # `per user first by -ts where ...` filters the rows the dedupe
-            # kept; on the same SELECT the WHERE would run before QUALIFY.
-            query = self._build_pipe_cte(query, [exp.Star()])
+            query = self.close_stage(query)
         order = query.args.get("order")
         projection = list(query.expressions)
         result = t.cast("exp.Query | None", step.parse(self, query))
@@ -1602,16 +1605,7 @@ class ASQLParser(Parser):
                 return None
             query = result
 
-        if query.meta.get(GROUP_STAGE) == "bare" and not query.find(exp.Pivot):
-            # `group by a` with nothing reading it: the distinct keys. (After
-            # a pivot the keys are the pivot's own, set by its pass.)
-            group = query.args["group"]
-            query.select(
-                *(unwrap_spine(key).copy() for key in group.expressions),
-                append=False,
-                copy=False,
-            )
-            query.meta[GROUP_STAGE] = "selected"
+        staging.complete_bare_group(query)
 
         following = self._parse_pipeline_after_stash(
             query, nested=nested, parse_set_operation=parse_set_operation

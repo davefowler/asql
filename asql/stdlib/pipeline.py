@@ -313,34 +313,34 @@ def _clause(keyword: str, token: TokenType, parse: Step, **staging: t.Any) -> No
 
 # -- rows ---------------------------------------------------------------------
 
-_clause("WHERE", TokenType.WHERE, where)
+_clause("WHERE", TokenType.WHERE, where, writes=("where",))
 _clause(
     "DISTINCT",
     TokenType.DISTINCT,
     distinct,
-    reads_output=False,
+    writes=("distinct",),
 )
 
 # -- columns ------------------------------------------------------------------
 
 # A projection may follow a limit: it changes the columns, not the rows kept.
-_clause("SELECT", TokenType.SELECT, select, after_limit=True)
+_clause("SELECT", TokenType.SELECT, select, writes=("projection",))
 
 # -- grouping -----------------------------------------------------------------
 
-_clause("GROUP BY", TokenType.GROUP_BY, grouping.group_by)
+_clause("GROUP BY", TokenType.GROUP_BY, grouping.group_by, writes=("group",))
 # HAVING and QUALIFY complete the SELECT they follow.
 _clause(
     "HAVING",
     TokenType.HAVING,
     lambda p, q: q.having(staging.condition(p, "having"), copy=False),
-    reads_output=False,
+    writes=("having",),
 )
 _clause(
     "QUALIFY",
     TokenType.QUALIFY,
     lambda p, q: q.qualify(staging.condition(p, "qualify"), copy=False),
-    reads_output=False,
+    writes=("qualify",),
 )
 
 # -- ordering and paging ------------------------------------------------------
@@ -349,52 +349,64 @@ _clause(
     "ORDER BY",
     TokenType.ORDER_BY,
     order_by,
-    reads_output=False,
+    writes=("order",),
 )
 _clause(
     "LIMIT",
     TokenType.LIMIT,
     limit,
-    reads_output=False,
-    after_limit=True,
+    writes=(),
 )
 _clause(
     "OFFSET",
     TokenType.OFFSET,
     offset,
-    reads_output=False,
-    after_limit=True,
+    writes=(),
 )
 
 # -- joins --------------------------------------------------------------------
 
-_clause("JOIN", TokenType.JOIN, lambda p, q: joins.join(p, q, kind="INNER"))
+_JOINS: dict[str, t.Any] = {"writes": ("joins",)}
+
+_clause("JOIN", TokenType.JOIN, lambda p, q: joins.join(p, q, kind="INNER"), **_JOINS)
 _clause(
     "LEFT",
     TokenType.LEFT,
     lambda p, q: joins.join_kind(p, q, "LEFT", ("JOIN", "OUTER JOIN")),
+    **_JOINS,
 )
 _clause(
     "RIGHT",
     TokenType.RIGHT,
     lambda p, q: joins.join_kind(p, q, "RIGHT", ("JOIN", "OUTER JOIN")),
+    **_JOINS,
 )
 _clause(
     "FULL",
     TokenType.FULL,
     lambda p, q: joins.join_kind(p, q, "FULL OUTER", ("OUTER", "JOIN")),
+    **_JOINS,
 )
 _clause(
-    "CROSS", TokenType.CROSS, lambda p, q: joins.join_kind(p, q, "CROSS", ("JOIN",))
+    "CROSS",
+    TokenType.CROSS,
+    lambda p, q: joins.join_kind(p, q, "CROSS", ("JOIN",)),
+    **_JOINS,
 )
 
 # Symbolic joins: `&` inner, `&?` left, `?&` right, `?&?` full, `*` cross.
-_clause("ASQL_INNER_JOIN", TokenType.AMP, lambda p, q: joins.join(p, q, kind="INNER"))
-_clause("ASQL_QMARK_JOIN", TokenType.QMARK_AMP, joins.qmark_join)
+_clause(
+    "ASQL_INNER_JOIN",
+    TokenType.AMP,
+    lambda p, q: joins.join(p, q, kind="INNER"),
+    **_JOINS,
+)
+_clause("ASQL_QMARK_JOIN", TokenType.QMARK_AMP, joins.qmark_join, **_JOINS)
 _clause(
     "ASQL_FULL_JOIN",
     TokenType.PLACEHOLDER,
     lambda p, q: joins.join(p, q, kind="FULL OUTER"),
+    **_JOINS,
     # `?` alone is a placeholder or the ternary operator.
     guard=lambda p: p._curr.text == "?&?",
 )
@@ -402,6 +414,7 @@ _clause(
     "ASQL_CROSS_JOIN",
     TokenType.STAR,
     lambda p, q: joins.join(p, q, kind="CROSS"),
+    **_JOINS,
     # `*` starts a cross join only before a table name; else it is `select *`
     # or multiplication.
     guard=lambda p: bool(p._next and p._next.token_type == TokenType.VAR),
@@ -413,9 +426,8 @@ _clause(
 # a SELECT-first query.
 plugin.step(
     "STASH",
-    reads_output=False,
+    writes=(),
     starts_with=("AS",),
-    after_limit=True,
     trailing=True,
     doc="`stash as name`: name the query so far as a CTE, to read it again later.",
     example="from users where is_active stash as active_users "
