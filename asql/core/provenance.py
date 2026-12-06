@@ -30,6 +30,12 @@ DEFINITIONS_META = "asql_definitions"
 # mean the same.
 SETTINGS_META = "asql_settings"
 
+# On a statement the ASQL parser read: the keywords of the steps that ran
+# for it and are not the language's own (a plugin's), in order. A writer
+# checks what it wrote against the statement when there are any: such a step
+# may have changed the query in a way nothing else records.
+STATEMENT_META = "asql_statement"
+
 Kind = t.Literal["call", "infix", "prefix"]
 
 

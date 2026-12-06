@@ -44,11 +44,12 @@ from sqlglot.schema import MappingSchema
 from asql.core import Registry
 from asql.core.macros import nested_too_deeply
 from asql.core.provenance import DEFINITIONS_META, SETTINGS_META, origin_of
-from asql.core.steps import SOURCE_SLOTS, Stage, StepNotWritten, lines
-from asql.dialect import ASQL
+from asql.core.steps import SOURCE_SLOTS, Stage, StepNotWritten
+from asql.dialect import ASQL, reads_back
 from asql.dialect.generator import (
     ASQLGenerator,
     continued_stage,
+    printed_lines,
     step_not_written,
     trunc_sql,
 )
@@ -140,6 +141,8 @@ class _TextGenerator(ASQLGenerator):
     # After `SELECT *` ASQL reads EXCEPT as the step or the set operation;
     # EXCLUDE it reads in both statement shapes.
     STAR_EXCEPT = "EXCLUDE"
+    # The JSON it is part of is what is read back.
+    READS_BACK = False
 
     select_sql = Generator.select_sql
     with_sql = Generator.with_sql
@@ -293,6 +296,8 @@ class VisualASQLGenerator(Generator):
         self._text_generator = self.TEXT_GENERATOR(
             dialect=_TEXT_DIALECT, comments=False
         )
+        # What was written by a step's spelling (`asql.dialect.reads_back`).
+        self._spelled = reads_back.Spelled()
 
     def generate(self, expression: exp.Expr, copy: bool = True) -> str:
         """Generate JSON string from AST - always outputs array format."""
@@ -303,10 +308,26 @@ class VisualASQLGenerator(Generator):
             raise nested_too_deeply() from None
 
     def _generate(self, expression: exp.Expr, copy: bool) -> str:
-        definitions = expression.meta.get(DEFINITIONS_META)
-        settings = expression.meta.get(SETTINGS_META)
+        """The JSON for `expression`. Where a step is written by its
+        spelling, the JSON is read back as ASQL and compared with
+        `expression` before it is returned (`asql.dialect.reads_back`)."""
+        from asql.json_schema import json_to_asql
+
         if copy:
             expression = expression.copy()
+        return reads_back.checked(
+            expression,
+            lambda: self._written(expression),
+            lambda written: json_to_asql(json.loads(written), self.REGISTRY),
+            self._spelled,
+            self.dialect,
+            self.REGISTRY,
+            with_settings=False,
+        )
+
+    def _written(self, expression: exp.Expr) -> str:
+        definitions = expression.meta.get(DEFINITIONS_META)
+        settings = expression.meta.get(SETTINGS_META)
 
         # Build JSON structure (always an array)
         self._commented = set()
@@ -598,6 +619,8 @@ class VisualASQLGenerator(Generator):
 
         stage = Stage(expression, self.REGISTRY, name=cte_name, known=known_ctes)
         stage.continues = continues
+        if stage.id in self._spelled.plain:
+            stage.skip = reads_back.as_clauses
         # Column references in the query: the columns of a table no schema has.
         self._inferred = self._extract_columns_from_query(expression)
 
@@ -702,6 +725,7 @@ class VisualASQLGenerator(Generator):
             except StepNotWritten as error:
                 raise step_not_written(error, node) from None
             step = self.REGISTRY.steps.get(origin.keyword)
+            self._spelled.note(stage.id, step, origin.keyword)
             if step is None or step.shape is None or origin.args is None:
                 return [{"type": "raw", "asql": text}]
             # A step with a shape: a transform of its own, operands as text.
@@ -714,13 +738,14 @@ class VisualASQLGenerator(Generator):
                 written = step.to_json(stage, node, self)
             elif step.print is not None:
                 printed = step.print(stage, node, self._text_generator)
-                written = printed and {
-                    "type": "raw",
-                    "asql": "\n".join(lines(printed)),
-                }
+                written = None
+                if printed is not None:
+                    text = "\n".join(printed_lines(step, printed, node))
+                    written = {"type": "raw", "asql": text}
             else:
                 continue
             if written is not None:
+                self._spelled.note(stage.id, step, step.keyword)
                 return [written] if isinstance(written, dict) else list(written)
         if slot in SOURCE_SLOTS:
             stage.release(node)  # stays on the source, as text

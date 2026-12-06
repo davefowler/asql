@@ -22,6 +22,7 @@ from asql.core.steps import (
     lines,
     stage_continued,
 )
+from asql.dialect import reads_back
 from asql.dialect.staging import AUTO_CTE_RE
 from asql.errors import ASQLCompilationError
 from asql.functions import ALIAS_FUNC_META, unit_function_arg
@@ -34,6 +35,7 @@ else:
 
 if t.TYPE_CHECKING:
     from asql.core import Registry
+    from asql.core.hooks import StepDef
 
 # ASQL's `month(x)` truncates, so sqlglot's extraction nodes must not print as
 # `MONTH(x)`. Value: (documented `<unit> of <period>` spelling, EXTRACT part).
@@ -290,9 +292,37 @@ class ASQLGenerator(Generator):
     # The steps, and how each is written; `bind` sets it.
     REGISTRY: t.ClassVar[Registry]
 
+    # What this generator wrote by a spelling (see `asql.dialect.reads_back`).
+    _spelled: reads_back.Spelled | None = None
+    # Whether a statement it wrote is read again before it is returned.
+    READS_BACK = True
+
     def generate(self, expression: exp.Expr, copy: bool = True) -> str:
+        """`expression` as ASQL. A statement written with a step's spelling
+        is read again and compared with `expression` before it is returned
+        (`asql.dialect.reads_back`)."""
         try:
-            return super().generate(expression, copy=copy)
+            if (
+                not self.READS_BACK
+                or self._spelled is not None
+                or not isinstance(expression, exp.Query)
+            ):
+                # A part of a statement: the statement is what is checked.
+                return super().generate(expression, copy=copy)
+            if copy:
+                expression = expression.copy()
+            self._spelled = reads_back.Spelled()
+            try:
+                return reads_back.checked(
+                    expression,
+                    lambda: Generator.generate(self, expression, copy=False),
+                    str,
+                    self._spelled,
+                    self.dialect,
+                    self.REGISTRY,
+                )
+            finally:
+                self._spelled = None
         except RecursionError:
             # sqlglot prints the tree on the Python stack.
             raise nested_too_deeply() from None
@@ -578,6 +608,7 @@ class ASQLGenerator(Generator):
                 raise no_spelling(name, "Keep this query in SQL.")
 
         # The CTE this SELECT is the body of names the stage.
+        stage_id = id(expression)
         cte = expression.parent
         stage_name: str | None = cte.alias if isinstance(cte, exp.CTE) else None
         joins = expression.args.get("joins") or []
@@ -602,6 +633,9 @@ class ASQLGenerator(Generator):
         # (a pivot over a subquery) says what the source is.
         stage = Stage(expression, self.REGISTRY, name=stage_name)
         stage.continues = continues
+        stage.id = stage_id
+        if self._spelled is not None and stage_id in self._spelled.plain:
+            stage.skip = reads_back.as_clauses
         steps = [
             line
             for slot, node in stage.pieces()
@@ -623,20 +657,28 @@ class ASQLGenerator(Generator):
         origin = stage.unwritten(slot, node)
         if origin is not None:
             try:
-                return [stage.replay(origin, self)]
+                replayed = stage.replay(origin, self)
             except StepNotWritten as error:
                 raise step_not_written(error, node) from None
+            self.spelled(stage, self.REGISTRY.steps.get(origin.keyword), origin.keyword)
+            return [replayed]
         stage.take_node(node)
         for step in stage.steps_for(slot, node):
             if step.print is None:
                 continue
             written = step.print(stage, node, self)
             if written is not None:
-                return lines(written)
+                self.spelled(stage, step, step.keyword)
+                return printed_lines(step, written, node)
         if slot in SOURCE_SLOTS:
             stage.release(node)  # printed with the source, as SQL
             return []
         raise no_spelling(f"this {node.key.upper()}", "Keep this query in SQL.")
+
+    def spelled(self, stage: Stage, step: StepDef | None, keyword: str) -> None:
+        """Note that `step` was written by its spelling in `stage`."""
+        if self._spelled is not None:
+            self._spelled.note(stage.id, step, keyword)
 
     def join_sql(self, expression: exp.Join) -> str:
         """A join on its own, as its step writes it (`& t on ...`)."""
@@ -654,6 +696,23 @@ def continued_stage(select: exp.Expr | None, registry: Registry) -> exp.CTE | No
     if cte is None or not AUTO_CTE_RE.fullmatch(cte.alias):
         return None
     return cte
+
+
+def printed_lines(
+    step: StepDef, written: str | t.Sequence[str], node: exp.Expr
+) -> list[str]:
+    """A `print` hook's result as lines. An empty text is no step: None is
+    how a hook leaves a node to another step, and an empty list how it says
+    the node needs no text (a GROUP BY ALL with no keys)."""
+    found = lines(written)
+    if any(not line.strip() for line in found):
+        raise ASQLCompilationError.from_code(
+            dx.STEP_PRINT_HOOK,
+            node=node,
+            step=step.keyword.lower(),
+            why="it returned no text (it returns None to leave a node to another step)",
+        )
+    return lines(written)
 
 
 def step_not_written(error: StepNotWritten, node: exp.Expr) -> ASQLCompilationError:

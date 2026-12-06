@@ -197,6 +197,8 @@ def _compile(
     sql: str, asql_dialect: t.Any, write: t.Any, pretty: bool
 ) -> CompileResult:
     """Parse ASQL, run the compile-stage passes, print for `write`."""
+    # As given, before any inline SET: what the query is read with.
+    read_with = dict(asql_dialect.settings)
     try:
         asts = sqlglot.parse(sql, dialect=asql_dialect)
     except (ParseError, TokenError) as error:
@@ -212,6 +214,8 @@ def _compile(
         # Written with the plugins the query was read with: their steps
         # say how they are written.
         write = _writer(write, registry)
+        # A writer reads what it wrote to check it, as the query was read.
+        write.reads_with = read_with
 
     # Refuse a bad ignore_diagnostics whether or not anything is compiled.
     ignored_codes(asql_dialect.settings.get("ignore_diagnostics"), registry.diagnostics)
@@ -334,11 +338,9 @@ def _writer(write: str | Dialect | type[Dialect], registry: Registry) -> Dialect
     with_plugins = getattr(type(named), "with_plugins", None)
     if with_plugins is None:
         return named
-    extended = with_plugins(registry.plugins)
-    if extended is type(named):
-        return named
-    # The same settings, taken as they stand: checked when `named` was made.
-    writer: Dialect = extended()
+    # A new instance, for this call (the caller's is left as it is), with
+    # the same settings, taken as they stand: checked when `named` was made.
+    writer: Dialect = with_plugins(registry.plugins)()
     writer.settings.update(named.settings)
     return writer
 

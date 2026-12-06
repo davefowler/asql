@@ -629,6 +629,13 @@ A step that does not say how it is written back. Printing a query as ASQL, or as
 - Message: Cannot write the step `{step}` back: {why}
 - Fix: In the query: put `{step}` in a stage of its own (`stash as <name>` before it and a new `from <name>`, and the same after it when a later step adds to what it wrote), and call no `def` in it. In the plugin: give the step a `print` hook where it is registered (`plugin.step(..., print=...)`), which writes it from the query as it stands.
 
+### ERR-STEP-PRINT-HOOK
+
+A step's print hook that does not write the step. A query written as ASQL, or as the visual editor's JSON, is read again before it is returned, and has to read as the query that was written. With a plugin's step in it, it did not: the step's `print` hook wrote text that parses to something else or returned no text at all, or a step changed a clause another step wrote in a way no hook writes. The text would be another query, so the conversion stops.
+
+- Message: Cannot write the query back with the step `{step}`: {why}
+- Fix: In the plugin: make the `print` hook of `{step}` write the clause as it stands in the query (every condition of a WHERE, not only its own), and return None where the clause is not the step's. In the query: put `{step}` in a stage of its own (`stash as <name>` before it and a new `from <name>`).
+
 ### ERR-STEP-WORD-OR-COLUMN
 
 A word reads as a function's column or as the next step. A function may be written without parentheses (`max amount`), and a column may have the name of a step. A step word after such a function is its column wherever a step does not start: `max sample` is `max(sample)`, and `order by month` followed by `sample 10` is the column `month` and a step. `stash as name` is the one step that starts the way an aliased column ends, so ASQL asks which was meant.

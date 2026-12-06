@@ -54,6 +54,7 @@ from asql.core.passes import run_passes
 from asql.core.provenance import (
     DEFINITIONS_META,
     SETTINGS_META,
+    STATEMENT_META,
     origin_of,
     remember,
     remember_call,
@@ -708,6 +709,7 @@ class ASQLParser(Parser):
 
     def _parse_statement(self) -> exp.Expr | None:
         self._chunk_has_definition = False
+        self._plugin_steps: list[str] = []
         while self._at_definition():
             with macros.expansion_scope(self.dialect):
                 self._parse_definition()
@@ -733,6 +735,7 @@ class ASQLParser(Parser):
                 statement.meta[DEFINITIONS_META] = list(self._definitions)
             if self._settings_written:
                 statement.meta[SETTINGS_META] = list(self._settings_written)
+            statement.meta[STATEMENT_META] = tuple(self._plugin_steps)
         return statement
 
     # ------------------------------------------------------------------
@@ -751,6 +754,8 @@ class ASQLParser(Parser):
         # How many times a `def` of this query was called so far: a step
         # whose operands call one is not its own text (`_step_text`).
         self._definition_calls = 0
+        # The plugins' steps that ran for the statement being read.
+        self._plugin_steps = []
         # The SET statements read so far: (definitions before it, its text).
         self._settings_written: list[tuple[int, str]] = []
         self._chunk_has_definition = False
@@ -1452,6 +1457,9 @@ class ASQLParser(Parser):
         operands = step.shape.read(self, step.keyword) if step.shape else None
         result = t.cast("exp.Query | None", step.parse(self, query, **(operands or {})))
         if transform_name in self.REGISTRY.steps:
+            own = self.REGISTRY.steps[transform_name]
+            if REGISTRY.steps.get(transform_name) is not own:
+                self._plugin_steps.append(transform_name)
             # What the step filled says it was written as this step, for
             # the printers (a `def`'s steps record themselves as they run).
             stage_steps.record_step(

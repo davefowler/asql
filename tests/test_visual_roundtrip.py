@@ -545,6 +545,31 @@ CASES += [
         "sql_exclude_rename_replace",
         "SELECT * EXCLUDE (a, b, c), b AS z, c + 1 AS c FROM t",
     ),
+    # A star projection beside another clause: `except`, `rename` and
+    # `replace` after a `group by` (or reading a DISTINCT, QUALIFY or LIMIT)
+    # are another query.
+    ("sql_exclude_grouped", "SELECT * EXCLUDE (a) FROM t GROUP BY b, c"),
+    ("sql_rename_grouped", "SELECT * EXCLUDE (a), a AS z FROM t GROUP BY a, b"),
+    ("sql_replace_grouped", "SELECT * EXCLUDE (a), SUM(a) AS a FROM t GROUP BY b"),
+    (
+        "sql_exclude_having",
+        "SELECT * EXCLUDE (a) FROM t GROUP BY b HAVING COUNT(*) > 1",
+    ),
+    ("sql_exclude_distinct", "SELECT DISTINCT * EXCLUDE (a) FROM t"),
+    ("sql_rename_distinct", "SELECT DISTINCT * EXCLUDE (a), a AS z FROM t"),
+    (
+        "sql_exclude_qualify",
+        "SELECT * EXCLUDE (a) FROM t "
+        "QUALIFY ROW_NUMBER() OVER (PARTITION BY b ORDER BY c) = 1",
+    ),
+    (
+        "sql_replace_qualify",
+        "SELECT * EXCLUDE (a), a + 1 AS a FROM t "
+        "QUALIFY ROW_NUMBER() OVER (PARTITION BY b ORDER BY c) = 1",
+    ),
+    ("sql_exclude_limit", "SELECT * EXCLUDE (a) FROM t ORDER BY b LIMIT 3"),
+    ("sql_rename_limit", "SELECT * EXCLUDE (a), a AS z FROM t LIMIT 3 OFFSET 1"),
+    ("sql_extend_grouped", "SELECT *, COUNT(*) AS n FROM t GROUP BY ALL"),
 ]
 
 # The 42 playground examples (the audit found 19 changed meaning and 5 failed).

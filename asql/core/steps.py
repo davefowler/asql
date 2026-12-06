@@ -148,9 +148,14 @@ class Stage:
         # The writer writes this stage as more steps of the one it reads,
         # not as a pipeline of its own (see `StepOrigin.closed`).
         self.continues = False
+        # What the writer knows this stage by (the id of its SELECT).
+        self.id = id(select)
         # What the hooks running now took: the nodes a writer's comments
         # are collected from.
         self.touched: list[exp.Expr] = []
+        # Steps the writer leaves out for this stage: it is being written
+        # as its clauses, because a spelling did not read back as the query.
+        self.skip: t.Callable[[StepDef], bool] | None = None
 
     def pieces(self) -> list[tuple[str, exp.Expr]]:
         """Every filled slot with its node, in the order they are written."""
@@ -243,7 +248,13 @@ class Stage:
         a clause two steps wrote (`where a` then `recent 7`) is neither's,
         and is written whole by the step that owns the slot."""
         origin = self._alone(slot)
-        return origin is not None and origin.keyword == keyword.upper()
+        if origin is None or origin.keyword != keyword.upper():
+            return False
+        step = self.registry.steps.get(origin.keyword)
+        return step is None or not self._skipped(step)
+
+    def _skipped(self, step: StepDef) -> bool:
+        return self.skip is not None and self.skip(step)
 
     def _alone(self, slot: str, node: exp.Expr | None = None) -> StepOrigin | None:
         """`origin(slot, node)` when that step is all that wrote the slot."""
@@ -259,10 +270,14 @@ class Stage:
         # hook would write its own part and drop the rest.
         origin = self._alone(slot, node)
         written = registry.steps.get(origin.keyword) if origin else None
+        if written is not None and self._skipped(written):
+            written = None
         if written is not None and _is_found(written, self, slot, node, True):
             yield written
         for step in registry.steps_at(slot):
-            if step is not written and _is_found(step, self, slot, node, False):
+            if step is written or self._skipped(step):
+                continue
+            if _is_found(step, self, slot, node, False):
                 yield step
 
     def unwritten(self, slot: str, node: exp.Expr) -> StepOrigin | None:

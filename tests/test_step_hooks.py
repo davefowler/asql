@@ -530,6 +530,145 @@ class TestALaterStepChangedWhatAHooklessStepBuilt:
         assert "a later step changed" in str(raised.value)
 
 
+def _in_place() -> Plugin:
+    """Steps that change a clause another step wrote, on the node itself:
+    nothing the parser compares before and after says they ran."""
+    plugin = _newest()
+
+    @plugin.step("flip", reads_output=False)
+    def flip(p: t.Any, query: exp.Query) -> exp.Query:
+        for ordered in query.args["order"].expressions:
+            ordered.set("desc", not ordered.args.get("desc"))
+        return query
+
+    @plugin.step("also", reads_output=False)
+    def also(p: t.Any, query: exp.Query) -> exp.Query:
+        where = query.args["where"]
+        where.set("this", exp.and_(where.this, "z = 9"))
+        return query
+
+    @plugin.step("withc")
+    def withc(p: t.Any, query: exp.Query) -> exp.Query:
+        return (
+            t.cast(exp.Select, query)
+            .with_("c", "select 1 as one")
+            .join("c", join_type="cross")
+        )
+
+    return plugin
+
+
+def _written_or_refused(query: str, plugins: list[Plugin], write: str) -> str | None:
+    """`query` written as `write` and read back: checked to compile to what
+    `query` does, or None when the writer refuses it with a code."""
+    registry = ASQL.with_plugins(plugins).REGISTRY
+    expected = asql.transpile(query, plugins=plugins)
+    code = None
+    try:
+        (written,) = asql.transpile(query, write=write, plugins=plugins)
+    except ASQLCompilationError as refused:
+        code = refused.code
+    if code is not None:
+        assert code in ("ERR-STEP-NOT-WRITTEN", "ERR-STEP-PRINT-HOOK")
+        return None
+    if write == "visual_asql":
+        written = json_to_asql(json.loads(written), registry)
+    assert asql.transpile(written, plugins=plugins) == expected, written
+    return written
+
+
+@pytest.mark.parametrize("write", ["asql", "visual_asql"])
+class TestAStepThatLeavesNoRecord:
+    """What a writer wrote is read again before it is handed over: a step
+    the parser's record misses is refused, never written as another query."""
+
+    def test_one_that_changes_a_clause_in_place(self, write: str) -> None:
+        # `newest x` wrote ORDER BY x DESC; `flip` made it ascending.
+        with pytest.raises(ASQLCompilationError) as raised:
+            asql.transpile("from t newest x flip", write=write, plugins=[_in_place()])
+        assert raised.value.code == "ERR-STEP-NOT-WRITTEN"
+        assert "`flip`" in str(raised.value)
+
+    def test_a_clause_written_as_it_stands_says_what_the_step_did(
+        self, write: str
+    ) -> None:
+        # `where` writes the WHERE that is there, `also`'s part included.
+        written = _written_or_refused("from t where a > 1 also", [_in_place()], write)
+        assert written is not None and "z = 9" in written.replace("==", "=")
+
+    def test_one_that_adds_to_the_clause_of_a_hook(self, write: str) -> None:
+        # The docs' `recent` writes its WHERE; `also` ANDs into it.
+        plugins = [_docs_plugin(), _in_place()]
+        with pytest.raises(ASQLCompilationError) as raised:
+            asql.transpile("from orders recent 7 also", write=write, plugins=plugins)
+        assert raised.value.code == "ERR-STEP-NOT-WRITTEN"
+        assert "`also`" in str(raised.value)
+
+    def test_one_that_adds_a_cte(self, write: str) -> None:
+        # Its CTE is written as a pipeline, and its text would add it again.
+        assert _written_or_refused("from t withc", [_in_place()], write) is None
+
+    def test_one_that_leaves_the_query_alone_is_written(self, write: str) -> None:
+        written = _written_or_refused("from t newest x", [_in_place()], write)
+        assert written is not None and "newest x" in written
+
+
+class TestAPrintHookThatDoesNotWriteItsStep:
+    @staticmethod
+    def _plugin(printed: str) -> Plugin:
+        plugin = Plugin("positive")
+
+        @plugin.step("positive", print=lambda stage, where, w: printed)
+        def positive(p: t.Any, query: exp.Query) -> exp.Query:
+            return query.where("amount > 0", copy=False)
+
+        return plugin
+
+    @pytest.mark.parametrize("write", ["asql", "visual_asql"])
+    @pytest.mark.parametrize("printed", ["where amount > 1", "limit 3", ""])
+    def test_is_a_coded_error_that_names_the_step(
+        self, printed: str, write: str
+    ) -> None:
+        with pytest.raises(ASQLCompilationError) as raised:
+            asql.transpile(
+                "from orders positive", write=write, plugins=[self._plugin(printed)]
+            )
+        assert raised.value.code == "ERR-STEP-PRINT-HOOK"
+        assert "`positive`" in str(raised.value)
+
+
+class TestAStdlibStepThatWouldNotReadBack:
+    """Where a step's spelling does not build the SELECT again, the stage
+    is written as its clauses."""
+
+    @pytest.mark.parametrize(
+        ("sql", "written"),
+        [
+            (
+                "SELECT * EXCLUDE (a) FROM t GROUP BY b, c",
+                "from t\ngroup by b, c\nselect * EXCEPT (a)",
+            ),
+            (
+                "SELECT * EXCLUDE (a), a AS z FROM t GROUP BY a, b",
+                "from t\ngroup by a, b\nselect * EXCEPT (a), a AS z",
+            ),
+        ],
+    )
+    def test_is_written_as_the_clause(self, sql: str, written: str) -> None:
+        assert sqlglot.transpile(sql, read="duckdb", write="asql") == [written]
+
+    def test_only_in_the_stage_where_it_would_not(self) -> None:
+        sql = (
+            "WITH x AS (SELECT * EXCLUDE (a) FROM t), "
+            "y AS (SELECT * EXCLUDE (a) FROM x GROUP BY b) SELECT * FROM y"
+        )
+        (text,) = sqlglot.transpile(sql, read="duckdb", write="asql")
+        assert text == (
+            "from t\nexcept a stash as x\n\n"
+            "from x\ngroup by b\nselect * EXCEPT (a) stash as y\n\nfrom y"
+        )
+
+
 class TestWhatIsGivenAsWrite:
     """`write` names the output: the settings it carries are kept, and a
     plugin's steps are written by their hooks, however it is given."""

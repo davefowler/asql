@@ -4419,6 +4419,184 @@
    "from t\nselect * EXCEPT (a, b, c), b AS z, c + 1 AS c"
   ]
  },
+ "sql_exclude_grouped": {
+  "duckdb": [
+   "SELECT * EXCLUDE (a) FROM t GROUP BY b, c"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT * EXCLUDE (a) FROM t GROUP BY b, c"
+  ],
+  "bigquery": [
+   "SELECT * EXCEPT (a) FROM t GROUP BY b, c"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\ngroup by b, c\nselect * EXCEPT (a)"
+  ]
+ },
+ "sql_rename_grouped": {
+  "duckdb": [
+   "SELECT * EXCLUDE (a), a AS z FROM t GROUP BY a, b"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT * EXCLUDE (a), a AS z FROM t GROUP BY a, b"
+  ],
+  "bigquery": [
+   "SELECT * EXCEPT (a), a AS z FROM t GROUP BY a, b"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\ngroup by a, b\nselect * EXCEPT (a), a AS z"
+  ]
+ },
+ "sql_replace_grouped": {
+  "duckdb": [
+   "SELECT * EXCLUDE (a), SUM(a) AS a FROM t GROUP BY b"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT * EXCLUDE (a), SUM(a) AS a FROM t GROUP BY b"
+  ],
+  "bigquery": [
+   "SELECT * EXCEPT (a), SUM(a) AS a FROM t GROUP BY b"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\ngroup by b\nselect * EXCEPT (a), SUM(a) AS a"
+  ]
+ },
+ "sql_exclude_having": {
+  "duckdb": [
+   "SELECT * EXCLUDE (a) FROM t GROUP BY b HAVING COUNT(*) > 1"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT * EXCLUDE (a) FROM t GROUP BY b HAVING COUNT(*) > 1"
+  ],
+  "bigquery": [
+   "SELECT * EXCEPT (a) FROM t GROUP BY b HAVING COUNT(*) > 1"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\ngroup by b\nhaving # > 1\nselect * EXCEPT (a)"
+  ]
+ },
+ "sql_exclude_distinct": {
+  "duckdb": [
+   "SELECT DISTINCT * EXCLUDE (a) FROM t"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT DISTINCT * EXCLUDE (a) FROM t"
+  ],
+  "bigquery": [
+   "SELECT DISTINCT * EXCEPT (a) FROM t"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\nexcept a\ndistinct"
+  ]
+ },
+ "sql_rename_distinct": {
+  "duckdb": [
+   "SELECT DISTINCT * EXCLUDE (a), a AS z FROM t"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT DISTINCT * EXCLUDE (a), a AS z FROM t"
+  ],
+  "bigquery": [
+   "SELECT DISTINCT * EXCEPT (a), a AS z FROM t"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\nrename a as z\ndistinct"
+  ]
+ },
+ "sql_exclude_qualify": {
+  "duckdb": [
+   "SELECT * EXCLUDE (a) FROM t QUALIFY ROW_NUMBER() OVER (PARTITION BY b ORDER BY c NULLS FIRST) = 1"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT * EXCLUDE (a) FROM t QUALIFY ROW_NUMBER() OVER (PARTITION BY b ORDER BY c NULLS FIRST) = 1"
+  ],
+  "bigquery": [
+   "SELECT * EXCEPT (a) FROM t QUALIFY ROW_NUMBER() OVER (PARTITION BY b ORDER BY c) = 1"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\nexcept a\nqualify ROW_NUMBER() OVER (PARTITION BY b ORDER BY c) = 1"
+  ]
+ },
+ "sql_replace_qualify": {
+  "duckdb": [
+   "SELECT * EXCLUDE (a), a + 1 AS a FROM t QUALIFY ROW_NUMBER() OVER (PARTITION BY b ORDER BY c NULLS FIRST) = 1"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT * EXCLUDE (a), a + 1 AS a FROM t QUALIFY ROW_NUMBER() OVER (PARTITION BY b ORDER BY c NULLS FIRST) = 1"
+  ],
+  "bigquery": [
+   "SELECT * EXCEPT (a), a + 1 AS a FROM t QUALIFY ROW_NUMBER() OVER (PARTITION BY b ORDER BY c) = 1"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\nreplace a with a + 1\nqualify ROW_NUMBER() OVER (PARTITION BY b ORDER BY c) = 1"
+  ]
+ },
+ "sql_exclude_limit": {
+  "duckdb": [
+   "SELECT * EXCLUDE (a) FROM t ORDER BY b NULLS FIRST LIMIT 3"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT * EXCLUDE (a) FROM t ORDER BY b NULLS FIRST LIMIT 3"
+  ],
+  "bigquery": [
+   "SELECT * EXCEPT (a) FROM t ORDER BY b LIMIT 3"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\nexcept a\norder by b\nlimit 3"
+  ]
+ },
+ "sql_rename_limit": {
+  "duckdb": [
+   "SELECT * EXCLUDE (a), a AS z FROM t LIMIT 3 OFFSET 1"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT * EXCLUDE (a), a AS z FROM t LIMIT 3 OFFSET 1"
+  ],
+  "bigquery": [
+   "SELECT * EXCEPT (a), a AS z FROM t LIMIT 3 OFFSET 1"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\nrename a as z\nlimit 3\noffset 1"
+  ]
+ },
+ "sql_extend_grouped": {
+  "duckdb": [
+   "SELECT *, COUNT(*) AS n FROM t GROUP BY ALL"
+  ],
+  "postgres": [
+   "SELECT *, COUNT(*) AS n FROM t GROUP BY ALL"
+  ],
+  "snowflake": [
+   "SELECT *, COUNT(*) AS n FROM t GROUP BY ALL"
+  ],
+  "bigquery": [
+   "SELECT *, COUNT(*) AS n FROM t GROUP BY ALL"
+  ],
+  "mysql": [
+   "SELECT *, COUNT(*) AS n FROM t GROUP BY ALL"
+  ],
+  "asql<-duckdb": "ERROR ASQLCompilationError"
+ },
  "day_of_week_call": {
   "duckdb": [
    "SELECT DAYOFWEEK(d) AS dow FROM t"

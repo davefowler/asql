@@ -144,3 +144,25 @@ STEP_NOT_WRITTEN = plugin.diagnostic(
         "stops."
     ),
 )
+
+STEP_PRINT_HOOK = plugin.diagnostic(
+    "ERR-STEP-PRINT-HOOK",
+    title="A step's print hook that does not write the step",
+    message="Cannot write the query back with the step `{step}`: {why}",
+    fix=(
+        "In the plugin: make the `print` hook of `{step}` write the clause "
+        "as it stands in the query (every condition of a WHERE, not only "
+        "its own), and return None where the clause is not the step's. In "
+        "the query: put `{step}` in a stage of its own (`stash as <name>` "
+        "before it and a new `from <name>`)."
+    ),
+    doc=(
+        "A query written as ASQL, or as the visual editor's JSON, is read "
+        "again before it is returned, and has to read as the query that was "
+        "written. With a plugin's step in it, it did not: the step's `print` "
+        "hook wrote text that parses to something else or returned no text "
+        "at all, or a step changed a clause another step wrote in a way no "
+        "hook writes. The text would be another query, so the conversion "
+        "stops."
+    ),
+)

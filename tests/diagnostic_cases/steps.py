@@ -23,6 +23,17 @@ def _a_step_without_a_print_hook() -> Plugin:
     return plugin
 
 
+def _a_print_hook_that_writes_another_step() -> Plugin:
+    """`positive` filters, and its hook writes a filter it did not build."""
+    plugin = Plugin("positive")
+
+    @plugin.step("positive", print=lambda stage, where, w: "where amount > 1")
+    def positive(p: t.Any, query: exp.Query) -> exp.Query:
+        return query.where("amount > 0", copy=False)
+
+    return plugin
+
+
 def _tables(tables: dict[str, tuple[str, ...]]) -> Schema:
     schema = Schema()
     for name, columns in tables.items():
@@ -54,6 +65,11 @@ CASES: dict[str, dict[str, object]] = {
     "ERR-STEP-NOT-WRITTEN": {
         "sql": "from orders order by region newest created_at",
         "plugins": [_a_step_without_a_print_hook()],
+        "write": "asql",
+    },
+    "ERR-STEP-PRINT-HOOK": {
+        "sql": "from orders positive",
+        "plugins": [_a_print_hook_that_writes_another_step()],
         "write": "asql",
     },
     "ERR-ORDER-BEFORE-SELECT-NAMES-OUTPUT": {
