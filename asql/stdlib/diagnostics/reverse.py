@@ -117,3 +117,25 @@ SQL_ALL_SHORTHAND = plugin.diagnostic(
         "are not known from the query text."
     ),
 )
+
+STEP_NOT_WRITTEN = plugin.diagnostic(
+    "ERR-STEP-NOT-WRITTEN",
+    title="A step that does not say how it is written back",
+    message="Cannot write the step `{step}` back: {why}",
+    fix=(
+        "Give the step a `print` hook where it is registered "
+        "(`plugin.step(..., print=...)`), which writes it from the query "
+        "as it stands."
+    ),
+    doc=(
+        "Printing a query as ASQL, or as the visual editor's JSON, writes "
+        "each step the way its registration says. A step registered without "
+        "a `print` hook is written as the text it was parsed from, and that "
+        "holds only while the text says all the step did. It does not when "
+        "the step added to a clause another step wrote, when a later step "
+        "changed what it built, or when the step came out of a `def` and "
+        "has no text in the query. Writing the clauses it expanded to "
+        "instead could print a query that reads differently, so the "
+        "conversion stops."
+    ),
+)
