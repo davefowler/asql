@@ -15,7 +15,12 @@ from sqlglot.transforms import eliminate_window_clause
 from asql.core.diagnostics import Declared, DiagnosticDef
 from asql.core.hooks import has_aggregates
 from asql.core.macros import nested_too_deeply
-from asql.dialect.staging import AUTO_CTE_RE, ORDER_BEFORE_PROJECTION, stage_order
+from asql.dialect.staging import (
+    HIDES_HELPERS_OF,
+    ORDER_BEFORE_PROJECTION,
+    stage_order,
+    written_order,
+)
 from asql.errors import ASQLCompilationError
 from asql.functions import ALIAS_FUNC_META, unit_function_arg
 
@@ -289,6 +294,9 @@ class ASQLGenerator(Generator):
     - Pipeline-style formatting with newlines between stages
     """
 
+    # Set while a CTE of a WITH clause kept in SQL's shape is printed.
+    _order_written_out = False
+
     def generate(self, expression: exp.Expr, copy: bool = True) -> str:
         try:
             return super().generate(expression, copy=copy)
@@ -432,7 +440,11 @@ class ASQLGenerator(Generator):
         nulls = _null_ordering(expression)
 
         if expression.args.get("desc"):
-            if descending_style == "prefix":
+            # `-2` would be a constant: a position is only ever `2 desc`.
+            position = (
+                isinstance(expression.this, exp.Literal) and expression.this.is_int
+            )
+            if descending_style == "prefix" and not position:
                 return f"-{col}{nulls}"
             return f"{col} DESC{nulls}"
         return f"{col}{nulls}"
@@ -519,8 +531,17 @@ class ASQLGenerator(Generator):
         cte_parts: list[str] = []
         previous: exp.CTE | None = None
         for cte in ctes:
+            name = self.sql(cte.args["alias"], "this")
+            if previous is not None and self._names_the_rows_of(cte, previous):
+                # `stash as s` of rows sorted by a key they do not have: the
+                # pipeline goes on from the compiler's stage, `s` is its rows.
+                # Printed as the user wrote it, `... stash as s` and the steps
+                # after it, which read back the same (see `stash`).
+                stage = self.sql(previous.args["alias"], "this")
+                cte_parts[-1] = cte_parts[-1].removesuffix(f" stash as {stage}")
+                cte_parts[-1] += f" stash as {name}"
+                continue  # the steps after it go on from `previous`
             if self._goes_on_from(cte.this, previous):
-                name = self.sql(cte.args["alias"], "this")
                 steps = self._steps_after(cte.this)
                 cte_parts[-1] += f"\n{steps} stash as {name}"
             else:
@@ -537,13 +558,31 @@ class ASQLGenerator(Generator):
         return f"{self.sql(cte.this)} stash as {name}"
 
     @staticmethod
+    def _names_the_rows_of(cte: exp.CTE, previous: exp.CTE) -> bool:
+        """`cte` is what `stash as s` names when the rows were sorted by a
+        key they do not have (`staging.HIDES_HELPERS_OF`): the rows of the
+        stage `previous`, which the pipeline goes on reading."""
+        return (
+            isinstance(cte.this, exp.Select)
+            and cte.this.meta.get(HIDES_HELPERS_OF) == previous.alias
+        )
+
+    @classmethod
+    def _stage_continued(cls, ctes: list[exp.CTE]) -> exp.CTE | None:
+        """The CTE a SELECT after `ctes` goes on from: the last, or the one
+        before it when the last names its rows (`_names_the_rows_of`)."""
+        if len(ctes) > 1 and cls._names_the_rows_of(ctes[-1], ctes[-2]):
+            return ctes[-2]
+        return ctes[-1] if ctes else None
+
+    @staticmethod
     def _goes_on_from(select: exp.Expr, cte: exp.CTE | None) -> bool:
         """Whether `select` is printed as the steps after `cte`, in one
-        pipeline with it: `cte` is a stage the compiler closed (`__tmpN`)
-        and `select` reads its rows in their order
-        (`staging.ORDER_OF_STAGE`). Printed as `stash as __tmp1` and the
+        pipeline with it: `select` reads the rows of the stage `cte` (one
+        the compiler closed, or a `stash as` of the user's) in their order
+        (`staging.ORDER_OF_STAGE`). Printed as `stash as name` and the
         steps after it, the order is recorded again when the text is read;
-        `from __tmp1` would start a pipeline over a table, whose rows have
+        `from name` would start a pipeline over a table, whose rows have
         no order."""
         if not isinstance(select, exp.Select) or not isinstance(cte, exp.CTE):
             return False
@@ -551,7 +590,6 @@ class ASQLGenerator(Generator):
         name = stage_order(select)
         return (
             name is not None
-            and AUTO_CTE_RE.fullmatch(name) is not None
             and cte.alias == name
             and not cte.args["alias"].columns
             and cte.args.get("materialized") is None
@@ -589,7 +627,12 @@ class ASQLGenerator(Generator):
                 if materialized
                 else "not materialized "
             )
-            parts.append(f"{name} as {hint}(\n{self.sql(cte.this)}\n)")
+            self._order_written_out = True
+            try:
+                body = self.sql(cte.this)
+            finally:
+                self._order_written_out = False
+            parts.append(f"{name} as {hint}(\n{body}\n)")
         keyword = "with recursive" if expression.args.get("recursive") else "with"
         return f"{keyword} " + ",\n".join(parts)
 
@@ -646,17 +689,28 @@ class ASQLGenerator(Generator):
         # Build FROM clause first
         parts: list[str] = []
 
-        last = with_.expressions[-1] if with_ and with_.expressions else None
-        continued = (
-            not with_.args.get("recursive")
-            and not any(
+        last = (
+            self._stage_continued(
+                [cte for cte in with_.expressions if isinstance(cte, exp.CTE)]
+            )
+            if with_
+            else None
+        )
+        # A WITH clause ASQL keeps in SQL's shape (see `with_sql`).
+        explicit = with_ is not None and (
+            bool(with_.args.get("recursive"))
+            or any(
                 cte.args["alias"].columns or cte.args.get("materialized") is not None
                 for cte in with_.expressions
             )
-            and self._goes_on_from(expression, last)
-            if with_
-            else False
         )
+        continued = (
+            not explicit and self._goes_on_from(expression, last) if with_ else False
+        )
+        # Outside a pipeline that goes on from its stage, the order the rows
+        # are read in is written out (`from __tmp1 order by id select ...`).
+        if order is None and not continued and (self._order_written_out or explicit):
+            order = written_order(expression)
         # Handle CTEs first if present (separated by blank lines)
         if with_:
             cte_sql = self.with_sql(with_)
@@ -706,7 +760,10 @@ class ASQLGenerator(Generator):
         )
 
         distinct_keyword = ""
-        if distinct and not distinct.args.get("on"):
+        # A QUALIFY runs before the DISTINCT; in a pipeline a `qualify`
+        # after `select distinct` would read the distinct rows instead.
+        distinct_after = bool(distinct and not distinct.args.get("on") and qualify)
+        if distinct and not distinct.args.get("on") and not distinct_after:
             distinct_keyword = "distinct "
 
         # An `order by` written before the select reads the input columns,
@@ -734,6 +791,8 @@ class ASQLGenerator(Generator):
         # QUALIFY filters on window functions, after the projection's aliases exist
         if qualify:
             parts.append(f"qualify {self.sql(qualify.this)}")
+        if distinct_after:
+            parts.append("distinct")
         if dedupe and not dedupe[1]:
             parts.append(dedupe[0])
 

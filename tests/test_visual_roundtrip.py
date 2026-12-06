@@ -528,8 +528,49 @@ CARRIED_ORDER = [
         "carried_helper_chain",
         "from t order by x select -x as x, y limit 3 extend y * 2 as z where z > 1 limit 2",
     ),
+    # A stage the user names, read on in the order of its rows: by the key
+    # it has, and by one only a stage of the compiler's holds.
+    ("carried_stash", "from t order by x limit 3 stash as s where y > 1"),
+    (
+        "carried_stash_helper",
+        "from t order by x select -x as x, y limit 3 stash as s where y > 1",
+    ),
+    (
+        "carried_stash_after_steps",
+        "from t order by x select -x as x, y limit 3 extend y * 2 as z "
+        "stash as s where z > 1 limit 2",
+    ),
+    (
+        "carried_stash_read_again",
+        "from t order by x limit 3 stash as s\n\nfrom s where y > 1",
+    ),
 ]
 CASES += CARRIED_ORDER
+
+# Where the writers have to say an order in so many words.
+CASES += [
+    # A WITH RECURSIVE is printed in SQL's shape, where no pipeline goes on
+    # from a stage: the order a stage is read in is written out.
+    (
+        "carried_order_recursive",
+        "from t recurse(parent_id) order by x limit 3 extend y * 2 as z",
+    ),
+    # Raw SQL whose ORDER BY was written before the projection that shadows
+    # its key reads the input column, not the alias.
+    (
+        "order_before_a_shadowing_alias_in_a_subquery",
+        "from (from t order by x select -x as x, y limit 3) s select y",
+    ),
+    # An `order by` written before an `extend` is printed before it.
+    ("order_before_extend", "from t order by -y, x extend x + 100 as z"),
+    # SQL runs QUALIFY before DISTINCT: printed `qualify ... distinct`.
+    (
+        "qualify_then_distinct",
+        "from t qualify row_number() over (partition by y order by x) = 1 distinct",
+    ),
+    # A position sorted by descending is `2 desc`, never `-2`.
+    ("positional_descending", "from t order by 2 desc, 1"),
+]
 
 CASES += [
     (f"playground:{category}:{title}", query)

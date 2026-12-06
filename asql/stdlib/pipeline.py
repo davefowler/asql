@@ -216,7 +216,29 @@ def stash(p: ASQLParser, query: exp.Query) -> exp.Query:
     # eliminate_ctes to correctly handle the CTE reference.
     alias_name = alias.name
     passthrough = staging.passthrough_cte_name(query)
-    if passthrough is not None and AUTO_CTE_RE.fullmatch(passthrough):
+    # The pipeline closed that stage itself and no `stash as` named it, so
+    # nothing else reads it by its name. (`from __tmp1 stash as s`, a
+    # pipeline of its own, and `stash as __tmp1 stash as s` keep `__tmp1`
+    # for whatever reads it.)
+    own_stage = (
+        passthrough is not None
+        and AUTO_CTE_RE.fullmatch(passthrough) is not None
+        and bool(query.meta.get(staging.READS_ITS_STAGE))
+        and not query.meta.get(STASHED)
+    )
+    # `order by x select -x as x stash as s`: the rows are sorted by a key
+    # they do not have. The stage that carries it is the compiler's
+    # (`__tmp1`), `s` is those rows without the key's column, and the
+    # pipeline goes on reading `__tmp1`, in order. Not for a stage named as
+    # the compiler names its own: that is a compiled query printed back,
+    # and is the compiler's stage.
+    hides = not AUTO_CTE_RE.fullmatch(alias_name) and staging.needs_a_helper(query)
+    stashed: exp.Query
+    if own_stage and hides:
+        # The stage that carries the key is closed already.
+        stashed = query
+        _name_the_rows(stashed, alias_name)
+    elif own_stage:
         # `extend x as y stash as foo`: the extend already closed its stage
         # into __tmpN, so name that CTE instead of chaining `foo AS (SELECT *
         # FROM __tmpN)` behind it.
@@ -227,29 +249,28 @@ def stash(p: ASQLParser, query: exp.Query) -> exp.Query:
         query.args["from_"].this.set("this", exp.to_identifier(alias_name))
         if staging.stage_order(query) == passthrough:
             query.meta[staging.ORDER_OF_STAGE] = alias_name
-        stashed: exp.Query = query
-    elif not AUTO_CTE_RE.fullmatch(alias_name) and staging.needs_a_helper(query):
-        # `order by x select -x as x stash as s`: the rows are sorted by a
-        # key they do not have. The stage that carries it is the compiler's
-        # (`__tmp1`), `s` is those rows without the key's column, and the
-        # pipeline goes on reading `__tmp1`, in order. Not for a stage named
-        # as the compiler names its own: that is a compiled query printed
-        # back, and is the compiler's stage.
+        stashed = query
+    elif hides:
         stashed = p.close_stage(query)
-        rows = stashed.copy()
-        rows.set("with_", None)
-        rows.meta.pop(staging.ORDER_OF_STAGE, None)
-        rows.meta[staging.HIDES_HELPERS_OF] = rows.args["from_"].this.name
-        named = exp.CTE(
-            this=rows, alias=exp.TableAlias(this=exp.to_identifier(alias_name))
-        )
-        named.meta[staging.STAGE] = True
-        stashed.args["with_"].append("expressions", named)
-        stashed.meta[staging.STASHED_AS_IS] = stashed.sql()
+        _name_the_rows(stashed, alias_name)
     else:
         stashed = p.close_stage(query, alias_name)
     stashed.meta[STASHED] = True
     return stashed
+
+
+def _name_the_rows(stashed: exp.Query, name: str) -> None:
+    """Add `name AS (SELECT * FROM stage)` for the stage `stashed` reads in
+    order, as the rows of that stage without the columns the compiler gave
+    it to be sorted by (`staging.HIDES_HELPERS_OF`)."""
+    rows = stashed.copy()
+    rows.set("with_", None)
+    rows.meta.pop(staging.ORDER_OF_STAGE, None)
+    rows.meta[staging.HIDES_HELPERS_OF] = rows.args["from_"].this.name
+    named = exp.CTE(this=rows, alias=exp.TableAlias(this=exp.to_identifier(name)))
+    named.meta[staging.STAGE] = True
+    stashed.args["with_"].append("expressions", named)
+    stashed.meta[staging.STASHED_AS_IS] = stashed.sql()
 
 
 _JOIN = "orders.customer_id = customers.id"
