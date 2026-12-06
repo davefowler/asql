@@ -453,6 +453,8 @@ class ASQLGenerator(Generator):
             if descending_style == "prefix":
                 # `--y` would start a comment
                 return f"-({col}){nulls}" if col.startswith("-") else f"-{col}{nulls}"
+            # A leading `-` is read as descending with either setting.
+            col = f"({col})" if col.startswith("-") else col
             return f"{col} DESC{nulls}"
         # An ascending `-y` would read as `y`, descending.
         return f"({col}){nulls}" if col.startswith("-") else f"{col}{nulls}"

@@ -148,7 +148,14 @@ class _TextGenerator(ASQLGenerator):
     with_sql = Generator.with_sql
     from_sql = Generator.from_sql
     join_sql = Generator.join_sql
-    ordered_sql = Generator.ordered_sql
+
+    def ordered_sql(self, expression: exp.Ordered) -> str:
+        # SQL's `key [DESC]`. ASQL reads a leading `-` on a key as
+        # descending, in the SQL it reads too.
+        if self.sql(expression, "this").startswith("-"):
+            expression = expression.copy()
+            expression.set("this", exp.Paren(this=expression.this))
+        return Generator.ordered_sql(self, expression)
 
     def if_sql(self, expression: exp.If) -> str:
         # IF(c, a, b) parses back to exp.If; CASE WHEN would come back as exp.Case,

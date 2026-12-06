@@ -833,6 +833,36 @@ class TestEverySpellingIsReadBack:
         (text,) = sqlglot.transpile(sql, read="duckdb", write=write)
         assert _sql_trees(asql.transpile(text, read=write)) == _sql_trees([sql])
 
+    @pytest.mark.parametrize(
+        "key",
+        ["-y DESC", "-y + z DESC", "-y DESC NULLS FIRST", "-y", "-y + z", "y DESC"],
+    )
+    def test_a_key_that_starts_with_a_minus_with_desc_written_after(
+        self, key: str
+    ) -> None:
+        # `set descending = suffix` writes `y DESC`; a leading `-` is read
+        # as descending there too.
+        write = "asql, descending=suffix"
+        sql = f"SELECT * FROM t ORDER BY {key}"
+        (text,) = sqlglot.transpile(sql, read="duckdb", write=write)
+        assert _sql_trees(asql.transpile(text, read=write)) == _sql_trees([sql])
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT *, RANK() OVER (ORDER BY -y) AS n FROM t",
+            "SELECT *, RANK() OVER (ORDER BY -y DESC) AS n FROM t",
+            "SELECT *, RANK() OVER (ORDER BY -y) AS n FROM t ORDER BY -y",
+            "SELECT a, SUM(b) OVER (PARTITION BY a ORDER BY -y + 1) AS n FROM t",
+        ],
+    )
+    def test_a_window_key_that_starts_with_a_minus_in_the_json(self, sql: str) -> None:
+        # The SQL text the JSON carries is read by ASQL, for which a
+        # leading `-` on a key is descending.
+        (visual,) = sqlglot.transpile(sql, read="duckdb", write="visual_asql")
+        text = json_to_asql(json.loads(visual))
+        assert _sql_trees(asql.transpile(text)) == _sql_trees([sql])
+
     def test_a_ranking_key_that_starts_with_a_minus(self) -> None:
         (text,) = asql.transpile("from t per a first by (-y)", write="asql")
         assert asql.transpile(text) == asql.transpile("from t per a first by (-y)")
