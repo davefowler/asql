@@ -173,7 +173,9 @@ refused (`ERR-STEP-NOT-WRITTEN` without a `print` hook,
 is refused whenever the text is not the tree. Where the step's text cannot
 be held to anything (its plain clauses do not compile, or read as another
 query too), the error is `ERR-STEP-NOT-VERIFIED`, which does not call the
-hook wrong. The module docstring has these rules as a table, and
+hook wrong. Where a writer has no text at all for something (Q or B
+cannot be written), its own error leaves as it is. The module docstring
+has these rules as a table, and
 `tests/test_reads_back_decisions.py` a test per row. Only a text
 that does not parse or compile counts as a mismatch; any other exception
 raised while reading back is a defect and leaves as itself.

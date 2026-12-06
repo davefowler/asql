@@ -414,7 +414,9 @@ as something else). If the step's text cannot be held to anything (what
 your step built has no plain clauses that read, as a DISTINCT ON, or they
 read as another query too), the error is `ERR-STEP-NOT-VERIFIED`: the text
 could not be checked, which is not to say the hook is wrong; write the
-query without the step, or keep it in SQL. A `print` hook that returns an
+query without the step, or keep it in SQL. Where the writer has no text
+at all for what your step built (a `* REPLACE` in the visual JSON), its
+own error is raised instead. A `print` hook that returns an
 empty text raises `ERR-STEP-PRINT-HOOK` too; `None` is how it leaves a node
 to another step.
 A spelling never changes what the plain form of the query would have
