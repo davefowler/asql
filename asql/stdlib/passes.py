@@ -40,8 +40,9 @@ from asql.stdlib.rewrites.underscore_shorthands import (
     apply_implicit_function_aliases,
     apply_since_until_underscore_shorthands,
 )
-from asql.stdlib.targets import date_parts, unnest
+from asql.stdlib.targets import casts, date_diff, date_parts, unnest
 from asql.stdlib.targets.arg_max import transform_arg_max_min
+from asql.stdlib.targets.snowflake_try_cast import transform_snowflake_try_cast
 
 plugin = Plugin("asql.passes")
 
@@ -147,17 +148,6 @@ _compile(
     lambda ast, ctx: date_parts.transform_day_of_year(ast),
     targets=["bigquery"],
 )
-# sqlglot has no DayOfWeek spelling for these and prints DAY_OF_WEEK(d).
-_compile(
-    "day_of_week",
-    lambda ast, ctx: date_parts.transform_day_of_week(ast, "DOW"),
-    targets=["postgres", "redshift"],
-)
-_compile(
-    "day_of_week_bigquery",
-    lambda ast, ctx: date_parts.transform_day_of_week(ast, "DAYOFWEEK"),
-    targets=["bigquery"],
-)
 _compile(
     "unnest_column_alias",
     lambda ast, ctx: unnest.transform_unnest_column_alias(ast),
@@ -173,6 +163,18 @@ _compile(
     lambda ast, ctx: date_parts.transform_timestamp_literals(ast),
     targets=["postgres", "redshift"],
 )
+# `day of week` is 0 (Sunday) to 6 on every target; SQLite has no function for it.
+_compile(
+    "sqlite_day_of_week",
+    lambda ast, ctx: date_parts.transform_sqlite_day_of_week(ast),
+    targets=["sqlite"],
+)
+# Snowflake's DAYOFWEEK depends on the session's WEEK_START.
+_compile(
+    "snowflake_day_of_week",
+    lambda ast, ctx: date_parts.transform_snowflake_day_of_week(ast),
+    targets=["snowflake"],
+)
 # Relative dates move to CURRENT_DATE first, so their intervals type as DATE.
 _compile(
     "relative_date_comparisons",
@@ -187,7 +189,34 @@ _compile(
     targets=["bigquery"],
     after=["relative_date_comparisons"],
 )
+# `weeks_since`: whole weeks, where the target's week difference is not that.
+_compile(
+    "weeks_as_days",
+    lambda ast, ctx: date_diff.transform_weeks_as_days(ast),
+    targets=["bigquery", "sqlite"],
+)
+_compile(
+    "mysql_date_diff",
+    lambda ast, ctx: date_diff.transform_mysql_date_diff(ast),
+    targets=["mysql"],
+)
+_compile(
+    "postgres_date_diff",
+    lambda ast, ctx: date_diff.transform_postgres_date_diff(ast),
+    targets=["postgres"],
+)
+# Snowflake's TRY_CAST takes text only; sqlglot would print a plain CAST.
+_compile(
+    "snowflake_try_cast",
+    lambda ast, ctx: transform_snowflake_try_cast(ast),
+    targets=["snowflake"],
+)
 _compile("arg_max", lambda ast, ctx: transform_arg_max_min(ast, ctx.target or ""))
+_compile(
+    "try_cast",
+    lambda ast, ctx: casts.reject_try_cast(ast, ctx.target or ""),
+    targets=list(casts.NO_TRY_CAST),
+)
 # After spine, whose COUNT rewrite must not look like an alias reference.
 _compile(
     "alias_reuse",

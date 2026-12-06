@@ -310,7 +310,7 @@ If you can write:
 | Operation | ASQL | Notes |
 |-----------|------|-------|
 | Truncate to month | `month(created_at)` | Also: `year()`, `week()`, `day()`, `hour()` |
-| Day of week | `day of week created_at` | Returns 1-7 |
+| Day of week | `day of week created_at` | Returns 0-6 (0 = Sunday) on every dialect |
 | Date arithmetic | `order_date + 7 days` | Also: weeks, months, years |
 | Date difference | `days(end_date - start_date)` | Returns integer |
 | Relative dates | `7 days ago` | Also: `3 days from now` |
@@ -351,7 +351,8 @@ If you can write:
     ```asql
     value::integer
 
-    -- Safe casting (returns NULL on failure)
+    -- Safe casting (returns NULL on failure); compiles to TRY_CAST or
+    -- SAFE_CAST, and raises on PostgreSQL, MySQL and SQLite, which have neither
     try_cast(value as integer)
 
     -- With default

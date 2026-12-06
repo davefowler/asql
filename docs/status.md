@@ -134,7 +134,7 @@ These features are documented as future/planned work in `docs/spec_future.md` (o
 ### Safe Cast (Section 13.7)
 - `value::integer?` (NULL on cast failure) is not implemented; it does not parse
 
-**Use instead**: `try_cast(value as integer)`. It compiles to `TRY_CAST` on DuckDB and `SAFE_CAST` on BigQuery. On PostgreSQL and Snowflake it is a plain `CAST` today, which fails on a value that does not convert.
+**Use instead**: `try_cast(value as integer)`, which returns NULL on cast failure. It compiles to the target's own form on DuckDB, BigQuery (`SAFE_CAST`), Snowflake and Redshift, and raises `ASQLDialectError` on PostgreSQL, MySQL and SQLite, which have none; see [Dialect Limitations](dialect-limitations.md).
 
 ---
 

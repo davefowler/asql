@@ -11,6 +11,7 @@ from __future__ import annotations
 import typing as t
 
 from sqlglot import exp
+from sqlglot.dialects.dialect import build_dayofweek_zero_based
 from sqlglot.helper import seq_get
 from sqlglot.tokens import TokenType
 
@@ -48,6 +49,11 @@ for _name, _build in f.DATE_TRUNC_FUNCS.items():
         example=f"from orders group by {_name.lower()}(created_at) "
         "(sum(amount) as revenue)",
     )
+
+# -- day_of_week(x): the call form of `day of week x` -------------------------
+# 0 is Sunday. sqlglot's own DAY_OF_WEEK builder counts from 1.
+
+plugin.builder("DAY_OF_WEEK", build_dayofweek_zero_based, aliases=["DAYOFWEEK"])
 
 # -- date differences: days_since(x), months_until(x), ... -------------------
 # Plural is the name, singular an alias; `days since x` works too.

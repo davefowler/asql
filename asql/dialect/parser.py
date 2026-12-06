@@ -434,65 +434,75 @@ class ASQLParser(Parser):
             [exp.Column(this=exp.to_identifier(name)) for name in except_names],
         )
 
-    def parse_set_operation(
-        self, this: exp.Expr | None, consume_pipe: bool = False
-    ) -> exp.Expr | None:
-        """Override to support ASQL FROM-first queries on the RHS of set operations.
+    # Where the set operation being read by `parse_set_operation` started,
+    # until its right operand is reached; None otherwise.
+    _set_operation_start: int | None = None
 
-        SQLGlot's default implementation parses the RHS via `_parse_select`, which requires
-        SELECT-first SQL. ASQL also allows:
+    def parse_set_operation(
+        self,
+        this: exp.Expr | None,
+        consume_pipe: bool = False,
+        intersect_only: bool = False,
+    ) -> exp.SetOperation | None:
+        """sqlglot's set operation, with ASQL's reading of the right operand.
+
+        sqlglot parses the operator, its modifiers (ALL, BY NAME, ...) and
+        wraps VALUES operands; ASQL differs in two places only. The right
+        operand may be a FROM-first pipeline:
 
             from a select x
             union all
             from b select x
 
-        so we fall back to parsing the RHS via our FROM-first `_parse_query`.
+        which `_parse_select` reads (see `_parse_set_operand`) when sqlglot
+        asks for the operand. And either side may be a pipeline that staged
+        CTEs: `UNION ALL WITH ...` is not SQL, so they all go to one WITH at
+        the head of the operation.
         """
-        start = self._index
-        _, side_token, kind_token = self._parse_join_parts()
-
-        side = side_token.text if side_token else None
-        kind = kind_token.text if kind_token else None
-
-        if not self._match_set(self.SET_OPERATIONS):
-            self._retreat(start)
+        outer_start = self._set_operation_start
+        self._set_operation_start = self._index
+        try:
+            combined = super().parse_set_operation(
+                this, consume_pipe=consume_pipe, intersect_only=intersect_only
+            )
+        finally:
+            self._set_operation_start = outer_start
+        if combined is None:
             return None
 
-        assert self._prev is not None  # _match_set advanced past the matched token
-        token_type = self._prev.token_type
+        withs = [
+            side_query.args["with_"].pop()
+            for side_query in (combined.this, combined.expression)
+            if side_query is not None and side_query.args.get("with_") is not None
+        ]
+        if withs:
+            combined.set("with_", staging.merged_with(*withs))
+        return combined
 
-        if token_type == TokenType.UNION:
-            operation: type[exp.SetOperation] = exp.Union
-        elif token_type == TokenType.EXCEPT:
-            operation = exp.Except
-        else:
-            operation = exp.Intersect
-
-        comments = self._prev.comments
-
-        if self._match(TokenType.DISTINCT):
-            distinct: bool | None = True
-        elif self._match(TokenType.ALL):
-            distinct = False
-        else:
-            distinct = self.dialect.SET_OP_DISTINCT_BY_DEFAULT[operation]
-            if distinct is None:
-                # Only a dialect built on ASQL that drops the default can get
-                # here, so this one has no code of its own.
-                self.raise_error(f"Expected DISTINCT or ALL for {operation.__name__}")
-
-        by_name = self._match_text_seq("BY", "NAME") or self._match_text_seq(
-            "STRICT", "CORRESPONDING"
+    def _parse_select(
+        self,
+        nested: bool = False,
+        table: bool = False,
+        parse_subquery_alias: bool = True,
+        parse_set_operation: bool = True,
+        consume_pipe: bool = True,
+    ) -> exp.Expr | None:
+        start = self._set_operation_start
+        if start is not None and nested and not parse_set_operation:
+            # The call sqlglot's `parse_set_operation` makes for its right
+            # operand, and the only one it makes with these arguments.
+            self._set_operation_start = None
+            return self._parse_set_operand(start, consume_pipe)
+        return super()._parse_select(
+            nested=nested,
+            table=table,
+            parse_subquery_alias=parse_subquery_alias,
+            parse_set_operation=parse_set_operation,
+            consume_pipe=consume_pipe,
         )
-        if self._match_text_seq("CORRESPONDING"):
-            by_name = True
-            if not side and not kind:
-                kind = "INNER"
 
-        on_column_list = None
-        if by_name and self._match_texts(("ON", "BY")):
-            on_column_list = self._parse_wrapped_csv(self._parse_column)
-
+    def _parse_set_operand(self, start: int, consume_pipe: bool) -> exp.Expr:
+        """The right side of the set operation whose tokens begin at `start`."""
         rhs_index = self._index
         expression: exp.Expr | None = None
         if not (self._curr and self._curr.token_type == TokenType.FROM):
@@ -506,8 +516,7 @@ class ASQLParser(Parser):
                     dx.STEP_AFTER_LIMIT, token=clause, clause=clause.text.lower()
                 )
             expression = self._try_parse(
-                lambda: Parser._parse_select(
-                    self,
+                lambda: self._parse_select(
                     nested=True,
                     parse_set_operation=False,
                     consume_pipe=consume_pipe,
@@ -519,34 +528,17 @@ class ASQLParser(Parser):
             self._retreat(rhs_index)
             expression = self._parse_query(nested=True, parse_set_operation=False)
         if not expression:
+            operator = next(
+                token.text
+                for token in self._tokens[start:rhs_index]
+                if token.token_type in self.SET_OPERATIONS
+            )
             self.raise_coded(
                 dx.MISSING_EXPRESSION,
                 what="a query",
-                after=operation.__name__.lower(),
+                after=operator.lower(),
             )
-
-        combined = self.expression(
-            operation(
-                this=this,
-                distinct=distinct,
-                by_name=by_name,
-                expression=expression,
-                side=side,
-                kind=kind,
-                on=on_column_list,
-            ),
-            comments=comments,
-        )
-        # Either side may be a pipeline that staged CTEs. `UNION ALL WITH ...`
-        # is not SQL, so they all go to one WITH at the head of the operation.
-        withs = [
-            side_query.args["with_"].pop()
-            for side_query in (this, expression)
-            if side_query is not None and side_query.args.get("with_") is not None
-        ]
-        if withs:
-            combined.set("with_", staging.merged_with(*withs))
-        return combined
+        return t.cast(exp.Expr, expression)
 
     # Override PIPE_SYNTAX_TRANSFORM_PARSERS to add GROUP BY support
     # This extends SQLGlot's BigQuery-style pipe syntax

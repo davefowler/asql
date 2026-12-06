@@ -456,7 +456,7 @@
    "SELECT DATE_DIFF('DAY', created_at, CURRENT_TIMESTAMP) AS age, DATE_DIFF('DAY', created_at, CURRENT_TIMESTAMP) AS age2 FROM t"
   ],
   "postgres": [
-   "SELECT CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(created_at AS TIMESTAMP)) / 86400 AS BIGINT) AS age, CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(created_at AS TIMESTAMP)) / 86400 AS BIGINT) AS age2 FROM t"
+   "SELECT CAST(TRUNC(CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(created_at AS TIMESTAMP)) AS DOUBLE PRECISION) / 86400) AS BIGINT) AS age, CAST(TRUNC(CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(created_at AS TIMESTAMP)) AS DOUBLE PRECISION) / 86400) AS BIGINT) AS age2 FROM t"
   ],
   "snowflake": [
    "SELECT DATEDIFF(DAY, created_at, CURRENT_TIMESTAMP()) AS age, DATEDIFF(DAY, created_at, CURRENT_TIMESTAMP()) AS age2 FROM t"
@@ -1877,6 +1877,66 @@
   ],
   "asql<-duckdb": [
    "from a INTERSECT from b UNION from c"
+  ]
+ },
+ "union_then_intersect": {
+  "duckdb": [
+   "SELECT * FROM a UNION (SELECT * FROM b INTERSECT SELECT * FROM c)"
+  ],
+  "postgres": [
+   "SELECT * FROM a UNION (SELECT * FROM b INTERSECT SELECT * FROM c)"
+  ],
+  "snowflake": [
+   "SELECT * FROM a UNION (SELECT * FROM b INTERSECT SELECT * FROM c)"
+  ],
+  "bigquery": [
+   "SELECT * FROM a UNION DISTINCT (SELECT * FROM b INTERSECT DISTINCT SELECT * FROM c)"
+  ],
+  "mysql": [
+   "SELECT * FROM a UNION (SELECT * FROM b INTERSECT SELECT * FROM c)"
+  ],
+  "asql<-duckdb": [
+   "from a UNION (from b INTERSECT from c)"
+  ]
+ },
+ "day_of_week": {
+  "duckdb": [
+   "SELECT DAYOFWEEK(d) AS dow FROM t"
+  ],
+  "postgres": [
+   "SELECT EXTRACT(DOW FROM d) AS dow FROM t"
+  ],
+  "snowflake": [
+   "SELECT (DAYOFWEEKISO(d) % 7) AS dow FROM t"
+  ],
+  "bigquery": [
+   "SELECT (EXTRACT(DAYOFWEEK FROM d) - 1) AS dow FROM t"
+  ],
+  "mysql": [
+   "SELECT (DAYOFWEEK(d) - 1) AS dow FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect DAY_OF_WEEK(d) AS dow"
+  ]
+ },
+ "day_of_week_filter": {
+  "duckdb": [
+   "SELECT * FROM t WHERE DAYOFWEEK(d) IN (0, 6)"
+  ],
+  "postgres": [
+   "SELECT * FROM t WHERE EXTRACT(DOW FROM d) IN (0, 6)"
+  ],
+  "snowflake": [
+   "SELECT * FROM t WHERE (DAYOFWEEKISO(d) % 7) IN (0, 6)"
+  ],
+  "bigquery": [
+   "SELECT * FROM t WHERE (EXTRACT(DAYOFWEEK FROM d) - 1) IN (0, 6)"
+  ],
+  "mysql": [
+   "SELECT * FROM t WHERE (DAYOFWEEK(d) - 1) IN (0, 6)"
+  ],
+  "asql<-duckdb": [
+   "from t\nwhere DAY_OF_WEEK(d) IN (0, 6)"
   ]
  },
  "union_order_limit": {
@@ -3352,7 +3412,7 @@
    "SELECT TRIM(REGEXP_REPLACE(LOWER(DATE_TRUNC('MONTH', d)), '[^a-z0-9]+', '-', 'g'), '-') AS m, DATE_DIFF('DAY', d, CURRENT_TIMESTAMP) AS s FROM t"
   ],
   "postgres": [
-   "SELECT TRIM(BOTH '-' FROM REGEXP_REPLACE(LOWER(DATE_TRUNC('MONTH', d)), '[^a-z0-9]+', '-', 'g')) AS m, CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(d AS TIMESTAMP)) / 86400 AS BIGINT) AS s FROM t"
+   "SELECT TRIM(BOTH '-' FROM REGEXP_REPLACE(LOWER(DATE_TRUNC('MONTH', d)), '[^a-z0-9]+', '-', 'g')) AS m, CAST(TRUNC(CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(d AS TIMESTAMP)) AS DOUBLE PRECISION) / 86400) AS BIGINT) AS s FROM t"
   ],
   "snowflake": [
    "SELECT TRIM(REGEXP_REPLACE(LOWER(DATE_TRUNC('MONTH', d)), '[^a-z0-9]+', '-'), '-') AS m, DATEDIFF(DAY, d, CURRENT_TIMESTAMP()) AS s FROM t"
@@ -3573,18 +3633,14 @@
   "duckdb": [
    "WITH __tmp1 AS (SELECT TRY_CAST(a AS INT) AS b FROM t) SELECT * FROM __tmp1 WHERE TRY_CAST(c AS DATE) > d"
   ],
-  "postgres": [
-   "WITH __tmp1 AS (SELECT CAST(a AS INT) AS b FROM t) SELECT * FROM __tmp1 WHERE CAST(c AS DATE) > d"
-  ],
+  "postgres": "ERROR ASQLDialectError",
   "snowflake": [
-   "WITH __tmp1 AS (SELECT CAST(a AS INT) AS b FROM t) SELECT * FROM __tmp1 WHERE CAST(c AS DATE) > d"
+   "WITH __tmp1 AS (SELECT TRY_CAST(CAST(a AS VARCHAR) AS INT) AS b FROM t) SELECT * FROM __tmp1 WHERE TRY_CAST(CAST(c AS VARCHAR) AS DATE) > d"
   ],
   "bigquery": [
    "WITH __tmp1 AS (SELECT SAFE_CAST(a AS INT64) AS b FROM t) SELECT * FROM __tmp1 WHERE SAFE_CAST(c AS DATE) > d"
   ],
-  "mysql": [
-   "WITH __tmp1 AS (SELECT CAST(a AS SIGNED) AS b FROM t) SELECT * FROM __tmp1 WHERE CAST(c AS DATE) > d"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from t\nselect TRY_CAST(a AS INT) AS b stash as __tmp1\n\nfrom __tmp1\nwhere TRY_CAST(c AS DATE) > d"
   ]
@@ -5304,16 +5360,16 @@
    "SELECT *, DATE_TRUNC('YEAR', order_date) AS year, DATE_TRUNC('MONTH', order_date) AS month, DAYOFWEEK(order_date) AS day_of_week, DATE_DIFF('DAY', order_date, CURRENT_TIMESTAMP) AS days_ago FROM orders"
   ],
   "postgres": [
-   "SELECT *, DATE_TRUNC('YEAR', order_date) AS year, DATE_TRUNC('MONTH', order_date) AS month, EXTRACT(DOW FROM order_date) AS day_of_week, CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(order_date AS TIMESTAMP)) / 86400 AS BIGINT) AS days_ago FROM orders"
+   "SELECT *, DATE_TRUNC('YEAR', order_date) AS year, DATE_TRUNC('MONTH', order_date) AS month, EXTRACT(DOW FROM order_date) AS day_of_week, CAST(TRUNC(CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(order_date AS TIMESTAMP)) AS DOUBLE PRECISION) / 86400) AS BIGINT) AS days_ago FROM orders"
   ],
   "snowflake": [
-   "SELECT *, DATE_TRUNC('YEAR', order_date) AS year, DATE_TRUNC('MONTH', order_date) AS month, DAYOFWEEK(order_date) AS day_of_week, DATEDIFF(DAY, order_date, CURRENT_TIMESTAMP()) AS days_ago FROM orders"
+   "SELECT *, DATE_TRUNC('YEAR', order_date) AS year, DATE_TRUNC('MONTH', order_date) AS month, (DAYOFWEEKISO(order_date) % 7) AS day_of_week, DATEDIFF(DAY, order_date, CURRENT_TIMESTAMP()) AS days_ago FROM orders"
   ],
   "bigquery": [
-   "SELECT *, DATE_TRUNC(order_date, YEAR) AS year, DATE_TRUNC(order_date, MONTH) AS month, EXTRACT(DAYOFWEEK FROM order_date) AS day_of_week, DATE_DIFF(CURRENT_TIMESTAMP(), order_date, DAY) AS days_ago FROM orders"
+   "SELECT *, DATE_TRUNC(order_date, YEAR) AS year, DATE_TRUNC(order_date, MONTH) AS month, (EXTRACT(DAYOFWEEK FROM order_date) - 1) AS day_of_week, DATE_DIFF(CURRENT_TIMESTAMP(), order_date, DAY) AS days_ago FROM orders"
   ],
   "mysql": [
-   "SELECT *, STR_TO_DATE(CONCAT(YEAR(order_date), ' 1 1'), '%Y %c %e') AS year, STR_TO_DATE(CONCAT(YEAR(order_date), ' ', MONTH(order_date), ' 1'), '%Y %c %e') AS month, DAYOFWEEK(order_date) AS day_of_week, DATEDIFF(CURRENT_TIMESTAMP(), order_date) AS days_ago FROM orders"
+   "SELECT *, STR_TO_DATE(CONCAT(YEAR(order_date), ' 1 1'), '%Y %c %e') AS year, STR_TO_DATE(CONCAT(YEAR(order_date), ' ', MONTH(order_date), ' 1'), '%Y %c %e') AS month, (DAYOFWEEK(order_date) - 1) AS day_of_week, DATEDIFF(CURRENT_TIMESTAMP(), order_date) AS days_ago FROM orders"
   ],
   "asql<-duckdb": [
    "from orders\nselect *,\n    year(order_date) AS year,\n    month(order_date) AS month,\n    DAY_OF_WEEK(order_date) AS day_of_week,\n    DATEDIFF(CURRENT_TIMESTAMP(), order_date, DAY) AS days_ago"
@@ -8354,7 +8410,7 @@
    "SELECT name, email, DATE_DIFF('DAY', last_login, CURRENT_TIMESTAMP) FROM users WHERE last_login >= CURRENT_TIMESTAMP - INTERVAL '7' DAY"
   ],
   "postgres": [
-   "SELECT name, email, CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(last_login AS TIMESTAMP)) / 86400 AS BIGINT) FROM users WHERE last_login >= CURRENT_TIMESTAMP - INTERVAL '7 DAY'"
+   "SELECT name, email, CAST(TRUNC(CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(last_login AS TIMESTAMP)) AS DOUBLE PRECISION) / 86400) AS BIGINT) FROM users WHERE last_login >= CURRENT_TIMESTAMP - INTERVAL '7 DAY'"
   ],
   "snowflake": [
    "SELECT name, email, DATEDIFF(DAY, last_login, CURRENT_TIMESTAMP()) FROM users WHERE last_login >= CURRENT_TIMESTAMP() - INTERVAL '7 DAY'"

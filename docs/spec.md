@@ -1359,7 +1359,7 @@ quarter(created_at)   -- Truncate to quarter start
 Extracting date parts (day of week, week of year, etc.) uses natural language phrases:
 
 ```asql
-day of week created_at        -- 1-7 (which day of the week)
+day of week created_at        -- 0-6 (0 = Sunday, 6 = Saturday)
 day of month created_at       -- 1-31 (which day of the month)
 day of year created_at        -- 1-366 (which day of the year)
 week of year created_at       -- 1-52 (which week of the year)
@@ -1378,7 +1378,7 @@ month_of_year(created_at)
 ```asql
 -- Weekend orders
 from orders
-  where day of week order_date in (6, 7)
+  where day of week order_date in (0, 6)
 
 -- Sales by day of week
 from sales
@@ -1539,7 +1539,7 @@ week(created_at)              -- Default: ISO (Monday start)
 week_monday(created_at)       -- Explicit Monday start
 week_sunday(created_at)       -- US-style Sunday start
 
-day of week created_at        -- Default: 1 = Monday, 7 = Sunday
+day of week created_at        -- 0 = Sunday, 6 = Saturday (not affected by week start)
 ```
 
 **Rationale**: ISO 8601 is the international standard. Most analytics/business contexts expect Monday start.
