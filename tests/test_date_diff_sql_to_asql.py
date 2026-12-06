@@ -667,3 +667,29 @@ def test_the_refusal_quotes_the_sql_as_its_dialect_writes_it() -> None:
         sqlglot.transpile("SELECT DATEDIFF(day, s, e) FROM t", write="asql")
     # sqlglot's generic reading, which takes the last argument for the unit.
     assert "(DATEDIFF(day, s, E))" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "call", ["datediff(current_date, s)", "datediff(DAY, s, current_date)"]
+)
+def test_databricks_days_with_a_bare_keyword_say_what_to_write(call: str) -> None:
+    # `current_date` without parentheses has no position in sqlglot's tree,
+    # so which form was written cannot be read off it.
+    with pytest.raises(ASQLCompilationError, match="no ASQL spelling") as raised:
+        _to_asql("databricks", call)
+    message = str(raised.value)
+    assert "current_date()" in message
+    assert "read=<dialect>" not in message
+    assert "datediff(day(end), day(start), day)" in message
+    assert "datediff(end, start, day)" in message
+
+
+def test_databricks_days_with_the_keyword_called_are_read(
+    con: duckdb.DuckDBPyConnection,
+) -> None:
+    assert "DATEDIFF(day(CURRENT_DATE), day(s), DAY)" in _to_asql(
+        "databricks", "datediff(current_date(), s)"
+    )
+    assert "DATEDIFF(CURRENT_DATE, s, DAY)" in _to_asql(
+        "databricks", "datediff(DAY, s, current_date())"
+    )

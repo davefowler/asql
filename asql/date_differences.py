@@ -31,6 +31,9 @@ UNSTATED = "unstated"  # read from a dialect whose count is not in SOURCES
 # its boundary-counted weeks begin (a day's name, or DAY for days over seven).
 READ_META = "asql_read_from"
 WEEK_META = "asql_week_from"
+# Set with UNSTATED on a DATEDIFF in days whose two forms sqlglot reads as
+# one node, when the operands' positions do not tell them apart.
+EITHER_FORM_META = "asql_either_form"
 
 # The units ASQL defines a date difference in.
 DATE_DIFF_UNITS = frozenset(
@@ -212,7 +215,9 @@ def _written_end_first(node: exp.Expr) -> bool | None:
     """Whether the end value stands before the start value in the SQL, as in
     the two-argument `datediff(end, start)`; the three-argument form is
     `datediff(unit, start, end)`. From the positions sqlglot's parser records
-    on names, literals and calls; None when an operand has none."""
+    on names, literals and calls; None when an operand has none, as the bare
+    keyword `current_date` (the unit has none either, and the distance from
+    the function's name depends on the spacing)."""
     end, start = _first_position(node.this), _first_position(node.expression)
     if end is None or start is None:
         return None
@@ -247,6 +252,7 @@ def mark_source_differences(tree: exp.Expr, read: t.Any) -> exp.Expr:
             end_first = _written_end_first(node)
             if end_first is None:
                 what = None
+                node.meta[EITHER_FORM_META] = True
             else:
                 what = source.two_argument if end_first else source.with_unit
         else:

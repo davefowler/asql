@@ -507,6 +507,20 @@ class ASQLGenerator(Generator):
         end, start = expression.this, expression.expression
         if what == date_differences.TARGET:
             return self.func("DATEDIFF", end, start, unit_node)
+        if what is None and expression.meta.get(date_differences.EITHER_FORM_META):
+            written = expression.sql(
+                dialect=expression.meta.get(date_differences.READ_META)
+            )
+            raise no_spelling(
+                f"a DATEDIFF in days that may be either of two forms ({written})",
+                "`datediff(end, start)` counts the dates crossed and "
+                "`datediff(DAY, start, end)` the whole days, and they are "
+                "told apart by where the values stand in the SQL, which a "
+                "bare keyword does not record: write `current_date()` with "
+                "its parentheses. Or write it in ASQL: "
+                "`datediff(day(end), day(start), day)` for the dates "
+                "crossed, `datediff(end, start, day)` for the whole days.",
+            )
         if what is None:
             raise no_spelling(
                 "a date difference that is not known to count whole units "
