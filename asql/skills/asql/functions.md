@@ -96,5 +96,5 @@ Window functions that follow the query's `order by`; put that step first.
 
 | Function | Also written | What it does | Example |
 |---|---|---|---|
-| `date_sub` | `datesub` |  |  |
-| `datediff` | `date_diff` |  |  |
+| `date_sub` | `datesub` | DuckDB's `date_sub('unit', start, end)`: the whole units elapsed, as `datediff(end, start, unit)`. | `from orders select id, date_sub('day', order_date, delivered_date) as days_to_deliver` |
+| `datediff` | `date_diff` | The whole units elapsed from `start` to `end`: `datediff(end, start, unit)`. | `from orders select id, datediff(delivered_date, order_date, day) as days_to_deliver` |
