@@ -465,6 +465,14 @@ _ORDER_COMPLETES = (
     "`order by` completes the SELECT it follows, as in SQL: it may name a "
     "column the `select` before it dropped"
 )
+_QUALIFY_COMPLETES = (
+    "`qualify` completes the SELECT it follows, as in SQL: its windows read "
+    "the columns that SELECT read, not the ones it made"
+)
+_QUALIFY = "qualify row_number() over (partition by grp order by -val, id) = 1"
+_GROUP = "group by grp (sum(val) as val, min(id) as id)"
+_AGGREGATES = "select sum(val) as val, min(id) as id, max(grp) as grp"
+_SPINE = "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)"
 _PIVOT_KEYS = "`pivot ... group by keys` is one construct: the keys of the pivot"
 
 BY_DESIGN: dict[Key, str] = {
@@ -473,6 +481,12 @@ BY_DESIGN: dict[Key, str] = {
     ("where grp = 'a' or id > 6", "recurse(parent_id)"): _RECURSE_START,
     ("select grp", "order by id"): _ORDER_COMPLETES,
     ("select grp", "order by -val, id"): _ORDER_COMPLETES,
+    ("select grp", _QUALIFY): _QUALIFY_COMPLETES,
+    ("select id, grp, 100 - val as val", _QUALIFY): _QUALIFY_COMPLETES,
+    ("replace val with 100 - val", _QUALIFY): _QUALIFY_COMPLETES,
+    (_GROUP, _QUALIFY): _QUALIFY_COMPLETES,
+    (_AGGREGATES, _QUALIFY): _QUALIFY_COMPLETES,
+    (_SPINE, _QUALIFY): _QUALIFY_COMPLETES,
     ("pivot sum(w) by kind values ('x', 'y')", "group by grp"): _PIVOT_KEYS,
 }
 
@@ -644,10 +658,6 @@ XFAIL: dict[Key, str] = {
         "group by grp (sum(val) as val, min(id) as id)",
         "qualify row_number() over (partition by grp order by -val, id) = 1",
     ): 'the folded form is rejected (Binder Error: column "val" must appear in the GROUP BY clause or must be part of ',
-    (
-        "group by grp (sum(val) as val, min(id) as id)",
-        "qualify row_number() over (partition by grp order by -val, id) = 1",
-    ): 'the folded form is rejected (Binder Error: column "val" must appear in the GROUP BY clause or must be part of ',
     ("join u as u{n} on grp = u{n}.g", "explode tags as tag{n}"): "different columns",
     (
         "join u as u{n} on grp = u{n}.g",
@@ -780,15 +790,6 @@ XFAIL: dict[Key, str] = {
     ): 'the folded form is rejected (Binder Error: column "id" must appear in the GROUP BY clause or must be part of a',
     ("order by id", "top 2 by id"): "different rows",
     (
-        "per grp first by -id",
-        "order by -val, id",
-        "qualify row_number() over (partition by grp order by -val, id) = 1",
-    ): "different rows",
-    (
-        "per grp first by -id",
-        "qualify row_number() over (partition by grp order by -val, id) = 1",
-    ): "different rows",
-    (
         "per grp number by id as n{n}",
         "offset 2",
         "select id, grp, val, row_number() over (order by -val, id) as rw{n}",
@@ -920,10 +921,6 @@ XFAIL: dict[Key, str] = {
     (
         "replace val with 100 - val",
         "qualify row_number() over (partition by grp order by -val, id) = 1",
-    ): "different rows",
-    (
-        "replace val with 100 - val",
-        "qualify row_number() over (partition by grp order by -val, id) = 1",
         "* one as o{n}",
     ): "different rows",
     (
@@ -978,10 +975,6 @@ XFAIL: dict[Key, str] = {
     (
         "select grp",
         "qualify row_number() over (partition by grp order by -val, id) = 1",
-    ): "the staged form is rejected (Binder Error: Referenced column val not found in FROM clause and can't find in al",
-    (
-        "select grp",
-        "qualify row_number() over (partition by grp order by -val, id) = 1",
         "order by -val, id",
     ): "the staged form is rejected (Binder Error: Referenced column val not found in FROM clause and can't find in al",
     (
@@ -992,10 +985,6 @@ XFAIL: dict[Key, str] = {
         "select id, grp, 100 - val as val",
         "offset 2",
         "select id, grp, val, row_number() over (order by -val, id) as rw{n}",
-    ): "different rows",
-    (
-        "select id, grp, 100 - val as val",
-        "qualify row_number() over (partition by grp order by -val, id) = 1",
     ): "different rows",
     (
         "select id, grp, 100 - val as val",
@@ -1016,14 +1005,6 @@ XFAIL: dict[Key, str] = {
         "pivot sum(w) by kind values ('x', 'y')",
         "sample 100%",
     ): 'invalid: Parser Error: syntax error at or near "TABLESAMPLE"',
-    (
-        "select sum(val) as val, min(id) as id, max(grp) as grp",
-        "qualify row_number() over (partition by grp order by -val, id) = 1",
-    ): 'the folded form is rejected (Binder Error: column "grp" must appear in the GROUP BY clause or must be part of ',
-    (
-        "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
-        "qualify row_number() over (partition by grp order by -val, id) = 1",
-    ): 'the folded form is rejected (Binder Error: column "grp" must appear in the GROUP BY clause or must be part of ',
     (
         "stash as s{n}",
         "limit 3",
@@ -1353,6 +1334,37 @@ class TestOrderByIsNotCarriedIntoALaterStep:
         assert _rows(dup, "from dup order by x group by g (min(x) as x)") == [
             ("a", 1),
             ("b", 3),
+        ]
+
+
+class TestASecondQualifyReadsTheRowsTheFirstKept:
+    @pytest.mark.parametrize(
+        ("steps", "expected"),
+        [
+            # The dedupe keeps (2, a) and (3, b); the first of those by x.
+            # Was one QUALIFY with both conditions: no row.
+            (
+                "per g first by -x qualify row_number() over (order by x) = 1",
+                [(2, "a")],
+            ),
+        ],
+    )
+    def test_a_window_in_qualify(
+        self, dup: duckdb.DuckDBPyConnection, steps: str, expected: list[t.Any]
+    ) -> None:
+        assert _rows(dup, f"from dup {steps}") == expected
+
+    def test_qualify_after_distinct_reads_a_stage(self) -> None:
+        sql = asql.transpile("from dup distinct qualify row_number() over () = 1")[0]
+        assert sql.startswith("WITH __tmp1 AS (SELECT DISTINCT * FROM dup)")
+
+    def test_qualify_completes_the_select_it_follows(self) -> None:
+        # As in SQL: the window reads `x`, which the select leaves out.
+        assert asql.transpile(
+            "from dup select g qualify row_number() over (partition by g order by x) = 1"
+        ) == [
+            "SELECT g FROM dup QUALIFY ROW_NUMBER() OVER "
+            "(PARTITION BY g ORDER BY x NULLS FIRST) = 1"
         ]
 
 

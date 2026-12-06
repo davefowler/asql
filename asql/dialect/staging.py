@@ -224,8 +224,10 @@ STAGE_BEFORE: t.Final[t.Mapping[str, frozenset[str]]] = {
     "projection": frozenset({"group", "having", "qualify", "projection", "distinct"}),
     # A filter on the groups of the GROUP BY of this SELECT.
     "having": _PAGED,
-    # A filter on the windows this SELECT already computes (`qualify nth = 1`).
-    "qualify": _PAGED,
+    # QUALIFY completes the SELECT it follows, as in SQL: its windows read
+    # the rows that SELECT read. A second one filters the rows the first
+    # kept, and DISTINCT comes after both.
+    "qualify": _PAGED | {"qualify", "distinct"},
     "distinct": _PAGED,
     # A second ordering replaces the first; on one SELECT it would be
     # appended to it.
