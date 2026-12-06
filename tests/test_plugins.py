@@ -218,6 +218,19 @@ class TestSteps:
         (sql,) = asql.transpile(query, plugins=[self._plugin()])
         return sql
 
+    @pytest.mark.parametrize("writes", [("wher",), "where", ("where", 3)])
+    def test_writes_is_checked_when_the_step_is_registered(self, writes):
+        # Was a KeyError: 'wher' (or 'w') when a query used the step.
+        plugin = asql.Plugin("typo")
+        with pytest.raises(ValueError, match=r"writes.*'group'.*'where'"):
+            plugin.step("typo", writes=writes)(lambda p, query: query)
+
+    def test_the_names_writes_takes_are_the_table_s(self):
+        from asql.core.hooks import WRITES
+        from asql.dialect.staging import STAGE_BEFORE
+
+        assert set(STAGE_BEFORE) == WRITES
+
     def test_step_completes_the_select_it_follows(self):
         assert self.compile(
             "from orders group by region ( sum(amount) as revenue ) top 5 by revenue"

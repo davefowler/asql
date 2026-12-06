@@ -150,6 +150,26 @@ class FunctionDef:
         return (self.name, *self.aliases)
 
 
+# The parts of a SELECT a step can say it writes (`StepDef.writes`). What
+# each one is staged after is ASQL's to say: `asql.dialect.staging.STAGE_BEFORE`.
+WRITES: t.Final = frozenset(
+    {
+        "where",
+        "joins",
+        "group",
+        "window",
+        "projection",
+        "having",
+        "qualify",
+        "distinct",
+        "order",
+        "limit",
+        "offset",
+        "source",
+    }
+)
+
+
 @dataclass(frozen=True)
 class StepDef:
     """A pipeline step: `keyword ...` after a source.
@@ -198,6 +218,21 @@ class StepDef:
     keyword: str
     parse: t.Callable[[t.Any, t.Any], t.Any]
     writes: tuple[str, ...] | None = None
+
+    def __post_init__(self) -> None:
+        writes: t.Any = self.writes
+        if writes is None:
+            return
+        # A str would be read as its letters.
+        if isinstance(writes, str) or not all(
+            isinstance(part, str) and part in WRITES for part in writes
+        ):
+            names = ", ".join(repr(name) for name in sorted(WRITES))
+            raise ValueError(
+                f"step {self.keyword.lower()!r}: writes={writes!r} is not a "
+                f"tuple of the parts of a SELECT a step can write: {names}"
+            )
+
     reads_output: bool = True
     after_limit: bool = False
     trailing: bool = False

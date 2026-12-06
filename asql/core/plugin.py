@@ -429,7 +429,13 @@ class Plugin:
                 StepDef(
                     keyword=keyword.upper(),
                     parse=func,
-                    writes=None if writes is None else tuple(writes),
+                    # A str is passed on as it is, for StepDef to refuse.
+                    writes=t.cast(
+                        "tuple[str, ...] | None",
+                        writes
+                        if writes is None or isinstance(writes, str)
+                        else tuple(writes),
+                    ),
                     reads_output=reads_output,
                     after_limit=after_limit,
                     trailing=trailing,
