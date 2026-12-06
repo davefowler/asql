@@ -356,9 +356,9 @@ def recent(p, query):
 |---|---|
 | `print(stage, node, w)` | the step as ASQL: a line, a list of lines, or `None` to leave the node to the next step that may have written it. `w.sql(x)` prints an expression |
 | `to_json(stage, node, g)` | the step as a transform (a dict), several, or `None`. Without it a step with `print` is a `{"type": "raw", "asql": ...}` transform holding the printed text |
-| `json`, `from_json(transform, r)` | the transform type the step reads back, and the ASQL text for one. Give both or neither |
+| `json`, `from_json(transform, r)` | the transform type the step reads back, and the ASQL text for one. Give both or neither. `raw` is taken: it is the transform that holds ASQL text |
 | `slot` | the part of a `SELECT` the step writes when nothing says which step wrote it (SQL read as ASQL): `where`, `group`, `having`, `expressions`, `distinct`, `qualify`, `order`, `limit`, `offset`, `joins`, `sample`, `pivots`. One step owns a slot; a second step for it needs `recognise` |
-| `recognise(stage, node)` | whether `node` is this step's. `stage.written_as(slot, keyword)` says which step the parser recorded there |
+| `recognise(stage, node)` | whether `node` is this step's. `stage.written_as(slot, keyword)` says that the parser recorded that step there, and no other |
 
 `node` is what fills the slot (the `Where`, the `Limit`; the `Select` itself
 for the projection), and `stage` is the `SELECT` being written:
@@ -371,12 +371,29 @@ written by its own registration without marking anything itself. That record
 is all that tells `recent 7` from the `where` it expands to; SQL read as ASQL
 has none, and there a step is found only through `slot` and `recognise`.
 
+A hook writes a clause that is all its step's. `where amount > 1 recent 7`
+is one `WHERE` that two steps wrote: `stage.written_as("where", "recent")`
+is false for it, the hooks of `recent` are not asked, and `where`, which
+owns the slot, writes the clause whole. So a hook need not check what else
+its clause holds, and cannot drop it.
+
 **Neither.** A step with no hook and no shape is written as the text it was
-parsed from, and as a `raw` transform in the JSON. That holds while the text
-says all the step did. When it does not (the step added to a clause another
-step wrote, a later step changed what it built, or it came out of a `def`),
-writing the query raises `ERR-STEP-NOT-WRITTEN` and does not print the
-clauses the step expanded to.
+parsed from, and as a `raw` transform in the JSON. A step that closes the
+stage before it (`p.close_stage(query)`) and writes into the next is written
+where that stage ends, the two as one pipeline. All that holds while the
+text says all the step did. Writing the query raises `ERR-STEP-NOT-WRITTEN`
+when it does not:
+
+- the step added to a clause another step wrote (`order by region` then a
+  step that adds a sort key);
+- a later step changed part of what it built, and not all of it;
+- it came out of a `def`, or its operands call a `def` of the query: the
+  text without the `def` names a function nobody has;
+- it closed the stage before it, and something else in its `SELECT` is
+  written ahead of it (a join).
+
+Where a later step takes a clause over entirely (`newest x` then
+`order by y`), that step writes the clause, both keys in it.
 
 ### Operators
 
@@ -641,4 +658,6 @@ A plugin's step is written back by its registration: its `shape`, its
 `print` / `to_json` / `from_json` hooks, or the text it was parsed from (see
 [How a step is written back](#how-a-step-is-written-back)).
 `json_to_asql(json, registry)` takes the registry whose steps read the
-transforms: `ASQL.with_plugins([...]).REGISTRY`.
+transforms: `ASQL.with_plugins([...]).REGISTRY`. `asql.transpile(query,
+write=..., plugins=[...])` writes with the plugins whatever names the output:
+`"asql"`, `"asql, equality=double"`, `ASQL`, `VisualASQL()`.

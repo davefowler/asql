@@ -138,9 +138,19 @@ recorded when the step runs: `_apply_pipeline_transform` compares the slots
 before and after and leaves a `StepOrigin` on what the step filled. A writer
 asks the origin's step first, then the steps whose `recognise` hook claims
 the node (how `explode` is found in SQL that never was ASQL), then the slot's
-owner (`where`, `select`, ...). A step with no hook is written as its
-recorded text while that text is all it did, and is `ERR-STEP-NOT-WRITTEN`
-otherwise. `recurse` is the one step with no hook: it builds a recursive CTE,
+owner (`where`, `select`, ...). A clause two steps wrote is neither's: the
+origin says which slots held something before its step (`shared`), and the
+owner writes those whole. A step with no hook is written as its recorded
+text while that text is all it did, and is `ERR-STEP-NOT-WRITTEN`
+otherwise; one that closed the stage before it is written where that stage
+ends (`stage_continued`), the two SELECTs as one pipeline.
+
+A step is written as itself only where its text builds the same SELECT
+again: `extend` not beside an ORDER BY or LIMIT (it closes its stage),
+`per ... first by` not beside a projection, `except` / `rename` / `replace`
+only for a projection that is one of them. Everything else is the clause it
+is. `tests/test_asql_output_keeps_meaning.py` holds every writer to that on
+every query the repo has. `recurse` is the one step with no hook: it builds a recursive CTE,
 which is printed as the query it is.
 
 Sugar inside an expression is parsed straight to its expansion, so the
@@ -153,6 +163,7 @@ that needs its own ASQL spelling gets one through the `spelling` hook.
 | Test | Guards |
 |---|---|
 | `tests/test_visual_roundtrip.py` | ASQL → JSON → ASQL keeps a query's meaning, on three dialects |
+| `tests/test_asql_output_keeps_meaning.py` | Every query of that corpus printed as ASQL, and its SQL read back as ASQL and through the JSON, compiles to the same query; what does not is listed with its reason |
 | `tests/test_baseline.py` | Compiler output for the round-trip corpus against a recorded baseline. A difference is to be assessed, not assumed wrong |
 | `tests/test_docs_examples.py`, `tests/test_docs_execute.py` | Every runnable docs example compiles and executes |
 | `tests/test_schema_sync.py` | The editor metadata covers what the registry registers |
