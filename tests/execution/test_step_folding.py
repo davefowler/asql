@@ -808,6 +808,14 @@ class TestSelectOfAllTheRows:
         ]
 
 
+class TestSelectDistinctOn:
+    def test_keeps_its_on(self, dup: duckdb.DuckDBPyConnection) -> None:
+        # Was SELECT DISTINCT (g) AS g, x: a row for each (g, x).
+        query = "from dup select distinct on (g) g, x"
+        assert asql.transpile(query) == ["SELECT DISTINCT ON (g) g, x FROM dup"]
+        assert [g for g, _ in _rows(dup, query)] == ["a", "b"]
+
+
 class TestHavingBelongsToItsGroupBy:
     @pytest.mark.parametrize(
         "query",

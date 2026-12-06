@@ -182,11 +182,7 @@ def select(p: ASQLParser, query: exp.Query) -> exp.Query:
     three rows. (Not the `select` of a `group by k`, which is that
     grouping's projection.)
     """
-    distinct_at = p._index if p._match(TokenType.DISTINCT) else None
-    if distinct_at is not None and p._match(TokenType.ON):
-        p._retreat(distinct_at + 1)
-        query = distinct(p, query)
-        distinct_at = None
+    distinct_ = _parse_distinct(p) if p._match(TokenType.DISTINCT) else None
     expressions = p.parse_step_projections()
     if not expressions:
         p.raise_coded(
@@ -197,8 +193,8 @@ def select(p: ASQLParser, query: exp.Query) -> exp.Query:
             query = p.stage_for(query, "group")
         elif any(each.find(exp.Window, *staging.WINDOW_ONLY) for each in expressions):
             query = p.stage_for(query, "window")
-    if distinct_at is not None:
-        query.set("distinct", exp.Distinct())
+    if distinct_ is not None:
+        query.set("distinct", distinct_)
 
     p.apply_star_column_override(expressions, staging.pipe_cte_output_columns(query))
 
@@ -207,17 +203,18 @@ def select(p: ASQLParser, query: exp.Query) -> exp.Query:
 
 def distinct(p: ASQLParser, query: exp.Query) -> exp.Query:
     """Parse DISTINCT / DISTINCT ON (...) for ASQL pipelines."""
-    if p._match(TokenType.ON):
-        on_columns = p._parse_wrapped_csv(p._parse_column)
-        if not on_columns:
-            p.raise_coded(
-                dx.MISSING_EXPRESSION, what="a column list", after="distinct on"
-            )
-        query.set("distinct", exp.Distinct(on=exp.Tuple(expressions=on_columns)))
-        return query
-
-    query.set("distinct", exp.Distinct())
+    query.set("distinct", _parse_distinct(p))
     return query
+
+
+def _parse_distinct(p: ASQLParser) -> exp.Distinct:
+    """What follows the word `distinct`: nothing, or `on (column, ...)`."""
+    if not p._match(TokenType.ON):
+        return exp.Distinct()
+    on_columns = p._parse_wrapped_csv(p._parse_column)
+    if not on_columns:
+        p.raise_coded(dx.MISSING_EXPRESSION, what="a column list", after="distinct on")
+    return exp.Distinct(on=exp.Tuple(expressions=on_columns))
 
 
 def having(p: ASQLParser, query: exp.Query) -> exp.Query:
