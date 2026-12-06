@@ -172,6 +172,14 @@ BOUND: dict[str, tuple[frozenset[str], str, str]] = {
 # Steps after which `limit` / `offset` pick rows in an order no one chose.
 RANDOM_ORDER = frozenset({"SAMPLE"})
 PAGING = frozenset({"LIMIT", "OFFSET"})
+# `recurse` with no `where` before it starts from every row and returns a
+# row once for each ancestor it has: rows alike but for `_level`, which tie
+# in every ordering used here. A step after it that depends on the order of
+# rows (numbering, keeping one per group, paging) may differ between forms.
+REPEATS_ROWS = frozenset({"RECURSE"})
+ORDER_SENSITIVE = frozenset(
+    {"PER", "NUMBER", "DEDUPLICATE", "QUALIFY", "LIMIT", "OFFSET", "TOP", "SELECT"}
+)
 
 # The spellings that order the rows, and the columns they order by. A result
 # whose last step is one of these is compared in order, on those columns:
@@ -350,10 +358,17 @@ def arbitrary_pick(steps: Steps, cuts: t.Collection[int] = ()) -> bool:
       is done to it, and that much is relied on here; a window step in
       between (`order by x | stage | rank by y | limit 3`) returns its rows
       in the window's order.
+
+    The same holds for a step that depends on the order of rows after one
+    that returns rows that tie (`REPEATS_ROWS`).
     """
     shuffled = False
     ordered_at: int | None = None
+    repeated = False
     for position, step in enumerate(steps):
+        if repeated and step.keyword in ORDER_SENSITIVE:
+            return True
+        repeated = repeated or step.keyword in REPEATS_ROWS
         if step.keyword in RANDOM_ORDER:
             shuffled = True
         elif step.text in ORDERING:
@@ -515,47 +530,11 @@ BY_DESIGN: dict[Key, str] = {
 # Compiler bugs that are known and open. Strict: a fix has to remove the entry.
 XFAIL: dict[Key, str] = {
     # <known>
-    ("* one as o{n}", "explode tags as tag{n}"): "different columns",
-    ("cross join one as o{n}", "explode tags as tag{n}"): "different columns",
     (
         "cross join one as o{n}",
         "group by grp",
         "distinct",
     ): 'the staged form is rejected (Binder Error: column "id" must appear in the GROUP BY clause or must be part of a',
-    ("explode tags as tag{n}", "& u as u{n} on grp = u{n}.g"): "different columns",
-    (
-        "explode tags as tag{n}",
-        "& u as u{n} on grp = u{n}.g",
-        "order by id",
-    ): "different columns",
-    ("explode tags as tag{n}", "&? u as u{n} on grp = u{n}.g"): "different columns",
-    ("explode tags as tag{n}", "* one as o{n}"): "different columns",
-    ("explode tags as tag{n}", "?& u as u{n} on grp = u{n}.g"): "different columns",
-    ("explode tags as tag{n}", "?&? u as u{n} on grp = u{n}.g"): "different columns",
-    (
-        "explode tags as tag{n}",
-        "?&? u as u{n} on grp = u{n}.g",
-        "pivot sum(w) by kind values ('x', 'y')",
-    ): "different columns",
-    ("explode tags as tag{n}", "cross join one as o{n}"): "different columns",
-    (
-        "explode tags as tag{n}",
-        "full join u as u{n} on grp = u{n}.g",
-    ): "different columns",
-    ("explode tags as tag{n}", "join u as u{n} on grp = u{n}.g"): "different columns",
-    (
-        "explode tags as tag{n}",
-        "left join u as u{n} on grp = u{n}.g",
-    ): "different columns",
-    (
-        "explode tags as tag{n}",
-        "right join u as u{n} on grp = u{n}.g",
-    ): "different columns",
-    (
-        "explode tags as tag{n}",
-        "right join u as u{n} on grp = u{n}.g",
-        "sample 1000 per grp",
-    ): "different columns",
     (
         "group by grp",
         "distinct",
@@ -590,11 +569,6 @@ XFAIL: dict[Key, str] = {
     ): "different rows",
     ("order by id", "number by -val, id as rn{n}", "top 2 by id"): "different rows",
     ("order by id", "top 2 by id"): "different rows",
-    (
-        "recurse(parent_id)",
-        "order by -val, id",
-        "per grp number by id as n{n}",
-    ): "different rows",
     (
         "right join u as u{n} on grp = u{n}.g",
         "group by grp",
@@ -898,6 +872,15 @@ class TestStarAfterAJoinHasEverySource:
         relation = dup.sql(asql.transpile(query)[0])
         assert relation.columns == ["g", "xs", "g", "name", "x"]
         assert len(relation.fetchall()) == 4
+        # Straight after `from`, where the UNNEST is read with the table.
+        query = "from lists explode xs as x join names on lists.g = names.g"
+        assert dup.sql(asql.transpile(query)[0]).columns == [
+            "g",
+            "xs",
+            "x",
+            "g",
+            "name",
+        ]
 
 
 # =============================================================================

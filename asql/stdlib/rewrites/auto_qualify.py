@@ -27,7 +27,8 @@ def _collect_joined_tables(expression: exp.Expr) -> list[tuple[str, str | None]]
         for source in sources:
             if isinstance(source, exp.Alias):
                 source = source.this
-            if not isinstance(source, exp.Table):
+            # (`from t explode xs as x` hangs the UNNEST on the table.)
+            if not isinstance(source, exp.Table) or source.args.get("joins"):
                 return []
             tables.append((source.name, source.alias))
 
