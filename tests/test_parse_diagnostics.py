@@ -431,3 +431,45 @@ def test_an_operator_on_a_keyword_says_what_an_operator_can_start_with() -> None
     # What to do instead, not only what is wrong.
     assert "first word" in text and "plugin.syntax" in text
     assert "acme" in text
+
+
+@pytest.mark.parametrize("name", ["year", "month", "week", "quarter", "day"])
+def test_aggregate_in_group_by_names_the_function_as_written(name: str) -> None:
+    # `year (...)` expands to DATE_TRUNC; the user wrote `year`.
+    error = _error(f"from t group by {name} ( sum(x) )")
+    assert error.code == "ERR-AGGREGATE-IN-GROUP-BY"
+    text = str(error)
+    assert "date_trunc" not in text.lower()
+    assert f"`{name} (...)` was read as a call to the function `{name}`" in text
+    assert f"`group by {name} ( SUM(x) as total )`" in error.diagnostic.fix
+    # What the fix says to write compiles.
+    assert asql.transpile(f"from t group by {name} ( sum(x) as total )")
+
+
+def test_the_documented_example_of_aggregate_in_group_by_raises_it() -> None:
+    from asql.stdlib.diagnostics.syntax import AGGREGATE_IN_GROUP_BY
+
+    assert "`group by year ( sum(amount) )`" in AGGREGATE_IN_GROUP_BY.doc
+    error = _error("from orders group by year ( sum(amount) )")
+    assert error.code == "ERR-AGGREGATE-IN-GROUP-BY"
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "with a as (from t select x) from a group by sum(x)",
+        "with a as (select x from t) from a group by sum(x)",
+        "with a as (from t select x), b as (from a) from b group by sum(x)",
+    ],
+)
+def test_a_from_first_query_after_a_with_does_not_blame_select(query: str) -> None:
+    error = _error(query)
+    assert error.code == "ERR-AGGREGATE-IN-GROUP-BY"
+    assert "SELECT query" not in str(error)
+
+
+def test_a_select_first_query_after_a_with_still_does() -> None:
+    error = _error(
+        "with a as (from t select x) select * from a group by x ( sum(x) as s )"
+    )
+    assert "after a SELECT query" in error.diagnostic.message

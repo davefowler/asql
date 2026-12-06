@@ -22,7 +22,7 @@ A warning can be silenced for one query with
 
 ### ERR-AGGREGATE-IN-GROUP-BY
 
-An aggregate inside GROUP BY. No database accepts an aggregate as a grouping key. After a query that starts with SELECT, `group by region ( sum(amount) as rev )` is read by SQL's rules, as a call to a function named `region`, where the aggregate block was almost certainly meant: start the query with `from`. In a query that starts with `from`, the aggregate was written among the keys, or the parenthesis after the last key was read as the arguments of a function of that name (`group by left ( sum(amount) )`): name the aggregate with `as`, which only an aggregate block allows.
+An aggregate inside GROUP BY. No database accepts an aggregate as a grouping key. After a query that starts with SELECT, `group by region ( sum(amount) as rev )` is read by SQL's rules, as a call to a function named `region`, where the aggregate block was almost certainly meant: start the query with `from`. In a query that starts with `from`, the aggregate was written among the keys, or the parenthesis after the last key was read as the arguments of a function of that name (`group by year ( sum(amount) )`): name the aggregate with `as`, which only an aggregate block allows.
 
 - Message: {aggregate} is an aggregate inside GROUP BY: {reading}
 - Fix: {remedy}

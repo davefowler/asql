@@ -54,6 +54,7 @@ from asql.core.passes import run_passes
 from asql.core.provenance import (
     DEFINITIONS_META,
     SETTINGS_META,
+    origin_of,
     remember,
     remember_call,
 )
@@ -69,6 +70,7 @@ from asql.dialect.staging import (
 )
 from asql.errors import ASQLCompilationError, ASQLError, ASQLSyntaxError
 from asql.expressions import Definition
+from asql.functions import ALIAS_FUNC_META
 from asql.stdlib import REGISTRY, grouping
 from asql.stdlib.diagnostics import syntax as dx
 
@@ -712,6 +714,7 @@ class ASQLParser(Parser):
         if self._chunk_has_definition and not self._curr:
             return Definition()  # nothing but `def` lines up to the `;`
         start = self._curr
+        from_first = self._statement_is_from_first()
         with macros.expansion_scope(self.dialect):
             statement = self._parse_statement_unvalidated()
         if isinstance(statement, exp.Set):
@@ -723,10 +726,7 @@ class ASQLParser(Parser):
                 self._settings_written.append((len(self._definitions), written))
             self._reload_shared_definitions()
         elif statement is not None:
-            self._reject_aggregates_in_group_by(
-                statement,
-                from_first=start.token_type == TokenType.FROM,
-            )
+            self._reject_aggregates_in_group_by(statement, from_first=from_first)
             staging.repoint_stage_references(statement, self.setting("schema"))
             if self._definitions:
                 statement.meta[DEFINITIONS_META] = list(self._definitions)
@@ -1132,6 +1132,19 @@ class ASQLParser(Parser):
             entry[2] += size - (last - call)
         self._expansions = [*inside, [name, call, call + size]]
 
+    def _statement_is_from_first(self) -> bool:
+        """The statement the parser stands on starts with `from`, after its
+        `with name as (...)` list if it has one."""
+        depth = 0
+        for token in self._tokens[self._index :]:
+            kind = token.token_type
+            depth += (kind == TokenType.L_PAREN) - (kind == TokenType.R_PAREN)
+            if depth == 0 and kind in (TokenType.FROM, TokenType.SELECT):
+                return bool(kind == TokenType.FROM)
+            if kind == TokenType.SEMICOLON:
+                break
+        return False
+
     def _reject_aggregates_in_group_by(
         self, statement: exp.Expr, from_first: bool = False
     ) -> None:
@@ -1178,11 +1191,14 @@ class ASQLParser(Parser):
                 f"write standard SQL with {aggregate} in the SELECT list and "
                 "plain keys in GROUP BY.",
             }
-        call = key.this if isinstance(key, exp.Alias) else key
-        if call is not node and isinstance(call, exp.Func):
-            name = (
-                call.name if isinstance(call, exp.Anonymous) else call.sql_name()
-            ).lower()
+        call: exp.Expr = key.this if isinstance(key, exp.Alias) else key
+        # The name as the user wrote it: `year (...)` is a DATE_TRUNC by now.
+        origin = origin_of(call, "call")
+        written = origin.name if origin else call.meta.get(ALIAS_FUNC_META)
+        if not written and isinstance(call, exp.Func):
+            written = call.name if isinstance(call, exp.Anonymous) else call.sql_name()
+        if call is not node and written:
+            name = str(written).lower()
             return {
                 "reading": f"`{name} (...)` was read as a call to the function "
                 f"`{name}`, not as a key named `{name}` and an aggregate block",

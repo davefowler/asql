@@ -300,7 +300,7 @@ AGGREGATE_IN_GROUP_BY = plugin.diagnostic(
         "query with `from`. In a query that starts with `from`, the "
         "aggregate was written among the keys, or the parenthesis after the "
         "last key was read as the arguments of a function of that name "
-        "(`group by left ( sum(amount) )`): name the aggregate with `as`, "
+        "(`group by year ( sum(amount) )`): name the aggregate with `as`, "
         "which only an aggregate block allows."
     ),
 )
