@@ -191,11 +191,12 @@ UNCHANGED = [
         "extend running_sum(revenue) as total",
         "WITH __tmp1 AS (SELECT region, SUM(amount) AS revenue FROM orders "
         "GROUP BY region ORDER BY region NULLS FIRST), __tmp2 AS (SELECT *, "
-        "COALESCE(SUM(revenue) OVER (ORDER BY region NULLS FIRST ROWS BETWEEN "
-        "UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS total FROM __tmp1 "
-        "ORDER BY region NULLS FIRST) SELECT * FROM __tmp2 "
-        # the stage `extend` closes has no order: it is given again
-        "ORDER BY region NULLS FIRST",
+        "COALESCE(SUM(revenue) OVER (ORDER BY __tmp1.region NULLS FIRST ROWS "
+        "BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS total FROM __tmp1 "
+        "ORDER BY __tmp1.region NULLS FIRST) SELECT * FROM __tmp2 "
+        # a stage has no order: the query that reads one is given it again,
+        # read from the stage by name
+        "ORDER BY __tmp2.region NULLS FIRST",
     ),
 ]
 

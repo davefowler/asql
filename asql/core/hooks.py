@@ -224,9 +224,11 @@ class StepDef:
       (`parser.stage_for`, `parser.close_stage`).
     - A step without `writes` (None) is given a stage of its own after
       anything but a join and a `where`
-      (`asql.dialect.staging.undeclared_stage_before`), and is handed the
-      query without an ordering carried from a stage before it, which it
-      gets back unless it sorted or grouped. `reads_output=False` is its
+      (`asql.dialect.staging.undeclared_stage_before`). The ordering of a
+      stage the query reads is not on the SELECT a step is handed (it is
+      written at the compile stage); a step that returns another SELECT
+      keeps it only by reading the query it was given, else
+      ERR-ORDER-NOT-KEPT. `reads_output=False` is its
       word that it completes the SELECT it follows (staged after an ORDER
       BY or a DISTINCT only), `after_limit=True` that it may follow a
       `limit` or `offset`.

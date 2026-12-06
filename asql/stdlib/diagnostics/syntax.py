@@ -139,10 +139,8 @@ ORDER_NOT_KEPT = plugin.diagnostic(
         "This `{step}` reads the rows so far, in their order, and they "
         "cannot be read in the order of `{key}`: {why}"
     ),
-    fix=(
-        "Put the `order by` after the `select` and order by a column the "
-        "select outputs, or add `{key}` to the select under a name."
-    ),
+    # What to write differs with the reason: the refusal says which.
+    fix="{remedy}",
     doc=(
         "A step that cannot be merged into the query so far (a `where` or a "
         "second `limit` after a `limit`, a window step after a `select`) "
@@ -152,9 +150,10 @@ ORDER_NOT_KEPT = plugin.diagnostic(
         "a column that is not returned. That cannot be done for a left-out "
         "key when the rows are `distinct` (`select distinct status order by "
         "created_at limit 5 where ...`: another column would change which "
-        "rows are equal), nor for a key that reads a column the select "
-        "leaves out together with an alias of a window function, an "
-        "aggregate or another alias."
+        "rows are equal), for a key that reads a column the select leaves "
+        "out together with an alias of a window function, an aggregate or "
+        "another alias, nor after a plugin's step that returns rows it did "
+        "not read from the ones it was given."
     ),
 )
 

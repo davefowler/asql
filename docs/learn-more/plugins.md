@@ -248,8 +248,13 @@ A stage has no order, so when the query so far was sorted, the query that
 reads the stage is given the ordering again (`order by x limit 3 where y > 1`
 is still in the order of `x`). It stays through the steps after it until one
 that writes `"group"`, `"order"` or `"source"` (`staging.ENDS_ORDER`), which
-takes its place. A step that declares no `writes` is handed the query without
-that ordering, and gets it back unless it sorted or grouped the rows itself.
+takes its place. A step never sees that ordering: the parser only notes on
+the `SELECT` which stage it reads in order, and the `ORDER BY` (with a column
+added to the stage when the rows no longer have a key by its name) is written
+once the whole query is parsed. A step that returns another `SELECT` keeps
+the order when that `SELECT` reads the query it was given (`select * from
+(query) as w`); one that reads anything else is refused with
+`ERR-ORDER-NOT-KEPT`, since the `order by` before it would be lost.
 
 The table is `asql.dialect.staging.STAGE_BEFORE`; ASQL's own steps are
 registered with it. `writes=()` is for a step that writes none of these or

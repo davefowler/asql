@@ -9,7 +9,6 @@ parser's payload readers (`parse_step_expression`).
 
 from __future__ import annotations
 
-import re
 import typing as t
 
 from sqlglot import exp
@@ -147,10 +146,17 @@ def _without_an_order_it_loses(
     ordering those rows cannot keep (`staging.distinct_keeps_order`): one
     carried for a stage ends, and one written on the query stays in the
     stage it is closed into."""
+    if query.args.get("order") is None and staging.stage_order(query) is not None:
+        # The ordering of the stage the rows are read from.
+        try:
+            carried = staging.ordering_of(t.cast(exp.Select, query))
+        except staging.OrderNotKept:
+            carried = None
+        if carried is None or not staging.distinct_keeps_order(carried, projections):
+            staging.end_stage_order(query)
+        return query
     order = query.args.get("order")
     if order is None or staging.distinct_keeps_order(order, projections):
-        return query
-    if staging.take_carried_order(query) is not None:
         return query
     return p.close_stage(query, ordered=False)
 
@@ -195,9 +201,6 @@ def having(p: ASQLParser, query: exp.Query) -> exp.Query:
     return t.cast(exp.Select, query).having(condition, copy=False)
 
 
-_COMPILER_S_STAGE = re.compile(r"__tmp\d+")
-
-
 def stash(p: ASQLParser, query: exp.Query) -> exp.Query:
     """Parse STASH AS clause for CTEs."""
     if not p._match(TokenType.ALIAS):  # AS
@@ -222,18 +225,21 @@ def stash(p: ASQLParser, query: exp.Query) -> exp.Query:
             "alias", exp.TableAlias(this=exp.to_identifier(alias_name))
         )
         query.args["from_"].this.set("this", exp.to_identifier(alias_name))
+        if staging.stage_order(query) == passthrough:
+            query.meta[staging.ORDER_OF_STAGE] = alias_name
         stashed: exp.Query = query
-    elif not _COMPILER_S_STAGE.fullmatch(alias_name) and p.order_needs_a_helper(query):
+    elif not AUTO_CTE_RE.fullmatch(alias_name) and staging.needs_a_helper(query):
         # `order by x select -x as x stash as s`: the rows are sorted by a
         # key they do not have. The stage that carries it is the compiler's
         # (`__tmp1`), `s` is those rows without the key's column, and the
         # pipeline goes on reading `__tmp1`, in order. Not for a stage named
         # as the compiler names its own: that is a compiled query printed
-        # back, whose next step says the ordering again.
+        # back, and is the compiler's stage.
         stashed = p.close_stage(query)
         rows = stashed.copy()
         rows.set("with_", None)
-        rows.set("order", None)
+        rows.meta.pop(staging.ORDER_OF_STAGE, None)
+        rows.meta[staging.HIDES_HELPERS_OF] = rows.args["from_"].this.name
         named = exp.CTE(
             this=rows, alias=exp.TableAlias(this=exp.to_identifier(alias_name))
         )

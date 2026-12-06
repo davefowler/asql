@@ -15,7 +15,7 @@ from sqlglot.transforms import eliminate_window_clause
 from asql.core.diagnostics import Declared, DiagnosticDef
 from asql.core.hooks import has_aggregates
 from asql.core.macros import nested_too_deeply
-from asql.dialect.staging import ORDER_BEFORE_PROJECTION
+from asql.dialect.staging import AUTO_CTE_RE, ORDER_BEFORE_PROJECTION, stage_order
 from asql.errors import ASQLCompilationError
 from asql.functions import ALIAS_FUNC_META, unit_function_arg
 
@@ -517,22 +517,61 @@ class ASQLGenerator(Generator):
             )
 
         cte_parts: list[str] = []
-
+        previous: exp.CTE | None = None
         for cte in ctes:
-            cte_alias = cte.alias
-            cte_query = cte.this
-
-            # Generate the inner query
-            inner_sql = self.sql(cte_query)
-
-            # Format as: inner_query stash as cte_name
-            cte_name = self.sql(cte.args["alias"], "this") if cte_alias else ""
-            cte_parts.append(f"{inner_sql} stash as {cte_name}")
-
+            if self._goes_on_from(cte.this, previous):
+                name = self.sql(cte.args["alias"], "this")
+                steps = self._steps_after(cte.this)
+                cte_parts[-1] += f"\n{steps} stash as {name}"
+            else:
+                cte_parts.append(self._stash_sql(cte))
+            previous = cte
         result = "\n\n".join(cte_parts)
 
         # Preserve comments from the WITH clause (e.g., header comments before CTEs)
         return self.maybe_comment(result, expression, separated=True)
+
+    def _stash_sql(self, cte: exp.CTE) -> str:
+        """`inner query stash as name`."""
+        name = self.sql(cte.args["alias"], "this") if cte.alias else ""
+        return f"{self.sql(cte.this)} stash as {name}"
+
+    @staticmethod
+    def _goes_on_from(select: exp.Expr, cte: exp.CTE | None) -> bool:
+        """Whether `select` is printed as the steps after `cte`, in one
+        pipeline with it: `cte` is a stage the compiler closed (`__tmpN`)
+        and `select` reads its rows in their order
+        (`staging.ORDER_OF_STAGE`). Printed as `stash as __tmp1` and the
+        steps after it, the order is recorded again when the text is read;
+        `from __tmp1` would start a pipeline over a table, whose rows have
+        no order."""
+        if not isinstance(select, exp.Select) or not isinstance(cte, exp.CTE):
+            return False
+        from_ = select.args.get("from_")
+        name = stage_order(select)
+        return (
+            name is not None
+            and AUTO_CTE_RE.fullmatch(name) is not None
+            and cte.alias == name
+            and not cte.args["alias"].columns
+            and cte.args.get("materialized") is None
+            and from_ is not None
+            and isinstance(from_.this, exp.Table)
+            and from_.this.name == name
+            and not from_.this.alias
+            and not from_.this.db
+        )
+
+    def _steps_after(self, select: exp.Select) -> str:
+        """`select` without its `from` line: the steps that go on from it."""
+        before, self._no_from = self._no_from, select
+        try:
+            return self.sql(select)
+        finally:
+            self._no_from = before
+
+    # The SELECT `select_sql` prints without its `from` line.
+    _no_from: exp.Select | None = None
 
     def _with_clause_sql(self, expression: exp.With, ctes: list[exp.CTE]) -> str:
         """`with [recursive] name(columns) as [materialized] ( query ), ...`."""
@@ -607,15 +646,27 @@ class ASQLGenerator(Generator):
         # Build FROM clause first
         parts: list[str] = []
 
+        last = with_.expressions[-1] if with_ and with_.expressions else None
+        continued = (
+            not with_.args.get("recursive")
+            and not any(
+                cte.args["alias"].columns or cte.args.get("materialized") is not None
+                for cte in with_.expressions
+            )
+            and self._goes_on_from(expression, last)
+            if with_
+            else False
+        )
         # Handle CTEs first if present (separated by blank lines)
         if with_:
             cte_sql = self.with_sql(with_)
             parts.append(cte_sql)
-            # Add blank line separator before main query
-            parts.append("")
+            if not continued:
+                # Add blank line separator before main query
+                parts.append("")
 
         # FROM clause - output "from table"
-        if from_:
+        if from_ and not continued and expression is not self._no_from:
             table_sql = self.sql(from_.this)  # Get just the table expression
             parts.append(f"from {table_sql}")
 

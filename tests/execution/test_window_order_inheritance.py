@@ -185,13 +185,14 @@ def test_window_runs_in_the_order_written_before_it(
     query = SOURCES[source].format(order=order, schema=_schema(executor)) + steps
     if source == "limit between":
         reference += " limit 2"
-    try:
-        sql = transpile(query, dialect=executor.dialect)
-    except ASQLDialectError:
+    if executor.dialect != "duckdb" and ("rename" in steps or "replace" in steps):
         # `* replace` / `* rename` need a schema where the target has no
         # such star.
-        assert "* " in shadow and executor.dialect != "duckdb"
+        with pytest.raises(ASQLDialectError) as refused:
+            transpile(query, dialect=executor.dialect)
+        assert refused.value.code == "ERR-TARGET-STAR-NEEDS-SCHEMA"
         return
+    sql = transpile(query, dialect=executor.dialect)
     assert _dates(executor.execute(sql)) == _dates(executor.execute(reference)), sql
 
 
@@ -213,13 +214,15 @@ def test_window_order_by_a_column_that_is_gone(
     reference = reference.format(by=BY_DATE, table="orders")
     if source == "limit between":
         reference += " limit 2"
-    try:
-        sql = transpile(query, dialect=executor.dialect)
-    except ASQLDialectError:
-        # A `*` less the carried key needs a schema where the target has no
-        # such star.
-        assert executor.dialect != "duckdb"
+    if executor.dialect != "duckdb" and ("except" in steps or "replace" in steps):
+        # The user's `except` / `replace` of the `*` needs a schema where
+        # the target has no such star. (A `*` less only the carried key is
+        # listed from the columns the steps name: no schema.)
+        with pytest.raises(ASQLDialectError) as refused:
+            transpile(query, dialect=executor.dialect)
+        assert refused.value.code == "ERR-TARGET-STAR-NEEDS-SCHEMA"
         return
+    sql = transpile(query, dialect=executor.dialect)
     assert _dates(executor.execute(sql)) == _dates(executor.execute(reference)), sql
 
 

@@ -414,10 +414,10 @@ An `order by` before a `select` names a column of one of several tables. An `ord
 
 ### ERR-ORDER-NOT-KEPT
 
-The rows cannot be read back in the order they were sorted in. A step that cannot be merged into the query so far (a `where` or a second `limit` after a `limit`, a window step after a `select`) reads its rows as a table, and a table has no order: the ordering is given again on the query that reads it. A key the rows hold is read there by name, and a key they do not hold is carried along in a column that is not returned. That cannot be done for a left-out key when the rows are `distinct` (`select distinct status order by created_at limit 5 where ...`: another column would change which rows are equal), nor for a key that reads a column the select leaves out together with an alias of a window function, an aggregate or another alias.
+The rows cannot be read back in the order they were sorted in. A step that cannot be merged into the query so far (a `where` or a second `limit` after a `limit`, a window step after a `select`) reads its rows as a table, and a table has no order: the ordering is given again on the query that reads it. A key the rows hold is read there by name, and a key they do not hold is carried along in a column that is not returned. That cannot be done for a left-out key when the rows are `distinct` (`select distinct status order by created_at limit 5 where ...`: another column would change which rows are equal), for a key that reads a column the select leaves out together with an alias of a window function, an aggregate or another alias, nor after a plugin's step that returns rows it did not read from the ones it was given.
 
 - Message: This `{step}` reads the rows so far, in their order, and they cannot be read in the order of `{key}`: {why}
-- Fix: Put the `order by` after the `select` and order by a column the select outputs, or add `{key}` to the select under a name.
+- Fix: {remedy}
 
 ### ERR-ORDER-POSITION-AFTER-STAR
 
@@ -736,10 +736,10 @@ A running, rolling or prior/next window has no ordering. A running total, a roll
 
 ### ERR-WINDOW-ORDER-COLUMN-DROPPED
 
-The ordering a window needs is by a column a later step dropped. A running or rolling window and `prior()` / `next()` take the ordering of the rows they read. When an `order by` is followed by a `select`, `except` or `group by` that leaves the ordering column out, or by a step that puts another column under its name (`replace created_at with amount`), and the window comes a step after that, the column is gone from the rows it reads. The step that holds the window may itself drop or rename over the column: the ordering was written for the rows before it.
+The ordering a window needs is by a column its rows do not have. A running or rolling window and `prior()` / `next()` take the ordering of the rows they read. In one pipeline the rows of each step stay in the order of the `order by` before it, even past a `select` or `except` that drops the column or a `replace` that gives its name to another: the compiler carries the key along. The rows of a query in parentheses (`from (from t order by d select a) ...`) or of a stage read by its name are a table, and their query's ordering can be taken only by a column they still have.
 
-- Message: {function} needs an ordering, and the `order by {order}` before it is by a column that is not in the rows the function reads: a step since then left it out or gave its name to another column
-- Fix: Keep `{order}` up to the step before the one that holds the function, move the `order by` to just before that step, or write an explicit `over (order by ...)` on the function.
+- Message: {function} needs an ordering, and the `order by {order}` of the query its rows are read from is by a column those rows do not have
+- Fix: Keep `{order}` in the `select` of that query, write its steps in the same pipeline as the function instead of in parentheses, or write an explicit `over (order by ...)` on the function.
 
 ### ERR-WINDOW-ORDERED-BY-ITSELF
 

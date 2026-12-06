@@ -506,6 +506,31 @@ CASES += [
     ("day_of_week_group", "from t group by day_of_week(d) (# as n)"),
 ]
 
+# A stage closed over an ORDER BY carries its order to the steps after it:
+# by name where its rows have the key, through a column of the compiler's
+# where they do not (`-x as x`). The steps print as the stage and what reads
+# it, and read back they carry it again; the column is never printed.
+CARRIED_ORDER = [
+    ("carried_order_where", "from t order by x limit 2 where y > 1"),
+    ("carried_order_extend", "from t order by x limit 2 extend y * 2 as z"),
+    ("carried_order_select", "from t order by x limit 2 select x, y"),
+    (
+        "carried_order_chain",
+        "from t order by -x limit 3 where y > 1 limit 2 where y < 9",
+    ),
+    ("carried_helper_where", "from t order by x select -x as x, y limit 2 where y > 1"),
+    (
+        "carried_helper_extend",
+        "from t order by x select -x as x, y limit 2 extend y * 2 as z",
+    ),
+    ("carried_helper_select", "from t order by x select -x as x, y limit 2 select y"),
+    (
+        "carried_helper_chain",
+        "from t order by x select -x as x, y limit 3 extend y * 2 as z where z > 1 limit 2",
+    ),
+]
+CASES += CARRIED_ORDER
+
 CASES += [
     (f"playground:{category}:{title}", query)
     for category, title, query in get_all_examples_flat()

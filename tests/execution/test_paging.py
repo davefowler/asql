@@ -246,11 +246,11 @@ class TestSecondLimitKeepsTheOrder:
     def test_the_order_is_repeated_outside(self):
         assert _sql("from n order by -x limit 3 limit 2") == (
             "WITH __tmp1 AS (SELECT * FROM n ORDER BY x DESC LIMIT 3) "
-            "SELECT * FROM __tmp1 ORDER BY x DESC LIMIT 2"
+            "SELECT * FROM __tmp1 ORDER BY __tmp1.x DESC LIMIT 2"
         )
         assert _sql("from n order by n.x offset 2 offset 3") == (
             "WITH __tmp1 AS (SELECT * FROM n ORDER BY n.x NULLS FIRST OFFSET 2) "
-            "SELECT * FROM __tmp1 ORDER BY x NULLS FIRST OFFSET 3"
+            "SELECT * FROM __tmp1 ORDER BY __tmp1.x NULLS FIRST OFFSET 3"
         )
 
     @pytest.mark.parametrize(
@@ -321,40 +321,58 @@ class TestSecondLimitOrdersByWhatTheFirstDid:
     def test_a_carried_key_is_not_selected(self, con):
         sql = _sql("from n order by -x select x * 2 as y limit 3 limit 2")
         assert sql == (
-            "WITH __tmp1 AS (SELECT x AS _o, x * 2 AS y FROM n "
+            "WITH __tmp1 AS (SELECT x * 2 AS y, x AS _o FROM n "
             "ORDER BY x DESC LIMIT 3) "
-            "SELECT y FROM __tmp1 ORDER BY _o DESC LIMIT 2"
+            "SELECT * EXCLUDE (_o) FROM __tmp1 ORDER BY __tmp1._o DESC LIMIT 2"
         )
         assert con.sql(sql).columns == ["y"]
+        # A target without `* EXCLUDE` lists the columns the select named.
+        (sql,) = asql.transpile(
+            "from n order by -x select x * 2 as y limit 3 limit 2", write="postgres"
+        )
+        assert sql.endswith(
+            "SELECT y FROM __tmp1 ORDER BY __tmp1._o DESC NULLS LAST LIMIT 2"
+        )
 
     def test_a_shadowed_name_is_never_read_outside(self):
         sql = _sql("from n order by x select -x as x limit 3 limit 2")
-        assert "FROM __tmp1 ORDER BY x" not in sql
-        assert sql.endswith("SELECT x FROM __tmp1 ORDER BY _o NULLS FIRST LIMIT 2")
+        assert "FROM __tmp1 ORDER BY __tmp1.x" not in sql
+        assert sql.endswith(
+            "SELECT * EXCLUDE (_o) FROM __tmp1 ORDER BY __tmp1._o NULLS FIRST LIMIT 2"
+        )
 
     def test_the_same_column_is_read_by_name(self):
         sql = _sql("from n order by -x select x, x * 2 as y limit 3 limit 2")
-        assert sql.endswith("SELECT * FROM __tmp1 ORDER BY x DESC LIMIT 2")
+        assert sql.endswith("SELECT * FROM __tmp1 ORDER BY __tmp1.x DESC LIMIT 2")
 
     @pytest.mark.parametrize(
-        "query",
+        ("query", "fix"),
         [
             # Another column would change what DISTINCT keeps. (Written
             # before the `select distinct`, the ordering ends there: see
             # TestDistinctRowsWithoutTheKeyTheyWereSortedBy.)
-            "from n select distinct x % 3 as y order by -x limit 3 limit 2",
+            (
+                "from n select distinct x % 3 as y order by -x limit 3 limit 2",
+                "Fix: Add `x` to the `select distinct`",
+            ),
             # One key reads a column the select does not output and an alias
             # that is no expression of one row.
-            "from n select row_number() over (order by x) as y order by y + x "
-            "limit 3 limit 2",
-            "from n select x * 2 as y, y + 1 as z order by z + x offset 3 offset 2",
+            (
+                "from n select row_number() over (order by x) as y order by y + x "
+                "limit 3 limit 2",
+                "(`..., y + x as sort_key`)",
+            ),
+            (
+                "from n select x * 2 as y, y + 1 as z order by z + x offset 3 offset 2",
+                "(`..., z + x as sort_key`)",
+            ),
         ],
     )
-    def test_an_order_that_cannot_be_kept_is_refused(self, query):
+    def test_an_order_that_cannot_be_kept_is_refused(self, query, fix):
         with pytest.raises(asql.errors.ASQLError) as error:
             asql.transpile(query, write="duckdb")
         assert error.value.code == "ERR-ORDER-NOT-KEPT"
-        assert "after the `select`" in str(error.value)
+        assert fix in str(error.value)
 
     @pytest.mark.parametrize(
         ("query", "expected"),

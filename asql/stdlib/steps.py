@@ -17,12 +17,12 @@ from sqlglot.tokens import TokenType
 from asql.core import Plugin, followed_by
 from asql.dialect.staging import (
     clauses,
+    end_stage_order,
     except_columns,
     expression_list,
     is_plain_star_projection,
     passthrough_cte_name,
     reads_all_rows,
-    take_carried_order,
 )
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
@@ -559,7 +559,7 @@ def sample(p: ASQLParser, query: exp.Select) -> exp.Query:
 
     assert p._prev is not None  # _match(NUMBER) returned True: token consumed
     n = exp.Literal.number(p._prev.text)
-    take_carried_order(query)  # a sample is drawn in no order
+    end_stage_order(query)  # a sample is drawn in no order
     percent = p._match(TokenType.MOD)
 
     # `order by a sample 2` samples the ordered rows: on the same SELECT the
@@ -734,7 +734,7 @@ def recurse(p: ASQLParser, query: exp.Query) -> exp.Query:
     if not p._match(TokenType.R_PAREN):
         p.raise_coded(dx.UNCLOSED, closer=")", opened="`recurse(`")
 
-    take_carried_order(query)  # the rows of a walk come in no order
+    end_stage_order(query)  # the rows of a walk come in no order
     if query.args.get("limit") or query.args.get("offset"):
         # the walk is over the rows kept
         query = p.close_stage(query, ordered=False)
