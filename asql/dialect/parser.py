@@ -697,6 +697,8 @@ class ASQLParser(Parser):
     # from asql/stdlib/steps.py. A step is found by its token type when it
     # has one (WHERE, `&`), else by its word.
     STEPS: t.ClassVar[dict[str, StepDef]]
+    # The steps a query defined with `def name() = ...`, on the instance.
+    DEFINED_STEPS: frozenset[str] = frozenset()
     TOKEN_STEPS: t.ClassVar[dict[TokenType, StepDef]]
     WORD_STEPS: t.ClassVar[frozenset[str]]
     # Step words are never read as a table alias (`from orders sample 10`).
@@ -1151,6 +1153,7 @@ class ASQLParser(Parser):
         # themselves against the query.
         step = StepDef(keyword=upper, parse=expand, writes=())
         self.STEPS = {**self.STEPS, upper: step}  # type: ignore[misc]
+        self.DEFINED_STEPS = self.DEFINED_STEPS | {upper}
         self.WORD_STEPS = self.WORD_STEPS | {upper}  # type: ignore[misc]
         self.RESERVED_STEP_WORDS = self.RESERVED_STEP_WORDS | {upper}  # type: ignore[misc]
 
@@ -1476,6 +1479,8 @@ class ASQLParser(Parser):
         if (
             result is not None
             and transform_name not in ("LIMIT", "OFFSET")
+            # A `def` step is its body, spliced in: no step of its own.
+            and transform_name not in self.DEFINED_STEPS
             and (result.args.get("limit") or result.args.get("offset"))
         ):
             # `limit N offset M` is a pair when one follows the other. After

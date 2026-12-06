@@ -932,6 +932,24 @@ class TestAPluginStepReadsTheRowsSoFar:
         pair = "from dup select distinct x order by x limit 2 offset 1"
         assert _rows(dup, pair) == [(2,), (3,)]
 
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "def skip() = offset 1\nfrom a order by x limit 3 skip()",
+            "def page() = limit 3\nfrom a order by x page() offset 1",
+            "def page() = limit 3\ndef skip() = offset 1\n"
+            "from a order by x page() skip()",
+        ],
+    )
+    def test_a_step_definition_is_the_steps_it_stands_for(
+        self, dup: duckdb.DuckDBPyConnection, query: str
+    ) -> None:
+        # `limit 3 skip()` is `limit 3 offset 1`, the pair. The call was
+        # taken for a step between the two: two rows, from a stage.
+        sql = asql.transpile(query)[-1]
+        assert sql == "SELECT * FROM a ORDER BY x NULLS FIRST LIMIT 3 OFFSET 1"
+        assert dup.sql(sql).fetchall() == [(2,), (3,), (4,)]
+
     def test_a_step_that_declares_nothing_reads_a_stage(self) -> None:
         (sql,) = asql.transpile("from dup where x > 1 top 2 by x", plugins=PLUGINS)
         assert sql == (
