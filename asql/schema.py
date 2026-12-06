@@ -11,44 +11,143 @@ The schema enables smart join inference when only table names are provided.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-if TYPE_CHECKING:
-    import inflect
+from pluralizer import Pluralizer
 
+if TYPE_CHECKING:
     from asql.semantic import SemanticGraph
 
+# The one inflector, built once: a table of rules (a port of JavaScript's
+# `pluralize`) that imports in a few milliseconds. The package is typed, but
+# its `__init__` has no return annotation.
+_INFLECTOR = Pluralizer()  # type: ignore[no-untyped-call]
 
-@lru_cache(maxsize=1)
-def inflect_engine() -> inflect.engine:
-    """The engine for plurals and singulars. Importing `inflect` takes most
-    of a second, and only a query that matches table names to keys needs it,
-    so it is loaded at the first such query and not with `import asql`."""
-    import inflect
+# Where the rules give a table name the wrong form, the right one, as
+# (singular, plural); a word with the same form for both is written twice.
+# This is the only place such corrections go.
+_IRREGULAR: tuple[tuple[str, str], ...] = (
+    # English has `datum`, but a table named `data` is keyed `data_id`.
+    ("data", "data"),
+    # Likewise, and no rule knows the word at all (`metadatum`).
+    ("metadata", "metadata"),
+    # The rules strip the s (`specie`); the word is its own plural.
+    ("species", "species"),
+    # The rules take a final s for a plural: `bia`, and `biase` from `biases`.
+    ("bias", "biases"),
+    # The same: `len`, `lense`.
+    ("lens", "lenses"),
+    # `axi`; and `axes` is read as the plural of `axe`.
+    ("axis", "axes"),
+    # `-ches` loses its e as in `matches`: `cach`.
+    ("cache", "caches"),
+    # A consonant before `-us` marks a singular (`status`, `bonus`), so these
+    # plurals are left alone and pluralized again (`skuses`).
+    ("sku", "skus"),
+    ("cpu", "cpus"),
+    ("gpu", "gpus"),
+    # `-chies` is read as the plural of `-chie` (`techies`): `hierarchie`.
+    ("hierarchy", "hierarchies"),
+    # The rules give the Latin `viri`.
+    ("virus", "viruses"),
+    # The rules give the Greek `schemata`; a table of schemas is `schemas`.
+    ("schema", "schemas"),
+)
+_SINGULARS: dict[str, str] = {
+    **{form: one for one, many in _IRREGULAR for form in (one, many)},
+    # Already singular (the rules give `basi`). Not a pair above: its plural
+    # `bases` is far more often the plural of `base`, which the rules get right.
+    "basis": "basis",
+}
+_PLURALS: dict[str, str] = {
+    **{form: many for one, many in _IRREGULAR for form in (one, many)},
+    # `mediums` is English too, but a `medium_id` column points at a table
+    # named `media` (which is its own singular: the key of `media` is
+    # `media_id`).
+    "medium": "media",
+}
 
-    return inflect.engine()
+# The rules also inflect pronouns and verbs (`us` to `me`, `is` to `are`,
+# `this` to `these`). A table or alias spelled like one is a name, not that
+# word, and keeps its form.
+_NOT_NOUNS: frozenset[str] = frozenset(
+    [
+        "i",
+        "we",
+        "me",
+        "us",
+        "he",
+        "she",
+        "they",
+        "them",
+        "myself",
+        "ourselves",
+        "yourself",
+        "yourselves",
+        "itself",
+        "herself",
+        "himself",
+        "themself",
+        "themselves",
+        "is",
+        "are",
+        "was",
+        "were",
+        "has",
+        "have",
+        "this",
+        "these",
+        "that",
+        "those",
+        "my",
+        "our",
+        "its",
+        "their",
+        "his",
+        "her",
+        "thou",
+        "you",
+    ]
+)
+
+
+def _inflect(word: str, overrides: dict[str, str], rule: Callable[[str], str]) -> str:
+    """`word` with its last snake_case part put through `overrides`, else
+    `rule`: `order_items` is inflected as `items`, so `sales_people` and
+    `event_data` follow `people` and `data`. Case is kept."""
+    head, sep, noun = word.rpartition("_")
+    lower = noun.lower()
+    if not lower or lower in _NOT_NOUNS:
+        return word
+    if lower in overrides:
+        form = overrides[lower]
+        if noun.isupper():
+            form = form.upper()
+        elif noun[0].isupper():
+            form = form.capitalize()
+    else:
+        # A one-letter alias `s` is not a plural with nothing before the s.
+        form = rule(noun) or noun
+    return f"{head}{sep}{form}"
 
 
 @lru_cache(maxsize=1000)
 def pluralize(word: str) -> str:
-    """Get the plural form of a word using inflect library."""
-    result = inflect_engine().plural(
-        word  # pyright: ignore[reportArgumentType] — inflect stubs declare Word, but str is accepted at runtime
-    )
-    return result if result else word + "s"
+    """The plural of a table or key name: `user` → `users`, `person` →
+    `people`, `order_item` → `order_items`. A plural is returned as it is."""
+    return _inflect(word, _PLURALS, _INFLECTOR.plural)
 
 
 @lru_cache(maxsize=1000)
 def singularize(word: str) -> str:
-    """Get the singular form of a word using inflect library."""
-    result = inflect_engine().singular_noun(
-        word  # pyright: ignore[reportArgumentType] — inflect stubs declare Word, but str is accepted at runtime
-    )
-    # singular_noun returns False if word is not a plural
-    return result if result else word
+    """The singular of a table or key name: `users` → `user`, `categories` →
+    `category`, `people` → `person`. A singular is returned as it is
+    (`status`, `analysis`, `address`)."""
+    return _inflect(word, _SINGULARS, _INFLECTOR.singular)
 
 
 class SchemaError(ValueError):
@@ -513,8 +612,10 @@ class Schema:
 
         Tries:
         1. Exact match (case-insensitive)
-        2. Plural form (using inflect)
-        3. Singular form (using inflect)
+        2. Plural form (`pluralize`)
+        3. Singular form (`singularize`)
+
+        A form is a candidate only: it is returned when a table has that name.
 
         Args:
             name: The table name to search for
@@ -535,7 +636,7 @@ class Schema:
 
         # 3. Try singular form (in case input was plural)
         singular = singularize(name_lower)
-        if singular and singular != name_lower and self.has_table(singular):
+        if singular != name_lower and self.has_table(singular):
             return singular
 
         return None
@@ -861,9 +962,7 @@ class Schema:
 
                     # Try to find the FK column in this model
                     # Look for {to_table_singular}_id pattern
-                    to_singular = (
-                        to_table.rstrip("s") if to_table.endswith("s") else to_table
-                    )
+                    to_singular = singularize(to_table)
                     fk_col = f"{to_singular}_id"
 
                     if table.has_column(fk_col):

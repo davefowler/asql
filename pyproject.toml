@@ -16,7 +16,9 @@ dependencies = [
     # is a migration, not a re-lock.
     "sqlglot>=30.24.0,<31.0.0",
     "jinja2>=3.0.0",
-    "inflect>=7.0.0",
+    # Singular and plural of table names (asql/schema.py): no dependencies,
+    # and a few milliseconds to import.
+    "pluralizer>=2.0.0",
     "pyyaml>=6.0.0",
 ]
 
