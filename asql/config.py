@@ -1,20 +1,32 @@
-"""ASQL Configuration System.
+"""ASQL configuration: the config file, and the settings as objects.
 
-This module provides the configuration system for ASQL:
-1. StyleConfig: Output style preferences (transpile to ASQL)
-2. CompileSettings: Compilation behavior settings (affects generated SQL)
-3. ASQLConfig: Complete configuration combining both
+Every setting is declared once, by a plugin (`asql/stdlib/settings.py` for
+ASQL's own): its name, default, allowed values and what it does. Nothing here
+lists them again.
+
+1. `CompileSettings` and `StyleConfig` are views over those declarations:
+   one attribute per registered setting of the group ("compile" settings
+   change the generated SQL, "style" settings how SQL is printed as ASQL).
+2. `ASQLConfig` is `asql.config.yaml`: a preset, a target dialect, plugins,
+   and a `style:` and a `compile:` section, checked against the declarations
+   of ASQL and of the plugins the file names.
 
 ASQL always accepts all valid syntaxes on input.
 """
 
+from __future__ import annotations
+
+import copy
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Optional
+from typing import TYPE_CHECKING, Any, ClassVar
 
 if TYPE_CHECKING:
-    from asql.schema import Schema
+    from typing import Self
+
+    from asql.core import Registry
+    from asql.core.settings import Group, Setting
 
 
 def __getattr__(name: str) -> Any:
@@ -33,202 +45,201 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-@dataclass
-class CompileSettings:
-    """Compilation behavior settings that affect generated SQL.
+def _registry(registry: Registry | None) -> Registry:
+    if registry is not None:
+        return registry
+    from asql.stdlib import REGISTRY
 
-    These settings control how ASQL is compiled to SQL:
-    - Can be set in asql.config.yaml
-    - Can be overridden inline via SET statements
+    return REGISTRY
 
-    Example inline usage:
+
+_PLAIN = (str, int, float, bool, dict, list, tuple)
+
+
+class SettingsView:
+    """The settings of one group as an object: `settings.week_start`.
+
+    A view over the registry's declarations. It holds only the values it was
+    given; a setting's name, its default and whether it exists at all are
+    read from the `Setting` a plugin registered, so a setting added to the
+    registry is an attribute here with nothing written twice. Values are
+    kept as given: checking one is `Setting.normalize`, which the compile
+    (or `ASQLConfig.validate`) applies.
+
+    `CompileSettings(week_start="sunday")` is over ASQL's own settings;
+    `CompileSettings.from_dict(values, registry=...)` over a registry with
+    plugins in it.
+    """
+
+    GROUP: ClassVar[Group]
+    __slots__ = ("_registry", "_values")
+    _registry: Registry | None
+    _values: dict[str, Any]
+
+    def __init__(self, **values: Any) -> None:
+        object.__setattr__(self, "_registry", None)
+        object.__setattr__(self, "_values", {})
+        for name, value in values.items():
+            if self._declared(name) is None:
+                raise TypeError(
+                    f"{type(self).__name__}() got {name!r}, which is no "
+                    f"{self.GROUP} setting; they are {', '.join(self.names())}"
+                )
+            self._values[name] = value
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any], registry: Registry | None = None) -> Self:
+        """The settings of this group that `data` holds; other keys are left."""
+        view = cls._over(registry, {})
+        view._values.update(
+            (name, value)
+            for name, value in data.items()
+            if view._declared(name) is not None
+        )
+        return view
+
+    @classmethod
+    def _over(cls, registry: Registry | None, values: dict[str, Any]) -> Self:
+        """A view holding `values` as they are, names unchecked: a config
+        file is read before the plugins that declare some of its keys."""
+        view = cls.__new__(cls)
+        object.__setattr__(view, "_registry", registry)
+        object.__setattr__(view, "_values", values)
+        return view
+
+    @classmethod
+    def names(cls, registry: Registry | None = None) -> tuple[str, ...]:
+        """The settings of this group, in the order they were declared."""
+        return tuple(
+            name
+            for name, setting in _registry(registry).settings.items()
+            if setting.group == cls.GROUP
+        )
+
+    def _declared(self, name: str) -> Setting | None:
+        setting = _registry(self._registry).settings.get(name)
+        return setting if setting is not None and setting.group == self.GROUP else None
+
+    def _missing(self, name: str) -> AttributeError:
+        return AttributeError(
+            f"{type(self).__name__} has no setting {name!r}: no plugin declares "
+            f"a {self.GROUP} setting of that name"
+        )
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        values = self._values
+        if name in values:
+            return values[name]
+        setting = self._declared(name)
+        if setting is None:
+            raise self._missing(name)
+        default = setting.default
+        if isinstance(default, (dict, list)):
+            # The declaration's own mapping is not handed out to be changed.
+            default = values[name] = copy.copy(default)
+        return default
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name not in self._values and self._declared(name) is None:
+            raise self._missing(name)
+        self._values[name] = value
+
+    def given(self) -> dict[str, Any]:
+        """What differs from the declared defaults, as it was given."""
+        return {
+            name: value
+            for name, value in self._values.items()
+            if (setting := self._declared(name)) is None or value != setting.default
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        """Every setting that has a plain value, for JSON. One that is unset
+        (None, an empty mapping) or holds an object (`schema`) is left out."""
+        names = dict.fromkeys((*self.names(self._registry), *self._values))
+        return {
+            name: value
+            for name in names
+            if (value := getattr(self, name)) is not None
+            and value != {}
+            and isinstance(value, _PLAIN)
+        }
+
+    def merge_with(self, overrides: Self) -> Self:
+        """New settings with `overrides` applied: its values that differ from
+        the defaults take precedence, and mappings are merged."""
+        merged = self.given()
+        for name, value in overrides.given().items():
+            base = merged.get(name)
+            if isinstance(base, dict) and isinstance(value, dict):
+                value = {**base, **value}
+            merged[name] = value
+        return self._over(self._registry, copy.deepcopy(merged))
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, SettingsView) or type(other) is not type(self):
+            return NotImplemented
+        return self.given() == other.given()
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __repr__(self) -> str:
+        given = ", ".join(f"{name}={value!r}" for name, value in self.given().items())
+        return f"{type(self).__name__}({given})"
+
+    def __copy__(self) -> Self:
+        return self._over(self._registry, dict(self._values))
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> Self:
+        return self._over(self._registry, copy.deepcopy(self._values, memo))
+
+
+class CompileSettings(SettingsView):
+    """The settings that change the generated SQL. `asql/stdlib/settings.py`
+    declares ASQL's; `asql skill` and the playground's settings form list
+    them with what they do.
+
+    They are given as keyword arguments to `asql.transpile()`, under
+    `compile:` in `asql.config.yaml`, or inline:
+
         SET week_start = 'sunday';
 
         from orders
         group by week(created_at) as w (sum(amount) as revenue)
-
-    Note: Spine (gap-filling) is now explicit via 'spine by' syntax:
-        from orders spine by month(created_at) (sum(amount))
     """
 
-    # Week start day: affects week() function output
-    week_start: Literal["monday", "sunday"] = "monday"
-
-    # Relative date type: what "7 days ago" compiles to
-    # "timestamp" -> CURRENT_TIMESTAMP - INTERVAL '7' DAY
-    # "date" -> CURRENT_DATE - INTERVAL '7' DAY
-    relative_date_type: Literal["timestamp", "date"] = "timestamp"
-
-    # Auto-aliasing configuration (Phase 1: Prefixes)
-    # Dictionary mapping function names to their alias prefixes
-    # Example: {"sum": "sum", "count": "num", "avg": "avg"}
-    alias_prefixes: dict[str, str] = field(default_factory=dict)
-
-    # Auto-aliasing configuration (Phase 2: Templates)
-    # Default template for all functions (Jinja2 format)
-    # Example: "{prefix}_{col}" -> "sum_amount" for sum(amount)
-    alias_template: str | None = None
-
-    # Function-specific templates (override default template)
-    # Example: {"count": "{prefix}", "arg_max": "{prefix}_{arg1}_{arg2}"}
-    alias_templates: dict[str, str] = field(default_factory=dict)
-
-    # Invent join keys: when True, infer join keys using {table}_id convention
-    # when no schema information is available. Useful for docs/playground examples.
-    # When False (default), raises an error if join key cannot be determined from schema.
-    infer_join_keys: bool = False
-
-    # Fanout protection: when True and schema metadata is available, ASQL rewrites
-    # supported grouped join queries to pre-aggregate many-side tables before joining.
-    # This prevents additive aggregates from being inflated by one-to-many joins.
-    fanout_protection: bool = True
-
-    # Schema: provides table/column metadata and relationships for join inference.
-    # Can be loaded from dbt schema.yml, asql_schema.yml, or database introspection.
-    # When provided, enables smart join inference without explicit ON clauses.
-    schema: Optional["Schema"] = None
-
-    # Include transpilation comments: when True, adds explanatory SQL comments
-    # describing ASQL transformations (auto-spine, cohort, etc.) in the generated SQL.
-    # This helps users understand the generated SQL structure.
-    include_transpilation_comments: bool = True
-
-    # Passthrough comments: when True (default), preserves source ASQL comments
-    # in the generated SQL output. When False, strips all source comments.
-    passthrough_comments: bool = True
-
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary for JSON serialization."""
-        result: dict[str, Any] = {
-            "week_start": self.week_start,
-            "relative_date_type": self.relative_date_type,
-            "infer_join_keys": self.infer_join_keys,
-            "fanout_protection": self.fanout_protection,
-            "include_transpilation_comments": self.include_transpilation_comments,
-            "passthrough_comments": self.passthrough_comments,
-        }
-        if self.alias_prefixes:
-            result["alias_prefixes"] = self.alias_prefixes
-        if self.alias_template:
-            result["alias_template"] = self.alias_template
-        if self.alias_templates:
-            result["alias_templates"] = self.alias_templates
-        # Note: schema is not serialized to dict (it's a complex object)
-        # Use Schema.to_dict() separately if needed
-        return result
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "CompileSettings":
-        """Create from dictionary."""
-        valid_fields = {f.name for f in cls.__dataclass_fields__.values()}
-        filtered = {k: v for k, v in data.items() if k in valid_fields}
-        return cls(**filtered)
-
-    def merge_with(self, overrides: "CompileSettings") -> "CompileSettings":
-        """Create new settings with overrides applied.
-
-        Non-default values in overrides take precedence.
-        """
-        result = CompileSettings()
-        defaults = CompileSettings()
-
-        for field_name in self.__dataclass_fields__:
-            base_value = getattr(self, field_name)
-            override_value = getattr(overrides, field_name)
-            default_value = getattr(defaults, field_name)
-
-            # Special handling for dictionaries (merge them)
-            if isinstance(base_value, dict) and isinstance(override_value, dict):
-                merged = base_value.copy()
-                merged.update(override_value)
-                setattr(result, field_name, merged)
-            # Use override if it differs from default, otherwise use base
-            elif override_value != default_value:
-                setattr(result, field_name, override_value)
-            else:
-                setattr(result, field_name, base_value)
-
-        return result
+    GROUP = "compile"
+    __slots__ = ()
 
 
-@dataclass
-class StyleConfig:
-    """Style configuration options for ASQL output.
+class StyleConfig(SettingsView):
+    """The settings that change how SQL is written as ASQL by
+    `sqlglot.transpile(..., write='asql')`. Parsing accepts every spelling,
+    whatever these say."""
 
-    These settings control how ASQL is written when converting SQL to ASQL
-    via sqlglot.transpile(..., write='asql').
-
-    Input parsing always accepts all valid syntaxes regardless of these settings.
-    """
-
-    # Equality operator: = (SQL style) or == (Python style)
-    equality: Literal["single", "double"] = "single"
-
-    # Count notation: # (shorthand) or count(*) (function)
-    count: Literal["hash", "function"] = "hash"
-
-    # Null coalescing: ?? (operator) or coalesce() (function)
-    coalesce: Literal["operator", "function"] = "operator"
-
-    # Row limiting keyword
-    limit_keyword: Literal["limit"] = "limit"
-
-    # Descending order: -col (prefix) or col DESC (suffix)
-    descending: Literal["prefix", "suffix"] = "prefix"
-
-    # Type casting: :: (PostgreSQL) or CAST() (SQL standard)
-    cast: Literal["double_colon", "function"] = "double_colon"
-
-    # String quotes: " (double) or ' (single)
-    quotes: Literal["double", "single"] = "double"
-
-    # Week start day for week() function
-    week_start: Literal["monday", "sunday"] = "monday"
-
-    # CTE handling: squash pass-through CTEs like "from table stash as name"
-    # When True, removes CTEs that are just SELECT * FROM table with no transforms
-    squash_empty_ctes: bool = True
-
-    # Keep final empty CTE: dbt users often have a final "stash as X" then "from X" pattern
-    # When True, keeps this pattern even if squash_empty_ctes is True
-    # Only applies to empty CTEs - non-empty CTEs are never squashed
-    keep_final_empty_cte: bool = False
-
-    # Function shorthand: underscore (sum_amount), space (sum amount), or parens (sum(amount))
-    # Default is "underscore" for declarative continuity - what you write matches the output column name
-    function_shorthand: Literal["underscore", "space", "parens"] = "underscore"
-
-    # Ignore aliases: when True, strips all column aliases from reverse-compiled ASQL
-    # This lets ASQL's auto-naming generate clean output without explicit aliases
-    # Useful for playground/examples where we want to showcase ASQL's brevity
-    ignore_aliases: bool = False
-
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary for JSON serialization."""
-        return {
-            "equality": self.equality,
-            "count": self.count,
-            "coalesce": self.coalesce,
-            "limit_keyword": self.limit_keyword,
-            "descending": self.descending,
-            "cast": self.cast,
-            "quotes": self.quotes,
-            "week_start": self.week_start,
-            "squash_empty_ctes": self.squash_empty_ctes,
-            "keep_final_empty_cte": self.keep_final_empty_cte,
-            "function_shorthand": self.function_shorthand,
-            "ignore_aliases": self.ignore_aliases,
-        }
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "StyleConfig":
-        """Create from dictionary."""
-        valid_fields = {f.name for f in cls.__dataclass_fields__.values()}
-        filtered = {k: v for k, v in data.items() if k in valid_fields}
-        return cls(**filtered)
+    GROUP = "style"
+    __slots__ = ()
 
 
-_TOP_LEVEL_KEYS = frozenset({"preset", "dialect", "style", "compile", "plugins"})
+# A preset is style settings to start from; the file's `style:` goes on top.
+PRESETS: dict[str, dict[str, Any]] = {
+    # Balanced ASQL style: =, #, ??, -col
+    "default": {},
+    # Familiar to SQL users: =, count(*), coalesce(), col DESC
+    "sql-compat": {
+        "count": "function",
+        "coalesce": "function",
+        "descending": "suffix",
+        "cast": "function",
+        "quotes": "single",
+    },
+    # Maximum brevity (what the defaults already are)
+    "concise": {},
+}
+
+_SECTIONS = ("style", "compile")
+_TOP_LEVEL_KEYS = frozenset({"preset", "dialect", "plugins", *_SECTIONS})
 
 
 @dataclass
@@ -256,19 +267,16 @@ class ASQLConfig:
     # Target SQL dialect for compile()
     dialect: str = "snowflake"
 
-    # Style configuration (affects ASQL output in transpile to ASQL)
+    # Style settings (affect ASQL output in transpile to ASQL)
     style: StyleConfig = field(default_factory=StyleConfig)
 
-    # Compile settings (affects SQL generation)
+    # Compile settings (affect SQL generation): ASQL's own, and those the
+    # plugins named below declare. See `compile_kwargs()`.
     compile: CompileSettings = field(default_factory=CompileSettings)
 
     # Plugins to compile with, by name: a `.asql` definitions file (relative
     # to the config file), `module:attribute`, or an installed plugin's name.
     plugins: list[str] = field(default_factory=list)
-
-    # `compile:` keys with no field in `CompileSettings`: other settings of
-    # ASQL's own, and the settings plugins declare. See `compile_kwargs()`.
-    settings: dict[str, Any] = field(default_factory=dict)
 
     # The config file this was loaded from, if any.
     path: Path | None = None
@@ -285,7 +293,7 @@ class ASQLConfig:
         return load_all(self.plugins, base=self.path.parent if self.path else None)
 
     @classmethod
-    def load(cls, path: Path | None = None) -> "ASQLConfig":
+    def load(cls, path: Path | None = None) -> ASQLConfig:
         """Load config from file or return defaults.
 
         Args:
@@ -324,7 +332,7 @@ class ASQLConfig:
         return None
 
     @classmethod
-    def _load_from_file(cls, path: Path) -> "ASQLConfig":
+    def _load_from_file(cls, path: Path) -> ASQLConfig:
         """Load config from a file."""
         if path.suffix == ".json":
             with open(path) as f:
@@ -339,87 +347,26 @@ class ASQLConfig:
         return cls.from_dict(data or {})
 
     @classmethod
-    def from_preset(cls, preset: str) -> "ASQLConfig":
-        """Create config from a preset name.
+    def from_preset(cls, preset: str) -> ASQLConfig:
+        """Create config from a preset name (see `PRESETS`):
 
-        Available presets:
         - default: Balanced ASQL style (=, #, ??, -col)
         - sql-compat: Familiar to SQL users (=, count(*), coalesce(), col DESC)
         - concise: Maximum brevity
-
-        Args:
-            preset: Preset name
-
-        Returns:
-            ASQLConfig instance
         """
-        presets = {
-            "default": cls._default_preset,
-            "sql-compat": cls._sql_compat_preset,
-            "concise": cls._concise_preset,
-        }
-
-        if preset not in presets:
-            raise ValueError(
-                f"Unknown preset: {preset}. Available: {list(presets.keys())}"
-            )
-
-        return presets[preset]()
+        if preset not in PRESETS:
+            raise ValueError(f"Unknown preset: {preset}. Available: {list(PRESETS)}")
+        return cls(preset=preset, style=StyleConfig(**PRESETS[preset]))
 
     @classmethod
-    def _default_preset(cls) -> "ASQLConfig":
-        """Default ASQL style - balanced."""
-        return cls(
-            preset="default",
-            style=StyleConfig(
-                equality="single",
-                count="hash",
-                coalesce="operator",
-                descending="prefix",
-                cast="double_colon",
-                quotes="double",
-            ),
-        )
-
-    @classmethod
-    def _sql_compat_preset(cls) -> "ASQLConfig":
-        """SQL-compatible style - familiar to SQL users."""
-        return cls(
-            preset="sql-compat",
-            style=StyleConfig(
-                equality="single",
-                count="function",
-                coalesce="function",
-                descending="suffix",
-                cast="function",
-                quotes="single",
-            ),
-        )
-
-    @classmethod
-    def _concise_preset(cls) -> "ASQLConfig":
-        """Concise style - maximum brevity."""
-        return cls(
-            preset="concise",
-            style=StyleConfig(
-                equality="single",
-                count="hash",
-                coalesce="operator",
-                descending="prefix",
-                cast="double_colon",
-                quotes="double",
-            ),
-        )
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "ASQLConfig":
+    def from_dict(cls, data: dict[str, Any]) -> ASQLConfig:
         """Create from dictionary (e.g., parsed YAML/JSON).
 
         A key that nothing reads is an error naming it (`compile.week_strat`),
-        not a setting silently left at its default. A `compile:` key that is
-        not one of ASQL's own settings may be a plugin's: it is checked by
-        `compile_kwargs()`, once the plugins are loaded, or here when the
-        file names no plugin.
+        not a setting silently left at its default. A `style:` or `compile:`
+        key that is not one of ASQL's own settings may be a plugin's: it is
+        checked by `validate()`, once the plugins are loaded, or here when
+        the file names no plugin.
         """
         if not isinstance(data, dict):
             raise ValueError(
@@ -431,18 +378,16 @@ class ASQLConfig:
                 f"config: unknown key `{unknown[0]}`; the keys are "
                 + ", ".join(sorted(_TOP_LEVEL_KEYS))
             )
-        for section in ("style", "compile"):
+        for section in _SECTIONS:
             if section in data and not isinstance(data[section] or {}, dict):
                 raise ValueError(
                     f"config: `{section}` must be a mapping of options, "
                     f"got {data[section]!r}"
                 )
-        preset = data.get("preset", "default")
-        dialect = data.get("dialect", "snowflake")
 
         # Start with preset defaults
-        config = cls.from_preset(preset)
-        config.dialect = dialect
+        config = cls.from_preset(data.get("preset", "default"))
+        config.dialect = data.get("dialect", "snowflake")
         config.given = frozenset(data)
 
         # `plugins: macros.asql` is one name, not a list of its characters.
@@ -457,41 +402,51 @@ class ASQLConfig:
             )
         config.plugins = list(listed)
 
-        # Override style options if provided
-        for key, value in (data.get("style") or {}).items():
-            if not hasattr(config.style, key):
-                raise ValueError(
-                    f"config: unknown key `style.{key}`; the style options are "
-                    + ", ".join(sorted(config.style.to_dict()))
-                )
-            setattr(config.style, key, value)
-
-        # Override compile settings if provided
-        for key, value in (data.get("compile") or {}).items():
-            if hasattr(config.compile, key):
-                # Handle nested alias_prefixes and alias_templates dictionaries
-                if key == "alias_prefixes" and isinstance(value, dict):
-                    config.compile.alias_prefixes.update(value)
-                elif key == "alias_templates" and isinstance(value, dict):
-                    config.compile.alias_templates.update(value)
-                else:
-                    setattr(config.compile, key, value)
-            # Handle flat format: sum_alias_prefix, count_alias_prefix, etc.
-            elif key.endswith("_alias_prefix") and isinstance(value, str):
-                func_name = key[:-13]  # Remove "_alias_prefix" suffix
-                config.compile.alias_prefixes[func_name] = value
-            # Handle function-specific templates: count_alias_template, etc.
-            elif key.endswith("_alias_template") and isinstance(value, str):
-                func_name = key[:-15]  # Remove "_alias_template" suffix
-                config.compile.alias_templates[func_name] = value
-            else:
-                # A setting with no field here: one of ASQL's own
-                # (`ignore_diagnostics`) or a plugin's.
-                config.settings[key] = value
+        for section in _SECTIONS:
+            view: SettingsView = getattr(config, section)
+            for key, value in (data.get(section) or {}).items():
+                _write(view, key, value)
         if not config.plugins:
-            config.compile_kwargs()
+            config.validate()
 
         return config
+
+    def validate(self) -> None:
+        """Check the `style:` and `compile:` sections against the settings
+        declared by ASQL and by the plugins the config names: an unknown
+        setting or a refused value is a `ValueError` that names the key."""
+        from asql.core.settings import SettingError
+
+        registry: Registry | None = None
+        where = f"{self.path}: " if self.path else "config: "
+        for section in _SECTIONS:
+            view: SettingsView = getattr(self, section)
+            for name, value in view.given().items():
+                if registry is None:
+                    registry = _registry(None).extended(self.load_plugins())
+                declared = registry.settings.get(name)
+                if declared is None:
+                    known = sorted(
+                        setting.name
+                        for setting in registry.settings.values()
+                        if setting.group == section and setting.name != "schema"
+                    )
+                    raise ValueError(
+                        f"{where}unknown setting `{section}.{name}`; the "
+                        f"{section} settings are {', '.join(known)}"
+                    )
+                if declared.group != section:
+                    raise ValueError(
+                        f"{where}`{section}.{name}` is a {declared.group} "
+                        f"setting: write it as `{declared.group}.{name}`"
+                    )
+                try:
+                    # Checked here, handed on as written: the compile it is
+                    # given to applies the declaration (and a validator may
+                    # return another value, which it must do once).
+                    declared.normalize(value)
+                except SettingError as error:
+                    raise ValueError(f"{where}{section}.{name}: {error}") from None
 
     def compile_kwargs(self) -> dict[str, Any]:
         """The `compile:` section as keyword arguments for `asql.transpile()`:
@@ -505,47 +460,10 @@ class ASQLConfig:
             )
 
         Only what differs from the defaults is included, as written in the
-        file. Every value is
-        checked against the setting's declaration (ASQL's own, or that of a
-        plugin the config names): an unknown setting or a refused value is a
-        `ValueError` that names the key.
+        file, after `validate()` has checked it.
         """
-        from asql.core.settings import SettingError
-        from asql.stdlib import REGISTRY
-
-        defaults = CompileSettings()
-        kwargs: dict[str, Any] = {
-            name: value
-            for name in self.compile.__dataclass_fields__
-            if (value := getattr(self.compile, name)) != getattr(defaults, name)
-        }
-        kwargs.update(self.settings)
-        if not kwargs:
-            return kwargs
-        where = f"{self.path}: " if self.path else "config: "
-        registry = REGISTRY.extended(self.load_plugins())
-        for name, value in kwargs.items():
-            declared = registry.settings.get(name)
-            if declared is None or declared.group != "compile":
-                known = sorted(
-                    setting.name
-                    for setting in registry.settings.values()
-                    if setting.group == "compile" and setting.name != "schema"
-                )
-                raise ValueError(
-                    f"{where}unknown setting `compile.{name}`; the compile "
-                    f"settings are {', '.join(known)}"
-                )
-            if name == "schema":
-                continue  # an object, given by the program
-            try:
-                # Checked here, handed on as written: the compile it is
-                # given to applies the declaration (and a validator may
-                # return another value, which it must do once).
-                declared.normalize(value)
-            except SettingError as error:
-                raise ValueError(f"{where}compile.{name}: {error}") from None
-        return kwargs
+        self.validate()
+        return self.compile.given()
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for JSON serialization."""
@@ -553,6 +471,25 @@ class ASQLConfig:
             "preset": self.preset,
             "dialect": self.dialect,
             "style": self.style.to_dict(),
-            "compile": {**self.compile.to_dict(), **self.settings},
+            "compile": self.compile.to_dict(),
             "plugins": list(self.plugins),
         }
+
+
+def _write(view: SettingsView, key: str, value: Any) -> None:
+    """Put one key of a config section into its view, as written."""
+    from asql.stdlib.settings import per_function_setting
+
+    form = per_function_setting(key)
+    if (
+        form is not None
+        and isinstance(value, str)
+        and view._declared(key) is None
+        and view._declared(form[0]) is not None
+    ):
+        # `count_alias_prefix: num` is `alias_prefixes: {count: num}`.
+        getattr(view, form[0])[form[1]] = value
+    elif isinstance(value, dict) and isinstance(getattr(view, key, None), dict):
+        getattr(view, key).update(value)
+    else:
+        view._values[key] = value

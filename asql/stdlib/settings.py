@@ -10,6 +10,23 @@ from asql.core.macros import DEFAULT_EXPANSION_LIMIT, EXPANSION_LIMIT_SETTING
 
 plugin = Plugin("asql.settings")
 
+# `count_alias_prefix = 'num'` is one entry of `alias_prefixes`: the flat
+# spelling of a per-function mapping, in `SET` and in the config file.
+_PER_FUNCTION = {
+    "_alias_prefix": "alias_prefixes",
+    "_alias_template": "alias_templates",
+}
+
+
+def per_function_setting(key: str) -> tuple[str, str] | None:
+    """`count_alias_prefix` → `("alias_prefixes", "count")`; None for a key
+    that is not the flat spelling of a per-function setting."""
+    for suffix, setting in _PER_FUNCTION.items():
+        if key.endswith(suffix) and len(key) > len(suffix):
+            return setting, key[: -len(suffix)]
+    return None
+
+
 # -- compile settings: change the SQL that is generated ----------------------
 
 # The SQL dialect ASQL extends for *parsing* (what SQL syntax is accepted

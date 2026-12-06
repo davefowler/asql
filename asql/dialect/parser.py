@@ -73,6 +73,7 @@ from asql.expressions import Definition
 from asql.functions import ALIAS_FUNC_META
 from asql.stdlib import REGISTRY, grouping
 from asql.stdlib.diagnostics import syntax as dx
+from asql.stdlib.settings import per_function_setting
 
 _T = t.TypeVar("_T")
 _E = t.TypeVar("_E", bound=exp.Expr)
@@ -318,8 +319,10 @@ class ASQLParser(Parser):
                 key = "extend_dialect"
 
             declared = self.REGISTRY.settings.get(key)
-            if key.endswith(("_alias_prefix", "_alias_template")):
-                pass  # per-function forms of alias_prefixes / alias_templates
+            # `count_alias_prefix`: one entry of `alias_prefixes`.
+            per_function = None if declared else per_function_setting(key)
+            if per_function is not None:
+                pass
             elif declared is None:
                 self.raise_coded(dx.UNKNOWN_SETTING, setting=key)
             elif key == "schema":
@@ -335,20 +338,13 @@ class ASQLParser(Parser):
             except SettingError as error:
                 self.raise_coded(dx.SETTING_VALUE, problem=str(error))
 
-            if key.endswith("_alias_prefix"):
+            if per_function is not None:
                 # e.g., count_alias_prefix = 'num' → alias_prefixes['count'] = 'num'
-                func_name = key[:-13]  # Remove "_alias_prefix"
+                mapping, func_name = per_function
                 # DEFENSIVE: .copy() prevents mutating SETTING_DEFAULTS shared dict
-                prefixes = self.setting("alias_prefixes", {}).copy()
-                prefixes[func_name] = str(value)
-                self._set_setting("alias_prefixes", prefixes)
-            elif key.endswith("_alias_template"):
-                # e.g., count_alias_template = '...' → alias_templates['count'] = '...'
-                func_name = key[:-15]  # Remove "_alias_template"
-                # DEFENSIVE: .copy() prevents mutating SETTING_DEFAULTS shared dict
-                templates = self.setting("alias_templates", {}).copy()
-                templates[func_name] = str(value)
-                self._set_setting("alias_templates", templates)
+                entries = self.setting(mapping, {}).copy()
+                entries[func_name] = str(value)
+                self._set_setting(mapping, entries)
             else:
                 # Standard setting
                 self._set_setting(key, value)
