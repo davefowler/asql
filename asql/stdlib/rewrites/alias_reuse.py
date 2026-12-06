@@ -78,6 +78,14 @@ def _columns(
     if isinstance(node, exp.Column):
         if not isinstance(node.this, exp.Star):
             yield node, nested
+        else:
+            yield from _columns(node.this, nested)
+        return
+    if isinstance(node, exp.Star):
+        # `* EXCLUDE (x)` names columns of the source, read by no expression:
+        # `select -x as x, *` is not a reference to the alias.
+        for replaced in node.args.get("replace") or ():
+            yield from _columns(replaced, nested)
         return
     inner = nested or isinstance(node, exp.Query)
     for child in node.iter_expressions():
