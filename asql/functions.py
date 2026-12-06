@@ -281,6 +281,16 @@ def build_fill_function(direction: str) -> t.Callable[..., t.Any]:
     return _builder
 
 
+# sqlglot has no spelling of DayOfWeek for these targets and prints
+# DAY_OF_WEEK(d), a function none of them has: the date part to extract.
+DAY_OF_WEEK_PARTS = {"postgres": "DOW", "redshift": "DOW", "bigquery": "DAYOFWEEK"}
+
+
+def extract_part(part: str) -> t.Callable[[exp.Expr], exp.Expr]:
+    """A builder of `EXTRACT(part FROM operand)`."""
+    return lambda operand: exp.Extract(this=exp.var(part), expression=operand)
+
+
 def build_natural_agg(agg_class: type[exp.Expr]) -> t.Callable[..., t.Any]:
     """Factory for natural aggregate functions (sum amount → SUM(amount)).
 

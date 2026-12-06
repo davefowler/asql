@@ -16,6 +16,7 @@ import typing as t
 from sqlglot import exp
 
 from asql.core import Context, Plugin, macros
+from asql.core.targets import expand_for_target
 from asql.stdlib.rewrites import comprehension, group_aliases, window_order
 from asql.stdlib.rewrites.alias_reuse import apply_alias_reuse
 from asql.stdlib.rewrites.auto_alias import apply_auto_aliasing
@@ -108,6 +109,10 @@ _parse("comprehensions", lambda ast, ctx: comprehension.expand_comprehensions(as
 # Compile stage: the target dialect is known (`ctx.target`).
 # =============================================================================
 
+# The expansion a function or operator registered for this target
+# (`targets=`), in place of the one it built in the parser. First, so every
+# other pass sees the query as it will be.
+_compile("function_targets", expand_for_target)
 # Reads the query's own ORDER BY and projection aliases, so it runs before
 # any pass that wraps the query in CTEs.
 _compile(
@@ -145,17 +150,6 @@ _compile(
 _compile(
     "day_of_year",
     lambda ast, ctx: date_parts.transform_day_of_year(ast),
-    targets=["bigquery"],
-)
-# sqlglot has no DayOfWeek spelling for these and prints DAY_OF_WEEK(d).
-_compile(
-    "day_of_week",
-    lambda ast, ctx: date_parts.transform_day_of_week(ast, "DOW"),
-    targets=["postgres", "redshift"],
-)
-_compile(
-    "day_of_week_bigquery",
-    lambda ast, ctx: date_parts.transform_day_of_week(ast, "DAYOFWEEK"),
     targets=["bigquery"],
 )
 _compile(

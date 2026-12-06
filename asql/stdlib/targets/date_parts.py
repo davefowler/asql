@@ -49,19 +49,6 @@ def transform_day_of_year(stmt: exp.Expr) -> exp.Expr:
     return stmt.transform(_rewrite)
 
 
-def transform_day_of_week(stmt: exp.Expr, part: str) -> exp.Expr:
-    """Spell `day of week d` as EXTRACT(part FROM d) where sqlglot has no
-    spelling for the node and prints DAY_OF_WEEK(d), a function neither
-    PostgreSQL (DOW) nor BigQuery (DAYOFWEEK) has."""
-
-    def _rewrite(node: exp.Expr) -> exp.Expr:
-        if isinstance(node, exp.DayOfWeek):
-            return exp.Extract(this=exp.var(part), expression=node.this)
-        return node
-
-    return stmt.transform(_rewrite)
-
-
 def transform_timezone_source(stmt: exp.Expr) -> exp.Expr:
     """MySQL's CONVERT_TZ needs the source zone; DATETIME values carry none, so UTC."""
     for node in stmt.find_all(exp.ConvertTimezone):

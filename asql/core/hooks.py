@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import inspect
 import typing as t
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sqlglot import exp
 
@@ -89,6 +89,9 @@ class FunctionDef:
     # something else (`exp.Anonymous("SUM", ...)`, an expression of several
     # aggregates) and for the paren-free spellings in a block (`net amount`).
     aggregate: bool = False
+    # Target dialect → `build(args, ctx)`, the expansion on that target; the
+    # function's own builder is the one for every other (asql/core/targets.py).
+    targets: t.Mapping[str, t.Callable[..., exp.Expr]] = field(default_factory=dict)
     # Another registered function this one is a second name for (`total` for
     # `sum`), when the two cannot share one registration. Descriptive only.
     alias_of: str | None = None
@@ -194,6 +197,8 @@ class OperatorDef:
     build: t.Callable[..., exp.Expr]
     position: t.Literal["infix", "prefix"] = "infix"
     level: t.Literal["comparison", "unary"] = "comparison"
+    # Target dialect → `build(args, ctx)`, as for a function.
+    targets: t.Mapping[str, t.Callable[..., exp.Expr]] = field(default_factory=dict)
     # One line for editors and generated documentation.
     doc: str = ""
     # One runnable ASQL query that uses it, for the same readers.

@@ -37,6 +37,7 @@ from asql.core.hooks import (
 from asql.core.passes import order_passes
 from asql.core.provenance import remember_call
 from asql.core.settings import Group, Setting
+from asql.core.targets import TargetBuilder, building, normalize_targets
 from asql.errors import ASQLCompilationError
 
 F = t.TypeVar("F", bound=t.Callable[..., t.Any])
@@ -202,6 +203,7 @@ class Plugin:
         aliases: t.Sequence[str] = (),
         natural: bool = False,
         aggregate: bool = False,
+        targets: t.Mapping[t.Any, t.Callable[..., t.Any]] | None = None,
         doc: str | None = None,
         example: str = "",
     ) -> t.Callable[[F], F]: ...
@@ -214,6 +216,7 @@ class Plugin:
         aliases: t.Sequence[str] = (),
         natural: bool = False,
         aggregate: bool = False,
+        targets: t.Mapping[t.Any, t.Callable[..., t.Any]] | None = None,
         doc: str | None = None,
         example: str = "",
     ) -> F | t.Callable[[F], F]:
@@ -229,6 +232,18 @@ class Plugin:
 
         `aggregate=True` declares a function that folds rows into one value
         (see `FunctionDef.aggregate`).
+
+        `targets` gives the function another expansion on some targets. The
+        function itself runs in the parser, which does not know the target
+        (`ctx.target` is None there); a target's builder takes the same
+        arguments and runs once the target is known:
+
+            @plugin.function(targets={
+                "bigquery": lambda d: FORMAT_DATE('%A', d),
+                ("postgres", "redshift"): lambda d: TO_CHAR(d, 'Day'),
+            })
+            def weekday_name(d):
+                return DAYNAME(d)
         """
 
         written_name = fn if isinstance(fn, str) else name
@@ -242,6 +257,9 @@ class Plugin:
                     aliases=tuple(aliases),
                     natural=natural,
                     aggregate=aggregate,
+                    targets=normalize_targets(
+                        targets, lambda fn: _positional_call(written, fn)[0]
+                    ),
                     remember=True,
                     checks_arguments=True,
                     doc=summary(func, doc),
@@ -264,13 +282,15 @@ class Plugin:
         spoken: bool = False,
         call: bool = True,
         aggregate: bool = False,
+        targets: t.Mapping[t.Any, t.Callable[[list[t.Any]], t.Any]] | None = None,
         remember: bool = False,
         alias_of: str | None = None,
         doc: str = "",
         example: str = "",
     ) -> None:
         """Register a builder that takes the raw argument list (sqlglot's
-        `Parser.FUNCTIONS` protocol). `function` is the friendlier form."""
+        `Parser.FUNCTIONS` protocol). `function` is the friendlier form.
+        The builders in `targets` take the argument list too."""
         self.functions.append(
             FunctionDef(
                 name=name,
@@ -280,7 +300,12 @@ class Plugin:
                 spoken=spoken,
                 call=call,
                 aggregate=aggregate,
-                remember=remember,
+                targets=normalize_targets(
+                    targets, lambda fn: lambda args, ctx: fn(args)
+                ),
+                # A call with targets is printed back as written: its
+                # expansion alone would not be rebuilt for another target.
+                remember=remember or bool(targets),
                 alias_of=alias_of,
                 doc=doc,
                 example=example,
@@ -409,10 +434,12 @@ class Plugin:
         words: str,
         *,
         position: t.Literal["infix", "prefix"] = "infix",
+        targets: t.Mapping[t.Any, t.Callable[..., t.Any]] | None = None,
         doc: str | None = None,
         example: str = "",
     ) -> t.Callable[[F], F]:
-        """Register word syntax that is not a function call.
+        """Register word syntax that is not a function call. `targets` is as
+        for `function`: builders with the operator's operands as parameters.
 
         @plugin.operator("contains")
         def contains(left, right): ...          # `name contains 'x'`
@@ -433,6 +460,9 @@ class Plugin:
                     build=func,
                     position=position,
                     level="comparison" if position == "infix" else "unary",
+                    targets=normalize_targets(
+                        targets, lambda fn: lambda args, ctx: fn(*args)
+                    ),
                     doc=summary(func, doc),
                     example=example,
                 )
@@ -532,8 +562,10 @@ def _names(value: str | t.Sequence[str]) -> tuple[str, ...]:
     return (value,) if isinstance(value, str) else tuple(value)
 
 
-def _positional_builder(name: str, func: t.Callable[..., t.Any]) -> Builder:
-    """Adapt `func(a, b, ctx)` to sqlglot's `build(args[, dialect])` protocol."""
+def _positional_call(
+    name: str, func: t.Callable[..., t.Any]
+) -> tuple[t.Callable[[list[t.Any], Context | None], t.Any], bool]:
+    """`func(a, b, ctx)` as `call(args, ctx)`, and whether it takes the context."""
     # Arguments are passed by position: keyword-only parameters are the
     # function's own options, not something a query can supply.
     positional = (
@@ -567,6 +599,13 @@ def _positional_builder(name: str, func: t.Callable[..., t.Any]) -> Builder:
         args = [macros.as_operand(a) if isinstance(a, exp.Expr) else a for a in args]
         built = func(*args, ctx=ctx) if wants_ctx else func(*args)
         return macros.as_operand(built) if isinstance(built, exp.Expr) else built
+
+    return call, wants_ctx
+
+
+def _positional_builder(name: str, func: t.Callable[..., t.Any]) -> Builder:
+    """Adapt `func(a, b, ctx)` to sqlglot's `build(args[, dialect])` protocol."""
+    call, wants_ctx = _positional_call(name, func)
 
     if wants_ctx:
         # sqlglot passes the dialect to builders that name a `dialect` parameter.
@@ -711,6 +750,23 @@ class Registry:
                 if function.aggregate
             ),
         )
+
+    def target_builders(self, target: str) -> dict[tuple[str, str], TargetBuilder]:
+        """What has an expansion of its own on `target`: ("call", NAME) for a
+        function, ("infix" | "prefix", spelling) for an operator → builder."""
+
+        def table() -> dict[str, dict[tuple[str, str], TargetBuilder]]:
+            found: dict[str, dict[tuple[str, str], TargetBuilder]] = {}
+            for function in self.functions.values():
+                for name, build in function.targets.items():
+                    found.setdefault(name, {})[("call", function.name.upper())] = build
+            for operator in self.operators:
+                for name, build in operator.targets.items():
+                    key = (operator.position, operator.spelling)
+                    found.setdefault(name, {})[key] = build
+            return found
+
+        return self._table("target_builders", table).get(target.lower(), {})
 
     def spoken_functions(self) -> dict[tuple[str, ...], Builder]:
         """(WORD, ...) → builder for the spaced form (`days since x`)."""
@@ -902,7 +958,17 @@ def _remembering(written: str, function: FunctionDef) -> Builder:
     def builder(args: list[t.Any], dialect: t.Any = None) -> t.Any:
         if wants_dialect and dialect is None:
             raise TypeError(f"{written.lower()}() needs the dialect")
-        built = build(args, dialect) if wants_dialect else build(args)
+        if function.targets:
+            # Where the arguments are in what is built, for the target's
+            # builder to find them (asql/core/targets.py).
+            built = building(
+                "call",
+                function.name.upper(),
+                args,
+                lambda: build(args, dialect) if wants_dialect else build(args),
+            )
+        else:
+            built = build(args, dialect) if wants_dialect else build(args)
         if built is None:
             raise ASQLCompilationError.from_code(
                 ARGUMENTS_REFUSED, name=written.lower()

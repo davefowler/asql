@@ -113,6 +113,46 @@ has: `half amount`, `half of amount` and `half_amount`.
 `mine.macro(signature, body)` is the template form: the body is ASQL, and it
 is what `def` uses.
 
+#### One function, several targets
+
+A function runs in the parser, and the parser does not know what the query
+will be compiled to: there `ctx.target` is `None`. For a function that is
+spelled differently on some warehouse, give those targets a builder of their
+own:
+
+```python
+def call(name, *args):
+    return exp.Anonymous(this=name, expressions=list(args))
+
+@mine.function(targets={
+    "bigquery": lambda d: call("FORMAT_DATE", exp.Literal.string("%A"), d),
+    ("postgres", "redshift"): lambda d: call("TO_CHAR", d, exp.Literal.string("Day")),
+})
+def weekday_name(d):
+    return call("DAYNAME", d)
+```
+
+```text
+weekday_name(d)     duckdb, snowflake, ...   DAYNAME(d)
+                    bigquery                 FORMAT_DATE('%A', d)
+                    postgres, redshift       TO_CHAR(d, 'Day')
+```
+
+The function itself is the expansion for every target not named. A target's
+builder takes the same arguments, and `ctx` if it asks for it, with
+`ctx.target` set. `asql.transpile` applies it as the first step of the
+compile stage, to the arguments as the parse-stage passes left them. The
+tree the parser returns, and with it SQL to ASQL and the visual editor, has
+the function's own expansion and the call as written, so a query round-trips
+the same whatever it is compiled to next.
+
+`targets=` is also accepted by `mine.builder` (the builders take the argument
+list) and `mine.operator` (they take the operands). ASQL's `day of week d`
+and `day_of_week(d)` are registered this way: `DAYOFWEEK(d)` by default,
+`EXTRACT(DOW FROM d)` on PostgreSQL and Redshift, `EXTRACT(DAYOFWEEK FROM d)`
+on BigQuery. Not supported on `mine.macro` or an in-query `def`, whose bodies
+are ASQL and the same for every target.
+
 #### Aggregates
 
 A function that folds a group of rows into one value is an aggregate. One

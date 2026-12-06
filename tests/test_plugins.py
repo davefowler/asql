@@ -1082,3 +1082,166 @@ class TestParserSurface:
         with pytest.raises(asql.errors.ASQLSyntaxError) as error:
             self._compile("from orders keep")
         assert error.value.code == "ERR-MISSING-EXPRESSION"
+
+
+def _per_target() -> asql.Plugin:
+    plugin = asql.Plugin("per-target")
+
+    def call(name: str, *args: exp.Expr) -> exp.Expr:
+        return exp.Anonymous(this=name, expressions=list(args))
+
+    @plugin.function(
+        targets={
+            "bigquery": lambda d: call("FORMAT_DATE", exp.Literal.string("%A"), d),
+            ("postgres", "redshift"): lambda d: call(
+                "TO_CHAR", d, exp.Literal.string("Day")
+            ),
+        }
+    )
+    def weekday_name(d):
+        """The name of the day of the week."""
+        return call("DAYNAME", d)
+
+    # A target's builder may take the context; there the target is known.
+    def seen(d, ctx):
+        return call("SEEN_ON_" + ctx.target.upper(), d)
+
+    @plugin.function(targets={"snowflake": seen, "mysql": seen})
+    def probe(d, ctx):
+        assert ctx.target is None  # at parse time
+        return call("SEEN_NOWHERE", d)
+
+    plugin.builder(
+        "SHOUT",
+        lambda args: exp.Upper(this=args[0]),
+        targets={"postgres": lambda args: call("PG_SHOUT", *args)},
+    )
+
+    @plugin.operator(
+        "per mille",
+        targets={
+            "bigquery": lambda left, right: call(
+                "SAFE_DIVIDE", left * exp.Literal.number(1000), right
+            )
+        },
+    )
+    def per_mille(left, right):
+        return left * exp.Literal.number(1000) / right
+
+    return plugin
+
+
+PER_TARGET = _per_target()
+
+
+class TestFunctionsPerTarget:
+    def _compile(self, query: str, target: str = "duckdb") -> str:
+        (sql,) = asql.transpile(query, plugins=[PER_TARGET], write=target)
+        return sql
+
+    @pytest.mark.parametrize(
+        ("target", "expected"),
+        [
+            ("duckdb", "SELECT DAYNAME(d) AS day FROM t"),
+            ("snowflake", "SELECT DAYNAME(d) AS day FROM t"),
+            ("bigquery", "SELECT FORMAT_DATE('%A', d) AS day FROM t"),
+            ("postgres", "SELECT TO_CHAR(d, 'Day') AS day FROM t"),
+            ("redshift", "SELECT TO_CHAR(d, 'Day') AS day FROM t"),
+        ],
+    )
+    def test_the_target_s_builder_is_the_expansion(self, target, expected):
+        assert self._compile("from t select weekday_name(d) as day", target) == expected
+
+    def test_a_target_s_builder_sees_the_target(self):
+        query = "from t select probe(d) as p"
+        assert "SEEN_NOWHERE(d)" in self._compile(query)
+        assert "SEEN_ON_SNOWFLAKE(d)" in self._compile(query, "snowflake")
+        assert "SEEN_ON_MYSQL(d)" in self._compile(query, "mysql")
+
+    def test_a_raw_builder_and_an_operator(self):
+        assert self._compile("from t select shout(name) as n") == (
+            "SELECT UPPER(name) AS n FROM t"
+        )
+        assert self._compile("from t select shout(name) as n", "postgres") == (
+            "SELECT PG_SHOUT(name) AS n FROM t"
+        )
+        assert "SAFE_DIVIDE(a * 1000, b)" in self._compile(
+            "from t select a per mille b as rate", "bigquery"
+        )
+        assert "(a * 1000) / b" in self._compile("from t select a per mille b as rate")
+
+    def test_everywhere_a_call_can_be_written(self):
+        sql = self._compile(
+            "from t where weekday_name(d) = 'Monday' "
+            "group by weekday_name(d) as day (# as n) order by day",
+            "bigquery",
+        )
+        assert sql.count("FORMAT_DATE('%A', d)") == 2
+        assert "DAYNAME" not in sql
+
+    def test_the_arguments_are_the_ones_the_parse_passes_rewrote(self):
+        # A parse-stage pass gives `week(d)` its first day; the target's
+        # builder gets that node, not the argument as it was written.
+        def compiled(call: str) -> str:
+            (sql,) = asql.transpile(
+                f"from t select {call} as day",
+                plugins=[PER_TARGET],
+                write="bigquery",
+                week_start="sunday",
+            )
+            return sql
+
+        week = (
+            compiled("week(d)").removeprefix("SELECT ").removesuffix(" AS day FROM t")
+        )
+        assert "SUNDAY" in week or "INTERVAL" in week
+        assert compiled("weekday_name(week(d))") == (
+            f"SELECT FORMAT_DATE('%A', {week}) AS day FROM t"
+        )
+
+    def test_nested(self):
+        sql = self._compile(
+            "from t select weekday_name(probe(shout(d))) as day", "postgres"
+        )
+        assert "TO_CHAR(SEEN_NOWHERE(PG_SHOUT(d)), 'Day')" in sql
+
+    def test_the_name_it_was_given_stays(self):
+        # Named at parse time, from the call as written.
+        default = self._compile("from t select weekday_name(d)")
+        bigquery = self._compile("from t select weekday_name(d)", "bigquery")
+        assert default.split(" AS ")[1:] == bigquery.split(" AS ")[1:]
+
+    def test_the_written_call_round_trips(self):
+        from asql.testing import check_plugin
+
+        query = "from t select a per mille b as rate, weekday_name(d) as day"
+        (visual,) = asql.transpile(query, plugins=[PER_TARGET], write=asql.VisualASQL)
+        assert "weekday_name" in visual
+        assert "per mille" in visual
+        check_plugin(PER_TARGET, [query, "from t select probe(shout(d)) as p"])
+
+    def test_asql_s_own_day_of_week_is_registered_this_way(self):
+        from asql.stdlib import REGISTRY
+
+        names = {p.name for p in REGISTRY.passes}
+        assert "day_of_week" not in names
+        assert "day_of_week_bigquery" not in names
+        assert set(REGISTRY.functions["DAY_OF_WEEK"].targets) == {
+            "postgres",
+            "redshift",
+            "bigquery",
+        }
+        for query in (
+            "from t select day of week d as dow",
+            "from t select day_of_week(d) as dow",
+            "from t select dayofweek(d) as dow",
+        ):
+            assert asql.transpile(query, write="bigquery") == [
+                "SELECT EXTRACT(DAYOFWEEK FROM d) AS dow FROM t"
+            ]
+            assert asql.transpile(query, write="postgres") == [
+                "SELECT EXTRACT(DOW FROM d) AS dow FROM t"
+            ]
+            assert asql.transpile(query, write="duckdb") == [
+                "SELECT DAYOFWEEK(d) AS dow FROM t"
+            ]

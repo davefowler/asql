@@ -58,6 +58,7 @@ from asql.core.provenance import (
     remember_call,
 )
 from asql.core.settings import SettingError
+from asql.core.targets import building
 from asql.dialect import staging
 from asql.dialect.staging import (
     GROUP_STAGE,
@@ -1969,6 +1970,20 @@ class ASQLParser(Parser):
             staged.args["with_"].set("recursive", True)
         return staged
 
+    @staticmethod
+    def _build_operator(
+        operator: OperatorDef, operands: tuple[exp.Expr, ...]
+    ) -> exp.Expr:
+        if not operator.targets:
+            return operator.build(*operands)
+        built: exp.Expr = building(
+            operator.position,
+            operator.spelling,
+            operands,
+            lambda: operator.build(*operands),
+        )
+        return built
+
     def _parse_comparison(self, this: exp.Expr | None = None) -> exp.Expr | None:
         """Comparison level, with the registered infix word operators
         (`name contains 'x'`, `name starts with 'J'`, ...)."""
@@ -1986,7 +2001,7 @@ class ASQLParser(Parser):
                         what="an expression",
                         after=operator.spelling,
                     )
-                built = operator.build(left, right)
+                built = self._build_operator(operator, (left, right))
                 return remember(built, "infix", operator.spelling, (left, right))
 
         # The operand already read is handed on, not parsed again: read twice
@@ -2021,7 +2036,7 @@ class ASQLParser(Parser):
                         what="an expression",
                         after=operator.spelling,
                     )
-                built = operator.build(argument)
+                built = self._build_operator(operator, (argument,))
                 return remember(built, "prefix", operator.spelling, (argument,))
 
         self._retreat(start_index)
