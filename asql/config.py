@@ -228,6 +228,9 @@ class StyleConfig:
         return cls(**filtered)
 
 
+_TOP_LEVEL_KEYS = frozenset({"preset", "dialect", "style", "compile", "plugins"})
+
+
 @dataclass
 class ASQLConfig:
     """Complete ASQL configuration.
@@ -263,6 +266,10 @@ class ASQLConfig:
     # to the config file), `module:attribute`, or an installed plugin's name.
     plugins: list[str] = field(default_factory=list)
 
+    # `compile:` keys with no field in `CompileSettings`: other settings of
+    # ASQL's own, and the settings plugins declare. See `compile_kwargs()`.
+    settings: dict[str, Any] = field(default_factory=dict)
+
     # The config file this was loaded from, if any.
     path: Path | None = None
 
@@ -289,7 +296,12 @@ class ASQLConfig:
         if path is None or not path.exists():
             return cls()
 
-        config = cls._load_from_file(path)
+        try:
+            config = cls._load_from_file(path)
+        except ValueError as error:
+            if type(error) is not ValueError:
+                raise  # a JSON or YAML syntax error says where itself
+            raise ValueError(f"{path}: {error}") from None
         config.path = path
         return config
 
@@ -397,7 +409,30 @@ class ASQLConfig:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ASQLConfig":
-        """Create from dictionary (e.g., parsed YAML/JSON)."""
+        """Create from dictionary (e.g., parsed YAML/JSON).
+
+        A key that nothing reads is an error naming it (`compile.week_strat`),
+        not a setting silently left at its default. A `compile:` key that is
+        not one of ASQL's own settings may be a plugin's: it is checked by
+        `compile_kwargs()`, once the plugins are loaded, or here when the
+        file names no plugin.
+        """
+        if not isinstance(data, dict):
+            raise ValueError(
+                f"config: expected a mapping of options, got {type(data).__name__}"
+            )
+        unknown = sorted(set(data) - _TOP_LEVEL_KEYS)
+        if unknown:
+            raise ValueError(
+                f"config: unknown key `{unknown[0]}`; the keys are "
+                + ", ".join(sorted(_TOP_LEVEL_KEYS))
+            )
+        for section in ("style", "compile"):
+            if section in data and not isinstance(data[section] or {}, dict):
+                raise ValueError(
+                    f"config: `{section}` must be a mapping of options, "
+                    f"got {data[section]!r}"
+                )
         preset = data.get("preset", "default")
         dialect = data.get("dialect", "snowflake")
 
@@ -418,33 +453,90 @@ class ASQLConfig:
         config.plugins = list(listed)
 
         # Override style options if provided
-        if "style" in data and isinstance(data["style"], dict):
-            for key, value in data["style"].items():
-                if hasattr(config.style, key):
-                    setattr(config.style, key, value)
+        for key, value in (data.get("style") or {}).items():
+            if not hasattr(config.style, key):
+                raise ValueError(
+                    f"config: unknown key `style.{key}`; the style options are "
+                    + ", ".join(sorted(config.style.to_dict()))
+                )
+            setattr(config.style, key, value)
 
         # Override compile settings if provided
-        if "compile" in data and isinstance(data["compile"], dict):
-            compile_data = data["compile"]
-            for key, value in compile_data.items():
-                if hasattr(config.compile, key):
-                    # Handle nested alias_prefixes and alias_templates dictionaries
-                    if key == "alias_prefixes" and isinstance(value, dict):
-                        config.compile.alias_prefixes.update(value)
-                    elif key == "alias_templates" and isinstance(value, dict):
-                        config.compile.alias_templates.update(value)
-                    else:
-                        setattr(config.compile, key, value)
-                # Handle flat format: sum_alias_prefix, count_alias_prefix, etc.
-                elif key.endswith("_alias_prefix") and isinstance(value, str):
-                    func_name = key[:-13]  # Remove "_alias_prefix" suffix
-                    config.compile.alias_prefixes[func_name] = value
-                # Handle function-specific templates: count_alias_template, etc.
-                elif key.endswith("_alias_template") and isinstance(value, str):
-                    func_name = key[:-15]  # Remove "_alias_template" suffix
-                    config.compile.alias_templates[func_name] = value
+        for key, value in (data.get("compile") or {}).items():
+            if hasattr(config.compile, key):
+                # Handle nested alias_prefixes and alias_templates dictionaries
+                if key == "alias_prefixes" and isinstance(value, dict):
+                    config.compile.alias_prefixes.update(value)
+                elif key == "alias_templates" and isinstance(value, dict):
+                    config.compile.alias_templates.update(value)
+                else:
+                    setattr(config.compile, key, value)
+            # Handle flat format: sum_alias_prefix, count_alias_prefix, etc.
+            elif key.endswith("_alias_prefix") and isinstance(value, str):
+                func_name = key[:-13]  # Remove "_alias_prefix" suffix
+                config.compile.alias_prefixes[func_name] = value
+            # Handle function-specific templates: count_alias_template, etc.
+            elif key.endswith("_alias_template") and isinstance(value, str):
+                func_name = key[:-15]  # Remove "_alias_template" suffix
+                config.compile.alias_templates[func_name] = value
+            else:
+                # A setting with no field here: one of ASQL's own
+                # (`ignore_diagnostics`) or a plugin's.
+                config.settings[key] = value
+        if not config.plugins:
+            config.compile_kwargs()
 
         return config
+
+    def compile_kwargs(self) -> dict[str, Any]:
+        """The `compile:` section as keyword arguments for `asql.transpile()`:
+
+            config = asql.ASQLConfig.load()
+            asql.transpile(
+                query,
+                plugins=config.load_plugins(),
+                write=config.dialect,
+                **config.compile_kwargs(),
+            )
+
+        Only what differs from the defaults is included. Every value is
+        checked against the setting's declaration (ASQL's own, or that of a
+        plugin the config names): an unknown setting or a refused value is a
+        `ValueError` that names the key.
+        """
+        from asql.core.settings import SettingError
+        from asql.stdlib import REGISTRY
+
+        defaults = CompileSettings()
+        kwargs: dict[str, Any] = {
+            name: value
+            for name in self.compile.__dataclass_fields__
+            if (value := getattr(self.compile, name)) != getattr(defaults, name)
+        }
+        kwargs.update(self.settings)
+        if not kwargs:
+            return kwargs
+        where = f"{self.path}: " if self.path else "config: "
+        registry = REGISTRY.extended(self.load_plugins())
+        for name, value in kwargs.items():
+            declared = registry.settings.get(name)
+            if declared is None or declared.group != "compile":
+                known = sorted(
+                    setting.name
+                    for setting in registry.settings.values()
+                    if setting.group == "compile" and setting.name != "schema"
+                )
+                raise ValueError(
+                    f"{where}unknown setting `compile.{name}`; the compile "
+                    f"settings are {', '.join(known)}"
+                )
+            if name == "schema":
+                continue  # an object, given by the program
+            try:
+                kwargs[name] = declared.normalize(value)
+            except SettingError as error:
+                raise ValueError(f"{where}compile.{name}: {error}") from None
+        return kwargs
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for JSON serialization."""
@@ -452,6 +544,6 @@ class ASQLConfig:
             "preset": self.preset,
             "dialect": self.dialect,
             "style": self.style.to_dict(),
-            "compile": self.compile.to_dict(),
+            "compile": {**self.compile.to_dict(), **self.settings},
             "plugins": list(self.plugins),
         }

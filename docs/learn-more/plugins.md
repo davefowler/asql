@@ -45,8 +45,30 @@ because it is installed: a plugin applies only where it is named, in
 
 ```python
 config = asql.ASQLConfig.load()
-asql.transpile(query, plugins=config.load_plugins(), write=config.dialect)
+asql.transpile(
+    query,
+    plugins=config.load_plugins(),
+    write=config.dialect,
+    **config.compile_kwargs(),
+)
 ```
+
+`compile_kwargs()` is the file's `compile:` section: ASQL's own settings and
+the ones the plugins declare, each checked against its declaration.
+
+```yaml
+# asql.config.yaml
+dialect: postgres
+plugins:
+  - acme_asql.finance:plugin
+compile:
+  week_start: sunday
+  fiscal_year_start: 7        # declared by the plugin
+```
+
+A key that nothing declares is an error that names it (`unknown setting
+compile.fiscal_yaer_start`), as is a value the setting refuses. The `asql`
+command reads the same file: see [Command Line](../integrating.md).
 
 A plugin can also carry `def` statements itself, in any of the three shapes:
 
@@ -166,10 +188,25 @@ mine.setting("rounding", "half_up", choices=("half_up", "half_even"))
 ```
 
 A declared setting is accepted as a keyword argument
-(`asql.transpile(q, plugins=[mine], pct_scale=1)`) and inline
-(`SET pct_scale = 1;`), and read with `ctx.get("pct_scale")`. A setting with
+(`asql.transpile(q, plugins=[mine], pct_scale=1)`), inline
+(`SET pct_scale = 1;`) and under `compile:` in `asql.config.yaml`, and read
+with `ctx.get("pct_scale")`. A setting with
 `choices` accepts only those; one with `boolean=True` only true or false; one
 whose default is a number takes a number, also when set inline.
+
+For any other rule, give a validator. It raises `ValueError` with the reason,
+which the user sees whichever way the value was given; it may return the
+value to keep in place of the one given:
+
+```python
+def month_number(value):
+    if not 1 <= value <= 12:
+        raise ValueError("must be a month number, 1 to 12")
+
+mine.setting("fiscal_year_start", 1, validate=month_number)
+# SET fiscal_year_start = 99
+# error[ERR-SETTING-VALUE]: Invalid value for fiscal_year_start: '99' - must be a month number, 1 to 12
+```
 
 ### Errors and warnings
 

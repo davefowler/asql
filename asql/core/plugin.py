@@ -118,9 +118,21 @@ class Plugin:
         group: Group = "compile",
         inline: bool = True,
         description: str = "",
+        validate: t.Callable[[t.Any], t.Any] | None = None,
     ) -> Setting:
         """Declare an option, readable as `ctx.get(name)` and settable with
-        `SET name = value` or as a dialect keyword argument."""
+        `SET name = value`, as a dialect keyword argument, or under
+        `compile:` in `asql.config.yaml`.
+
+        `validate(value)` refuses a value by raising `ValueError` with the
+        reason; it may return the value to keep in its place:
+
+            def month_number(value):
+                if not 1 <= value <= 12:
+                    raise ValueError("must be a month number, 1 to 12")
+
+            plugin.setting("fiscal_year_start", 1, validate=month_number)
+        """
         declared = Setting(
             name=name,
             default=default,
@@ -129,6 +141,7 @@ class Plugin:
             group=group,
             inline=inline,
             description=description,
+            validate=validate,
         )
         self.settings.append(declared)
         return declared

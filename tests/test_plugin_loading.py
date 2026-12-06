@@ -205,3 +205,121 @@ class TestConfig:
         config = ASQLConfig.from_dict({})
         assert config.plugins == [] and config.load_plugins() == []
         assert config.to_dict()["plugins"] == []
+
+
+def _fiscal() -> asql.Plugin:
+    from sqlglot import exp
+
+    plugin = asql.Plugin("fiscal")
+
+    def month_number(value):
+        if not isinstance(value, int) or not 1 <= value <= 12:
+            raise ValueError("must be a month number, 1 to 12")
+
+    plugin.setting("fiscal_year_start", 1, validate=month_number)
+
+    @plugin.function
+    def fiscal_start(ctx):
+        return exp.Literal.number(ctx.get("fiscal_year_start"))
+
+    return plugin
+
+
+FISCAL = _fiscal()
+
+
+class TestSettingValidator:
+    def test_refuses_a_value_as_an_argument(self):
+        from asql.core.settings import SettingError
+
+        with pytest.raises(SettingError, match="fiscal_year_start.*99.*1 to 12"):
+            asql.transpile("from t", plugins=[FISCAL], fiscal_year_start=99)
+
+    def test_refuses_a_value_set_inline(self):
+        from asql.errors import ASQLSyntaxError
+
+        with pytest.raises(ASQLSyntaxError, match="ERR-SETTING-VALUE") as e:
+            asql.transpile("SET fiscal_year_start = 99;\nfrom t", plugins=[FISCAL])
+        assert "1 to 12" in str(e.value)
+
+    def test_accepts_a_good_value(self):
+        (sql,) = asql.transpile(
+            "from t select fiscal_start() as m", plugins=[FISCAL], fiscal_year_start=7
+        )
+        assert sql == "SELECT 7 AS m FROM t"
+        (sql,) = asql.transpile(
+            "SET fiscal_year_start = 4;\nfrom t select fiscal_start() as m",
+            plugins=[FISCAL],
+        )
+        assert sql == "SELECT 4 AS m FROM t"
+
+    def test_a_validator_may_return_the_value_to_keep(self):
+        plugin = asql.Plugin("p")
+        setting = plugin.setting("region", "eu", validate=lambda v: str(v).upper())
+        assert setting.normalize("us") == "US"
+
+
+class TestConfigSettings:
+    """The `compile:` section holds settings: ASQL's own and a plugin's."""
+
+    def _config(self, **compile_) -> ASQLConfig:
+        return ASQLConfig.from_dict(
+            {"plugins": ["tests.test_plugin_loading:FISCAL"], "compile": compile_}
+        )
+
+    def test_a_plugin_setting_is_read(self):
+        config = self._config(fiscal_year_start=7, week_start="sunday")
+        kwargs = config.compile_kwargs()
+        assert kwargs == {"fiscal_year_start": 7, "week_start": "sunday"}
+        (sql,) = asql.transpile(
+            "from t select fiscal_start() as m",
+            plugins=config.load_plugins(),
+            **kwargs,
+        )
+        assert sql == "SELECT 7 AS m FROM t"
+
+    def test_a_plugin_setting_is_validated(self):
+        with pytest.raises(ValueError, match=r"compile\.fiscal_year_start.*1 to 12"):
+            self._config(fiscal_year_start=99).compile_kwargs()
+
+    def test_an_unknown_compile_key_is_an_error(self):
+        with pytest.raises(ValueError, match=r"compile\.fiscal_yaer_start"):
+            self._config(fiscal_yaer_start=7).compile_kwargs()
+        # With no plugin that could declare it, already when the file is read.
+        with pytest.raises(ValueError, match=r"compile\.week_strat"):
+            ASQLConfig.from_dict({"compile": {"week_strat": "sunday"}})
+
+    def test_a_setting_of_asql_s_own_without_a_field(self):
+        config = ASQLConfig.from_dict({"compile": {"ignore_diagnostics": "WARN-X"}})
+        assert config.compile_kwargs() == {"ignore_diagnostics": "WARN-X"}
+
+    def test_alias_forms_are_passed_as_settings(self):
+        config = ASQLConfig.from_dict(
+            {"compile": {"count_alias_prefix": "num", "alias_template": "{prefix}"}}
+        )
+        assert config.compile_kwargs() == {
+            "alias_prefixes": {"count": "num"},
+            "alias_template": "{prefix}",
+        }
+
+    def test_nothing_written_is_nothing_passed(self):
+        assert ASQLConfig.from_dict({}).compile_kwargs() == {}
+
+    @pytest.mark.parametrize(
+        ("data", "named"),
+        [
+            ({"dialcet": "postgres"}, "dialcet"),
+            ({"style": {"equalty": "double"}}, r"style\.equalty"),
+            ({"compile": "sunday"}, "compile"),
+            ({"style": ["double"]}, "style"),
+        ],
+    )
+    def test_an_unknown_key_anywhere_is_an_error(self, data, named):
+        with pytest.raises(ValueError, match=named):
+            ASQLConfig.from_dict(data)
+
+    def test_the_error_names_the_file(self, tmp_path: Path):
+        path = tmp_path / "asql.config.json"
+        path.write_text(json.dumps({"compile": {"week_strat": "sunday"}}))
+        with pytest.raises(ValueError, match=r"asql\.config\.json.*week_strat"):
+            ASQLConfig.load(path)
