@@ -57,10 +57,7 @@ def extend(p: ASQLParser, query: exp.Query) -> exp.Query:
 
     # EXTEND adds columns: SELECT *, new_col
     all_exprs = [exp.Star()] + list(expressions)
-    return p._build_pipe_cte(
-        query=query.select(*all_exprs, append=False, copy=False),
-        expressions=[exp.Star()],
-    )
+    return p.close_stage(query.select(*all_exprs, append=False, copy=False))
 
 
 def explode(p: ASQLParser, query: exp.Select) -> exp.Select:
@@ -375,7 +372,7 @@ def pivot(p: ASQLParser, query: exp.Query) -> exp.Query:
     if node is None:
         p.raise_coded(dx.MISSING_EXPRESSION, what="what to pivot", after=keyword)
     if passthrough_cte_name(query) is None:
-        query = p._build_pipe_cte(query=query, expressions=[exp.Star()])
+        query = p.close_stage(query)
     query.args["from_"].this.set("pivots", [node])
     return query
 
@@ -561,7 +558,7 @@ def sample(p: ASQLParser, query: exp.Select) -> exp.Query:
         or not is_plain_star_projection(query)
         or (percent and query.args.get("joins"))
     ):
-        query = t.cast(exp.Select, p._build_pipe_cte(query, [exp.Star()]))
+        query = t.cast(exp.Select, p.close_stage(query))
 
     if percent:
         # A filter and a per-row sample commute, so the table is sampled in
@@ -591,7 +588,7 @@ def sample(p: ASQLParser, query: exp.Select) -> exp.Query:
             "size": n.this,
             "per": partition_col.copy(),
         }
-        return p._build_pipe_cte(query=sampled_query, expressions=[exp.Star()])
+        return p.close_stage(sampled_query)
 
     # sample N
     rand = exp.Rand()
@@ -599,7 +596,7 @@ def sample(p: ASQLParser, query: exp.Select) -> exp.Query:
         exp.Order(expressions=[exp.Ordered(this=rand)]), copy=False
     ).limit(n, copy=False)
     sampled_query.meta[SAMPLE_META] = {"size": n.this, "per": None}
-    return p._build_pipe_cte(query=sampled_query, expressions=[exp.Star()])
+    return p.close_stage(sampled_query)
 
 
 # What `recurse` cannot carry into the recursion, and how the user wrote it.
@@ -655,10 +652,7 @@ def _recurse_starts(p: ASQLParser) -> bool:
     return bool(
         after
         and after.token_type == TokenType.L_PAREN
-        and (
-            word.end + 1 == after.start
-            or not p._parenthesis_ends_the_step(p._index + 1)
-        )
+        and (word.end + 1 == after.start or not p.parenthesis_ends_step(p._index + 1))
     )
 
 

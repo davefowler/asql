@@ -70,14 +70,14 @@ def keys_and_block(
         return keys, None
 
     keys = (
-        p._parse_within(block, lambda: expression_list(p, after))
+        p.parse_within(block, lambda: expression_list(p, after))
         if block > p._index
         else []
     )
     if not keys:
         p.raise_coded(dx.MISSING_EXPRESSION, what="a column or expression", after=after)
     if p._index != block:
-        p._unexpected("a comma or the aggregate block")
+        p.unexpected("a comma or the aggregate block")
     p._match(TokenType.L_PAREN)
     if p._curr and p._curr.token_type == TokenType.R_PAREN:
         p.raise_coded(dx.EMPTY_AGGREGATE_BLOCK, after=after)
@@ -94,7 +94,7 @@ def keys_and_block(
 def _reject_unclosed(p: ASQLParser, after: str) -> None:
     """A `(` in the step with no `)`: an aggregate block, or a call in the
     keys, left open. sqlglot would say `Expecting )` and no more."""
-    end = p._find_transform_boundary_index()
+    end = p.step_end()
     depth = 0
     for token in p._tokens[p._index : end]:
         depth += (token.token_type == TokenType.L_PAREN) - (
@@ -144,7 +144,7 @@ def _block_start(p: ASQLParser, query: exp.Select) -> int | None:
     call to a qualified function and `x.region (sum(v))` a key and a block.
     """
     tokens = p._tokens
-    end = p._find_transform_boundary_index()
+    end = p.step_end()
     last = end - 1
     if last <= p._index or tokens[last].token_type != TokenType.R_PAREN:
         return None
@@ -213,7 +213,7 @@ def _reads_as_aggregates(p: ASQLParser, start: int, last: int) -> bool:
 def _metric_names(p: ASQLParser) -> t.Collection[str]:
     from asql.schema import Schema
 
-    schema = p._get_setting("schema")
+    schema = p.setting("schema")
     if isinstance(schema, Schema) and schema.graph is not None:
         return schema.graph.metrics.keys()
     return ()
@@ -308,11 +308,8 @@ def _looks_like_aggregate_block_at(
 
 
 def aggregate_block_items(p: ASQLParser) -> list[exp.Expr]:
-    p._in_aggregate_block = True
-    try:
+    with p.aggregate_block():
         return p._parse_csv(p._parse_expression)
-    finally:
-        p._in_aggregate_block = False
 
 
 def ordered_pick(
@@ -322,7 +319,7 @@ def ordered_pick(
     last: bool,
 ) -> exp.Expr | None:
     """ARG_MIN/ARG_MAX for a single-key ordering inside an aggregate block."""
-    if value is None or not p._in_aggregate_block:
+    if value is None or not p.in_aggregate_block:
         return None
     if len(order_expressions) != 1:
         fields: dict[str, t.Any] = {
@@ -358,4 +355,4 @@ def pipe_group_by(p: ASQLParser, query: exp.Query) -> exp.Query:
         query.set("group", group_by)
 
     # Wrap in CTE so subsequent WHERE operates on grouped results
-    return p._build_pipe_cte(query=query, expressions=[exp.Star()])
+    return p.close_stage(query)

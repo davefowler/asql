@@ -7,7 +7,7 @@ What this class keeps for itself is the pipeline skeleton:
 - staging: closing the query so far into a CTE when the next step has to
   read its output (`_apply_pipeline_transform`, `_build_pipe_cte`);
 - the payload readers a step uses to take its part of the token stream
-  (`_parse_asql_expression_until_transform_boundary`, `_parse_within`);
+  (`parse_step_expression`, `parse_within`);
 - set operations between pipelines;
 - `def` and `SET` statements;
 - the dispatchers that consult the registry at each precedence level.
@@ -26,6 +26,7 @@ registry is read.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import re
 import typing as t
@@ -90,6 +91,15 @@ class ASQLParser(Parser):
         SET extend_dialect = 'postgres';
         SET auto_spine = false;
         from orders group by month(date)
+
+    What steps and syntax layers (asql/stdlib, plugins) call besides
+    sqlglot's own methods has no underscore: `raise_coded`, `coded_error`,
+    `expect`, `expect_word`, `unexpected`, `setting`, `close_stage`,
+    `aggregate_block` / `in_aggregate_block`, `step_end`, `parse_within`,
+    `parse_step_expression`, `parse_step_projections`, `word_starts_step`,
+    `starts_join_step`, `parenthesis_ends_step`,
+    `apply_star_column_override`, `advance_past_count_star`. The table in
+    docs/learn-more/plugins.md describes them.
     """
 
     # The plugin set this parser reads its tables from. A parser built for a
@@ -157,13 +167,60 @@ class ASQLParser(Parser):
             args = None
         return super().validate_expression(expression, args)
 
-    def _unexpected(self, expected: str) -> t.NoReturn:
+    def unexpected(self, expected: str) -> t.NoReturn:
         """The current token does not belong: `expected` says what would."""
         found = repr(self._curr.text) if self._curr else "end of the query"
         self.raise_coded(dx.UNEXPECTED_TOKEN, found=found, expected=expected)
 
-    def _get_setting(self, name: str, default: t.Any = None) -> t.Any:
-        """Get a setting from dialect.settings with fallback to default."""
+    def expect(self, parsed: _T | None, what: str, after: str) -> _T:
+        """`parsed`, or ERR-MISSING-EXPRESSION where the parser stands.
+
+            n = p.expect(p._parse_number(), "a number", after="top")
+
+        sqlglot's parse methods return None for a part that is not there;
+        a step that goes on with the None fails somewhere else, with a
+        message about the SQL and not the query (`SQL cannot be None`).
+        """
+        if parsed is None:
+            self.raise_coded(dx.MISSING_EXPRESSION, what=what, after=after)
+        return parsed
+
+    def expect_word(self, *words: str, after: str) -> None:
+        """Consume `words`, or ERR-MISSING-KEYWORD where the parser stands.
+
+        p.expect_word("by", after="top 5")
+        """
+        if not self._match_text_seq(*(word.upper() for word in words)):
+            self.raise_coded(
+                dx.MISSING_KEYWORD,
+                keyword=" ".join(word.lower() for word in words),
+                after=f"`{after}`",
+            )
+
+    def close_stage(self, query: exp.Query, name: str | None = None) -> exp.Select:
+        """Close the query so far into a CTE and return `select * from` it.
+
+        What a step does to read the rows of the steps before it when the
+        query cannot take the step as it is (a `where` after a `limit`). The
+        CTE is named `name`, or `__tmpN`.
+        """
+        alias = t.cast("exp.TableAlias | None", name)  # sqlglot takes the name
+        return self._build_pipe_cte(query, [exp.Star()], alias)
+
+    @contextlib.contextmanager
+    def aggregate_block(self) -> t.Iterator[None]:
+        """While the items of `group by k ( ... )` are parsed:
+        `in_aggregate_block` is true, and there `first(x order by k)` is an
+        aggregate and no step starts."""
+        self.in_aggregate_block = True
+        try:
+            yield
+        finally:
+            self.in_aggregate_block = False
+
+    def setting(self, name: str, default: t.Any = None) -> t.Any:
+        """A setting as it stands where the parser is: the keyword argument,
+        or an inline `SET` before this statement; else `default`."""
         if (
             hasattr(self, "dialect")
             and self.dialect
@@ -279,14 +336,14 @@ class ASQLParser(Parser):
                 # e.g., count_alias_prefix = 'num' → alias_prefixes['count'] = 'num'
                 func_name = key[:-13]  # Remove "_alias_prefix"
                 # DEFENSIVE: .copy() prevents mutating SETTING_DEFAULTS shared dict
-                prefixes = self._get_setting("alias_prefixes", {}).copy()
+                prefixes = self.setting("alias_prefixes", {}).copy()
                 prefixes[func_name] = str(value)
                 self._set_setting("alias_prefixes", prefixes)
             elif key.endswith("_alias_template"):
                 # e.g., count_alias_template = '...' → alias_templates['count'] = '...'
                 func_name = key[:-15]  # Remove "_alias_template"
                 # DEFENSIVE: .copy() prevents mutating SETTING_DEFAULTS shared dict
-                templates = self._get_setting("alias_templates", {}).copy()
+                templates = self.setting("alias_templates", {}).copy()
                 templates[func_name] = str(value)
                 self._set_setting("alias_templates", templates)
             else:
@@ -357,7 +414,7 @@ class ASQLParser(Parser):
         follows leaves it for the join parser; no other sqlglot ``_match(STAR)``
         site (``SELECT *`` and ``a * b`` go through ``_match_set``) can see
         that token pair. ASQL's own ``#*`` shorthand steps past its star with
-        ``_advance_past_count_star`` so an implicit alias after it is not
+        ``advance_past_count_star`` so an implicit alias after it is not
         mistaken for a joined table.
         """
         if (
@@ -368,7 +425,7 @@ class ASQLParser(Parser):
             return False
         return super()._match(token_type, advance, expression)
 
-    def _advance_past_count_star(self) -> bool:
+    def advance_past_count_star(self) -> bool:
         """Consume the ``*`` of ``#*``/``##*`` without the cross-join hook."""
         if self._curr.token_type != TokenType.STAR:
             return False
@@ -401,7 +458,7 @@ class ASQLParser(Parser):
         return aliased
 
     @staticmethod
-    def _apply_star_column_override(
+    def apply_star_column_override(
         select_expressions: list[exp.Expr],
         source_columns: set[str] | None = None,
     ) -> None:
@@ -625,8 +682,8 @@ class ASQLParser(Parser):
         return extended
 
     # True while the items of `group by k ( ... )` / `spine by k ( ... )` are
-    # parsed: there `first(x order by k)` is an aggregate, not a window.
-    _in_aggregate_block = False
+    # parsed (see `aggregate_block`).
+    in_aggregate_block = False
 
     def _match_transform(self) -> str | None:
         """Consume a step keyword and return the step's name, else None."""
@@ -669,7 +726,7 @@ class ASQLParser(Parser):
                 statement,
                 from_first=start.token_type == TokenType.FROM,
             )
-            staging.repoint_stage_references(statement, self._get_setting("schema"))
+            staging.repoint_stage_references(statement, self.setting("schema"))
             if self._definitions:
                 statement.meta[DEFINITIONS_META] = list(self._definitions)
             if self._settings_written:
@@ -831,7 +888,7 @@ class ASQLParser(Parser):
             if not self._match(TokenType.COMMA) and not (
                 self._curr and self._curr.token_type == TokenType.R_PAREN
             ):
-                self._unexpected(f"`,` or `)` in the parameter list of def {name}")
+                self.unexpected(f"`,` or `)` in the parameter list of def {name}")
         if not self._match(TokenType.EQ):
             self.raise_coded(
                 dx.MISSING_KEYWORD,
@@ -1184,7 +1241,7 @@ class ASQLParser(Parser):
         self._retreat(index)
         return super()._parse_statement()
 
-    def _parse_within(self, end: int, parse: t.Callable[[], _T]) -> _T:
+    def parse_within(self, end: int, parse: t.Callable[[], _T]) -> _T:
         """Run `parse` as if the token list ended at index `end`.
 
         Whatever follows `end` is invisible to it, so sqlglot's own methods
@@ -1209,9 +1266,9 @@ class ASQLParser(Parser):
         end = step_index
         if end > self._index and self._tokens[end - 1].token_type == TokenType.COMMA:
             end -= 1  # a trailing comma before the step
-        parsed = self._parse_within(end, self._parse_statement_unvalidated)
+        parsed = self.parse_within(end, self._parse_statement_unvalidated)
         if self._index < end:
-            self._unexpected("the end of the SQL query or a pipeline step")
+            self.unexpected("the end of the SQL query or a pipeline step")
         if not isinstance(parsed, exp.Query):
             self.raise_error("Pipeline steps can only follow a query")
             return parsed
@@ -1432,7 +1489,7 @@ class ASQLParser(Parser):
         )
         if step_index is None:
             return super()._parse_query_modifiers(this)
-        parsed = self._parse_within(
+        parsed = self.parse_within(
             step_index, lambda: Parser._parse_query_modifiers(self, this)
         )
         if self._index != step_index:
@@ -1591,7 +1648,7 @@ class ASQLParser(Parser):
             return True
         return text.upper() in self.STEPS
 
-    def _starts_join_step(self, i: int) -> bool:
+    def starts_join_step(self, i: int) -> bool:
         """Return True if tokens at ``i`` open a join step (`& table ...`).
 
         `&` and `*` are also expression operators, so an operator only starts a
@@ -1645,11 +1702,11 @@ class ASQLParser(Parser):
         after = tokens[j]
         return (
             after.token_type in (TokenType.ON, TokenType.ALIAS)
-            or self._starts_join_step(j)
+            or self.starts_join_step(j)
             or self._is_transform_boundary_token(after.token_type, after.text)
         )
 
-    def _find_transform_boundary_index(self, stop_at_join: bool = False) -> int:
+    def step_end(self, stop_at_join: bool = False) -> int:
         """Find token index where a transform payload should stop.
 
         With ``stop_at_join``, a join operator that opens a join step also ends
@@ -1685,7 +1742,7 @@ class ASQLParser(Parser):
                         and self._word_may_start_step(i)
                         and not self._is_natural_function_column(i)
                     )
-                    or (stop_at_join and self._starts_join_step(i))
+                    or (stop_at_join and self.starts_join_step(i))
                 )
             ):
                 return i
@@ -1718,7 +1775,7 @@ class ASQLParser(Parser):
         while self._curr and self._index < end_index:
             self._advance()
 
-    def _parse_asql_expression_until_transform_boundary(self) -> exp.Expr | None:
+    def parse_step_expression(self) -> exp.Expr | None:
         """Parse an expression until the next step keyword.
 
         This enables indentation/newline pipelines without requiring explicit `|`.
@@ -1726,7 +1783,7 @@ class ASQLParser(Parser):
         if not self._curr:
             return None
 
-        end_index = self._find_transform_boundary_index(stop_at_join=True)
+        end_index = self.step_end(stop_at_join=True)
         if self._index >= end_index:
             return None
 
@@ -1739,20 +1796,20 @@ class ASQLParser(Parser):
             # ends the expression by itself, and may also be a column name
             # (`t.sample`), which the expression parser knows and the
             # boundary scan does not.
-            condition = self._parse_within(end_index, self._parse_assignment)
+            condition = self.parse_within(end_index, self._parse_assignment)
         else:
             condition = self._parse_assignment()
         self._reject_leftover_tokens(end_index)
         return condition
 
-    def _parse_asql_select_expressions_until_transform_boundary(
+    def parse_step_projections(
         self,
     ) -> list[exp.Expr]:
         """Parse SELECT projections until the next transform keyword."""
         if not self._curr:
             return []
 
-        end_index = self._find_transform_boundary_index()
+        end_index = self.step_end()
         expressions: list[exp.Expr] = []
 
         while self._curr and self._index < end_index:
@@ -1776,7 +1833,7 @@ class ASQLParser(Parser):
             ):
                 # `select a, left(name, 2)`: after a comma, a step word
                 # followed by `(` is a function call, not the next step.
-                end_index = self._find_transform_boundary_index()
+                end_index = self.step_end()
             if not self._curr or self._index >= end_index:
                 staging.trailing_comma(self)
 
@@ -1792,7 +1849,7 @@ class ASQLParser(Parser):
             current.token_type, current.text
         ) and self._word_may_start_step(self._index):
             return self._index
-        return self._find_transform_boundary_index()
+        return self.step_end()
 
     def _reject_leftover_tokens(self, end_index: int) -> None:
         """Raise if a payload parse stopped before the next pipeline step.
@@ -1802,7 +1859,7 @@ class ASQLParser(Parser):
         silently changed the query.
         """
         if self._curr and self._index < end_index:
-            self._unexpected("a comma, an operator or the next pipeline step")
+            self.unexpected("a comma, an operator or the next pipeline step")
 
     def _parse_table(
         self,
@@ -2044,7 +2101,7 @@ class ASQLParser(Parser):
                 token.token_type == TokenType.VAR
                 and token.text.lower() not in self._NOT_AN_ARGUMENT
             )
-        if not self._word_starts_step(self._index):
+        if not self.word_starts_step(self._index):
             return True
         # `stash as v` after a function word reads as its column and alias.
         starts = self.STEPS[word].starts_with
@@ -2052,7 +2109,7 @@ class ASQLParser(Parser):
         if (
             aliases
             and not of
-            and not self._in_aggregate_block
+            and not self.in_aggregate_block
             and not self._paren_depth_at(self._index)
         ):
             # `max stash as v`: `max(stash)` with an alias, or the column
@@ -2089,7 +2146,7 @@ class ASQLParser(Parser):
         }
     )
 
-    def _word_starts_step(self, i: int) -> bool:
+    def word_starts_step(self, i: int) -> bool:
         """The step word at `i` is followed by what its step starts with, so
         it is the step and not a column of that name."""
         tokens = self._tokens
@@ -2113,7 +2170,7 @@ class ASQLParser(Parser):
         if after.token_type == TokenType.L_PAREN:
             # `group by month extend (sum(x) as s)`: a parenthesis that ends
             # the step is its aggregate block; `extend (a + b) as c` goes on.
-            return not self._parenthesis_ends_the_step(i + 1)
+            return not self.parenthesis_ends_step(i + 1)
         if after.token_type != TokenType.VAR:
             return True
         text = after.text.upper()
@@ -2122,9 +2179,9 @@ class ASQLParser(Parser):
         ):
             return False
         # `max extend rename a as b`: the word after is itself a step.
-        return not (text in self.WORD_STEPS and self._word_starts_step(i + 1))
+        return not (text in self.WORD_STEPS and self.word_starts_step(i + 1))
 
-    def _parenthesis_ends_the_step(self, opening: int) -> bool:
+    def parenthesis_ends_step(self, opening: int) -> bool:
         """After the `)` that closes the `(` at `opening` comes the next step,
         a closing parenthesis or the end of the query."""
         tokens, depth = self._tokens, 0
@@ -2155,7 +2212,7 @@ class ASQLParser(Parser):
             and tokens[name].token_type == TokenType.VAR
             and tokens[name].text.upper() in self.NATURAL_FUNCTIONS
             and tokens[i].text.upper() in self.WORD_STEPS
-            and not self._word_starts_step(i)
+            and not self.word_starts_step(i)
         )
 
     def _call_builder(

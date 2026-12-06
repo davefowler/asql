@@ -4,7 +4,7 @@ These are the steps the pipeline parser cannot do without, registered through
 the same `step` hook the sugar steps and plugins use. `group by` and the
 joins are larger and live in `grouping.py` and `joins.py`; the rest are here.
 A clause reads its payload up to where the next step starts with the
-parser's payload readers (`_parse_asql_expression_until_transform_boundary`).
+parser's payload readers (`parse_step_expression`).
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ Step = t.Callable[[t.Any, t.Any], t.Any]
 
 def where(p: ASQLParser, query: exp.Query) -> exp.Query:
     """Parse WHERE clause."""
-    condition = p._parse_asql_expression_until_transform_boundary()
+    condition = p.parse_step_expression()
     if not condition:
         p.raise_coded(dx.MISSING_EXPRESSION, what="a condition", after="where")
     return query.where(condition, copy=False)
@@ -54,7 +54,7 @@ def limit(p: ASQLParser, query: exp.Query) -> exp.Query:
     if limit_ is None:
         p.raise_coded(dx.MISSING_NUMBER, after="limit")
     if query.args.get("limit"):
-        query = p._build_pipe_cte(query, [exp.Star()])
+        query = p.close_stage(query)
     return query.limit(limit_, copy=False)
 
 
@@ -63,7 +63,7 @@ def offset(p: ASQLParser, query: exp.Query) -> exp.Query:
     (skip N, then keep); a second offset skips rows of what the first left."""
     number = _number(p, "offset")
     if query.args.get("offset"):
-        query = p._build_pipe_cte(query, [exp.Star()])
+        query = p.close_stage(query)
     return query.offset(number, copy=False)
 
 
@@ -86,13 +86,13 @@ def select(p: ASQLParser, query: exp.Query) -> exp.Query:
     # Support `select distinct ...` inside ASQL SELECT stage
     if p._match(TokenType.DISTINCT):
         query = distinct(p, query)
-    expressions = p._parse_asql_select_expressions_until_transform_boundary()
+    expressions = p.parse_step_projections()
     if not expressions:
         p.raise_coded(
             dx.MISSING_EXPRESSION, what="at least one expression", after="select"
         )
 
-    p._apply_star_column_override(expressions, staging.pipe_cte_output_columns(query))
+    p.apply_star_column_override(expressions, staging.pipe_cte_output_columns(query))
 
     return query.select(*expressions, append=False, copy=False)
 
@@ -122,7 +122,7 @@ def stash(p: ASQLParser, query: exp.Query) -> exp.Query:
         p.raise_coded(dx.MISSING_NAME, what="a name for the CTE", after="stash as")
 
     # Create CTE and continue with SELECT * FROM cte
-    # Pass the alias name as a string, not TableAlias, so that _build_pipe_cte
+    # Pass the alias name as a string, not TableAlias, so that the staging
     # creates a proper Table node in FROM (not TableAlias). This is needed for
     # eliminate_ctes to correctly handle the CTE reference.
     alias_name = alias.name
@@ -138,7 +138,7 @@ def stash(p: ASQLParser, query: exp.Query) -> exp.Query:
         query.args["from_"].this.set("this", exp.to_identifier(alias_name))
         stashed: exp.Query = query
     else:
-        stashed = p._build_pipe_cte(query, [exp.Star()], alias_name)  # type: ignore[arg-type]
+        stashed = p.close_stage(query, alias_name)
     stashed.meta[STASHED] = True
     return stashed
 

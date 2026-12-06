@@ -959,3 +959,126 @@ class TestWordStepStarts:
             if step.token is None and f'"{word}"' in source
         ]
         assert named == ["EXPLODE"]
+
+
+# What a step or a syntax layer may call on the parser besides sqlglot's own
+# methods: the documented surface (docs/learn-more/plugins.md).
+PARSER_SURFACE = (
+    "raise_coded",
+    "coded_error",
+    "expect",
+    "expect_word",
+    "unexpected",
+    "setting",
+    "close_stage",
+    "aggregate_block",
+    "in_aggregate_block",
+    "step_end",
+    "parse_within",
+    "parse_step_expression",
+    "parse_step_projections",
+    "word_starts_step",
+    "starts_join_step",
+    "parenthesis_ends_step",
+    "apply_star_column_override",
+    "advance_past_count_star",
+)
+
+
+def _surface_plugin() -> asql.Plugin:
+    plugin = asql.Plugin("surface")
+
+    @plugin.step("top", reads_output=False)
+    def top(p, query):  # top 5 by amount
+        n = p.expect(p._parse_number(), "a number", after="top")
+        p.expect_word("by", after=f"top {n.name}")
+        key = p.expect(p._parse_column(), "a column", after="by")
+        return query.order_by(exp.Ordered(this=key, desc=True), copy=False).limit(
+            n, copy=False
+        )
+
+    # Not staged by the framework: the step closes the query itself.
+    @plugin.step("keep", reads_output=False)
+    def keep(p, query):  # keep <condition>: a `where` over the rows so far
+        condition = p.expect(p.parse_step_expression(), "a condition", after="keep")
+        return p.close_stage(query).where(condition, copy=False)
+
+    return plugin
+
+
+SURFACE = _surface_plugin()
+
+
+class TestParserSurface:
+    def _compile(self, query: str) -> str:
+        (sql,) = asql.transpile(query, plugins=[SURFACE])
+        return sql
+
+    @pytest.mark.parametrize("name", PARSER_SURFACE)
+    def test_the_names_are_public_and_documented(self, name):
+        from pathlib import Path
+
+        from asql.dialect.parser import ASQLParser
+
+        member = getattr(ASQLParser, name)
+        assert not hasattr(ASQLParser, f"_{name}")
+        if callable(member):
+            assert member.__doc__, name
+        page = Path(__file__).parent.parent / "docs" / "learn-more" / "plugins.md"
+        assert f"`p.{name}" in page.read_text(), name
+
+    def test_the_stdlib_calls_no_private_name_of_asql_s_own(self):
+        import re
+        from pathlib import Path
+
+        from sqlglot.parser import Parser
+
+        import asql.stdlib
+        from asql.dialect.parser import ASQLParser
+
+        own = {
+            name
+            for name in vars(ASQLParser)
+            if name.startswith("_") and not hasattr(Parser, name)
+        }
+        called = {
+            (path.name, name)
+            for path in Path(asql.stdlib.__file__).parent.rglob("*.py")
+            for name in re.findall(r"\b(?:p|parser)\.(_\w+)", path.read_text())
+            if name in own
+        }
+        assert called == set()
+
+    def test_a_missing_part_is_a_positioned_coded_error(self):
+        assert _same(
+            self._compile("from orders top 5 by amount"),
+            "SELECT * FROM orders ORDER BY amount DESC LIMIT 5",
+        )
+        with pytest.raises(asql.errors.ASQLSyntaxError) as error:
+            self._compile("from orders top five by amount")
+        assert error.value.code == "ERR-MISSING-EXPRESSION"
+        assert "Expected a number after `top`" in str(error.value)
+        assert error.value.errors[0]["highlight"] == "five"
+
+        with pytest.raises(asql.errors.ASQLSyntaxError) as error:
+            self._compile("from orders top 5 amount")
+        assert error.value.code == "ERR-MISSING-KEYWORD"
+        assert "Expected `by` after `top 5`" in str(error.value)
+
+        with pytest.raises(asql.errors.ASQLSyntaxError) as error:
+            self._compile("from orders top 5 by")
+        assert error.value.code == "ERR-MISSING-EXPRESSION"
+
+    def test_staging_and_the_step_s_expression(self):
+        assert _same(
+            self._compile(
+                "from orders group by region (sum(amount) as total) "
+                "keep total > 10 order by region"
+            ),
+            "WITH __tmp1 AS (SELECT region, SUM(amount) AS total FROM orders "
+            "GROUP BY region) SELECT * FROM __tmp1 WHERE total > 10 "
+            "ORDER BY region NULLS FIRST",
+        )
+        with pytest.raises(asql.errors.ASQLSyntaxError) as error:
+            self._compile("from orders keep")
+        assert error.value.code == "ERR-MISSING-EXPRESSION"

@@ -358,10 +358,15 @@ class Plugin:
 
         @plugin.step("top", reads_output=False)
         def top(p, query):          # top 5 by revenue
-            n = p._parse_number()
-            p._match_text_seq("BY")
-            key = exp.Ordered(this=p._parse_column(), desc=True)
+            n = p.expect(p._parse_number(), "a number", after="top")
+            p.expect_word("by", after=f"top {n.name}")
+            key = p.expect(p._parse_column(), "a column", after="by")
+            key = exp.Ordered(this=key, desc=True)
             return query.order_by(key, copy=False).limit(n, copy=False)
+
+        `p` is the parser: sqlglot's methods (underscored), and ASQL's own
+        without an underscore (`expect`, `close_stage`, `step_end`,
+        `parse_step_expression`, ...; see `ASQLParser`).
         """
 
         if token is None and len(keyword.split()) != 1:

@@ -164,10 +164,12 @@ ASQL's own aggregates are registered the same way, and
 ```python
 @mine.step("top", reads_output=False)
 def top(p, query):                      # top 5 by revenue
-    n = p._parse_number()
-    p._match_text_seq("BY")
-    key = exp.Ordered(this=p._parse_column(), desc=True)
-    return query.order_by(key, copy=False).limit(n, copy=False)
+    n = p.expect(p._parse_number(), "a number", after="top")
+    p.expect_word("by", after=f"top {n.name}")
+    key = p.expect(p._parse_column(), "a column", after="by")
+    return query.order_by(exp.Ordered(this=key, desc=True), copy=False).limit(
+        n, copy=False
+    )
 ```
 
 A step receives the parser, positioned after its keyword, and the `SELECT`
@@ -206,8 +208,42 @@ def tail(p, query): ...                             # tail 5
 Both checks get the parser standing on the keyword and must not consume
 anything.
 
-Steps use sqlglot's parser methods directly, which are not a stable API across
-sqlglot releases.
+#### The parser a step receives
+
+`p` is ASQL's parser, a subclass of sqlglot's. Its underscore methods
+(`p._parse_number()`, `p._match_text_seq("BY")`, `p._curr`) are sqlglot's and
+are not a stable API across sqlglot releases. The names without an underscore
+are ASQL's own, and are what the built-in steps are written with:
+
+| Name | What it does |
+|---|---|
+| `p.expect(parsed, what, after=)` | `parsed`, or `ERR-MISSING-EXPRESSION` at the parser's position when it is `None` |
+| `p.expect_word(*words, after=)` | consume the words, or `ERR-MISSING-KEYWORD` |
+| `p.unexpected(expected)` | `ERR-UNEXPECTED-TOKEN` for the current token |
+| `p.raise_coded(diagnostic, token=None, **fields)` | stop with a diagnostic the plugin [declared](#errors-and-warnings), at a token (default: the current one) |
+| `p.coded_error(diagnostic, token=None, **fields)` | the same error, returned and not raised |
+| `p.setting(name, default=None)` | a setting as it stands at this point of the query |
+| `p.close_stage(query, name=None)` | close the query so far into a CTE (`__tmpN`, or `name`) and return `select * from` it |
+| `p.step_end(stop_at_join=False)` | the token index where this step's text ends: the next step, a closing parenthesis, or the end |
+| `p.parse_step_expression()` | one expression, up to the end of the step; anything left over is an error |
+| `p.parse_step_projections()` | a comma-separated list of expressions with aliases, up to the end of the step |
+| `p.parse_within(end, parse)` | run `parse()` with the tokens cut off at index `end` |
+| `p.aggregate_block()` | a context manager for parsing the items of an aggregate block; `p.in_aggregate_block` is true inside it |
+| `p.word_starts_step(i)` | whether the step word at token `i` starts its step there (its `guard` and `starts_with`) |
+| `p.starts_join_step(i)` | whether the operator at token `i` (`&`, `*`) opens a join step |
+| `p.parenthesis_ends_step(i)` | whether the parenthesis opened at token `i` is the last thing in the step |
+| `p.apply_star_column_override(projections, columns=None)` | `select *, upper(name) as name`: make the `*` leave out what the list redefines |
+| `p.advance_past_count_star()` | consume the `*` of `#*` |
+
+Without `expect`, a step that goes on with the `None` sqlglot returns for a
+part that is not there fails later, with a message about the SQL:
+`top five by amount` was `ERR-SYNTAX: SQL cannot be None`, and is now
+
+```text
+error[ERR-MISSING-EXPRESSION]: Expected a number after `top`
+```
+
+at `five`.
 
 ### Operators
 
