@@ -453,22 +453,22 @@
  },
  "days_since": {
   "duckdb": [
-   "SELECT DATE_DIFF('DAY', created_at, CURRENT_TIMESTAMP) AS age, DATE_DIFF('DAY', created_at, CURRENT_TIMESTAMP) AS age2 FROM t"
+   "SELECT DATE_SUB('DAY', created_at, CURRENT_TIMESTAMP) AS age, DATE_SUB('DAY', created_at, CURRENT_TIMESTAMP) AS age2 FROM t"
   ],
   "postgres": [
    "SELECT CAST(TRUNC(CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(created_at AS TIMESTAMP)) AS DOUBLE PRECISION) / 86400) AS BIGINT) AS age, CAST(TRUNC(CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(created_at AS TIMESTAMP)) AS DOUBLE PRECISION) / 86400) AS BIGINT) AS age2 FROM t"
   ],
   "snowflake": [
-   "SELECT DATEDIFF(DAY, created_at, CURRENT_TIMESTAMP()) AS age, DATEDIFF(DAY, created_at, CURRENT_TIMESTAMP()) AS age2 FROM t"
+   "SELECT TRUNC(DATEDIFF(SECOND, created_at, CURRENT_TIMESTAMP()) / 86400) AS age, TRUNC(DATEDIFF(SECOND, created_at, CURRENT_TIMESTAMP()) / 86400) AS age2 FROM t"
   ],
   "bigquery": [
-   "SELECT DATE_DIFF(CURRENT_TIMESTAMP(), created_at, DAY) AS age, DATE_DIFF(CURRENT_TIMESTAMP(), created_at, DAY) AS age2 FROM t"
+   "SELECT DIV(TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), CAST(created_at AS TIMESTAMP), SECOND), 86400) AS age, DIV(TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), CAST(created_at AS TIMESTAMP), SECOND), 86400) AS age2 FROM t"
   ],
   "mysql": [
-   "SELECT DATEDIFF(CURRENT_TIMESTAMP(), created_at) AS age, DATEDIFF(CURRENT_TIMESTAMP(), created_at) AS age2 FROM t"
+   "SELECT TIMESTAMPDIFF(DAY, created_at, CURRENT_TIMESTAMP()) AS age, TIMESTAMPDIFF(DAY, created_at, CURRENT_TIMESTAMP()) AS age2 FROM t"
   ],
   "asql<-duckdb": [
-   "from t\nselect DATEDIFF(CURRENT_TIMESTAMP(), created_at, DAY) AS age, DATEDIFF(CURRENT_TIMESTAMP(), created_at, DAY) AS age2"
+   "from t\nselect DATE_SUB('DAY', created_at, CURRENT_TIMESTAMP()) AS age, DATE_SUB('DAY', created_at, CURRENT_TIMESTAMP()) AS age2"
   ]
  },
  "running_sum": {
@@ -2885,22 +2885,22 @@
  },
  "def_body_nested_calls": {
   "duckdb": [
-   "SELECT TRIM(REGEXP_REPLACE(LOWER(DATE_TRUNC('MONTH', d)), '[^a-z0-9]+', '-', 'g'), '-') AS m, DATE_DIFF('DAY', d, CURRENT_TIMESTAMP) AS s FROM t"
+   "SELECT TRIM(REGEXP_REPLACE(LOWER(DATE_TRUNC('MONTH', d)), '[^a-z0-9]+', '-', 'g'), '-') AS m, DATE_SUB('DAY', d, CURRENT_TIMESTAMP) AS s FROM t"
   ],
   "postgres": [
    "SELECT TRIM(BOTH '-' FROM REGEXP_REPLACE(LOWER(DATE_TRUNC('MONTH', d)), '[^a-z0-9]+', '-', 'g')) AS m, CAST(TRUNC(CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(d AS TIMESTAMP)) AS DOUBLE PRECISION) / 86400) AS BIGINT) AS s FROM t"
   ],
   "snowflake": [
-   "SELECT TRIM(REGEXP_REPLACE(LOWER(DATE_TRUNC('MONTH', d)), '[^a-z0-9]+', '-'), '-') AS m, DATEDIFF(DAY, d, CURRENT_TIMESTAMP()) AS s FROM t"
+   "SELECT TRIM(REGEXP_REPLACE(LOWER(DATE_TRUNC('MONTH', d)), '[^a-z0-9]+', '-'), '-') AS m, TRUNC(DATEDIFF(SECOND, d, CURRENT_TIMESTAMP()) / 86400) AS s FROM t"
   ],
   "bigquery": [
-   "SELECT TRIM(REGEXP_REPLACE(LOWER(DATE_TRUNC(d, MONTH)), '[^a-z0-9]+', '-'), '-') AS m, DATE_DIFF(CURRENT_TIMESTAMP(), d, DAY) AS s FROM t"
+   "SELECT TRIM(REGEXP_REPLACE(LOWER(DATE_TRUNC(d, MONTH)), '[^a-z0-9]+', '-'), '-') AS m, DIV(TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), CAST(d AS TIMESTAMP), SECOND), 86400) AS s FROM t"
   ],
   "mysql": [
-   "SELECT TRIM(BOTH '-' FROM REGEXP_REPLACE(LOWER(STR_TO_DATE(CONCAT(YEAR(d), ' ', MONTH(d), ' 1'), '%Y %c %e')), '[^a-z0-9]+', '-')) AS m, DATEDIFF(CURRENT_TIMESTAMP(), d) AS s FROM t"
+   "SELECT TRIM(BOTH '-' FROM REGEXP_REPLACE(LOWER(STR_TO_DATE(CONCAT(YEAR(d), ' ', MONTH(d), ' 1'), '%Y %c %e')), '[^a-z0-9]+', '-')) AS m, TIMESTAMPDIFF(DAY, d, CURRENT_TIMESTAMP()) AS s FROM t"
   ],
   "asql<-duckdb": [
-   "from t\nselect TRIM(REGEXP_REPLACE(LOWER(month(d)), '[^a-z0-9]+', '-', 'g'), '-') AS m, DATEDIFF(CURRENT_TIMESTAMP(), d, DAY) AS s"
+   "from t\nselect TRIM(REGEXP_REPLACE(LOWER(month(d)), '[^a-z0-9]+', '-', 'g'), '-') AS m, DATE_SUB('DAY', d, CURRENT_TIMESTAMP()) AS s"
   ]
  },
  "count_entity_select": {
@@ -4833,22 +4833,22 @@
  },
  "docs:coming-from/pandas.md#7": {
   "duckdb": [
-   "SELECT *, DATE_TRUNC('YEAR', order_date) AS year, DATE_TRUNC('MONTH', order_date) AS month, DAYOFWEEK(order_date) AS day_of_week, DATE_DIFF('DAY', order_date, CURRENT_TIMESTAMP) AS days_ago FROM orders"
+   "SELECT *, DATE_TRUNC('YEAR', order_date) AS year, DATE_TRUNC('MONTH', order_date) AS month, DAYOFWEEK(order_date) AS day_of_week, DATE_SUB('DAY', order_date, CURRENT_TIMESTAMP) AS days_ago FROM orders"
   ],
   "postgres": [
    "SELECT *, DATE_TRUNC('YEAR', order_date) AS year, DATE_TRUNC('MONTH', order_date) AS month, EXTRACT(DOW FROM order_date) AS day_of_week, CAST(TRUNC(CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(order_date AS TIMESTAMP)) AS DOUBLE PRECISION) / 86400) AS BIGINT) AS days_ago FROM orders"
   ],
   "snowflake": [
-   "SELECT *, DATE_TRUNC('YEAR', order_date) AS year, DATE_TRUNC('MONTH', order_date) AS month, (DAYOFWEEKISO(order_date) % 7) AS day_of_week, DATEDIFF(DAY, order_date, CURRENT_TIMESTAMP()) AS days_ago FROM orders"
+   "SELECT *, DATE_TRUNC('YEAR', order_date) AS year, DATE_TRUNC('MONTH', order_date) AS month, (DAYOFWEEKISO(order_date) % 7) AS day_of_week, TRUNC(DATEDIFF(SECOND, order_date, CURRENT_TIMESTAMP()) / 86400) AS days_ago FROM orders"
   ],
   "bigquery": [
-   "SELECT *, DATE_TRUNC(order_date, YEAR) AS year, DATE_TRUNC(order_date, MONTH) AS month, (EXTRACT(DAYOFWEEK FROM order_date) - 1) AS day_of_week, DATE_DIFF(CURRENT_TIMESTAMP(), order_date, DAY) AS days_ago FROM orders"
+   "SELECT *, DATE_TRUNC(order_date, YEAR) AS year, DATE_TRUNC(order_date, MONTH) AS month, (EXTRACT(DAYOFWEEK FROM order_date) - 1) AS day_of_week, DIV(TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), CAST(order_date AS TIMESTAMP), SECOND), 86400) AS days_ago FROM orders"
   ],
   "mysql": [
-   "SELECT *, STR_TO_DATE(CONCAT(YEAR(order_date), ' 1 1'), '%Y %c %e') AS year, STR_TO_DATE(CONCAT(YEAR(order_date), ' ', MONTH(order_date), ' 1'), '%Y %c %e') AS month, (DAYOFWEEK(order_date) - 1) AS day_of_week, DATEDIFF(CURRENT_TIMESTAMP(), order_date) AS days_ago FROM orders"
+   "SELECT *, STR_TO_DATE(CONCAT(YEAR(order_date), ' 1 1'), '%Y %c %e') AS year, STR_TO_DATE(CONCAT(YEAR(order_date), ' ', MONTH(order_date), ' 1'), '%Y %c %e') AS month, (DAYOFWEEK(order_date) - 1) AS day_of_week, TIMESTAMPDIFF(DAY, order_date, CURRENT_TIMESTAMP()) AS days_ago FROM orders"
   ],
   "asql<-duckdb": [
-   "from orders\nselect *,\n    year(order_date) AS year,\n    month(order_date) AS month,\n    DAY_OF_WEEK(order_date) AS day_of_week,\n    DATEDIFF(CURRENT_TIMESTAMP(), order_date, DAY) AS days_ago"
+   "from orders\nselect *,\n    year(order_date) AS year,\n    month(order_date) AS month,\n    DAY_OF_WEEK(order_date) AS day_of_week,\n    DATE_SUB('DAY', order_date, CURRENT_TIMESTAMP()) AS days_ago"
   ]
  },
  "docs:coming-from/r.md#1": {
@@ -7883,22 +7883,22 @@
  },
  "docs:syntax/dates.md#4": {
   "duckdb": [
-   "SELECT name, email, DATE_DIFF('DAY', last_login, CURRENT_TIMESTAMP) FROM users WHERE last_login >= CURRENT_TIMESTAMP - INTERVAL '7' DAY"
+   "SELECT name, email, DATE_SUB('DAY', last_login, CURRENT_TIMESTAMP) FROM users WHERE last_login >= CURRENT_TIMESTAMP - INTERVAL '7' DAY"
   ],
   "postgres": [
    "SELECT name, email, CAST(TRUNC(CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(last_login AS TIMESTAMP)) AS DOUBLE PRECISION) / 86400) AS BIGINT) FROM users WHERE last_login >= CURRENT_TIMESTAMP - INTERVAL '7 DAY'"
   ],
   "snowflake": [
-   "SELECT name, email, DATEDIFF(DAY, last_login, CURRENT_TIMESTAMP()) FROM users WHERE last_login >= CURRENT_TIMESTAMP() - INTERVAL '7 DAY'"
+   "SELECT name, email, TRUNC(DATEDIFF(SECOND, last_login, CURRENT_TIMESTAMP()) / 86400) FROM users WHERE last_login >= CURRENT_TIMESTAMP() - INTERVAL '7 DAY'"
   ],
   "bigquery": [
-   "SELECT name, email, DATE_DIFF(CURRENT_TIMESTAMP(), last_login, DAY) FROM users WHERE last_login >= CURRENT_TIMESTAMP() - INTERVAL '7' DAY"
+   "SELECT name, email, DIV(TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), CAST(last_login AS TIMESTAMP), SECOND), 86400) FROM users WHERE last_login >= CURRENT_TIMESTAMP() - INTERVAL '7' DAY"
   ],
   "mysql": [
-   "SELECT name, email, DATEDIFF(CURRENT_TIMESTAMP(), last_login) FROM users WHERE last_login >= CURRENT_TIMESTAMP() - INTERVAL '7' DAY"
+   "SELECT name, email, TIMESTAMPDIFF(DAY, last_login, CURRENT_TIMESTAMP()) FROM users WHERE last_login >= CURRENT_TIMESTAMP() - INTERVAL '7' DAY"
   ],
   "asql<-duckdb": [
-   "from users\nwhere last_login >= CURRENT_TIMESTAMP() - INTERVAL '7' DAY\nselect name, email, DATEDIFF(CURRENT_TIMESTAMP(), last_login, DAY)"
+   "from users\nwhere last_login >= CURRENT_TIMESTAMP() - INTERVAL '7' DAY\nselect name, email, DATE_SUB('DAY', last_login, CURRENT_TIMESTAMP())"
   ]
  },
  "docs:syntax/definitions.md#1": {

@@ -1506,6 +1506,18 @@ months_until_due_date
 | `minutes_since(col)` | `minutes_until(col)` |
 | `seconds_since(col)` | `seconds_until(col)` |
 
+#### What they count
+
+A date difference is the number of **whole units elapsed** from the earlier instant to the later one, and it is the same on every database. `months_since(d)` for January 31, evaluated on February 1, is 0, not 1: a month has not passed. December 31 to January 1 is 0 years, and 36 hours is 1 day. A difference in the other direction is negative and truncates toward zero (36 hours back is -1 day).
+
+- Seconds, minutes, hours, days and weeks come from the elapsed time: a day is 24 hours, a week is 7 days.
+- A month is complete once the later instant reaches the earlier one's day of the month and time of day. January 31 to February 29 is 0 months; to March 1 it is 1.
+- Years are whole months divided by 12: February 29, 2024 to February 28, 2025 is 11 months and 0 years.
+
+`datediff(end, start, unit)` is the same count between any two values (`datediff(shipped_at, ordered_at, day)`); `days_since(x)` is `datediff(now(), x, day)`. Each database gets the SQL that produces this count, which is not always its own `DATEDIFF`: DuckDB's, Snowflake's and Redshift's count the unit boundaries crossed (December 31 to January 1 is 1 year there).
+
+Not guaranteed to be equal across databases: a remainder under one second, the session time zone a value with a zone (such as `now()`) is read in when the other side has none, and the integer type of the result.
+
 **Example usage:**
 ```asql
 from users

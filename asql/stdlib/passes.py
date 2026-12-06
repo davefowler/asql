@@ -189,21 +189,12 @@ _compile(
     targets=["bigquery"],
     after=["relative_date_comparisons"],
 )
-# `weeks_since`: whole weeks, where the target's week difference is not that.
+# `days_since`, `months_until`, `datediff(end, start, unit)`: the whole units
+# elapsed, in each target's own SQL (see the module).
 _compile(
-    "weeks_as_days",
-    lambda ast, ctx: date_diff.transform_weeks_as_days(ast),
-    targets=["bigquery", "sqlite"],
-)
-_compile(
-    "mysql_date_diff",
-    lambda ast, ctx: date_diff.transform_mysql_date_diff(ast),
-    targets=["mysql"],
-)
-_compile(
-    "postgres_date_diff",
-    lambda ast, ctx: date_diff.transform_postgres_date_diff(ast),
-    targets=["postgres"],
+    "whole_unit_differences",
+    lambda ast, ctx: date_diff.transform_whole_unit_differences(ast, ctx.target or ""),
+    targets=list(date_diff.WHOLE_UNIT_TARGETS),
 )
 # Snowflake's TRY_CAST takes text only; sqlglot would print a plain CAST.
 _compile(

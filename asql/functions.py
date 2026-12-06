@@ -59,6 +59,63 @@ def build_date_diff(unit: str, from_col: bool = True) -> t.Callable[..., t.Any]:
     return builder
 
 
+DATE_DIFF_UNITS = frozenset(
+    {"SECOND", "MINUTE", "HOUR", "DAY", "WEEK", "MONTH", "YEAR"}
+)
+
+
+def _date_diff_unit(arg: t.Any) -> str | None:
+    """The unit an argument names (`day`, `'days'`, `MONTH`), or None."""
+    if isinstance(arg, exp.Column) and arg.table:
+        return None
+    if not isinstance(arg, (exp.Column, exp.Var, exp.Literal)):
+        return None
+    if isinstance(arg, exp.Literal) and not arg.is_string:
+        return None
+    name = arg.name.upper()
+    for candidate in (name, name.removesuffix("S")):
+        if candidate in DATE_DIFF_UNITS:
+            return candidate
+    return None
+
+
+def build_two_date_diff(args: list[t.Any]) -> exp.DateDiff | None:
+    """`datediff(end, start, unit)`: whole units from start to end.
+
+    Also read: `datediff(end, start)` in days, and the unit first, as DuckDB
+    and Snowflake write it (`date_diff('day', start, end)`). sqlglot's own
+    builder takes the unit string of that form for an operand.
+    """
+    if len(args) == 2:
+        return exp.DateDiff(this=args[0], expression=args[1])
+    if len(args) != 3:
+        return None
+    first, second, third = args
+    unit = _date_diff_unit(third)
+    if unit is not None:
+        return exp.DateDiff(this=first, expression=second, unit=exp.var(unit))
+    unit = _date_diff_unit(first)
+    if unit is not None:
+        return exp.DateDiff(this=third, expression=second, unit=exp.var(unit))
+    if isinstance(first, exp.Literal) and first.is_string:
+        # A unit ASQL does not define (`'quarter'`): the target's own count.
+        return exp.DateDiff(
+            this=third, expression=second, unit=exp.var(first.name.upper())
+        )
+    return exp.DateDiff(this=first, expression=second, unit=third)
+
+
+def build_date_sub(args: list[t.Any]) -> exp.Expr:
+    """DuckDB's `date_sub('unit', start, end)` is the whole units elapsed,
+    which is what ASQL compiles a date difference to there: read it back as
+    one. Any other call is SQL's DATE_SUB(date, interval)."""
+    if len(args) == 3 and isinstance(args[0], exp.Literal) and args[0].is_string:
+        unit = _date_diff_unit(args[0])
+        if unit is not None:
+            return exp.DateDiff(this=args[2], expression=args[1], unit=exp.var(unit))
+    return exp.DateSub.from_arg_list(args)
+
+
 # Auto-alias names the node after the ASQL function written (`month(x)` →
 # `month_x`), not the SQL it compiles to, so a hand-written DATE_TRUNC keeps
 # its `date_trunc_x` alias.

@@ -1,89 +1,307 @@
-"""`weeks_since` and the other date differences where the target's own
-function does not count whole elapsed units."""
+"""Date differences: whole elapsed units on every target.
+
+`days_since(x)`, `months_until(x)` and `datediff(end, start, unit)` count the
+whole units elapsed from start to end, truncated toward zero: 36 hours is 1
+day, Jan 31 to Feb 1 is 0 months, Dec 31 to Jan 1 is 0 years. The targets'
+own functions disagree (DuckDB's, Snowflake's and Redshift's DATEDIFF count
+the unit boundaries crossed; a PostgreSQL cast rounds), so each target gets
+the SQL that produces that meaning:
+
+- Seconds to weeks come from the elapsed time, divided with truncation.
+- Months are the month boundaries crossed, less one when the later instant
+  is earlier in its month (day and time of day) than the earlier one is in
+  its own; years are whole months divided by 12.
+
+Not the same on every target: sub-second remainders (some engines count
+second boundaries), the session time zone a zoned value is read in, and the
+integer type of the result.
+"""
 
 from __future__ import annotations
 
+import dataclasses
+import typing as t
+
 from sqlglot import exp
 
+ELAPSED_SECONDS = {
+    "SECOND": 1,
+    "MINUTE": 60,
+    "HOUR": 3600,
+    "DAY": 86400,
+    "WEEK": 604800,
+}
+CALENDAR_MONTHS = {"MONTH": 1, "YEAR": 12}
+UNITS = frozenset(ELAPSED_SECONDS) | frozenset(CALENDAR_MONTHS)
 
-def _week_diffs(ast: exp.Expr) -> list[exp.DateDiff]:
-    return [
-        node
-        for node in ast.find_all(exp.DateDiff)
-        if node.text("unit").upper() == "WEEK"
-    ]
-
-
-def _replace(ast: exp.Expr, node: exp.Expr, new: exp.Expr) -> exp.Expr:
-    if node is ast:
-        return new
-    node.replace(new)
-    return ast
+Binary = t.Callable[[exp.Expr, exp.Expr], exp.Expr]
+Unary = t.Callable[[exp.Expr], exp.Expr]
 
 
-def transform_weeks_as_days(ast: exp.Expr) -> exp.Expr:
-    """Whole weeks as whole days divided by 7, with integer division.
+def unit_of(node: exp.DateDiff) -> str:
+    """The unit in upper case; a difference with no unit is in days."""
+    return (node.text("unit") or "DAY").upper()
 
-    BigQuery's DATE_DIFF(..., WEEK) counts the Sundays crossed (Saturday to
-    Sunday is 1), which sqlglot refuses to print for a week difference, and
-    SQLite has no week difference at all. The day difference is the one the
-    target already gets for `days_since`, so it is valid for the same operands.
-    """
-    for node in _week_diffs(ast):
-        days = node.copy()
-        days.set("unit", exp.var("DAY"))
-        ast = _replace(
-            ast, node, exp.IntDiv(this=days, expression=exp.Literal.number(7))
+
+def _number(value: int) -> exp.Expr:
+    return exp.Literal.number(value)
+
+
+# DateTrunc's constructor is untyped in sqlglot.
+_date_trunc: t.Callable[..., exp.Expr] = exp.DateTrunc
+
+
+def _var_diff(unit: str) -> Binary:
+    """The target's own DATEDIFF, which sqlglot spells for it."""
+    return lambda end, start: exp.DateDiff(
+        this=end.copy(), expression=start.copy(), unit=exp.var(unit)
+    )
+
+
+def _truncated(dividend: exp.Expr, divisor: int) -> exp.Expr:
+    return exp.func(
+        "TRUNC", exp.Div(this=dividend, expression=_number(divisor), typed=False)
+    )
+
+
+def _integer_division(dividend: exp.Expr, divisor: int) -> exp.Expr:
+    return exp.IntDiv(this=dividend, expression=_number(divisor))
+
+
+def _same(operand: exp.Expr) -> exp.Expr:
+    return operand.copy()
+
+
+@dataclasses.dataclass(frozen=True)
+class _Target:
+    """How one target spells the pieces a whole-unit difference is made of."""
+
+    # (end, start) → elapsed seconds; None when `native` covers those units.
+    seconds: Binary | None
+    # (dividend, divisor) → quotient truncated toward zero.
+    divide: t.Callable[[exp.Expr, int], exp.Expr]
+    # (end, start) → month boundaries crossed.
+    months: Binary
+    # x → how far x is into its month, as something that orders.
+    in_month: Unary
+    # x → x as a value that compares with the other operand.
+    instant: Unary = _same
+    # (unit, end, start) → whole seconds-to-weeks units, when the target has
+    # a function that already means that.
+    native: t.Callable[[str, exp.Expr, exp.Expr], exp.Expr] | None = None
+
+    def whole_months(self, end: exp.Expr, start: exp.Expr) -> exp.Expr:
+        """Month boundaries crossed, less the month that is not complete."""
+        later = exp.GT(this=self.instant(end), expression=self.instant(start))
+        earlier = exp.LT(this=self.instant(end), expression=self.instant(start))
+        short = exp.LT(this=self.in_month(end), expression=self.in_month(start))
+        long = exp.GT(this=self.in_month(end), expression=self.in_month(start))
+        incomplete = (
+            exp.Case()
+            .when(exp.and_(later, short), _number(1))
+            .when(exp.and_(earlier, long), exp.Neg(this=_number(1)))
+            .else_(_number(0))
         )
-    return ast
+        return exp.paren(exp.Sub(this=self.months(end, start), expression=incomplete))
+
+    def whole_units(self, unit: str, end: exp.Expr, start: exp.Expr) -> exp.Expr:
+        if unit in CALENDAR_MONTHS:
+            months = self.whole_months(end, start)
+            return months if unit == "MONTH" else self.divide(months, 12)
+        if self.native is not None:
+            return self.native(unit, end, start)
+        assert self.seconds is not None
+        seconds = self.seconds(end, start)
+        if unit == "SECOND":
+            return seconds
+        return self.divide(seconds, ELAPSED_SECONDS[unit])
 
 
-def transform_mysql_date_diff(ast: exp.Expr) -> exp.Expr:
-    """MySQL's DATEDIFF(a, b) takes no unit and returns days, so every unit
-    but the day is TIMESTAMPDIFF(unit, b, a): the whole units elapsed."""
-    for node in list(ast.find_all(exp.DateDiff)):
-        unit = node.text("unit").upper()
-        if unit and unit != "DAY":
-            ast = _replace(
-                ast,
-                node,
-                exp.TimestampDiff(
-                    this=node.this.copy(),
-                    expression=node.expression.copy(),
-                    unit=exp.var(unit),
-                ),
-            )
-    return ast
+def _microseconds_into_month(operand: Unary) -> Unary:
+    """DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', x), x): at this grain a
+    boundary count is the elapsed time."""
+
+    def in_month(x: exp.Expr) -> exp.Expr:
+        return exp.DateDiff(
+            this=operand(x),
+            expression=_date_trunc(this=operand(x), unit=exp.Literal.string("MONTH")),
+            unit=exp.var("MICROSECOND"),
+        )
+
+    return in_month
 
 
-_SECONDS = {"SECOND": 1, "MINUTE": 60, "HOUR": 3600, "DAY": 86400, "WEEK": 604800}
+def _timestamp(x: exp.Expr) -> exp.Expr:
+    return exp.cast(x.copy(), exp.DataType.Type.TIMESTAMP)
 
 
-def transform_postgres_date_diff(ast: exp.Expr) -> exp.Expr:
-    """Whole seconds to weeks on PostgreSQL: truncate, then cast.
+# DuckDB: DATE_SUB(part, start, end) is the number of complete parts between
+# the two values for seconds to weeks (a day is 24 hours). For months
+# it counts Jan 31 → Feb 29 as complete because Feb 29 ends its month, so
+# months use the boundary count (DATE_DIFF) and the rule above.
+_DUCKDB = _Target(
+    seconds=None,
+    # Written out: sqlglot spells a TimestampDiff in days as hours `// 24`.
+    native=lambda unit, end, start: exp.Anonymous(
+        this="DATE_SUB",
+        expressions=[exp.Literal.string(unit), start.copy(), end.copy()],
+    ),
+    divide=_integer_division,  # `//` truncates toward zero
+    months=_var_diff("MONTH"),
+    in_month=_microseconds_into_month(_timestamp),
+)
+
+# Snowflake and Redshift: DATEDIFF(part, start, end) counts the part's
+# boundaries crossed (on Snowflake DATEDIFF(year, '2020-12-31', '2021-01-01')
+# is 1; Redshift's reference says as much in those words). In seconds
+# that is the elapsed time up to the sub-second remainder, and `/` then TRUNC
+# is truncation on both (Redshift's sqlglot spelling divides as DOUBLE).
+_BOUNDARY_COUNTING = _Target(
+    seconds=_var_diff("SECOND"),
+    divide=_truncated,
+    months=_var_diff("MONTH"),
+    in_month=_microseconds_into_month(_same),
+)
+
+
+def _bigquery_timestamp(x: exp.Expr) -> exp.Expr:
+    if isinstance(x, exp.CurrentTimestamp):
+        return x.copy()
+    return exp.cast(x.copy(), exp.DataType.Type.TIMESTAMPTZ)
+
+
+def _bigquery_datetime(x: exp.Expr) -> exp.Expr:
+    return exp.cast(x.copy(), exp.DataType.Type.DATETIME)
+
+
+# BigQuery: the DIFF functions take one operand type each, so both sides are
+# cast (CAST accepts DATE, DATETIME, TIMESTAMP and STRING). TIMESTAMP_DIFF in
+# SECOND is the elapsed seconds; DIV is integer division, truncating toward
+# zero. DATETIME_DIFF counts the part boundaries crossed, which is the
+# month count wanted, and in MICROSECOND from DATETIME_TRUNC(x, MONTH) it is
+# the position in the month.
+_BIGQUERY = _Target(
+    seconds=lambda end, start: exp.TimestampDiff(
+        this=_bigquery_timestamp(end),
+        expression=_bigquery_timestamp(start),
+        unit=exp.var("SECOND"),
+    ),
+    divide=_integer_division,
+    months=lambda end, start: exp.DatetimeDiff(
+        this=_bigquery_datetime(end),
+        expression=_bigquery_datetime(start),
+        unit=exp.var("MONTH"),
+    ),
+    in_month=lambda x: exp.DatetimeDiff(
+        this=_bigquery_datetime(x),
+        expression=exp.DatetimeTrunc(this=_bigquery_datetime(x), unit=exp.var("MONTH")),
+        unit=exp.var("MICROSECOND"),
+    ),
+    instant=_bigquery_datetime,
+)
+
+
+def _strftime(fmt: str, x: exp.Expr) -> exp.Expr:
+    return exp.func("STRFTIME", exp.Literal.string(fmt), x.copy())
+
+
+def _sqlite_integer(fmt: str, x: exp.Expr) -> exp.Expr:
+    return exp.cast(_strftime(fmt, x), exp.DataType.Type.INT)
+
+
+def _sqlite_month_number(x: exp.Expr) -> exp.Expr:
+    return exp.Add(
+        this=exp.Mul(this=_sqlite_integer("%Y", x), expression=_number(12)),
+        expression=_sqlite_integer("%m", x),
+    )
+
+
+# SQLite has no date difference. strftime('%s', x) is x in whole seconds
+# since 1970 (JULIANDAY differences are floating point: seven days can come
+# out as 6.999...), and `/` between integers truncates toward zero. The
+# position in the month is the zero-padded text 'DD HH:MM:SS.SSS'.
+_SQLITE = _Target(
+    seconds=lambda end, start: exp.paren(
+        exp.Sub(
+            this=_sqlite_integer("%s", end), expression=_sqlite_integer("%s", start)
+        )
+    ),
+    divide=lambda dividend, divisor: exp.Div(
+        this=dividend, expression=_number(divisor), typed=True
+    ),
+    months=lambda end, start: exp.paren(
+        exp.Sub(
+            this=exp.paren(_sqlite_month_number(end)),
+            expression=exp.paren(_sqlite_month_number(start)),
+        )
+    ),
+    in_month=lambda x: _strftime("%d %H:%M:%f", x),
+    instant=lambda x: exp.func("JULIANDAY", x.copy()),
+)
+
+_TARGETS = {
+    "duckdb": _DUCKDB,
+    "snowflake": _BOUNDARY_COUNTING,
+    "redshift": _BOUNDARY_COUNTING,
+    "bigquery": _BIGQUERY,
+    "sqlite": _SQLITE,
+}
+WHOLE_UNIT_TARGETS = (*_TARGETS, "mysql", "postgres")
+
+
+def _mysql(unit: str, end: exp.Expr, start: exp.Expr) -> exp.Expr:
+    """TIMESTAMPDIFF(unit, start, end) is the whole units elapsed: MySQL
+    takes the month difference and drops one when the end's day and time are
+    before the start's (`TIMESTAMPDIFF(MONTH, '2012-05-31', '2012-06-30')` is
+    0), and seconds to weeks come from the elapsed seconds. DATEDIFF(a, b),
+    which sqlglot prints, is the calendar dates crossed, whatever the unit.
+    """
+    return exp.TimestampDiff(
+        this=end.copy(), expression=start.copy(), unit=exp.var(unit)
+    )
+
+
+def _postgres(unit: str, end: exp.Expr, start: exp.Expr) -> exp.Expr | None:
+    """Seconds to weeks: the epoch of the difference, truncated, then cast.
 
     sqlglot prints `CAST(EXTRACT(epoch FROM a - b) / 86400 AS BIGINT)`, and a
     PostgreSQL cast to BIGINT rounds: 40 hours came out as 2 days. Months and
-    years, which it reads from AGE() as whole numbers, are left to it.
+    years it reads from AGE(), which is the whole-month rule already (AGE of
+    Jan 31 to Feb 29 is 29 days), so they are left to it.
     """
+    seconds = ELAPSED_SECONDS.get(unit)
+    if seconds is None:
+        return None
+    elapsed: exp.Expr = exp.Extract(
+        this=exp.var("epoch"),
+        expression=exp.Sub(this=_timestamp(end), expression=_timestamp(start)),
+    )
+    if seconds != 1:
+        elapsed = exp.Div(this=elapsed, expression=_number(seconds))
+    return exp.cast(exp.func("TRUNC", elapsed), exp.DataType.Type.BIGINT)
+
+
+def transform_whole_unit_differences(ast: exp.Expr, target: str) -> exp.Expr:
+    """Replace each date difference in a unit ASQL defines with the target's
+    SQL for the whole units elapsed. Other units (`quarter`, `millisecond`)
+    stay the target's own DATEDIFF."""
     for node in list(ast.find_all(exp.DateDiff)):
-        seconds = _SECONDS.get((node.text("unit") or "DAY").upper())
-        if seconds is None:
+        unit = unit_of(node)
+        if unit not in UNITS:
             continue
-        elapsed: exp.Expr = exp.Extract(
-            this=exp.var("epoch"),
-            expression=exp.Sub(
-                this=exp.cast(node.this.copy(), exp.DataType.Type.TIMESTAMP),
-                expression=exp.cast(
-                    node.expression.copy(), exp.DataType.Type.TIMESTAMP
-                ),
-            ),
-        )
-        if seconds != 1:
-            elapsed = exp.Div(this=elapsed, expression=exp.Literal.number(seconds))
-        ast = _replace(
-            ast,
-            node,
-            exp.cast(exp.func("TRUNC", elapsed), exp.DataType.Type.BIGINT),
-        )
+        end, start = node.this, node.expression
+        spelled: exp.Expr | None
+        if target == "mysql":
+            spelled = _mysql(unit, end, start)
+        elif target == "postgres":
+            spelled = _postgres(unit, end, start)
+        else:
+            spelled = _TARGETS[target].whole_units(unit, end, start)
+        if spelled is None:
+            continue
+        spelled.comments = node.comments
+        if node is ast:
+            ast = spelled
+        else:
+            node.replace(spelled)
     return ast
