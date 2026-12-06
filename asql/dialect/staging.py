@@ -33,10 +33,17 @@ def unwrap_spine(key: exp.Expr) -> exp.Expr:
     return key
 
 
+# sqlglot files these under AggFunc, and they exist only over a window:
+# `prior(x)` is a LAG whose OVER a later pass writes.
+WINDOW_ONLY = (exp.Lag, exp.Lead, exp.FirstValue, exp.LastValue, exp.NthValue)
+
+
 def has_aggregate(node: exp.Expr) -> bool:
     """Whether `node` computes an aggregate of its own query's rows: an
     aggregate function that is not a window's and not inside a subquery."""
     for found in node.find_all(exp.AggFunc):
+        if isinstance(found, WINDOW_ONLY):
+            continue
         current: exp.Expr = found
         while current is not node and not isinstance(
             current.parent, (exp.Window, exp.Query)

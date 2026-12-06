@@ -567,11 +567,6 @@ XFAIL: dict[Key, str] = {
     ): "different columns",
     (
         "except e{n}",
-        "top 2 by id",
-        "select sum(val) as val, min(id) as id, max(grp) as grp",
-    ): 'the staged form is rejected (Binder Error: column "id" must appear in the GROUP BY clause or must be part of a',
-    (
-        "except e{n}",
         "unpivot p{n}, q{n} into name{n}, value{n}",
         "left join u as u{n} on grp = u{n}.g",
     ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
@@ -680,24 +675,11 @@ XFAIL: dict[Key, str] = {
     ): "different columns",
     ("limit 3", "offset 2", "deduplicate by grp order by -val, -id"): "different rows",
     (
-        "limit 3",
-        "select id, grp, val, row_number() over (order by -val, id) as rw{n}",
-    ): "different rows",
-    (
-        "limit 3",
-        "select sum(val) as val, min(id) as id, max(grp) as grp",
-    ): "different rows",
-    (
         "number by -val, id as rn{n}",
         "pivot sum(w) by kind values ('x', 'y')",
         "right join u as u{n} on grp = u{n}.g",
     ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
     ("number by -val, id as rn{n}", "top 2 by id", "offset 2"): "different rows",
-    (
-        "number by -val, id as rn{n}",
-        "top 2 by id",
-        "select id, grp, val, row_number() over (order by -val, id) as rw{n}",
-    ): "different rows",
     (
         "offset 2",
         "?& u as u{n} on grp = u{n}.g",
@@ -715,19 +697,6 @@ XFAIL: dict[Key, str] = {
     ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
     (
         "offset 2",
-        "select id, grp, val, row_number() over (order by -val, id) as rw{n}",
-    ): "different rows",
-    (
-        "offset 2",
-        "select sum(val) as val, min(id) as id, max(grp) as grp",
-    ): "different rows",
-    (
-        "offset 2",
-        "select sum(val) as val, min(id) as id, max(grp) as grp",
-        "extend val * 2 as x{n}",
-    ): "different rows",
-    (
-        "offset 2",
         "unpivot p{n}, q{n} into name{n}, value{n}",
         "sample 100%",
     ): 'invalid: Parser Error: syntax error at or near "TABLESAMPLE"',
@@ -742,20 +711,6 @@ XFAIL: dict[Key, str] = {
         "explode tags as tag{n}",
         "join u as u{n} on grp = u{n}.g",
     ): "different columns",
-    (
-        "order by -val, id",
-        "limit 3",
-        "select sum(val) as val, min(id) as id, max(grp) as grp",
-    ): 'the folded form is rejected (Binder Error: column "val" must appear in the GROUP BY clause or must be part of ',
-    (
-        "order by -val, id",
-        "select sum(val) as val, min(id) as id, max(grp) as grp",
-    ): 'the folded form is rejected (Binder Error: column "val" must appear in the GROUP BY clause or must be part of ',
-    (
-        "order by -val, id",
-        "select sum(val) as val, min(id) as id, max(grp) as grp",
-        "&? u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: column "val" must appear in the GROUP BY clause or must be part of ',
     ("order by -val, id", "top 2 by id"): "different rows",
     (
         "order by -val, id",
@@ -779,21 +734,7 @@ XFAIL: dict[Key, str] = {
         "select grp",
         "order by -val, id",
     ): 'the folded form is rejected (Binder Error: Referenced column "val" not found in FROM clause!)',
-    (
-        "order by id",
-        "select sum(val) as val, min(id) as id, max(grp) as grp",
-    ): 'the folded form is rejected (Binder Error: column "id" must appear in the GROUP BY clause or must be part of a',
-    (
-        "order by id",
-        "select sum(val) as val, min(id) as id, max(grp) as grp",
-        "where val > 25",
-    ): 'the folded form is rejected (Binder Error: column "id" must appear in the GROUP BY clause or must be part of a',
     ("order by id", "top 2 by id"): "different rows",
-    (
-        "per grp number by id as n{n}",
-        "offset 2",
-        "select id, grp, val, row_number() over (order by -val, id) as rw{n}",
-    ): "different rows",
     (
         "per grp number by id as n{n}",
         "unpivot p{n}, q{n} into name{n}, value{n}",
@@ -963,11 +904,6 @@ XFAIL: dict[Key, str] = {
         "left join u as u{n} on grp = u{n}.g",
     ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
     (
-        "select * |",
-        "top 2 by id",
-        "select sum(val) as val, min(id) as id, max(grp) as grp",
-    ): 'the folded form is rejected (Binder Error: column "id" must appear in the GROUP BY clause or must be part of a',
-    (
         "select grp",
         "order by id",
         "sample 100%",
@@ -981,11 +917,6 @@ XFAIL: dict[Key, str] = {
         "select grp",
         "top 2 by id",
     ): 'the staged form is rejected (Binder Error: Referenced column "id" not found in FROM clause!)',
-    (
-        "select id, grp, 100 - val as val",
-        "offset 2",
-        "select id, grp, val, row_number() over (order by -val, id) as rw{n}",
-    ): "different rows",
     (
         "select id, grp, 100 - val as val",
         "select grp",
@@ -1007,29 +938,11 @@ XFAIL: dict[Key, str] = {
     ): 'invalid: Parser Error: syntax error at or near "TABLESAMPLE"',
     (
         "stash as s{n}",
-        "limit 3",
-        "select id, grp, val, row_number() over (order by -val, id) as rw{n}",
-    ): "different rows",
-    (
-        "stash as s{n}",
         "unpivot p{n}, q{n} into name{n}, value{n}",
         "?&? u as u{n} on grp = u{n}.g",
     ): 'the folded form is rejected (Binder Error: Referenced table "s1" not found!)',
     ("top 2 by id", "offset 2"): "different rows",
     ("top 2 by id", "offset 2", "explode tags as tag{n}"): "different rows",
-    (
-        "top 2 by id",
-        "select id, grp, val, row_number() over (order by -val, id) as rw{n}",
-    ): "different rows",
-    (
-        "top 2 by id",
-        "select sum(val) as val, min(id) as id, max(grp) as grp",
-    ): 'the folded form is rejected (Binder Error: column "id" must appear in the GROUP BY clause or must be part of a',
-    (
-        "top 2 by id",
-        "select sum(val) as val, min(id) as id, max(grp) as grp",
-        "extend val * 2 as x{n}",
-    ): 'the folded form is rejected (Binder Error: column "id" must appear in the GROUP BY clause or must be part of a',
     (
         "unpivot p{n}, q{n} into name{n}, value{n}",
         "& u as u{n} on grp = u{n}.g",
@@ -1365,6 +1278,43 @@ class TestASecondQualifyReadsTheRowsTheFirstKept:
         ) == [
             "SELECT g FROM dup QUALIFY ROW_NUMBER() OVER "
             "(PARTITION BY g ORDER BY x NULLS FIRST) = 1"
+        ]
+
+
+class TestSelectOfAllTheRows:
+    """A `select` may follow a `limit` or an `order by` on the same SELECT
+    when it computes each output row from one row. With an aggregate or a
+    window function it reads all the rows so far."""
+
+    @pytest.mark.parametrize(
+        ("steps", "expected"),
+        [
+            # Was SELECT COUNT(*) FROM a LIMIT 3: five.
+            ("limit 3 select count(*) as n", [(3,)]),
+            ("offset 3 select count(*) as n", [(2,)]),
+            # Was numbered over the five rows, then cut: 5, 4, 3.
+            (
+                "limit 3 select x, row_number() over (order by -x) as r",
+                [(1, 3), (2, 2), (3, 1)],
+            ),
+            # Was SELECT SUM(x) FROM a ORDER BY x, which no database takes.
+            ("order by x select sum(x) as s", [(15,)]),
+            ("limit 3 select distinct x * 0 as z", [(0,)]),
+        ],
+    )
+    def test_reads_the_rows_so_far(
+        self, dup: duckdb.DuckDBPyConnection, steps: str, expected: list[t.Any]
+    ) -> None:
+        assert _rows(dup, f"from a {steps}") == expected
+
+    def test_a_row_wise_select_still_folds(self) -> None:
+        assert asql.transpile("from a order by x limit 3 select x * 2 as y") == [
+            "SELECT x * 2 AS y FROM a ORDER BY x NULLS FIRST LIMIT 3"
+        ]
+
+    def test_the_select_of_a_group_by_is_its_projection(self) -> None:
+        assert asql.transpile("from dup group by g select g, count(*) as n") == [
+            "SELECT g, COUNT(*) AS n FROM dup GROUP BY g"
         ]
 
 

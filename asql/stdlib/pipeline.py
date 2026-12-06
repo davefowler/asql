@@ -174,15 +174,31 @@ def order_by(p: ASQLParser, query: exp.Query) -> exp.Query:
 
 
 def select(p: ASQLParser, query: exp.Query) -> exp.Query:
-    """Parse SELECT clause."""
-    # Support `select distinct ...` inside ASQL SELECT stage
-    if p._match(TokenType.DISTINCT):
+    """`select expression, ...`, or `select distinct ...`.
+
+    A projection of one row at a time may follow a `limit` or an `order by`.
+    One with an aggregate folds the rows so far as a `group by` does, and one
+    with a window function reads them all: `limit 3 select count(*)` counts
+    three rows. (Not the `select` of a `group by k`, which is that
+    grouping's projection.)
+    """
+    distinct_at = p._index if p._match(TokenType.DISTINCT) else None
+    if distinct_at is not None and p._match(TokenType.ON):
+        p._retreat(distinct_at + 1)
         query = distinct(p, query)
+        distinct_at = None
     expressions = p.parse_step_projections()
     if not expressions:
         p.raise_coded(
             dx.MISSING_EXPRESSION, what="at least one expression", after="select"
         )
+    if not query.args.get("group"):
+        if any(staging.has_aggregate(each) for each in expressions):
+            query = p.stage_for(query, "group")
+        elif any(each.find(exp.Window, *staging.WINDOW_ONLY) for each in expressions):
+            query = p.stage_for(query, "window")
+    if distinct_at is not None:
+        query.set("distinct", exp.Distinct())
 
     p.apply_star_column_override(expressions, staging.pipe_cte_output_columns(query))
 
