@@ -186,3 +186,14 @@ class TestFunctionTables:
         assert asql.transpile("from t select third x as y", plugins=[mine]) == [
             "SELECT (x / 3) AS y FROM t"
         ]
+
+
+@pytest.mark.parametrize(
+    "table", ["function_builders", "natural_functions", "spoken_functions"]
+)
+def test_the_function_tables_are_read_only(table):
+    """One table is built per registry and handed to every caller."""
+    functions = getattr(REGISTRY, table)()
+    assert functions is getattr(REGISTRY, table)()
+    with pytest.raises(TypeError):
+        functions["MINE"] = lambda *args: exp.Null()

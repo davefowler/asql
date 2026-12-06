@@ -230,13 +230,18 @@ have a column of that name. Two more arguments say where the word is the
 step; ASQL's own steps use them (`rank by`, `stash as`, `sample 10`):
 
 ```python
+from sqlglot.tokens import TokenType
+
 from asql.core import followed_by
 
 @mine.step("score", guard=followed_by("BY"))        # score by points
 def score(p, query): ...
 
-@mine.step("tail", starts_with=lambda p: p._next.token_type == TokenType.NUMBER)
-def tail(p, query): ...                             # tail 5
+def a_number_follows(p):
+    return p._next is not None and p._next.token_type == TokenType.NUMBER
+
+@mine.step("tail", starts_with=a_number_follows)    # tail 5
+def tail(p, query): ...
 ```
 
 - `guard` is asked wherever the word appears: where it says no, the word is a

@@ -4099,6 +4099,66 @@
    "/* header */\nfrom /* source */\norders\n& customers on orders.cid = /* join */\ncustomers.id\nwhere amount > /* filter */\n10 AND status = /* two\nlines */\n'x'\ngroup by region\nhaving total > /* having */\n5\nselect region, SUM(amount) AS total\norder by -/* order */\ntotal\nlimit /* limit */\n10"
   ]
  },
+ "day_of_week_call": {
+  "duckdb": [
+   "SELECT DAYOFWEEK(d) AS dow FROM t"
+  ],
+  "postgres": [
+   "SELECT EXTRACT(DOW FROM d) AS dow FROM t"
+  ],
+  "snowflake": [
+   "SELECT DAYOFWEEK(d) AS dow FROM t"
+  ],
+  "bigquery": [
+   "SELECT EXTRACT(DAYOFWEEK FROM d) AS dow FROM t"
+  ],
+  "mysql": [
+   "SELECT DAYOFWEEK(d) AS dow FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect DAY_OF_WEEK(d) AS dow"
+  ]
+ },
+ "day_of_week_spoken": {
+  "duckdb": [
+   "SELECT DAYOFWEEK(d) AS dow FROM t"
+  ],
+  "postgres": [
+   "SELECT EXTRACT(DOW FROM d) AS dow FROM t"
+  ],
+  "snowflake": [
+   "SELECT DAYOFWEEK(d) AS dow FROM t"
+  ],
+  "bigquery": [
+   "SELECT EXTRACT(DAYOFWEEK FROM d) AS dow FROM t"
+  ],
+  "mysql": [
+   "SELECT DAYOFWEEK(d) AS dow FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect DAY_OF_WEEK(d) AS dow"
+  ]
+ },
+ "day_of_week_group": {
+  "duckdb": [
+   "SELECT DAYOFWEEK(d) AS day_of_week_d, COUNT(*) AS n FROM t GROUP BY DAYOFWEEK(d)"
+  ],
+  "postgres": [
+   "SELECT EXTRACT(DOW FROM d) AS day_of_week_d, COUNT(*) AS n FROM t GROUP BY EXTRACT(DOW FROM d)"
+  ],
+  "snowflake": [
+   "SELECT DAYOFWEEK(d) AS day_of_week_d, COUNT(*) AS n FROM t GROUP BY DAYOFWEEK(d)"
+  ],
+  "bigquery": [
+   "SELECT EXTRACT(DAYOFWEEK FROM d) AS day_of_week_d, COUNT(*) AS n FROM t GROUP BY EXTRACT(DAYOFWEEK FROM d)"
+  ],
+  "mysql": [
+   "SELECT DAYOFWEEK(d) AS day_of_week_d, COUNT(*) AS n FROM t GROUP BY DAYOFWEEK(d)"
+  ],
+  "asql<-duckdb": [
+   "from t\ngroup by DAY_OF_WEEK(d)\nselect DAY_OF_WEEK(d) AS day_of_week_d, # AS n"
+  ]
+ },
  "playground:pipe:Complete Analytics Query": {
   "duckdb": [
    "/* ASQL queries read top-to-bottom like a pipeline */ /* Each line transforms the data from the previous step */ SELECT region, SUM(amount) AS sum_amount, COUNT(*) AS order_count, AVG(amount) AS avg_amount FROM orders /* Start with a table (not SELECT) */ WHERE status = 'completed' AND amount > 100 /* AND combines conditions */ AND NOT customer_id IS NULL /* NULL checking */ AND created_at >= /* @ prefix for date literals */ CAST('2024-01-01' AS DATE) AND created_at < /* Natural relative dates */ CURRENT_TIMESTAMP - INTERVAL '30' DAY GROUP BY region ORDER BY sum_amount /* - prefix for descending */ DESC LIMIT 10 /* Top 10 regions */"

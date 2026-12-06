@@ -65,12 +65,13 @@ def _queries() -> list[str]:
 
 def _compilable(queries: list[str], **kwargs: object) -> list[str]:
     import asql
+    from asql.errors import ASQLError
 
     kept = []
     for query in queries:
         try:
             asql.transpile(query, **kwargs)  # type: ignore[arg-type]
-        except Exception:  # noqa: BLE001, S112 - an example that needs a schema
+        except ASQLError:  # an example that needs a schema; a crash is not one
             continue
         kept.append(query)
     return kept

@@ -558,7 +558,7 @@ def sample(p: ASQLParser, query: exp.Select) -> exp.Query:
         or not is_plain_star_projection(query)
         or (percent and query.args.get("joins"))
     ):
-        query = t.cast(exp.Select, p.close_stage(query))
+        query = p.close_stage(query)
 
     if percent:
         # A filter and a per-row sample commute, so the table is sampled in

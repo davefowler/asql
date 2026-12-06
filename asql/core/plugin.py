@@ -12,6 +12,7 @@ import inspect
 import typing as t
 from dataclasses import replace
 from pathlib import Path
+from types import MappingProxyType
 
 from sqlglot import exp
 from sqlglot.tokens import Tokenizer, TokenType
@@ -740,15 +741,18 @@ class Registry:
 
     # -- tables the parser reads ------------------------------------------
 
-    def function_builders(self) -> dict[str, Builder]:
-        """`Parser.FUNCTIONS` entries: NAME → builder."""
+    def function_builders(self) -> t.Mapping[str, Builder]:
+        """`Parser.FUNCTIONS` entries: NAME → builder. Read-only, like the
+        other function tables: one is built per registry and shared."""
         return self._table(
             "function_builders",
-            lambda: {
-                written: _remembering(written, function)
-                for written, function in self.functions.items()
-                if function.build is not None and function.call
-            },
+            lambda: MappingProxyType(
+                {
+                    written: _remembering(written, function)
+                    for written, function in self.functions.items()
+                    if function.build is not None and function.call
+                }
+            ),
         )
 
     def function_parsers(self) -> dict[str, t.Callable[[t.Any], exp.Expr | None]]:
@@ -759,15 +763,17 @@ class Registry:
             if function.parse is not None
         }
 
-    def natural_functions(self) -> dict[str, Builder]:
+    def natural_functions(self) -> t.Mapping[str, Builder]:
         """NAME → builder for the prefix-word form (`sum amount`)."""
         return self._table(
             "natural_functions",
-            lambda: {
-                written: _remembering(written, function)
-                for written, function in self.functions.items()
-                if function.natural and function.build is not None
-            },
+            lambda: MappingProxyType(
+                {
+                    written: _remembering(written, function)
+                    for written, function in self.functions.items()
+                    if function.natural and function.build is not None
+                }
+            ),
         )
 
     def aggregate_functions(self) -> frozenset[str]:
@@ -799,15 +805,17 @@ class Registry:
 
         return self._table("target_builders", table).get(target.lower(), {})
 
-    def spoken_functions(self) -> dict[tuple[str, ...], Builder]:
+    def spoken_functions(self) -> t.Mapping[tuple[str, ...], Builder]:
         """(WORD, ...) → builder for the spaced form (`days since x`)."""
         return self._table(
             "spoken_functions",
-            lambda: {
-                tuple(written.split("_")): _remembering(written, function)
-                for written, function in self.functions.items()
-                if function.spoken and function.build is not None
-            },
+            lambda: MappingProxyType(
+                {
+                    tuple(written.split("_")): _remembering(written, function)
+                    for written, function in self.functions.items()
+                    if function.spoken and function.build is not None
+                }
+            ),
         )
 
     def spellings(self) -> dict[type[exp.Expr], t.Callable[[t.Any, t.Any], str | None]]:

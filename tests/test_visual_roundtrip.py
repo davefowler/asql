@@ -483,6 +483,13 @@ CASES: list[tuple[str, str]] = [
 ]
 
 # The 42 playground examples (the audit found 19 changed meaning and 5 failed).
+# A function whose builder depends on the target (`targets=`).
+CASES += [
+    ("day_of_week_call", "from t select day_of_week(d) as dow"),
+    ("day_of_week_spoken", "from t select day of week d as dow"),
+    ("day_of_week_group", "from t group by day_of_week(d) (# as n)"),
+]
+
 CASES += [
     (f"playground:{category}:{title}", query)
     for category, title, query in get_all_examples_flat()
