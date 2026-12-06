@@ -44,97 +44,6 @@ def _number(p: ASQLParser, after: str) -> exp.Expr:
     return t.cast(exp.Expr, number)
 
 
-def _output_column(projection: exp.Expr) -> exp.Column:
-    """The column a query that reads `projection`'s select names it by."""
-    name = projection.args.get("alias") if isinstance(projection, exp.Alias) else None
-    if name is None and isinstance(projection, exp.Column):
-        name = projection.this
-    if not isinstance(name, exp.Identifier):
-        name = exp.to_identifier(projection.alias_or_name)
-    return exp.Column(this=name.copy())
-
-
-def _stage_in_order(p: ASQLParser, query: exp.Query, step: str) -> exp.Query:
-    """Close `query` into a stage for a second `limit` or `offset`, which
-    cuts its rows in the order it had.
-
-    A stage has no order of its own, so the ordering is given again on the
-    query that reads it: `order by x limit 3 limit 2` is the first two of
-    the three by `x`. It has to be the ordering the stage sorted by:
-
-    - a key that is the same read against the stage's output (the column
-      itself, or the alias the key named) is repeated by name;
-    - a key of input columns the output does not hold under their names
-      (`order by x select -x as x`, `order by x select x * 2 as y`) is
-      computed in the stage as a column of its own (`_o`, or `_o2`, ...:
-      a name the query does not have), and the reading query selects the
-      stage's other columns and sorts by that one;
-    - where neither can be done the query is refused (`ERR-ORDER-NOT-KEPT`).
-
-    A random order is not given again: it would be drawn a second time.
-    """
-    order = query.args.get("order")
-    if order is None or not isinstance(query, exp.Select) or order.find(exp.Rand):
-        return p.close_stage(query)
-    reads_input = bool(order.meta.get(staging.ORDER_BEFORE_PROJECTION))
-    readings = [
-        staging.output_reading(query, ordered.this, reads_input)
-        for ordered in order.expressions
-    ]
-    outside = exp.Order(expressions=[ordered.copy() for ordered in order.expressions])
-    for column in outside.find_all(exp.Column):
-        column.set("table", None)
-    if all(reading == "name" for reading in readings):
-        staged = p.close_stage(query)
-        staged.set("order", outside)
-        return staged
-
-    def refuse(key: exp.Expr, why: str) -> t.NoReturn:
-        p.raise_coded(
-            dx.ORDER_NOT_KEPT,
-            error=ASQLCompilationError,
-            step=step,
-            key=key.sql(dialect=p.dialect),
-            why=why,
-        )
-
-    first = next(
-        ordered.this
-        for ordered, reading in zip(order.expressions, readings, strict=True)
-        if reading != "name"
-    )
-    if None in readings:
-        key = order.expressions[readings.index(None)].this
-        refuse(key, "it reads a column of the select and one the select leaves out")
-    if query.args.get("distinct"):
-        refuse(first, "the `distinct` rows do not have it")
-    if query.args.get("group"):
-        refuse(first, "the grouped rows do not have it")
-    projections = list(query.expressions)
-    if any(projection.is_star for projection in projections):
-        refuse(first, "the rows of a `*` do not have it under one name")
-    if not all(projection.alias_or_name for projection in projections):
-        refuse(first, "the select leaves it out, and has a column without a name")
-
-    carried: list[exp.Expr] = []
-    for ordered, kept, reading in zip(
-        order.expressions, outside.expressions, readings, strict=True
-    ):
-        if reading == "carry":
-            # A name nothing in the query reads or outputs, so far or (it
-            # is in the tree once added) for the next key.
-            name = staging.helper_name(query, "_o", p.setting("schema"))
-            carried.append(staging.carried_key(ordered.this, name))
-            kept.set("this", exp.column(name))
-            query.set("expressions", [*carried, *projections])
-    # The carried keys are marked: alias reuse does not offer them to the
-    # projections after them, nor read a name in them as an earlier alias.
-    staged = p.close_stage(query)
-    staged.set("expressions", [_output_column(each) for each in projections])
-    staged.set("order", outside)
-    return staged
-
-
 def limit(p: ASQLParser, query: exp.Query) -> exp.Query:
     """`limit N`. On a query that has a limit already it reads the rows that
     one kept, as any other step after a limit does: `limit 2 limit 10` is two
@@ -150,7 +59,7 @@ def limit(p: ASQLParser, query: exp.Query) -> exp.Query:
         or query.meta.get(staging.PAGED_BY_STEP)
         or (query.args.get("offset") and _is_a_share(limit_))
     ):
-        query = _stage_in_order(p, query, "limit")
+        query = p.close_stage(query)
     return query.limit(limit_, copy=False)
 
 
@@ -170,7 +79,7 @@ def offset(p: ASQLParser, query: exp.Query) -> exp.Query:
         or query.meta.get(staging.PAGED_BY_STEP)
         or _is_a_share(query.args.get("limit"))
     ):
-        query = _stage_in_order(p, query, "offset")
+        query = p.close_stage(query)
     return query.offset(number, copy=False)
 
 
@@ -211,6 +120,8 @@ def select(p: ASQLParser, query: exp.Query) -> exp.Query:
     if distinct_ is not None:
         # `limit 2 select distinct a`: the distinct `a` of the two rows.
         query = _past_a_distinct_on(p, p.stage_for(query, "distinct"))
+        if not distinct_.args.get("on"):
+            query = _without_an_order_it_loses(p, query, expressions)
         query.set("distinct", distinct_)
 
     p.apply_star_column_override(expressions, staging.pipe_cte_output_columns(query))
@@ -222,8 +133,25 @@ def distinct(p: ASQLParser, query: exp.Query) -> exp.Query:
     """Parse DISTINCT / DISTINCT ON (...) for ASQL pipelines."""
     distinct_ = _parse_distinct(p)
     query = _past_a_distinct_on(p, query)
+    if not distinct_.args.get("on"):
+        query = _without_an_order_it_loses(p, query, query.expressions)
     query.set("distinct", distinct_)
     return query
+
+
+def _without_an_order_it_loses(
+    p: ASQLParser, query: exp.Query, projections: t.Sequence[exp.Expr]
+) -> exp.Query:
+    """`query`, about to be made DISTINCT on `projections`, without an
+    ordering those rows cannot keep (`staging.distinct_keeps_order`): one
+    carried for a stage ends, and one written on the query stays in the
+    stage it is closed into."""
+    order = query.args.get("order")
+    if order is None or staging.distinct_keeps_order(order, projections):
+        return query
+    if staging.take_carried_order(query) is not None:
+        return query
+    return p.close_stage(query, ordered=False)
 
 
 def _past_a_distinct_on(p: ASQLParser, query: exp.Query) -> exp.Query:

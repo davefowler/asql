@@ -414,9 +414,9 @@ An `order by` before a `select` names a column of one of several tables. An `ord
 
 ### ERR-ORDER-NOT-KEPT
 
-A second limit or offset cannot keep the order of the first. A `limit` or `offset` after another reads the rows the first kept as a table, and a table has no order: the ordering is given again on the query that reads it. A key the first query's output holds is read there by name, and a key the select leaves out is carried along in a column that is not selected. That cannot be done for a left-out key when the query is a `*`, has `distinct` or a `group by`, or has a column without a name, nor for a key that mixes a select's alias with a column the select leaves out (`order by created_at select distinct status limit 5 limit 2`).
+The rows cannot be read back in the order they were sorted in. A step that cannot be merged into the query so far (a `where` or a second `limit` after a `limit`, a window step after a `select`) reads its rows as a table, and a table has no order: the ordering is given again on the query that reads it. A key the rows hold is read there by name, and a key they do not hold is carried along in a column that is not returned. That cannot be done for a left-out key when the rows are `distinct` (`select distinct status order by created_at limit 5 where ...`: another column would change which rows are equal), nor for a key that reads a column the select leaves out together with an alias of a window function, an aggregate or another alias.
 
-- Message: This `{step}` cuts the rows the one before it kept, in their order, and they cannot be read in the order of `{key}`: {why}
+- Message: This `{step}` reads the rows so far, in their order, and they cannot be read in the order of `{key}`: {why}
 - Fix: Put the `order by` after the `select` and order by a column the select outputs, or add `{key}` to the select under a name.
 
 ### ERR-ORDER-POSITION-AFTER-STAR
@@ -670,6 +670,13 @@ The target dialect cannot generate a date spine. `spine by month(created_at)` bu
 
 - Message: A date spine needs a series generator, which {target} does not have
 - Fix: Join a calendar table instead, or spine a column whose values exist in the data (`spine by region`).
+
+### ERR-TARGET-ORDER-KEY-NEEDS-SCHEMA
+
+An ordering carried through a stage on a dialect without `* EXCLUDE`. A step that reads the rows so far as a table (a `where` after a `limit`, a window step after a `select`) reads them from a stage, and a stage has no order: the ordering is given again on the query that reads it. A key that is not a column of those rows (`order by customers.name` over a join's `*`, `order by x select -x as x`) is carried in a column added for it and left out of the result. With a `*` that takes `* EXCLUDE (...)` on DuckDB, BigQuery and Snowflake; for the other dialects ASQL has to list the remaining columns, and can only do that when the schema names them.
+
+- Message: The rows are sorted by `{key}`, which the rows of the next step do not have under that name, so it is carried in a column of its own; {target} cannot leave that column out of `*` without a schema
+- Fix: Pass `schema=`, or list the columns in a `select` before the step, or sort by a column the rows keep (`select ..., customers.name as customer order by customer`).
 
 ### ERR-TARGET-STAR-NEEDS-SCHEMA
 

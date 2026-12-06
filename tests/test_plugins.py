@@ -246,6 +246,7 @@ class TestSteps:
                 for name in names:
                     documented[name] = frozenset(re.findall(r"`(\w+)`", cells[2]))
         assert documented == dict(STAGE_BEFORE)
+        assert "`distinct_on`" in page.read_text()
 
     def test_step_completes_the_select_it_follows(self):
         assert self.compile(

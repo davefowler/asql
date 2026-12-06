@@ -134,25 +134,27 @@ MISSING_NUMBER = plugin.diagnostic(
 
 ORDER_NOT_KEPT = plugin.diagnostic(
     "ERR-ORDER-NOT-KEPT",
-    title="A second limit or offset cannot keep the order of the first",
+    title="The rows cannot be read back in the order they were sorted in",
     message=(
-        "This `{step}` cuts the rows the one before it kept, in their order, "
-        "and they cannot be read in the order of `{key}`: {why}"
+        "This `{step}` reads the rows so far, in their order, and they "
+        "cannot be read in the order of `{key}`: {why}"
     ),
     fix=(
         "Put the `order by` after the `select` and order by a column the "
         "select outputs, or add `{key}` to the select under a name."
     ),
     doc=(
-        "A `limit` or `offset` after another reads the rows the first kept "
-        "as a table, and a table has no order: the ordering is given again "
-        "on the query that reads it. A key the first query's output holds "
-        "is read there by name, and a key the select leaves out is carried "
-        "along in a column that is not selected. That cannot be done for a "
-        "left-out key when the query is a `*`, has `distinct` or a "
-        "`group by`, or has a column without a name, nor for a key that "
-        "mixes a select's alias with a column the select leaves out "
-        "(`order by created_at select distinct status limit 5 limit 2`)."
+        "A step that cannot be merged into the query so far (a `where` or a "
+        "second `limit` after a `limit`, a window step after a `select`) "
+        "reads its rows as a table, and a table has no order: the ordering "
+        "is given again on the query that reads it. A key the rows hold is "
+        "read there by name, and a key they do not hold is carried along in "
+        "a column that is not returned. That cannot be done for a left-out "
+        "key when the rows are `distinct` (`select distinct status order by "
+        "created_at limit 5 where ...`: another column would change which "
+        "rows are equal), nor for a key that reads a column the select "
+        "leaves out together with an alias of a window function, an "
+        "aggregate or another alias."
     ),
 )
 

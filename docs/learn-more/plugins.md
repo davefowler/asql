@@ -224,7 +224,7 @@ of them cannot be merged past what the `SELECT` already has:
 
 | `writes` | the step | is staged first when the `SELECT` has |
 |---|---|---|
-| `"where"` | filters the rows so far | `group`, `having`, `qualify`, `projection`, `limit`, `offset` |
+| `"where"` | filters the rows so far | `group`, `having`, `qualify`, `projection`, `distinct_on`, `limit`, `offset` |
 | `"joins"` | joins a table, or unnests a column | `source`, `group`, `having`, `qualify`, `projection`, `distinct`, `limit`, `offset` |
 | `"group"` | groups the rows so far | `group`, `having`, `qualify`, `projection`, `distinct`, `order`, `limit`, `offset` |
 | `"window"` | computes a window function over the rows so far | `group`, `having`, `qualify`, `projection`, `distinct`, `limit`, `offset` |
@@ -239,9 +239,17 @@ of them cannot be merged past what the `SELECT` already has:
 
 The names in the last column are the clauses of the `SELECT` so far (`joins`,
 `where`, `group`, `having`, `qualify`, `distinct`, `order`, `limit`,
-`offset`), with `projection` for any column list but a bare `*` and `source`
-for a `FROM` that is pivoted, unpivoted or sampled in place. A keep-one-per-group
+`offset`), with `projection` for any column list but a bare `*`, `distinct_on`
+for a `DISTINCT ON (...)` and `source` for a `FROM` that is pivoted, unpivoted
+or sampled in place. A keep-one-per-group
 step (`per ... first by`, `deduplicate`) is a `qualify`.
+
+A stage has no order, so when the query so far was sorted, the query that
+reads the stage is given the ordering again (`order by x limit 3 where y > 1`
+is still in the order of `x`). It stays through the steps after it until one
+that writes `"group"`, `"order"` or `"source"` (`staging.ENDS_ORDER`), which
+takes its place. A step that declares no `writes` is handed the query without
+that ordering, and gets it back unless it sorted or grouped the rows itself.
 
 The table is `asql.dialect.staging.STAGE_BEFORE`; ASQL's own steps are
 registered with it. `writes=()` is for a step that writes none of these or

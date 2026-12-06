@@ -149,11 +149,23 @@ SHADOWS: dict[str, tuple[str, str, str]] = {
     ),
 }
 
-# The ordering column is gone from the rows the window reads.
+# The ordering column is gone from the rows the window reads: the stage
+# carries it, and the window runs in the order written all the same.
 DROPPED = {
-    "key dropped": "except created_at extend prior(id) as p",
-    "key dropped by a select": "select id, amount select id, prior(id) as p",
-    "key replaced": "replace created_at with amount extend prior(id) as p",
+    "key dropped": (
+        "except created_at extend prior(id) as p",
+        "select id, amount, region, lag(id) over (order by {by}) from {table} o "
+        "order by {by}",
+    ),
+    "key dropped by a select": (
+        "select id, amount select id, prior(id) as p",
+        "select id, lag(id) over (order by {by}) from {table} o order by {by}",
+    ),
+    "key replaced": (
+        "replace created_at with amount extend prior(id) as p",
+        "select id, amount, region, amount, lag(id) over (order by {by}) "
+        "from {table} o order by {by}",
+    ),
 }
 
 
@@ -185,10 +197,30 @@ def test_window_runs_in_the_order_written_before_it(
 
 @pytest.mark.parametrize("dropped", DROPPED)
 @pytest.mark.parametrize("source", SOURCES)
-def test_window_order_by_a_column_that_is_gone(source: str, dropped: str) -> None:
-    query = SOURCES[source].format(order="created_at", schema="main") + DROPPED[dropped]
-    with pytest.raises(ASQLCompilationError, match="ERR-WINDOW-ORDER-COLUMN-DROPPED"):
-        transpile(query)
+def test_window_order_by_a_column_that_is_gone(
+    executor: t.Any, source: str, dropped: str
+) -> None:
+    steps, reference = DROPPED[dropped]
+    query = SOURCES[source].format(order="created_at", schema=_schema(executor)) + steps
+    if source == "parenthesized, no alias":
+        # The ordering is the inner query's own: nothing carries it out of
+        # the parentheses, and the window is not given one by guessing.
+        with pytest.raises(
+            ASQLCompilationError, match="ERR-WINDOW-ORDER-COLUMN-DROPPED"
+        ):
+            transpile(query)
+        return
+    reference = reference.format(by=BY_DATE, table="orders")
+    if source == "limit between":
+        reference += " limit 2"
+    try:
+        sql = transpile(query, dialect=executor.dialect)
+    except ASQLDialectError:
+        # A `*` less the carried key needs a schema where the target has no
+        # such star.
+        assert executor.dialect != "duckdb"
+        return
+    assert _dates(executor.execute(sql)) == _dates(executor.execute(reference)), sql
 
 
 @pytest.mark.parametrize("source", ["same stage", "limit between"])

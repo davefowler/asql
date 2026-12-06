@@ -1474,15 +1474,98 @@ class TestALimitAfterAUnion:
         assert _rows(dup, query) == [(1,)]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "open: an `order by` that a later step closes into a stage is not "
-        "given again to the `limit` that reads the stage. DuckDB returns a "
-        "stage's rows in the order it wrote them, so the rows agree here and "
-        "the matrix does not see it; no database promises that order."
-    ),
-)
+# Steps a plugin registers and says nothing about: a filter, and one that
+# completes the SELECT with a QUALIFY (`reads_output=False`).
+order_plugin = asql.Plugin("order")
+
+
+@order_plugin.step("keep")
+def _keep(p: t.Any, query: exp.Select) -> exp.Select:  # keep x > 1
+    return query.where(p.parse_step_expression(), copy=False)
+
+
+@order_plugin.step("fin", reads_output=False)
+def _fin(p: t.Any, query: exp.Select) -> exp.Select:  # fin x
+    key = p.parse_step_expression()
+    window = exp.Window(this=exp.RowNumber(), partition_by=[key])
+    return query.qualify(
+        exp.EQ(this=window, expression=exp.Literal.number(1)), copy=False
+    )
+
+
+def _outer_order(query: str, write: str = "duckdb") -> str:
+    """The ORDER BY of the statement's own SELECT, as text; "" with none."""
+    (sql,) = asql.transpile(query, write=write, plugins=[*PLUGINS, order_plugin])
+    tree = sqlglot.parse_one(sql, read=write)
+    order = tree.args.get("order")
+    return order.sql(write).removeprefix("ORDER BY ") if order is not None else ""
+
+
+class TestAStageKeepsTheOrderOfItsRows:
+    """A stage has no order: an ORDER BY inside `WITH __tmp1 AS (...)` is
+    not the result's. When the query so far is closed into a stage, the
+    query that reads it is given the ordering again, until a step that sorts
+    or that has no rows in an order (a grouping) takes its place."""
+
+    @pytest.mark.parametrize(
+        ("steps", "order"),
+        [
+            # a plugin's step that declares nothing (was: no ORDER BY at all)
+            ("order by x keep x > 1", "x NULLS FIRST"),
+            ("order by x fin g", "x NULLS FIRST"),
+            ("order by x limit 3 keep x > 1", "x NULLS FIRST"),
+            # the stages the built-in steps close
+            ("order by x limit 3 where x > 1", "x NULLS FIRST"),
+            ("order by x limit 3 select x, sum(x) over () as s", "x NULLS FIRST"),
+            ("order by x distinct select x", "x NULLS FIRST"),
+            ("order by -x extend x * 2 as d", "x DESC"),
+            ("order by -x extend x * 2 as d where d > 2 limit 2", "x DESC"),
+            ("order by x per g first by -x extend 1 as one limit 2", "x NULLS FIRST"),
+            ("order by x stash as s where x > 1", "x NULLS FIRST"),
+            # a key the stage's rows do not have under its name is carried
+            ("order by x select x * 2 as y limit 3 where y > 2", "_o NULLS FIRST"),
+            ("order by x select -x as x limit 3 where x < 0", "_o NULLS FIRST"),
+        ],
+    )
+    def test_the_reading_query_is_given_the_order(self, steps: str, order: str) -> None:
+        assert _outer_order(f"from dup {steps}") == order
+        assert _outer_order(f"from dup {steps}", "postgres")
+
+    @pytest.mark.parametrize(
+        ("steps", "order"),
+        [
+            # a later ordering takes its place
+            ("order by x limit 3 order by g", "g NULLS FIRST"),
+            ("order by x limit 3 top 2 by g", "g DESC"),
+            ("order by x limit 3 best 2 by g", "g DESC"),
+            ("order by x limit 3 where x > 1 order by g", "g NULLS FIRST"),
+            # groups, a pivot and a sample have no order of their rows
+            ("order by x limit 3 group by g (count(*) as n)", ""),
+            ("order by x limit 3 where x > 1 select count(*) as n", ""),
+            ("order by x limit 3 pivot count(*) by g values ('a')", ""),
+            ("order by x limit 3 where x > 0 sample 50%", ""),
+        ],
+    )
+    def test_until_a_step_that_ends_it(self, steps: str, order: str) -> None:
+        assert _outer_order(f"from dup {steps}") == order
+
+    def test_a_step_that_ends_it_adds_no_stage(self) -> None:
+        (sql,) = asql.transpile("from dup order by x limit 3 where x > 1 order by g")
+        assert sql == (
+            "WITH __tmp1 AS (SELECT * FROM dup ORDER BY x NULLS FIRST LIMIT 3) "
+            "SELECT * FROM __tmp1 WHERE x > 1 ORDER BY g NULLS FIRST"
+        )
+
+    def test_the_rows_come_in_it(self, dup: duckdb.DuckDBPyConnection) -> None:
+        dup.sql("set preserve_insertion_order = false")
+        try:
+            query = "from dup order by -x limit 3 where x > 0 select x"
+            sql = asql.transpile(query)[0]
+            assert dup.sql(sql).fetchall() == [(3,), (2,), (1,)]
+        finally:
+            dup.sql("set preserve_insertion_order = true")
+
+
 @pytest.mark.parametrize(
     "query",
     [
@@ -1682,3 +1765,83 @@ class TestASpineOverAQueryWithASpine:
         nested = _rows_in_order(con, f"from (from t {inner}) {outer}")
         assert nested == _rows_in_order(con, f"from t {inner} {outer}")
         assert nested
+
+
+class TestAFilterAfterADistinctOn:
+    def test_reads_the_row_kept_for_each_key(
+        self, dup: duckdb.DuckDBPyConnection
+    ) -> None:
+        # Was SELECT DISTINCT ON (g) * ... WHERE x > 1: the filter first,
+        # then a row of what was left, (2, 'a') for `a`.
+        query = "from dup order by g, x distinct on (g) where x > 1"
+        assert _rows(dup, query) == [(3, "b")]
+
+    def test_a_plain_distinct_still_takes_the_filter(self) -> None:
+        assert asql.transpile("from dup distinct where x > 1") == [
+            "SELECT DISTINCT * FROM dup WHERE x > 1"
+        ]
+
+
+class TestDistinctRowsWithoutTheKeyTheyWereSortedBy:
+    """`order by x select distinct g`: the distinct rows have no `x`, so
+    they have no order by it (and PostgreSQL does not take `SELECT DISTINCT
+    g ... ORDER BY x`). The ordering stays where it was written, in the
+    stage the `distinct` reads."""
+
+    @pytest.mark.parametrize(
+        "steps",
+        [
+            "order by x select distinct g",
+            "order by x + 1 select distinct x",
+            "order by x select distinct -x as x",
+            "order by x limit 3 select distinct g",
+            "order by x limit 3 where x > 0 select distinct g",
+            "order by x select g distinct",
+        ],
+    )
+    def test_are_not_sorted_by_it(self, steps: str) -> None:
+        for write in ("duckdb", "postgres"):
+            (sql,) = asql.transpile(f"from dup {steps}", write=write)
+            tree = sqlglot.parse_one(sql, read=write)
+            assert tree.args.get("distinct") is not None, sql
+            assert tree.args.get("order") is None, sql
+
+    @pytest.mark.parametrize(
+        ("steps", "order"),
+        [
+            ("order by g select distinct g", "g NULLS FIRST"),
+            ("order by -x distinct", "x DESC"),
+            ("order by x limit 3 select distinct x, g", "x NULLS FIRST"),
+        ],
+    )
+    def test_with_the_key_they_are(self, steps: str, order: str) -> None:
+        assert _outer_order(f"from dup {steps}") == order
+
+    def test_the_rows(self, dup: duckdb.DuckDBPyConnection) -> None:
+        assert _rows(dup, "from dup order by x limit 3 select distinct g") == [("a",)]
+
+
+class TestAnOrderingCarriedOnTheSideOfAUnion:
+    def test_is_not_written_before_the_union(
+        self, dup: duckdb.DuckDBPyConnection
+    ) -> None:
+        # ORDER BY before UNION is no SQL; a union's rows have no order.
+        query = "from a order by x limit 3 where x > 1 union all from b where x > 14"
+        assert _rows(dup, query) == [(15,), (2,), (3,)]
+
+
+class TestACarriedKeyUnderAStar:
+    QUERY = (
+        "from dup & names on dup.g = names.g order by -dup.x limit 3 where name = 'A'"
+    )
+
+    def test_is_left_out_of_the_star(self, dup: duckdb.DuckDBPyConnection) -> None:
+        relation = dup.sql(asql.transpile(self.QUERY)[0])
+        assert [column for column in relation.columns if column.startswith("_")] == []
+        assert [row[0] for row in relation.fetchall()] == [2, 2, 1]
+
+    def test_needs_the_columns_where_the_target_has_no_such_star(self) -> None:
+        with pytest.raises(ASQLError) as refused:
+            asql.transpile(self.QUERY, write="postgres")
+        assert refused.value.code == "ERR-TARGET-ORDER-KEY-NEEDS-SCHEMA"
+        assert "dup.x" in str(refused.value)

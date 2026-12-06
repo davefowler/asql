@@ -20,7 +20,8 @@ CASES: dict[str, dict[str, object]] = {
         "sql": "from orders per customer_id first by -created_at desc"
     },
     "ERR-ORDER-NOT-KEPT": {
-        "sql": "from orders order by created_at select distinct status limit 5 limit 2"
+        "sql": "from orders select distinct status order by created_at "
+        "limit 5 where status = 'paid'"
     },
     "ERR-STEP-WORD-OR-COLUMN": {"sql": "from orders select max stash as top"},
     "ERR-UNCLOSED-QUOTE": {"sql": "from orders where status = 'paid"},

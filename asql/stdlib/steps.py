@@ -22,6 +22,7 @@ from asql.dialect.staging import (
     is_plain_star_projection,
     passthrough_cte_name,
     reads_all_rows,
+    take_carried_order,
 )
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
@@ -558,6 +559,7 @@ def sample(p: ASQLParser, query: exp.Select) -> exp.Query:
 
     assert p._prev is not None  # _match(NUMBER) returned True: token consumed
     n = exp.Literal.number(p._prev.text)
+    take_carried_order(query)  # a sample is drawn in no order
     percent = p._match(TokenType.MOD)
 
     # `order by a sample 2` samples the ordered rows: on the same SELECT the
@@ -570,7 +572,7 @@ def sample(p: ASQLParser, query: exp.Select) -> exp.Query:
         # a FROM that is pivoted, or sampled already, takes no TABLESAMPLE
         or (percent and "source" in clauses(query))
     ):
-        query = p.close_stage(query)
+        query = p.close_stage(query, ordered=False)
 
     if percent:
         # A filter and a per-row sample commute, so the table is sampled in
@@ -732,8 +734,10 @@ def recurse(p: ASQLParser, query: exp.Query) -> exp.Query:
     if not p._match(TokenType.R_PAREN):
         p.raise_coded(dx.UNCLOSED, closer=")", opened="`recurse(`")
 
+    take_carried_order(query)  # the rows of a walk come in no order
     if query.args.get("limit") or query.args.get("offset"):
-        query = p.close_stage(query)  # the walk is over the rows kept
+        # the walk is over the rows kept
+        query = p.close_stage(query, ordered=False)
     source = _recursion_source(query)
     where = query.args.get("where")
     earlier = query.args.get("with_")
