@@ -919,11 +919,20 @@ class TestJSONFieldsThatAreNull:
         ids=lambda transform: transform["type"],
     )
     def test_are_empty(self, transform: dict[str, t.Any]) -> None:
-        # As a missing field is, never a TypeError.
+        # As a missing field is, never a TypeError. (An `unpivot` of no
+        # columns is refused either way.)
+        def read(transform: dict[str, t.Any]) -> str | None:
+            try:
+                return json_to_asql(
+                    [{"from": {"table": "t"}, "transforms": [transform]}]
+                )
+            except ASQLCompilationError as refused:
+                return refused.code
+
         without = {k: v for k, v in transform.items() if v is not None}
-        assert json_to_asql(
-            [{"from": {"table": "t"}, "transforms": [transform]}]
-        ) == json_to_asql([{"from": {"table": "t"}, "transforms": [without]}])
+        assert read(transform) == read(without)
+        refused = transform["type"] == "unpivot"
+        assert (read(transform) == "ERR-JSON-WRONG-VALUE") is refused
 
 
 class TestAShapeTransformWithoutAnOperand:

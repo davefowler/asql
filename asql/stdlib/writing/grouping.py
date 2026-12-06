@@ -214,11 +214,14 @@ def _to_json(stage: Stage, group: exp.Group, g: t.Any) -> list[dict[str, t.Any]]
 def _dimension(dim: t.Any, r: t.Any) -> str:
     """A GROUP BY key: a name string or {"expression": ..., "alias": ...}."""
     if not isinstance(dim, dict):
-        return str(r.name(dim))
+        return str(r.name(dim, "a key to group by"))
     expression = dim.get("expression")
-    text = r.text(expression) if expression else r.name(dim.get("name", ""))
+    if r.nothing(expression):
+        text = r.name(dim.get("name"), "a key to group by")
+    else:
+        text = r.text(expression)
     alias = dim.get("alias")
-    return f"{text} as {r.alias(alias)}" if alias else str(text)
+    return str(text) if r.nothing(alias) else f"{text} as {r.alias(alias)}"
 
 
 def _aggregate_text(aggregate: dict[str, t.Any], r: t.Any) -> str:
@@ -226,26 +229,33 @@ def _aggregate_text(aggregate: dict[str, t.Any], r: t.Any) -> str:
     aggregate = r.node(aggregate, "an aggregate object")
     alias = aggregate.get("alias")
     expression = aggregate.get("expression")
-    if expression:
+    if not r.nothing(expression):
         text = r.text(expression)
     else:
-        function = r.text(aggregate.get("function", "count"), "a function name")
-        column = r.text(aggregate.get("column") or "*")  # Empty string -> *
-        distinct = bool(aggregate.get("distinct"))
+        function = aggregate.get("function")
+        function = "count" if function is None else function
+        function = r.text(function, "the name of a function", needed=True)
+        column = aggregate.get("column")
+        column = "*" if r.nothing(column) else r.text(column)
+        distinct = r.flag(aggregate.get("distinct"))
         if column.lower().startswith("distinct "):
             column, distinct = column[len("distinct ") :].strip(), True
         text = f"{function}({'distinct ' if distinct else ''}{r.name(column)})"
-        if not alias:
+        if r.nothing(alias):
             alias = f"{function}_{column}" if column != "*" else None
-    return f"{text} as {r.alias(alias)}" if alias else str(text)
+    return str(text) if r.nothing(alias) else f"{text} as {r.alias(alias)}"
 
 
 def _from_json(transform: dict[str, t.Any], r: t.Any) -> list[str]:
-    dimensions = r.items(transform.get("dimensions"))
+    given = transform.get("dimensions")
+    dimensions = r.items(given)
+    aggregates = [_aggregate_text(a, r) for a in r.items(transform.get("aggregates"))]
     if not dimensions:
+        if aggregates:
+            # The aggregates would be left out without a word.
+            raise r.wrong(given, "the keys of a `group by` with aggregates")
         return []
     keys = ", ".join(_dimension(dim, r) for dim in dimensions)
-    aggregates = [_aggregate_text(a, r) for a in r.items(transform.get("aggregates"))]
     if not aggregates:
         return [f"group by {keys}"]
     return [f"group by {keys} (", "  " + ",\n    ".join(aggregates), ")"]

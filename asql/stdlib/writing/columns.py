@@ -197,14 +197,17 @@ def _ops_json(
 
 
 def _except_text(transform: dict[str, t.Any], r: t.Any) -> list[str]:
-    names = [r.name(entry_name(column)) for column in r.items(transform.get("columns"))]
+    names = [
+        r.name(entry_name(column), "a column")
+        for column in r.items(transform.get("columns"))
+    ]
     return [f"except {', '.join(names)}"] if names else []
 
 
 def _rename_text(transform: dict[str, t.Any], r: t.Any) -> list[str]:
     renames = [
-        f"{r.name(m.get('from', m.get('old', '')))} as "
-        f"{r.alias(m.get('to', m.get('new', '')))}"
+        f"{r.name(m.get('from', m.get('old')), 'a column')} as "
+        f"{r.alias(m.get('to', m.get('new')), 'a new name')}"
         for m in map(r.node, r.items(transform.get("mappings")))
     ]
     return [f"rename {', '.join(renames)}"] if renames else []
@@ -214,11 +217,12 @@ def _replace_text(transform: dict[str, t.Any], r: t.Any) -> list[str]:
     replaced = []
     for column in r.items(transform.get("columns")):
         if isinstance(column, dict):
-            name = column.get("name", "")
-            expression = r.text(column.get("expression") or name)
-            replaced.append(f"{r.name(name)} with {expression}")
+            name = column.get("name")
+            expression = column.get("expression")
+            expression = r.text(name if r.nothing(expression) else expression)
+            replaced.append(f"{r.name(name, 'a column')} with {expression}")
         else:
-            replaced.append(r.text(column))
+            replaced.append(r.text(column, "a replacement", needed=True))
     return [f"replace {', '.join(replaced)}"] if replaced else []
 
 

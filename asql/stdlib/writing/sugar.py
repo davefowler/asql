@@ -98,9 +98,10 @@ def _sample_json(stage: Stage, node: exp.Expr, g: t.Any) -> dict[str, t.Any]:
 
 
 def _sample_text(transform: dict[str, t.Any], r: t.Any) -> str:
-    size = r.text(transform.get("size", 100), "a number of rows")
+    size = transform.get("size")
+    size = r.text(100 if size is None else size, "a number of rows", needed=True)
     per = transform.get("per")
-    return f"sample {size} per {r.name(per)}" if per else f"sample {size}"
+    return f"sample {size}" if r.nothing(per) else f"sample {size} per {r.name(per)}"
 
 
 SAMPLE: Hooks = {
@@ -282,18 +283,23 @@ def _pivot_json(
 
 
 def _pivot_text(transform: dict[str, t.Any], r: t.Any) -> str:
-    aggregate = r.text(transform.get("aggregate", ""), "an aggregate")
-    line = f"pivot {aggregate} by {r.name(transform.get('column', ''))}"
+    aggregate = r.text(transform.get("aggregate"), "an aggregate", needed=True)
+    column = r.name(transform.get("column"), "the column to pivot by")
+    line = f"pivot {aggregate} by {column}"
     values = r.items(transform.get("values"))
     if values:
-        line += f" values ({', '.join(r.expression(v) for v in values)})"
+        line += f" values ({', '.join(r.expression(v, 'a value') for v in values)})"
     return line
 
 
 def _unpivot_text(transform: dict[str, t.Any], r: t.Any) -> str:
-    columns = [r.name(entry_name(c)) for c in r.items(transform.get("columns"))]
-    name = r.alias(transform.get("name", "name"))
-    value = r.alias(transform.get("value", "value"))
+    given = transform.get("columns")
+    columns = [r.name(entry_name(c), "a column") for c in r.items(given)]
+    if not columns:
+        raise r.wrong(given, "the columns to unpivot")
+    name, value = transform.get("name"), transform.get("value")
+    name = r.alias("name" if name is None else name, "a name")
+    value = r.alias("value" if value is None else value, "a name")
     return f"unpivot {', '.join(columns)} into {name}, {value}"
 
 

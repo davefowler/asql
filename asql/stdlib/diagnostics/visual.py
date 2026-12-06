@@ -96,6 +96,10 @@ JSON_WRONG_VALUE = plugin.diagnostic(
         "name or an expression as text, the columns of a `select` as a "
         "list, a condition as text or as a node object. A number where a "
         "condition belongs, or a list where a name does, has no ASQL to be "
-        "written as, and is refused where it is found."
+        "written as, and is refused where it is found. So is nothing (null, "
+        "empty text) where a step needs a value: a `where` with no "
+        "condition is not left out. The message names the field by its "
+        "path from the top of the JSON (`[0].transforms[2].condition`: the "
+        "first pipeline, its third transform)."
     ),
 )

@@ -29,8 +29,9 @@ def condition(keyword: str) -> Hooks:
         return {"type": keyword, "condition": g.expression(node.this)}
 
     def from_json(transform: dict[str, t.Any], r: t.Any) -> list[str]:
-        written = r.expression(transform.get("condition", {}))
-        return [f"{keyword} {written}"] if written else []
+        # A clause with no condition would be left out without a word.
+        written = r.expression(transform.get("condition"), "a condition")
+        return [f"{keyword} {written}"]
 
     return {
         "slot": keyword,
@@ -144,28 +145,29 @@ def columns_text(columns: list[t.Any], r: t.Any) -> list[str]:
     written = []
     for column in columns:
         if not isinstance(column, dict):
-            written.append(r.name(column))
+            written.append(r.name(column, "a column"))
             continue
         expression = column.get("expression")
         name = column.get("name")
         source = column.get("source")
-        if not expression and source and name and name != "*":
-            written.append(f"{r.name(source)}.{r.name(name)}")
-        elif expression:
-            expression = r.text(expression)
-            if (
-                not name
-                or name == expression
-                or expression.endswith("*")
-                or (
-                    expression.endswith(f".{name}") and r.name(expression) == expression
-                )
-            ):
-                written.append(expression)
-            else:
-                written.append(f"{expression} as {r.alias(name)}")
+        source = "" if r.nothing(source) else r.name(source)
+        if r.nothing(expression):
+            column_name = r.name(name, "the name of a column")
+            if source and column_name != "*":
+                column_name = f"{source}.{column_name}"
+            written.append(column_name)
+            continue
+        expression = r.text(expression)
+        alias = "" if r.nothing(name) else r.alias(name)
+        if (
+            not alias
+            or name == expression
+            or expression.endswith("*")
+            or (expression.endswith(f".{name}") and r.name(expression) == expression)
+        ):
+            written.append(expression)
         else:
-            written.append(r.name(name or ""))
+            written.append(f"{expression} as {alias}")
     return written
 
 
@@ -345,15 +347,29 @@ def _order_json(stage: Stage, order: exp.Order, g: t.Any) -> dict[str, t.Any]:
     return {"type": "order_by", "expressions": keys}
 
 
+def _one_of(value: t.Any, words: tuple[str, ...], r: t.Any) -> str:
+    """A field that holds one of `words` (the first when it is absent)."""
+    if r.nothing(value):
+        return words[0]
+    expected = " or ".join(f"`{word}`" for word in words if word)
+    word = str(r.text(value, expected)).lower()
+    if word not in words:
+        raise r.wrong(value, expected)
+    return word
+
+
 def ordered_text(key: dict[str, t.Any], r: t.Any) -> str:
     """One ORDER BY key with ASQL's - prefix for descending."""
     key = r.node(key, "an ordering key object")
     if key.get("type") == "raw":
-        return str(r.text(key.get("asql", "")))
+        return str(r.text(key.get("asql"), "ASQL text", needed=True))
     expression = key.get("expression")
-    written = r.text(expression) if expression else r.name(key.get("column", ""))
-    nulls = r.text(key.get("nulls") or "").lower()
-    if key.get("direction", "asc") == "desc":
+    if r.nothing(expression):
+        written = r.name(key.get("column"), "a column to order by")
+    else:
+        written = r.text(expression)
+    nulls = _one_of(key.get("nulls"), ("", "first", "last"), r)
+    if _one_of(key.get("direction"), ("asc", "desc"), r) == "desc":
         # `-key` reads back as NULLS LAST; spell out NULLS FIRST explicitly.
         if nulls == "first":
             return f"{written} DESC NULLS FIRST"
@@ -447,13 +463,14 @@ def count(keyword: str, default: int) -> Hooks:
 
     def from_json(transform: dict[str, t.Any], r: t.Any) -> str:
         expression = transform.get("expression")
-        if expression:
+        if not r.nothing(expression):
             written = r.text(expression)
         else:
             given = transform.get("count")
-            written = r.text(default if given is None else given, "a number")
-        percent = " percent" if keyword == "limit" and transform.get("percent") else ""
-        return f"{keyword} {written}{percent}"
+            given = default if given is None else given
+            written = r.text(given, "a number of rows", needed=True)
+        percent = keyword == "limit" and r.flag(transform.get("percent"))
+        return f"{keyword} {written}{' percent' if percent else ''}"
 
     return {
         "slot": keyword,
@@ -481,6 +498,6 @@ STASH: Hooks = {
     "json": "stash",
     "print": _stash_print,
     "from_json": lambda transform, r: (
-        f"stash as {r.alias(transform.get('name', 'cte'))}"
+        f"stash as {r.alias(transform.get('name', 'cte'), 'a name')}"
     ),
 }

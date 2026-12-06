@@ -11,8 +11,14 @@ and which step a slot is. The hooks take:
   `g.alias_name(x)` the spellings a name slot holds.
 - `from_json(transform, r)`: `r.name(x)`, `r.alias(x)` and `r.table(x, alias)`
   spell names, `r.expression(node)` an expression node; `r.text(x)`,
-  `r.items(x)` and `r.node(x)` read a field as text, a list or an object,
-  and refuse a value of another kind (`ERR-JSON-WRONG-VALUE`).
+  `r.items(x)`, `r.node(x)` and `r.flag(x)` read a field as text, a list,
+  an object or a switch, and refuse a value of another kind
+  (`ERR-JSON-WRONG-VALUE`). `r.nothing(x)`: the field is absent or empty
+  text (`0` is a value). A reader that needs a value says what it is
+  (`r.name(x, "a column")`, `r.expression(x, "a condition")`), and an empty
+  one is refused: a step is never written without a part of it, or left out.
+  `raise r.wrong(x, "what is read there")` refuses a value the same way.
+  Any other exception a reader raises is taken for a defect in it.
 
 A module per kind of step; each exports the keyword arguments of
 `plugin.step`, one dict per step.

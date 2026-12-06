@@ -109,13 +109,18 @@ def _to_json(stage: Stage, join: exp.Join, g: t.Any) -> dict[str, t.Any] | None:
 
 
 def _from_json(transform: dict[str, t.Any], r: t.Any) -> str:
-    kind = r.text(transform.get("join_type") or "inner", "the name of a join type")
-    symbol = _JSON_SYMBOLS.get(kind, "&")
-    table = r.table(transform.get("table", ""), transform.get("alias"))
+    kind = transform.get("join_type")
+    expected = "the name of a join type"
+    symbol = "&"
+    if not r.nothing(kind):
+        symbol = _JSON_SYMBOLS.get(str(r.text(kind, expected)).lower(), "")
+        if not symbol:
+            raise r.wrong(kind, expected)
+    table = r.table(transform.get("table"), transform.get("alias"))
     condition = transform.get("condition")
-    if condition:
-        return f"{symbol} {table} on {r.expression(condition)}"
-    return f"{symbol} {table}"
+    if r.nothing(condition):
+        return f"{symbol} {table}"
+    return f"{symbol} {table} on {r.expression(condition, 'a join condition')}"
 
 
 JOIN: Hooks = {
@@ -169,9 +174,11 @@ def _explode_json(stage: Stage, join: exp.Join, g: t.Any) -> dict[str, t.Any]:
 
 
 def _explode_text(transform: dict[str, t.Any], r: t.Any) -> str:
-    column = r.name(transform.get("column", ""))
+    column = r.name(transform.get("column"), "a column that holds a list")
     alias = transform.get("alias")
-    return f"explode {column} as {r.alias(alias)}" if alias else f"explode {column}"
+    if r.nothing(alias):
+        return f"explode {column}"
+    return f"explode {column} as {r.alias(alias)}"
 
 
 EXPLODE: Hooks = {
