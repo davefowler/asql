@@ -309,6 +309,34 @@
   },
   "functions": {
     "date": {
+      "date_sub": {
+        "label": "date sub",
+        "description": "DuckDB's `date_sub('unit', start, end)`: the whole units elapsed, as `datediff(end, start, unit)`.",
+        "args": [
+          "unit",
+          "start",
+          "end"
+        ],
+        "returns": "integer",
+        "asql_only": true,
+        "aliases": [
+          "datesub"
+        ]
+      },
+      "datediff": {
+        "label": "date diff",
+        "description": "The whole units elapsed from `start` to `end`: `datediff(end, start, unit)`.",
+        "args": [
+          "end",
+          "start",
+          "unit"
+        ],
+        "returns": "integer",
+        "asql_only": true,
+        "aliases": [
+          "date_diff"
+        ]
+      },
       "day": {
         "label": "day",
         "description": "Truncate a date or timestamp to the start of its day.",
@@ -318,6 +346,18 @@
         "returns": "date",
         "asql_only": true,
         "natural_syntax": true
+      },
+      "day_of_week": {
+        "label": "day of week",
+        "description": "The day of the week of a date, as a number: 0 is Sunday, 6 Saturday.",
+        "args": [
+          "date"
+        ],
+        "returns": "integer",
+        "asql_only": true,
+        "aliases": [
+          "dayofweek"
+        ]
       },
       "days_since": {
         "label": "days since",
@@ -1228,38 +1268,6 @@
         ],
         "returns": "any",
         "asql_only": true
-      }
-    },
-    "plugin": {
-      "date_sub": {
-        "label": "date sub",
-        "description": "DuckDB's `date_sub('unit', start, end)`: the whole units elapsed, as `datediff(end, start, unit)`.",
-        "args": [],
-        "returns": "any",
-        "asql_only": true,
-        "aliases": [
-          "datesub"
-        ]
-      },
-      "datediff": {
-        "label": "datediff",
-        "description": "The whole units elapsed from `start` to `end`: `datediff(end, start, unit)`.",
-        "args": [],
-        "returns": "any",
-        "asql_only": true,
-        "aliases": [
-          "date_diff"
-        ]
-      },
-      "day_of_week": {
-        "label": "day of week",
-        "description": "The day of the week of a date, as a number: 0 is Sunday, 6 Saturday.",
-        "args": [],
-        "returns": "any",
-        "asql_only": true,
-        "aliases": [
-          "dayofweek"
-        ]
       }
     }
   },

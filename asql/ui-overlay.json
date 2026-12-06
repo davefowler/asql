@@ -173,16 +173,6 @@
         ],
         "returns": "date"
       },
-      "date_diff": {
-        "label": "date diff",
-        "description": "Difference between dates",
-        "args": [
-          "unit",
-          "start",
-          "end"
-        ],
-        "returns": "integer"
-      },
       "date_add": {
         "label": "date add",
         "description": "Add interval to date",

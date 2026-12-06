@@ -69,6 +69,9 @@ plugin.builder(
     "DAY_OF_WEEK",
     build_dayofweek_zero_based,
     aliases=["DAYOFWEEK"],
+    category="date",
+    args=["date"],
+    returns="integer",
     doc="The day of the week of a date, as a number: 0 is Sunday, 6 Saturday.",
     example="from orders select id, day_of_week(created_at) as weekday",
 )
@@ -105,6 +108,10 @@ plugin.builder(
     "DATEDIFF",
     f.build_two_date_diff,
     aliases=["DATE_DIFF"],
+    category="date",
+    label="date diff",
+    args=["end", "start", "unit"],
+    returns="integer",
     doc="The whole units elapsed from `start` to `end`: `datediff(end, start, unit)`.",
     example="from orders select id, "
     "datediff(delivered_date, order_date, day) as days_to_deliver",
@@ -114,6 +121,9 @@ plugin.builder(
     "DATE_SUB",
     f.build_date_sub,
     aliases=["DATESUB"],
+    category="date",
+    args=["unit", "start", "end"],
+    returns="integer",
     doc="DuckDB's `date_sub('unit', start, end)`: the whole units elapsed, "
     "as `datediff(end, start, unit)`.",
     example="from orders select id, "
