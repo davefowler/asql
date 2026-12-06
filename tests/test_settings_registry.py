@@ -230,7 +230,10 @@ class TestCopies:
         settings = CompileSettings.from_dict(
             {"region": "us"}, registry=REGISTRY.extended([plugin])
         )
-        with pytest.raises(pickle.PicklingError):
+        # pickle may raise PicklingError or AttributeError depending on the
+        # unpickleable object; a local function raises AttributeError when
+        # pickle tries to look it up in the module's namespace
+        with pytest.raises((pickle.PicklingError, AttributeError)):
             pickle.dumps(settings)
 
     def test_a_schema_is_shared_not_copied(self):
