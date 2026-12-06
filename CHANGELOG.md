@@ -81,6 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/architecture.md` is rewritten to describe the code as it is (core, standard library, pipeline parser, passes)
 
 ### Fixed
+- A setting's `validate=` ran twice for a value from `asql.config.yaml` (once in `compile_kwargs()`, once in the compile), so a validator that returns another value was applied twice; it also ran on the default. It runs once for each value given, and `compile_kwargs()` returns the values as written.
 - `ERR-AGGREGATE-IN-GROUP-BY` names the function the user wrote (`group by year ( sum(x) )` was explained in terms of `date_trunc`), and a query that starts with `with ... from` is no longer told it follows a SELECT query.
 - Printing ASQL (`write="asql"`, SQL → ASQL of a parsed pipeline, `sqlglot.transpile(read=ASQL, write=ASQL)`) keeps an `order by` written before a `select` before it. It was printed after the select, where `order by created_at select amount as created_at` orders by the alias and no longer by the input column.
 - On targets without `QUALIFY`, an `order by` after a keep-one-per-group step over a join is no longer read by bare column name outside the subquery (`order by customers.id` sorted by `orders.id`): a key that is not one output column by name is carried out under a name of its own, and order and limit always move together.

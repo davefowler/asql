@@ -504,7 +504,8 @@ class ASQLConfig:
                 **config.compile_kwargs(),
             )
 
-        Only what differs from the defaults is included. Every value is
+        Only what differs from the defaults is included, as written in the
+        file. Every value is
         checked against the setting's declaration (ASQL's own, or that of a
         plugin the config names): an unknown setting or a refused value is a
         `ValueError` that names the key.
@@ -538,7 +539,10 @@ class ASQLConfig:
             if name == "schema":
                 continue  # an object, given by the program
             try:
-                kwargs[name] = declared.normalize(value)
+                # Checked here, handed on as written: the compile it is
+                # given to applies the declaration (and a validator may
+                # return another value, which it must do once).
+                declared.normalize(value)
             except SettingError as error:
                 raise ValueError(f"{where}compile.{name}: {error}") from None
         return kwargs

@@ -141,15 +141,17 @@ class ASQL(Dialect):
 
         Settings are stored in self.settings and accessible to parser/generator.
         """
-        # Apply defaults for ASQL-specific settings
+        # What the caller gave is checked against its declaration. A default
+        # is the declaration's own and is taken as it is: a setting's
+        # `validate` runs for a value given, once.
+        for key, value in kwargs.items():
+            kwargs[key] = self.REGISTRY.normalize_setting(key, value)
+
         for key, default in self.SETTING_DEFAULTS.items():
             if key not in kwargs:
                 # Don't set None or empty dict defaults - let them be absent
                 if default is not None and default != {}:
                     kwargs[key] = default
-
-        for key, value in kwargs.items():
-            kwargs[key] = self.REGISTRY.normalize_setting(key, value)
 
         # The parser's transforms call Schema methods, so a dict is converted once here.
         schema = kwargs.get("schema")

@@ -323,3 +323,86 @@ class TestConfigSettings:
         path.write_text(json.dumps({"compile": {"week_strat": "sunday"}}))
         with pytest.raises(ValueError, match=r"asql\.config\.json.*week_strat"):
             ASQLConfig.load(path)
+
+
+def _scaled() -> tuple[asql.Plugin, list[object]]:
+    """A setting whose validator is not idempotent, and the values it saw."""
+    from sqlglot import exp
+
+    plugin = asql.Plugin("scaled")
+    seen: list[object] = []
+
+    def times_ten(value):
+        seen.append(value)
+        return value * 10
+
+    plugin.setting("scale", 1, validate=times_ten)
+
+    @plugin.function
+    def scale(ctx):
+        return exp.Literal.number(ctx.get("scale"))
+
+    return plugin, seen
+
+
+SCALED, SCALED_SEEN = _scaled()
+
+
+class TestAValidatorRunsOncePerValueGiven:
+    QUERY = "from t select scale() as s"
+
+    def setup_method(self):
+        SCALED_SEEN.clear()
+
+    def test_as_an_argument(self):
+        assert asql.transpile(self.QUERY, plugins=[SCALED], scale=2) == [
+            "SELECT 20 AS s FROM t"
+        ]
+        assert SCALED_SEEN == [2]
+
+    def test_set_inline(self):
+        assert asql.transpile(f"SET scale = 2;\n{self.QUERY}", plugins=[SCALED]) == [
+            "SELECT 20 AS s FROM t"
+        ]
+        assert SCALED_SEEN == [2]
+
+    def test_from_the_config_file(self):
+        config = ASQLConfig.from_dict(
+            {"plugins": ["tests.test_plugin_loading:SCALED"], "compile": {"scale": 2}}
+        )
+        kwargs = config.compile_kwargs()
+        # Checked there, and handed on as written: the compile applies it.
+        assert kwargs == {"scale": 2}
+        SCALED_SEEN.clear()
+        assert asql.transpile(self.QUERY, plugins=config.load_plugins(), **kwargs) == [
+            "SELECT 20 AS s FROM t"
+        ]
+        assert SCALED_SEEN == [2]
+
+    def test_from_the_config_file_through_the_command(self, tmp_path, capsys):
+        from asql.cli import main
+
+        (tmp_path / "asql.config.yaml").write_text(
+            "plugins: ['tests.test_plugin_loading:SCALED']\ncompile:\n  scale: 2\n"
+        )
+        config = str(tmp_path / "asql.config.yaml")
+        query = tmp_path / "query.asql"
+        query.write_text(self.QUERY)
+        assert main(["compile", str(query), "--config", config]) == 0
+        assert "SELECT 20 AS s FROM t" in capsys.readouterr().out
+
+    def test_the_default_is_not_a_value_given(self):
+        # The declaration's default is what the plugin wrote: not validated,
+        # and not replaced by what the validator returns.
+        assert asql.transpile(self.QUERY, plugins=[SCALED]) == ["SELECT 1 AS s FROM t"]
+        assert SCALED_SEEN == []
+
+    def test_a_refused_value_in_the_config_names_the_key(self):
+        config = ASQLConfig.from_dict(
+            {
+                "plugins": ["tests.test_plugin_loading:FISCAL"],
+                "compile": {"fiscal_year_start": 99},
+            }
+        )
+        with pytest.raises(ValueError, match="compile.fiscal_year_start.*1 to 12"):
+            config.compile_kwargs()

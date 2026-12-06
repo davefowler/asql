@@ -344,7 +344,8 @@ whose default is a number takes a number, also when set inline.
 
 For any other rule, give a validator. It raises `ValueError` with the reason,
 which the user sees whichever way the value was given; it may return the
-value to keep in place of the one given:
+value to keep in place of the one given. It runs once for each value given,
+and not for the default:
 
 ```python
 def month_number(value):
