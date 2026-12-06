@@ -149,8 +149,7 @@ class Stage:
     def pieces(self) -> list[tuple[str, exp.Expr]]:
         """Every filled slot with its node, in the order they are written."""
         order = list(SLOTS)
-        ordering = self._nodes["order"]
-        if ordering and ordering[0].meta.get(ORDER_BEFORE_PROJECTION):
+        if self.ordered_before_projection():
             order.remove("order")
             order.insert(order.index("group"), "order")
         return [(slot, node) for slot in order for node in self._nodes[slot]]
@@ -162,6 +161,16 @@ class Stage:
             if id(node) not in self._taken:
                 return node
         return None
+
+    def filled(self, slot: str) -> bool:
+        """Whether `slot` holds anything, written already or not."""
+        return bool(self._nodes[slot])
+
+    def ordered_before_projection(self) -> bool:
+        """The ORDER BY was written before the step that set the projection,
+        and is written back before it."""
+        ordering = self._nodes["order"]
+        return bool(ordering and ordering[0].meta.get(ORDER_BEFORE_PROJECTION))
 
     def take(self, slot: str) -> t.Any:
         """`get(slot)`, now written by the step that asks."""

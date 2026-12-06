@@ -170,9 +170,14 @@ class TestDiagnosticsWhenWritingASQL:
 # visual JSON is `test_round_trip_preserves_meaning`.)
 
 # Printed back as something else, or as text that does not compile, by why.
-# All but the last are older than this test (issue 47). Strict: an entry that
-# passes fails the test.
+# Each is older than this test (issue 47). Strict: an entry that passes fails
+# the test.
 _WRONG: dict[str, list[tuple[str, str]]] = {
+    "`select * EXCEPT (a, b, c), c + 1 AS c` compiles to `* EXCLUDE (c)`: "
+    "redefining one excluded column drops the other exclusions": [
+        ("sql_exclude_rename_replace", "asql_as_asql"),
+        ("sql_exclude_rename_replace", "sql_as_asql"),
+    ],
     "the SQL of `slugify` (REGEXP_REPLACE with a flags argument) is printed as a call ASQL compiles to SQL DuckDB cannot express": [
         ("call_under_contains", "sql_as_asql"),
         ("call_under_contains", "sql_as_json"),
@@ -238,10 +243,6 @@ _WRONG: dict[str, list[tuple[str, str]]] = {
         ("docs:syntax/window-functions.md#3", "sql_as_asql"),
         ("docs:syntax/window-functions.md#4", "asql_as_asql"),
         ("docs:syntax/window-functions.md#4", "sql_as_asql"),
-    ],
-    "regression of this branch, fixed in the next commit": [
-        ("docs:syntax/window-functions.md#8", "sql_as_asql"),
-        ("docs:syntax/window-functions.md#8", "sql_as_json"),
     ],
     "`order by - -y` is printed with nothing after `order by`": [
         ("order_by_negated_desc", "asql_as_asql"),

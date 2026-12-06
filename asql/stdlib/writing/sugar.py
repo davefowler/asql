@@ -367,8 +367,12 @@ def _ranked(select: exp.Expr) -> tuple[exp.Window, exp.Alias] | None:
 
 def _keeps_first(keyword: str) -> t.Callable[[Stage, exp.Expr], bool]:
     def found(stage: Stage, node: exp.Expr) -> bool:
+        # The step reads the rows of the stage before it, so written after a
+        # projection it would close that into a CTE. A QUALIFY that shares
+        # its SELECT with one (a join's `a.*, b.*`) stays a `qualify`.
         return (
             isinstance(node, exp.Qualify)
+            and not stage.filled("expressions")
             and stage.written_as("qualify", keyword)
             and (window := _first_row(node)) is not None
             and bool(_partition(window))

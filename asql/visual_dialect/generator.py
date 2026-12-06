@@ -132,6 +132,10 @@ class _TextGenerator(ASQLGenerator):
     which nests inside parentheses where the pipeline form does not.
     """
 
+    # After `SELECT *` ASQL reads EXCEPT as the step or the set operation;
+    # EXCLUDE it reads in both statement shapes.
+    STAR_EXCEPT = "EXCLUDE"
+
     select_sql = Generator.select_sql
     with_sql = Generator.with_sql
     from_sql = Generator.from_sql

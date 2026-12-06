@@ -30,10 +30,22 @@ def _added(select: exp.Select) -> list[exp.Alias] | None:
     return t.cast("list[exp.Alias]", others)
 
 
+# What `extend` never shares a SELECT with: it closes the stage it adds to,
+# so a later step is in the next one. (An `order by` written before it is
+# the exception, and is written back before it.)
+_AFTER_EXTEND = ("group", "having", "distinct", "qualify", "limit", "offset")
+
+
 def _is_extend(stage: Stage, select: exp.Select) -> bool:
     """`*, expr as name` written by `extend`, or in a stage the pipeline
-    closed itself (`__tmpN`), which only `extend` leaves so."""
-    if _added(select) is None:
+    closed itself (`__tmpN`), which only `extend` leaves so.
+
+    Only where `extend` would build the same SELECT again: written after it,
+    a clause of this SELECT would be read as a step on the closed stage.
+    """
+    if _added(select) is None or any(stage.filled(slot) for slot in _AFTER_EXTEND):
+        return False
+    if stage.filled("order") and not stage.ordered_before_projection():
         return False
     return stage.written_as("expressions", "EXTEND") or bool(
         stage.name and AUTO_CTE_RE.fullmatch(stage.name)
@@ -76,11 +88,9 @@ Op = tuple[str, list[t.Any]]
 
 
 def _column_ops(select: exp.Select) -> list[Op] | None:
-    """`* EXCLUDE (...), a AS b, f(c) AS c` as the except / rename / replace
-    steps it stands for; None when it is not such a projection.
-
-    The parser merges those steps into one projection (excluded names
-    sorted, aliases in step order), so the steps in alias order rebuild it.
+    """`* EXCLUDE (a)`, `* EXCLUDE (a), a AS b` or `* EXCLUDE (c), f(c) AS c`
+    as the one `except`, `rename` or `replace` step it stands for (a list of
+    one); None for any other projection, a mix of the three included.
     """
     star, *others = select.expressions
     if not isinstance(star, exp.Star) or not all(
@@ -116,7 +126,11 @@ def _column_ops(select: exp.Select) -> list[Op] | None:
             ops.append((kind, []))
         ops[-1][1].append((by_name[name], alias))
     left = [column for name, column in by_name.items() if name not in consumed]
-    return [("except", left), *ops] if left else ops
+    steps: list[Op] = [("except", left), *ops] if left else ops
+    # One step is one projection. Two are two stages, the second reading
+    # what the first left: another query, and a wrong one where the second
+    # reads a column the first removed (`* EXCLUDE (a, b), f(a) AS b`).
+    return steps if len(steps) == 1 else None
 
 
 def _bare_column(node: exp.Expr) -> bool:

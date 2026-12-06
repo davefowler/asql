@@ -498,6 +498,55 @@ CASES: list[tuple[str, str]] = [
     ),
 ]
 
+# From the review of #53: a step printed where its text does not compile to
+# the query it was read from.
+_JOINED = "from orders & customers on orders.customer_id = customers.id "
+CASES += [
+    # A ranking step after a join shares the SELECT with the join's columns.
+    ("per_after_join", _JOINED + "per customers.region first by -orders.amount"),
+    (
+        "deduplicate_after_join",
+        _JOINED + "deduplicate by customers.region order by -orders.amount",
+    ),
+    ("number_after_join", _JOINED + "number by -orders.amount as n"),
+    # `*, expr AS name` is `extend` only where `extend` would build it.
+    (
+        "sql_star_and_column_ordered_in_tmp_cte",
+        "WITH __tmp1 AS (SELECT *, a + 1 AS d FROM t ORDER BY a LIMIT 3) "
+        "SELECT * FROM __tmp1",
+    ),
+    (
+        "sql_star_and_column_distinct_in_tmp_cte",
+        "WITH __tmp1 AS (SELECT DISTINCT *, a + 1 AS d FROM t) SELECT * FROM __tmp1",
+    ),
+    (
+        "sql_star_and_column_in_another_tmp_cte",
+        "WITH __tmp5 AS (SELECT *, a + 1 AS d FROM t) SELECT * FROM __tmp5",
+    ),
+    (
+        "sql_star_and_column_in_tmp_ctes_out_of_order",
+        "WITH __tmp2 AS (SELECT *, a + 1 AS d FROM t), "
+        "__tmp1 AS (SELECT *, d + 1 AS e FROM __tmp2) SELECT * FROM __tmp1",
+    ),
+    (
+        "sql_star_and_column_in_tmp_cte_read_twice",
+        "WITH __tmp1 AS (SELECT *, a + 1 AS d FROM t) "
+        "SELECT * FROM __tmp1 JOIN __tmp1 AS o ON o.a = __tmp1.a",
+    ),
+    # One projection whose parts read what another part removes.
+    ("sql_exclude_and_read", "SELECT * EXCLUDE (a, b), f(a) AS b FROM t"),
+    ("sql_rename_and_read", "SELECT * EXCLUDE (a, c), a AS z, a + 1 AS c FROM t"),
+    ("sql_replace_and_read", "SELECT * EXCLUDE (a, c), a + 1 AS c, c AS z FROM t"),
+    (
+        "sql_replace_twice_reading",
+        "SELECT * EXCLUDE (a, c), c + 1 AS a, a + 1 AS c FROM t",
+    ),
+    (
+        "sql_exclude_rename_replace",
+        "SELECT * EXCLUDE (a, b, c), b AS z, c + 1 AS c FROM t",
+    ),
+]
+
 # The 42 playground examples (the audit found 19 changed meaning and 5 failed).
 # A function whose builder depends on the target (`targets=`).
 CASES += [
