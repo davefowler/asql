@@ -42,7 +42,13 @@ from asql.core.diagnostics import (
     ignored_codes,
     span_at,
 )
-from asql.core.hooks import OperatorDef, StepDef, takes_dialect
+from asql.core.hooks import (
+    ARGUMENTS_CHECKED_META,
+    OperatorDef,
+    StepDef,
+    arguments_checked,
+    takes_dialect,
+)
 from asql.core.passes import run_passes
 from asql.core.provenance import (
     DEFINITIONS_META,
@@ -65,6 +71,7 @@ from asql.stdlib import REGISTRY, grouping
 from asql.stdlib.diagnostics import syntax as dx
 
 _T = t.TypeVar("_T")
+_E = t.TypeVar("_E", bound=exp.Expr)
 
 # The tables a `def` adds to, shadowed per parser instance.
 _DEFINITION_TABLES = ("FUNCTIONS", "STEPS", "WORD_STEPS", "RESERVED_STEP_WORDS")
@@ -137,6 +144,18 @@ class ASQLParser(Parser):
         backtracked over.
         """
         raise self.coded_error(definition, token, error, **fields)
+
+    def validate_expression(
+        self, expression: _E, args: list[t.Any] | None = None
+    ) -> _E:
+        """sqlglot checks a built function node against the arguments of the
+        call: more arguments than the node has slots is an error. That holds
+        for `Sum.from_arg_list`; a registered function with parameters of its
+        own (`revenue(amount, status)` → `SUM(...)`) has checked the call
+        against those, and its node is validated for what it requires only."""
+        if expression.meta.pop(ARGUMENTS_CHECKED_META, False):
+            args = None
+        return super().validate_expression(expression, args)
 
     def _unexpected(self, expected: str) -> t.NoReturn:
         """The current token does not belong: `expected` says what would."""
@@ -878,9 +897,8 @@ class ASQLParser(Parser):
             if dialect is None:
                 raise TypeError(f"{name}() needs the dialect")
             macros.note_levels(dialect, levels[0])
-            return remember_call(
-                name, args, macros.expand(name, params, body, args, dialect)
-            )
+            expanded = macros.expand(name, params, body, args, dialect)
+            return remember_call(name, args, arguments_checked(expanded))
 
         self.FUNCTIONS = {**self.FUNCTIONS, upper: build}  # type: ignore[misc]
         assert self._prev is not None
@@ -2163,9 +2181,11 @@ class ASQLParser(Parser):
         self, build: t.Callable[..., exp.Expr], args: list[exp.Expr]
     ) -> exp.Expr:
         """Call a function builder the way sqlglot does for `name(args)`."""
-        if takes_dialect(build):
-            return build(args, dialect=self.dialect)
-        return build(args)
+        built = (
+            build(args, dialect=self.dialect) if takes_dialect(build) else build(args)
+        )
+        built.meta.pop(ARGUMENTS_CHECKED_META, None)
+        return built
 
 
 def _reads_a_pivot(query: exp.Query) -> bool:

@@ -29,6 +29,7 @@ from asql.core.hooks import (
     StepDef,
     SyntaxDef,
     TableDef,
+    arguments_checked,
     summary,
     takes_dialect,
 )
@@ -235,6 +236,7 @@ class Plugin:
                     aliases=tuple(aliases),
                     natural=natural,
                     remember=True,
+                    checks_arguments=True,
                     doc=summary(func, doc),
                     example=example,
                 )
@@ -308,6 +310,7 @@ class Plugin:
                 name=name,
                 build=macros.template_builder(name, params, body),
                 remember=True,
+                checks_arguments=True,
                 doc=doc if doc is not None else f"{signature} = {body}",
                 example=example,
             )
@@ -859,6 +862,8 @@ def _remembering(written: str, function: FunctionDef) -> Builder:
                 f"{written.lower()}() returned {type(built).__name__}, "
                 "not a sqlglot expression"
             )
+        if function.checks_arguments:
+            arguments_checked(built)
         return remember_call(written, args, built) if function.remember else built
 
     return builder

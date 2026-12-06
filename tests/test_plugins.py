@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+import sqlglot
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
 
@@ -577,3 +578,75 @@ class TestNaturalFormOfAPluginFunction:
         assert self._compile(
             "from t group by month created_at (sum amount as s)"
         ) == self._compile("from t group by month(created_at) (sum(amount) as s)")
+
+
+class TestReturnedNodeArity:
+    """A function's parameters are its own. The node it returns is checked
+    for what that node needs, not against the number of arguments of the
+    call: `revenue(amount, status)` may return a one-argument `SUM`."""
+
+    @staticmethod
+    def _plugin() -> asql.Plugin:
+        plugin = asql.Plugin("arity")
+
+        @plugin.function
+        def revenue(amount, status):
+            paid = exp.EQ(this=status, expression=exp.Literal.string("paid"))
+            return exp.Sum(this=exp.If(this=paid, true=amount))
+
+        @plugin.function
+        def shout(text, times, mark):
+            return exp.Upper(this=text)
+
+        plugin.macro("paid_total(amount, status)", "sum(status = 'paid' ? amount : 0)")
+        return plugin
+
+    def test_a_function_with_more_parameters_than_its_node_has_slots(self):
+        (sql,) = asql.transpile(
+            "from orders select revenue(amount, status) as r", plugins=[self._plugin()]
+        )
+        assert sql == (
+            "SELECT SUM(CASE WHEN status = 'paid' THEN amount END) AS r FROM orders"
+        )
+        (sql,) = asql.transpile(
+            "from t select shout(name, 3, '!') as s", plugins=[self._plugin()]
+        )
+        assert sql == "SELECT UPPER(name) AS s FROM t"
+
+    def test_a_macro_too(self):
+        (sql,) = asql.transpile(
+            "from orders select paid_total(amount, status) as r",
+            plugins=[self._plugin()],
+        )
+        assert "SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END)" in sql
+
+    def test_a_def_too(self):
+        (sql,) = asql.transpile(
+            "def paid(amount, status) = sum(status = 'paid' ? amount : 0)\n"
+            "from orders select paid(amount, status) as r"
+        )
+        assert "SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END)" in sql
+
+    def test_the_function_s_own_arity_is_still_checked(self):
+        with pytest.raises(ASQLCompilationError, match="ERR-ARGUMENT-COUNT"):
+            asql.transpile(
+                "from orders select revenue(amount) as r", plugins=[self._plugin()]
+            )
+        with pytest.raises(ASQLCompilationError, match="ERR-ARGUMENT-COUNT"):
+            asql.transpile(
+                "from orders select revenue(a, b, c) as r", plugins=[self._plugin()]
+            )
+
+    def test_a_node_missing_a_required_argument_is_still_refused(self):
+        plugin = asql.Plugin("broken")
+
+        @plugin.function
+        def broken(a, b):
+            return exp.Nullif(this=a)  # no `expression`
+
+        with pytest.raises(sqlglot.errors.ParseError, match="expression"):
+            asql.transpile("from t select broken(a, b) as r", plugins=[plugin])
+
+    def test_sql_s_own_functions_keep_their_arity_check(self):
+        with pytest.raises(sqlglot.errors.ParseError, match="number of provided"):
+            asql.transpile("from t select prior(a, 1, 2, 3, 4) as r")

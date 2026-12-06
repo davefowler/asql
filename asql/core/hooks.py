@@ -31,6 +31,17 @@ Builder = t.Callable[..., t.Any]
 Stage = t.Literal["parse", "compile"]
 
 
+# On a node a function built: the call's argument count was checked against
+# the function's own parameters (see `FunctionDef.checks_arguments`).
+ARGUMENTS_CHECKED_META = "asql_arguments_checked"
+
+
+def arguments_checked(node: exp.Expr) -> exp.Expr:
+    """Mark `node` as built by a function that checked the call's arguments."""
+    node.meta[ARGUMENTS_CHECKED_META] = True
+    return node
+
+
 def takes_dialect(build: Builder) -> bool:
     """Whether a builder has a `dialect` parameter."""
     try:
@@ -73,6 +84,12 @@ class FunctionDef:
     # Tag the built node with the written call so SQL → ASQL and the visual
     # editor print `name(args)` and not its expansion.
     remember: bool = False
+    # The builder checks the number of arguments of the call itself (as the
+    # ones `Plugin.function` and `Plugin.macro` make do, against the
+    # function's parameters). The node it returns is then validated for what
+    # that node requires, not against the call: sqlglot would refuse
+    # `revenue(amount, status)` returning a one-argument SUM.
+    checks_arguments: bool = False
     # One line for editors and generated documentation.
     doc: str = ""
     # One runnable ASQL query that uses it, for the same readers.
