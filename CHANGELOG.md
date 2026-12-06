@@ -75,6 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/architecture.md` is rewritten to describe the code as it is (core, standard library, pipeline parser, passes)
 
 ### Fixed
+- `asql.transpile(query, write=VisualASQL)` and `write="asql"` give the query as written, as `sqlglot.transpile(query, read=ASQL, write=VisualASQL)` does: the compile-stage passes ran first, so the JSON held a spine's generated stages or a plugin rewrite's output for DuckDB
 - On a target without QUALIFY (PostgreSQL, MySQL), `order by`, `limit` and `offset` after `per ... first by`, `deduplicate` or a written `qualify` apply to the rows kept: they were printed inside the subquery that computes the window, so `per customer first by -created_at limit 10` limited the table to ten rows before keeping one per customer. New compile pass `qualify_paging`
 - A second `limit` reads the rows the first kept: `limit 2 limit 10` returned ten rows, because the later limit replaced the earlier one (a plugin step's own limit included: `top 2 by amount limit 10`). The first limit is now closed into a stage (`WITH __tmp1 AS (... LIMIT 2) SELECT * FROM __tmp1 LIMIT 10`); the same for a second `offset`. One `limit` and one `offset`, in either order, are still one SELECT
 - The visual JSON of `from (query) pivot ... group by k` holds the query, a `pivot` and a `group by`, as it does for a table; it held the compiled SQL, which named the pivoted columns differently on Snowflake when read back

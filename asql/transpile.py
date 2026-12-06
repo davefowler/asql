@@ -83,7 +83,9 @@ def compile(
     """Compile ASQL to SQL, returning the SQL with the compiler's warnings.
 
     For ASQL input (text, or Visual ASQL JSON with `read="visual_asql"`): the
-    registry's compile-stage passes run between parse and generate.
+    registry's compile-stage passes run between parse and generate. With ASQL
+    as the output too (`write="asql"`, `write=VisualASQL`) they do not: the
+    result is the query as written, not its expansion for a target.
     For other inputs: passthrough to sqlglot.transpile(); to print SQL as ASQL
     with plugins, pass `write=ASQL.with_plugins(...)`.
 
@@ -187,6 +189,10 @@ def _compile(
         _reraise_coded(error, sql)
 
     ctx_target = _get_dialect_name(write) or "duckdb"
+    # ASQL out (text, or the visual editor's JSON) is the query as written:
+    # the compile-stage passes prepare SQL for a target, and there is none.
+    # `sqlglot.transpile(read=ASQL, write=VisualASQL)` gives the same.
+    to_asql = _writes_asql(write)
     registry: Registry = asql_dialect.REGISTRY
 
     # Refuse a bad ignore_diagnostics whether or not anything is compiled.
@@ -206,7 +212,8 @@ def _compile(
         # Each statement gets its own context: settings as left by any inline
         # SET, the target dialect, and scratch state for the passes.
         ctx = Context.from_dialect(asql_dialect, target=ctx_target)
-        ast = run_passes(ast, registry.passes, "compile", ctx)
+        if not to_asql:
+            ast = run_passes(ast, registry.passes, "compile", ctx)
         try:
             results.append(
                 ast.sql(
@@ -291,6 +298,17 @@ def _reads_asql(read: str | Dialect | type[Dialect] | None) -> bool:
     dialect_class = read if isinstance(read, type) else type(read)
     parser_class = getattr(dialect_class, "parser_class", None)
     return isinstance(parser_class, type) and issubclass(parser_class, ASQLParser)
+
+
+def _writes_asql(write: str | Dialect | type[Dialect] | None) -> bool:
+    """Whether `write` prints ASQL: its text or the visual editor's JSON."""
+    from asql.dialect.generator import ASQLGenerator
+    from asql.visual_dialect import VisualASQLGenerator
+
+    if write is None:
+        return False
+    generator = Dialect.get_or_raise(write).generator_class
+    return issubclass(generator, (ASQLGenerator, VisualASQLGenerator))
 
 
 def _reads_visual(read: str | Dialect | type[Dialect] | None) -> bool:
