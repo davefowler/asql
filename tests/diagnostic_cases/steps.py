@@ -31,6 +31,19 @@ def _two_user_keys() -> Schema:
 
 
 CASES: dict[str, dict[str, object]] = {
+    "ERR-ORDER-BEFORE-SELECT-NAMES-OUTPUT": {
+        "sql": "from orders order by -total select id, amount * 2 as total",
+        "schema": _tables({"orders": ("id", "amount")}),
+    },
+    "ERR-ORDER-KEY-NEEDS-TABLE": {
+        "sql": (
+            "from orders & users on orders.buyer_id = users.id "
+            "order by name select orders.id, orders.id * 2 as name"
+        ),
+    },
+    "WARN-ORDER-READS-INPUT-COLUMN": {
+        "sql": "from orders order by created_at select id, amount as created_at",
+    },
     "ERR-RECURSE-AFTER-STEP": {
         "sql": "from employees order by name recurse(manager_id)",
     },

@@ -181,7 +181,7 @@ STAGE = (
     "SUM(amount) AS revenue FROM orders GROUP BY m ORDER BY m NULLS FIRST) "
 )
 RUNNING = (
-    "COALESCE(SUM(revenue) OVER (ORDER BY __tmp1.m NULLS FIRST "
+    "COALESCE(SUM(revenue) OVER (ORDER BY m NULLS FIRST "
     "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS total"
 )
 
@@ -209,11 +209,11 @@ def test_window_takes_the_order_of_the_grouped_rows_it_reads() -> None:
             GROUPED + "order by m select m, running_sum(revenue) as total",
             dialect="duckdb",
         )
-    ) == _tree(STAGE + f"SELECT m, {RUNNING} FROM __tmp1 ORDER BY __tmp1.m NULLS FIRST")
+    ) == _tree(STAGE + f"SELECT m, {RUNNING} FROM __tmp1 ORDER BY m NULLS FIRST")
     assert _windows(
         GROUPED + "order by m extend revenue - prior(revenue) as change"
-    ) == [_window("LAG(revenue, 1) OVER (ORDER BY __tmp1.m NULLS FIRST)")]
-    running = [_window(f"SUM(revenue) OVER (ORDER BY __tmp1.m NULLS FIRST {FRAME})")]
+    ) == [_window("LAG(revenue, 1) OVER (ORDER BY m NULLS FIRST)")]
+    running = [_window(f"SUM(revenue) OVER (ORDER BY m NULLS FIRST {FRAME})")]
     assert (
         _windows(GROUPED + "order by m extend running_sum(revenue) as total") == running
     )
@@ -226,7 +226,7 @@ def test_window_takes_the_order_of_the_grouped_rows_it_reads() -> None:
         "order by m extend running_sum(revenue) over (partition by region) as total"
     ) == [
         _window(
-            f"SUM(revenue) OVER (PARTITION BY region ORDER BY __tmp1.m NULLS FIRST {FRAME})"
+            f"SUM(revenue) OVER (PARTITION BY region ORDER BY m NULLS FIRST {FRAME})"
         )
     ]
 
@@ -236,11 +236,11 @@ def test_window_order_follows_a_renamed_or_expression_key() -> None:
     # name that stage gives it.
     assert _windows(
         GROUPED + "order by -revenue limit 3 extend running_sum(revenue) as total"
-    ) == [_window(f"SUM(revenue) OVER (ORDER BY __tmp1.revenue DESC {FRAME})")]
+    ) == [_window(f"SUM(revenue) OVER (ORDER BY revenue DESC {FRAME})")]
     assert _windows(
         "from orders select id, amount, created_at order by created_at "
         "select id, running_sum(amount) as total"
-    ) == [_window(f"SUM(amount) OVER (ORDER BY __tmp1.created_at NULLS FIRST {FRAME})")]
+    ) == [_window(f"SUM(amount) OVER (ORDER BY created_at NULLS FIRST {FRAME})")]
 
 
 def test_window_order_is_not_guessed_when_its_column_is_gone() -> None:

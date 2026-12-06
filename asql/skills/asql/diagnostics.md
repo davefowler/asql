@@ -384,12 +384,26 @@ SQL that ASQL cannot spell. Converting SQL to ASQL met a clause ASQL has no synt
 - Message: now() takes no arguments, and was given {arguments}
 - Fix: Write `now()`; for a moment in the past write `7 days ago`.
 
+### ERR-ORDER-BEFORE-SELECT-NAMES-OUTPUT
+
+An `order by` names a column that a later step defines. Steps run in the order they are written, so an `order by` orders the rows of the steps before it and its names are their columns. `from orders order by -total select region, amount * 2 as total` asks for an ordering by `total` before `total` exists. With a schema ASQL knows the table has no such column and says so.
+
+- Message: `order by {key}` is written before the step that defines `{key}`, and the rows it orders have no column `{key}`
+- Fix: Move the `order by` after the `select` (or the step that names `{key}`): `... select ..., ... as {key} order by {key}`.
+
 ### ERR-ORDER-DIRECTION-TWICE
 
 An ordering column has its direction twice. The ordering of `per ... first by`, `last by`, `rank by`, `number by`, `dense rank by` and `deduplicate ... order by` takes a direction as a `-` before the column or as `desc` / `asc` after it. With both, `-amount desc` could mean descending said twice or the reverse of descending, so it is not read as either.
 
 - Message: `-{column} {word}` gives the direction of the ordering twice: `-` before the column and `{word}` after it
 - Fix: Write `-{column}` or `{column} desc` for the largest first, `{column}` or `{column} asc` for the smallest first.
+
+### ERR-ORDER-KEY-NEEDS-TABLE
+
+An `order by` before a `select` names a column of one of several tables. An `order by` written before a `select` orders by a column of the rows read, also when the select gives that name to another column. To keep the two apart in SQL the column is written with its table. With a join and no schema that says which table has the column, or with the column in more than one table, ASQL asks for the table.
+
+- Message: `order by {key}` is written before a step that names an output `{key}`, and the query reads {tables}: which table's `{key}` it orders by cannot be told
+- Fix: Write the table before the column (`order by <table>.{key}`) to order by that table's column, or move the `order by` after the `select` to order by the output named `{key}`.
 
 ### ERR-ORDER-POSITION-AFTER-STAR
 
@@ -721,6 +735,13 @@ COUNT(*) beside a join that multiplies rows. `#` or `count(*)` in a query that j
 
 - Message: COUNT(*) counts joined rows at the current grain, and this join can multiply rows
 - Fix: Use COUNT(<table>.<column>) or COUNT(DISTINCT ...) to count entities; keep COUNT(*) if joined rows are what you mean to count.
+
+### WARN-ORDER-READS-INPUT-COLUMN
+
+An `order by` before a `select` reads the input column, not the output of that name. `from orders order by created_at select id, amount as created_at` has two columns called `created_at`: the one the table has and the one the select makes. Steps run in the order written, so the ordering is by the table's. Without a schema ASQL cannot check that the table has such a column, and tells you which one it took.
+
+- Message: `order by {key}` is written before the step that names an output `{key}`: the ordering reads the input column `{key}`, not the output named `{key}`
+- Fix: Move the `order by` after the `select` to order by the output named `{key}`; leave it where it is to order by the input column.
 
 ### WARN-RELATIVE-DATE-TYPE-UNKNOWN
 

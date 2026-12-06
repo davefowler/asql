@@ -24,23 +24,30 @@ from ..fixtures import transpile
 def executor(request: pytest.FixtureRequest) -> t.Any:
     instance = EXECUTORS[request.param]()
     instance.setup()
-    instance.create_table(
-        "orders",
-        columns={
-            "id": "INT",
-            "amount": "INT",
-            "created_at": "DATE",
-            "region": "VARCHAR",
-        },
-        # Not in the order of any column the tests order by.
-        rows=[
-            (2, 10, "2024-01-02", "a"),
-            (1, 30, "2024-01-01", "b"),
-            (3, 20, "2024-01-03", "a"),
-        ],
-    )
+    # The second has the same rows under a name that needs its quotes.
+    for name in ("orders", '"MixedOrders"'):
+        instance.create_table(
+            name,
+            columns={
+                "id": "INT",
+                "amount": "INT",
+                "created_at": "DATE",
+                "region": "VARCHAR",
+            },
+            # Not in the order of any column the tests order by.
+            rows=[
+                (2, 10, "2024-01-02", "a"),
+                (1, 30, "2024-01-01", "b"),
+                (3, 20, "2024-01-03", "a"),
+            ],
+        )
     yield instance
     instance.teardown()
+
+
+def _schema(executor: t.Any) -> str:
+    """The schema the executor's tables are in."""
+    return str(getattr(executor, "schema", "main"))
 
 
 # Where the ordering is written, relative to the select that holds the window.
@@ -50,6 +57,14 @@ SOURCES = {
     "limit between": "from orders order by {order} limit 2 ",
     "parenthesized, no alias": (
         "from (from orders select id, amount, created_at, region order by {order}) "
+    ),
+    # The relation's name is what qualifies the key: its quotes, an alias
+    # that needs them, and a table read through its schema.
+    "quoted mixed-case table": "from `MixedOrders` order by {order} ",
+    "quoted alias": "from orders as `O` order by {order} ",
+    "schema-qualified table": "from {schema}.orders order by {order} ",
+    "quoted table, earlier stage": (
+        "from `MixedOrders` select id, amount, created_at, region order by {order} "
     ),
 }
 
@@ -155,7 +170,7 @@ def test_window_runs_in_the_order_written_before_it(
     executor: t.Any, source: str, shadow: str
 ) -> None:
     order, steps, reference = SHADOWS[shadow]
-    query = SOURCES[source].format(order=order) + steps
+    query = SOURCES[source].format(order=order, schema=_schema(executor)) + steps
     if source == "limit between":
         reference += " limit 2"
     try:
@@ -171,7 +186,7 @@ def test_window_runs_in_the_order_written_before_it(
 @pytest.mark.parametrize("dropped", DROPPED)
 @pytest.mark.parametrize("source", SOURCES)
 def test_window_order_by_a_column_that_is_gone(source: str, dropped: str) -> None:
-    query = SOURCES[source].format(order="created_at") + DROPPED[dropped]
+    query = SOURCES[source].format(order="created_at", schema="main") + DROPPED[dropped]
     with pytest.raises(ASQLCompilationError, match="ERR-WINDOW-ORDER-COLUMN-DROPPED"):
         transpile(query)
 

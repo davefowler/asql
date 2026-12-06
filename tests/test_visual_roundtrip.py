@@ -271,6 +271,25 @@ CASES: list[tuple[str, str]] = [
         "from quarterly_metrics & regions on quarterly_metrics.region_id = regions.id "
         "unpivot q1, q2 into quarter, value",
     ),
+    # an `order by` before a select that gives its key's name to another column
+    (
+        "order_before_select_shadowed",
+        "from orders order by created_at select id, amount as created_at",
+    ),
+    (
+        "order_before_select_shadowed_window",
+        "from orders order by created_at limit 5 "
+        "select id, amount as CREATED_AT, prior(id) as p",
+    ),
+    (
+        "order_before_replace_shadowed",
+        "from orders order by created_at replace created_at with amount",
+    ),
+    (
+        "order_inherited_shadowed",
+        "from orders select id, amount, created_at order by created_at "
+        "select id, amount as created_at, prior(id) as p",
+    ),
     # several ordering columns in a ranking step
     ("per_first_two_keys", "from orders per customer_id first by -order_date, -id"),
     ("per_last_two_keys", "from orders per customer_id last by order_date, id"),

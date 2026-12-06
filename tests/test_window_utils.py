@@ -255,7 +255,7 @@ class TestRunningAggregates:
         sql_upper = sql.upper()
         assert "SUM" in sql_upper
         # Frame must carry the ordering, else the running total is over arbitrary order.
-        assert "OVER (ORDER BY TRANSACTIONS.DATE" in sql_upper
+        assert "OVER (ORDER BY DATE" in sql_upper
         assert "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW" in sql_upper
 
     def test_running_avg(self) -> None:
@@ -268,7 +268,7 @@ class TestRunningAggregates:
         sql = transpile(asql)
         sql_upper = sql.upper()
         assert "AVG" in sql_upper
-        assert "OVER (ORDER BY TRANSACTIONS.DATE" in sql_upper
+        assert "OVER (ORDER BY DATE" in sql_upper
 
     def test_running_count(self) -> None:
         """running_count() inherits the query ORDER BY into its OVER frame."""
@@ -280,7 +280,7 @@ class TestRunningAggregates:
         sql = transpile(asql)
         sql_upper = sql.upper()
         assert "COUNT" in sql_upper
-        assert "OVER (ORDER BY TRANSACTIONS.DATE" in sql_upper
+        assert "OVER (ORDER BY DATE" in sql_upper
 
     def test_running_agg_without_order_by_raises(self) -> None:
         """A running total over undefined order is an error, not a silent guess."""
@@ -303,7 +303,7 @@ class TestRollingAggregates:
         sql = transpile(asql)
         sql_upper = sql.upper()
         assert "AVG" in sql_upper
-        assert "OVER (ORDER BY DAILY_SALES.DATE" in sql_upper
+        assert "OVER (ORDER BY DATE" in sql_upper
         assert "ROWS BETWEEN 6 PRECEDING AND CURRENT ROW" in sql_upper
 
     def test_rolling_sum(self) -> None:
@@ -316,7 +316,7 @@ class TestRollingAggregates:
         sql = transpile(asql)
         sql_upper = sql.upper()
         assert "SUM" in sql_upper
-        assert "OVER (ORDER BY DAILY_SALES.DATE" in sql_upper
+        assert "OVER (ORDER BY DATE" in sql_upper
         assert "ROWS BETWEEN 29 PRECEDING AND CURRENT ROW" in sql_upper
 
     def test_explicit_over_replaces_frame_no_nested_over(self) -> None:

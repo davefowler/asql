@@ -13,6 +13,9 @@ from sqlglot import exp
 from asql.core.provenance import origin_of
 from asql.dialect.staging import ORDER_BEFORE_PROJECTION
 
+if t.TYPE_CHECKING:
+    from asql.core import Context
+
 
 def _is_bare_frame_helper(node: exp.Expr) -> bool:
     """The exact window a running_*/rolling_* helper emits: a ROWS/RANGE frame with
@@ -38,7 +41,7 @@ def _frame_needs_order(node: exp.Expr) -> bool:
     )
 
 
-def resolve_running_window_order(ast: exp.Expr) -> exp.Expr:
+def resolve_running_window_order(ast: exp.Expr, ctx: Context | None = None) -> exp.Expr:
     """Give running/rolling window helpers a concrete ORDER BY.
 
     running_avg(x) etc. compile to a frame-only window (ROWS frame, no ORDER BY).
@@ -57,7 +60,7 @@ def resolve_running_window_order(ast: exp.Expr) -> exp.Expr:
     for ordered in list(ast.find_all(exp.Select)):
         written = ordered.args.get("order")
         if written is not None and written.meta.get(ORDER_BEFORE_PROJECTION):
-            _bind_to_input(written, ordered)
+            _bind_to_input(written, ordered, ctx, of_a_stage=False)
 
     # Pass 1: collapse `<frame window> OVER (partition/order)` into one window.
     for outer in list(ast.find_all(exp.Window)):
@@ -80,7 +83,7 @@ def resolve_running_window_order(ast: exp.Expr) -> exp.Expr:
             continue
         select = shift.find_ancestor(exp.Select)
         name = "prior" if isinstance(shift, exp.Lag) else "next"
-        order, inherited = _query_order(select, shift, f"`{name}()`")
+        order, inherited = _query_order(select, shift, f"`{name}()`", ctx)
         assert select is not None
         window = exp.Window(this=shift.copy())
         window.set(
@@ -98,7 +101,7 @@ def resolve_running_window_order(ast: exp.Expr) -> exp.Expr:
         if not _frame_needs_order(win):
             continue
         select = win.find_ancestor(exp.Select)
-        order, inherited = _query_order(select, win, f"`{_written(win)}`")
+        order, inherited = _query_order(select, win, f"`{_written(win)}`", ctx)
         assert select is not None
         win.set(
             "order",
@@ -122,57 +125,185 @@ INHERITED_ORDER = "asql_inherited_order"
 #   over (order by created_at)   the input column, on both
 #   * replace (amount as created_at) ... order by created_at   the replaced
 #                                value on DuckDB; `o.created_at` the input
+#   from s.o ... order by o.created_at   the input column, on both: the table
+#                                name alone qualifies a `schema.table` source
 #
 # So a name qualified with the relation the SELECT reads is the one form no
-# projection can capture, and an ordering that means the rows read is always
-# written that way. PostgreSQL 15 also refuses a subquery in FROM without an
-# alias, so an unnamed one is given a name.
+# projection can capture. An ordering that means the rows read is written
+# that way where an output of the select could capture the name, and left as
+# written everywhere else. PostgreSQL 15 also refuses a subquery in FROM
+# without an alias, so an unnamed one that has to qualify a key is given a
+# name.
 ORDERED = "_ordered"
 
+# Targets on which a quoted name still matches without regard to case.
+_QUOTED_NAMES_FOLD = frozenset(
+    {None, "", "duckdb", "mysql", "bigquery", "sqlite", "tsql"}
+)
 
-def _relation(select: exp.Select) -> str | None:
-    """The name of the one relation `select` reads, giving a parenthesized
-    query a name if it has none; None when it reads several."""
+
+def _relations(select: exp.Select) -> list[exp.Expr]:
     source = select.args.get("from_")
-    if source is None or select.args.get("joins"):
-        return None
-    relation = source.this
+    if source is None:
+        return []
+    return [source.this, *(join.this for join in select.args.get("joins") or [])]
+
+
+def _qualifier(relation: exp.Expr) -> exp.Identifier | None:
+    """What qualifies a column of `relation`: its alias, else its own name
+    (`s.orders` is `orders`), as the identifier the query has, quoting
+    included. A parenthesized query without a name is given one."""
     if isinstance(relation, exp.Subquery) and not relation.alias:
         relation.set("alias", exp.TableAlias(this=exp.to_identifier(ORDERED)))
-    return relation.alias_or_name or None
+    alias = relation.args.get("alias")
+    named = alias.this if alias is not None and alias.this is not None else None
+    if named is None and isinstance(relation, exp.Table):
+        named = relation.this
+    return named.copy() if isinstance(named, exp.Identifier) else None
 
 
-def _qualify(order: exp.Order, relation: str) -> None:
-    for ordered in order.expressions:
-        for column in ordered.this.find_all(exp.Column):
-            if not column.table:
-                column.set("table", exp.to_identifier(relation))
+def _name_the_source(select: exp.Select) -> None:
+    """Give a parenthesized query `select` reads a name if it has none: a
+    window's ordering is taken through it, and PostgreSQL 15 refuses it
+    unnamed."""
+    for relation in _relations(select):
+        _qualifier(relation)
 
 
-def _plain(select: exp.Select) -> bool:
-    """Every output column of `select` is an input column under its own
-    name, so no output name can mean anything else."""
-    return all(
-        (isinstance(e, exp.Column) and not e.is_star)
-        or (isinstance(e, exp.Star) and not any(e.args.values()))
-        for e in select.expressions
+def _same_name(one: exp.Identifier, other: exp.Identifier, target: str | None) -> bool:
+    """Two names a database would take for the same output column."""
+    if one.name == other.name:
+        return True
+    if one.quoted and other.quoted and target not in _QUOTED_NAMES_FOLD:
+        return False
+    return one.name.lower() == other.name.lower()
+
+
+def _captured(column: exp.Column, select: exp.Select, target: str | None) -> bool:
+    """An output of `select` has the name of `column`, so a bare `ORDER BY`
+    would read that output: an alias of anything but the column itself, or a
+    `*` whose `replace` / `rename` names it."""
+    for projection in select.expressions:
+        star = projection if isinstance(projection, exp.Star) else None
+        if star is None and isinstance(projection, exp.Column):
+            star = projection.this if isinstance(projection.this, exp.Star) else None
+        if star is not None:
+            for arg in ("replace", "rename"):
+                for named in star.args.get(arg) or ():
+                    alias = named.args.get("alias")
+                    if isinstance(alias, exp.Identifier) and _same_name(
+                        alias, column.this, target
+                    ):
+                        return True
+            continue
+        if isinstance(projection, exp.Column):
+            continue
+        name = projection.args.get("alias")
+        if not isinstance(name, exp.Identifier):
+            # What the database calls an unnamed output is the name of the
+            # column or function it is built on.
+            if not projection.output_name:
+                continue
+            name = exp.to_identifier(projection.output_name)
+        written = projection.unalias()
+        if isinstance(written, exp.Column) and _same_name(
+            written.this, column.this, target
+        ):
+            continue  # the column itself, under its own name
+        if _same_name(name, column.this, target):
+            return True
+    return False
+
+
+def _is_stage(select: exp.Select, name: str) -> bool:
+    """`name` is a CTE in scope of `select`, not a table of the schema."""
+    scope: exp.Expr | None = select
+    while scope is not None:
+        with_ = scope.args.get("with_")
+        if with_ is not None and any(cte.alias == name for cte in with_.expressions):
+            return True
+        scope = scope.parent
+    return False
+
+
+def _has_column(
+    relation: exp.Expr, column: exp.Column, select: exp.Select, ctx: Context | None
+) -> bool | None:
+    """Whether `relation` has `column`, when the schema says."""
+    schema = ctx.schema if ctx is not None else None
+    if (
+        schema is None
+        or not isinstance(relation, exp.Table)
+        or not isinstance(relation.this, exp.Identifier)
+        or _is_stage(select, relation.name)
+    ):
+        return None
+    table = schema.get_table(relation.name)
+    return None if table is None else table.has_column(column.name)
+
+
+def _bind_to_input(
+    order: exp.Order, select: exp.Select, ctx: Context | None, of_a_stage: bool
+) -> None:
+    """Write the keys of an ordering that was written for the rows `select`
+    reads so that they mean those rows.
+
+    `order by created_at select id, amount as created_at`: bare, the name
+    would be the output. A key no output can capture stays as written.
+    `of_a_stage`: the ordering comes from the stage the select reads, so its
+    names are known to be columns of that stage.
+    """
+    from asql.errors import ASQLCompilationError
+    from asql.stdlib.diagnostics.steps import (
+        ORDER_KEY_NEEDS_TABLE,
+        ORDER_NAMES_OUTPUT,
+        ORDER_READS_INPUT_COLUMN,
     )
 
-
-def _bind_to_input(order: exp.Order, select: exp.Select) -> None:
-    """`order by created_at select id, amount as created_at`: the ordering
-    was written for the rows before the select."""
-    if _plain(select):
-        return
-    relation = _relation(select)
-    if relation is not None:
-        # With a join there is no telling which table a bare name is from;
-        # it stays as written.
-        _qualify(order, relation)
+    target = ctx.target if ctx is not None else None
+    relations = _relations(select)
+    for ordered in order.expressions:
+        for column in list(ordered.this.find_all(exp.Column)):
+            if column.table or not _captured(column, select, target):
+                continue
+            key = column.sql(dialect="asql")
+            known = [
+                True if of_a_stage else _has_column(relation, column, select, ctx)
+                for relation in relations
+            ]
+            if known and all(has is False for has in known):
+                # Not a column of what the query reads: only the output has
+                # this name, and it does not exist yet where this is written.
+                raise ASQLCompilationError.from_code(
+                    ORDER_NAMES_OUTPUT, node=column, key=key
+                )
+            if len(relations) == 1:
+                owner = relations[0]
+            else:
+                owners = [r for r, has in zip(relations, known, strict=True) if has]
+                if len(owners) != 1 or any(has is None for has in known):
+                    raise ASQLCompilationError.from_code(
+                        ORDER_KEY_NEEDS_TABLE,
+                        node=column,
+                        key=key,
+                        tables=", ".join(
+                            f"`{r.alias_or_name}`" for r in relations if r.alias_or_name
+                        ),
+                    )
+                owner = owners[0]
+            qualifier = _qualifier(owner)
+            if qualifier is None:
+                continue  # e.g. a table function without an alias
+            if known[relations.index(owner)] is None and ctx is not None:
+                ctx.warn(ORDER_READS_INPUT_COLUMN, node=column, key=key)
+            column.set("table", qualifier)
 
 
 def _query_order(
-    select: exp.Select | None, node: exp.Expr, function: str
+    select: exp.Select | None,
+    node: exp.Expr,
+    function: str,
+    ctx: Context | None = None,
 ) -> tuple[exp.Order, bool]:
     """The ordering a window in `select` takes from the query, and whether
     it is in the names of the rows the select reads.
@@ -215,9 +346,8 @@ def _query_order(
         raise ASQLCompilationError.from_code(
             WINDOW_NEEDS_ORDER, node=node, function=function
         )
-    relation = _relation(select)
-    assert relation is not None  # `_source_select` found the one it reads
-    _qualify(inherited, relation)
+    _name_the_source(select)
+    _bind_to_input(inherited, select, ctx, of_a_stage=True)
     inherited.meta[INHERITED_ORDER] = True
     if not (select.args.get("distinct") or select.args.get("group")):
         select.set("order", inherited)
@@ -289,7 +419,7 @@ def _order_of_source(select: exp.Select) -> tuple[exp.Order | None, str | None]:
     source = _source_select(select)
     if source is None:
         return None, None
-    _relation(source)  # names a parenthesized query it reads, if unnamed
+    _name_the_source(source)
     order = source.args.get("order")
     # An ordering written after the select may name its output columns.
     own = order is not None and not order.meta.get(ORDER_BEFORE_PROJECTION)
