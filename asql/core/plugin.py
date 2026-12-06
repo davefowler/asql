@@ -348,10 +348,13 @@ class Plugin:
         trailing: bool = False,
         token: t.Any = None,
         guard: t.Callable[[t.Any], bool] | None = None,
+        starts_with: t.Sequence[str] | t.Callable[[t.Any], bool] | None = None,
         doc: str | None = None,
         example: str = "",
     ) -> t.Callable[[F], F]:
-        """Register a pipeline step (see `StepDef` for the staging flags).
+        """Register a pipeline step (see `StepDef` for the staging flags, and
+        for `guard` and `starts_with`, which say where the keyword is the
+        step and where a column of that name).
 
         @plugin.step("top", reads_output=False)
         def top(p, query):          # top 5 by revenue
@@ -367,6 +370,14 @@ class Plugin:
                 "phrase is for the step's parser to match"
             )
 
+        if isinstance(starts_with, str):
+            starts_with = starts_with.split()
+        starts: tuple[str, ...] | t.Callable[[t.Any], bool] | None = (
+            starts_with
+            if starts_with is None or callable(starts_with)
+            else tuple(word.upper() for word in starts_with)
+        )
+
         def register(func: F) -> F:
             self.steps.append(
                 StepDef(
@@ -379,6 +390,7 @@ class Plugin:
                     doc=summary(func, doc),
                     example=example,
                     guard=guard,
+                    starts_with=starts,
                 )
             )
             return func

@@ -130,9 +130,24 @@ class StepDef:
     - `trailing`: the step may also follow a SELECT-first SQL query.
 
     `token`: the keyword is a SQL keyword token (WHERE, `&`), recognized by
-    token type; without it the keyword is matched as a word. `guard(parser)`
-    decides whether such a token really starts the step here, for tokens with
-    another meaning (`*` is also multiplication).
+    token type; without it the keyword is matched as a word.
+
+    A keyword can mean something else too. Two hooks say where it is the
+    step; both are called with the parser standing on the keyword (`_curr`),
+    and neither may consume anything:
+
+    - `guard(parser)`: whether the keyword starts the step here at all. For a
+      token with another meaning (`*` is also multiplication), and for a word
+      that is as good a column name as a step (`rank`, `number`): where the
+      guard says no, the word is read as a name.
+    - `starts_with`: what follows the keyword when it starts its step, as
+      words (`("BY",)`, `("AS",)`) or as a check like `guard`. It is asked
+      where a column of that name could be meant just as well, which is
+      after a paren-free function: `max sample` is `max(sample)`, and
+      `max price sample 10` a step. Without it the step is taken to start
+      with an operand (`extend total * 2 as double`).
+
+    `followed_by("BY")` makes a check from words.
     """
 
     keyword: str
@@ -142,10 +157,26 @@ class StepDef:
     trailing: bool = False
     token: t.Any = None
     guard: t.Callable[[t.Any], bool] | None = None
+    starts_with: tuple[str, ...] | t.Callable[[t.Any], bool] | None = None
     # One line for editors and generated documentation.
     doc: str = ""
     # One runnable ASQL query that uses it, for the same readers.
     example: str = ""
+
+
+def followed_by(*words: str) -> t.Callable[[t.Any], bool]:
+    """A step's `guard` or `starts_with` check: these words follow the keyword.
+
+    @plugin.step("score", guard=followed_by("BY"))      # score by points
+    """
+    expected = [word.upper() for word in words]
+
+    def check(parser: t.Any) -> bool:
+        first = parser._index + 1
+        following = parser._tokens[first : first + len(expected)]
+        return [token.text.upper() for token in following] == expected
+
+    return check
 
 
 @dataclass(frozen=True)

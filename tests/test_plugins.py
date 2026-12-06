@@ -842,3 +842,120 @@ class TestAggregates:
                 "from orders group by region (net amount, margin(amount, cost))",
             ],
         )
+
+
+def _word_steps() -> asql.Plugin:
+    from sqlglot.tokens import TokenType
+
+    from asql.core import followed_by
+
+    plugin = asql.Plugin("word-steps")
+
+    # `score` is a column wherever `by` does not follow it.
+    @plugin.step("score", guard=followed_by("BY"), reads_output=False)
+    def score(p, query):
+        p._match_text_seq("BY")
+        return query.order_by(
+            exp.Ordered(this=p._parse_column(), desc=True), copy=False
+        )
+
+    # After a paren-free function `tail` is its column unless a number follows.
+    @plugin.step(
+        "tail",
+        starts_with=lambda p: bool(p._next and p._next.token_type == TokenType.NUMBER),
+        reads_output=False,
+    )
+    def tail(p, query):
+        return query.limit(p._parse_number(), copy=False)
+
+    # `export as csv`: after a function word that is also a column and its alias.
+    @plugin.step("export", starts_with=("AS",), reads_output=False)
+    def export(p, query):
+        p._match(TokenType.ALIAS)
+        p._advance()
+        return query
+
+    return plugin
+
+
+WORD_STEPS = _word_steps()
+
+
+class TestWordStepStarts:
+    def _compile(self, query: str) -> str:
+        (sql,) = asql.transpile(query, plugins=[WORD_STEPS])
+        return sql
+
+    def test_a_guarded_word_is_a_column_elsewhere(self):
+        assert _same(
+            self._compile("from games where score > 3 order by score"),
+            "SELECT * FROM games WHERE score > 3 ORDER BY score NULLS FIRST",
+        )
+        assert _same(
+            self._compile("from games select id, score"),
+            "SELECT id, score FROM games",
+        )
+
+    def test_a_guarded_word_starts_its_step(self):
+        assert _same(
+            self._compile("from games where level > 3 score by points"),
+            "SELECT * FROM games WHERE level > 3 ORDER BY points DESC",
+        )
+
+    def test_starts_with_a_check(self):
+        # `max tail latest`: no number follows, so `tail` is the column.
+        assert _same(
+            self._compile("from logs select max tail latest"),
+            "SELECT MAX(tail) AS latest FROM logs",
+        )
+        assert _same(
+            self._compile("from logs select max size tail 5"),
+            "SELECT MAX(size) AS max_size FROM logs LIMIT 5",
+        )
+
+    def test_starts_with_words(self):
+        assert _same(
+            self._compile("from logs select max export"),
+            "SELECT MAX(export) AS max_export FROM logs",
+        )
+        assert _same(
+            self._compile("from logs select max size export as csv"),
+            "SELECT MAX(size) AS max_size FROM logs",
+        )
+
+    def test_a_step_that_starts_with_as_is_ambiguous_after_a_function_word(self):
+        # As `max stash as v` is: `max(export) as csv`, or `max` and a step.
+        with pytest.raises(asql.errors.ASQLSyntaxError) as error:
+            self._compile("from logs select max export as csv")
+        assert error.value.code == "ERR-STEP-WORD-OR-COLUMN"
+
+    def test_asql_s_own_steps_say_it_the_same_way(self):
+        from asql.dialect.parser import ASQLParser
+        from asql.stdlib import REGISTRY
+
+        steps = REGISTRY.steps
+        for word in ("NUMBER", "RANK", "DENSE", "SPINE"):
+            assert steps[word].guard is not None, word
+        assert steps["DEDUPLICATE"].starts_with == ("BY",)
+        assert steps["STASH"].starts_with == ("AS",)
+        assert callable(steps["SAMPLE"].starts_with)
+        assert callable(steps["RECURSE"].starts_with)
+        assert not hasattr(ASQLParser, "_STEP_STARTS_WITH")
+        assert not hasattr(ASQLParser, "_ranking_keyword_starts_step")
+
+    def test_the_parser_names_no_step(self):
+        import inspect
+
+        from asql.dialect import parser
+        from asql.stdlib import REGISTRY
+
+        # Whether a word is its step or a column is the registration's to
+        # say. (`explode` is also table syntax, `from posts explode tags as
+        # tag`, which the parser reads by name.)
+        source = inspect.getsource(parser)
+        named = [
+            word
+            for word, step in REGISTRY.steps.items()
+            if step.token is None and f'"{word}"' in source
+        ]
+        assert named == ["EXPLODE"]

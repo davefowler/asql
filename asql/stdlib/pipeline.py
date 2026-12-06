@@ -323,6 +323,7 @@ _clause(
 plugin.step(
     "STASH",
     reads_output=False,
+    starts_with=("AS",),
     after_limit=True,
     trailing=True,
     doc="`stash as name`: name the query so far as a CTE, to read it again later.",

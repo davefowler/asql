@@ -957,9 +957,7 @@ class ASQLParser(Parser):
         step = self.TOKEN_STEPS.get(current.token_type)
         if step is not None:
             return step.guard is None
-        return word in self.WORD_STEPS and self._ranking_keyword_starts_step(
-            self._index
-        )
+        return word in self.WORD_STEPS and self._word_may_start_step(self._index)
 
     def _with_starts_query(self, index: int) -> bool:
         """The `with` at `index` opens a query's CTEs (`with name as (`); the
@@ -1684,7 +1682,7 @@ class ASQLParser(Parser):
                 and (
                     (
                         self._is_transform_boundary_token(tok.token_type, tok.text)
-                        and self._ranking_keyword_starts_step(i)
+                        and self._word_may_start_step(i)
                         and not self._is_natural_function_column(i)
                     )
                     or (stop_at_join and self._starts_join_step(i))
@@ -1696,19 +1694,24 @@ class ASQLParser(Parser):
 
         return self._tokens_size
 
-    def _ranking_keyword_starts_step(self, i: int) -> bool:
-        """`rank by x` / `number by x` / `dense rank by x` / `spine by x` start
-        a step; `rank()`, `spine(x)` or `number` as a column do not."""
-        tokens = self._tokens
-        word = tokens[i].text.upper()
-        if word not in ("RANK", "NUMBER", "DENSE", "SPINE"):
+    def _asked_at(self, i: int, check: t.Callable[[t.Any], bool]) -> bool:
+        """A step's `guard` or `starts_with` check, asked with the parser
+        standing on the token at `i`."""
+        index = self._index
+        self._retreat(i)
+        try:
+            return bool(check(self))
+        finally:
+            self._retreat(index)
+
+    def _word_may_start_step(self, i: int) -> bool:
+        """The word at `i` passes its step's `guard`: `rank by x` and `spine
+        by x` start a step; `rank()`, `spine(x)` or `rank` as a column do
+        not."""
+        step = self.STEPS.get(self._tokens[i].text.upper())
+        if step is None or step.token is not None or step.guard is None:
             return True
-        after = i + 2 if word == "DENSE" else i + 1
-        if word == "DENSE" and not (
-            i + 1 < len(tokens) and tokens[i + 1].text.upper() == "RANK"
-        ):
-            return False
-        return after < len(tokens) and tokens[after].text.upper() == "BY"
+        return self._asked_at(i, step.guard)
 
     def _consume_tokens_until_index(self, end_index: int) -> None:
         """Advance tokens until self._index == end_index."""
@@ -1787,7 +1790,7 @@ class ASQLParser(Parser):
         current = self._tokens[self._index]
         if self._is_transform_boundary_token(
             current.token_type, current.text
-        ) and self._ranking_keyword_starts_step(self._index):
+        ) and self._word_may_start_step(self._index):
             return self._index
         return self._find_transform_boundary_index()
 
@@ -2043,8 +2046,11 @@ class ASQLParser(Parser):
             )
         if not self._word_starts_step(self._index):
             return True
+        # `stash as v` after a function word reads as its column and alias.
+        starts = self.STEPS[word].starts_with
+        aliases = isinstance(starts, tuple) and starts[:1] == ("AS",)
         if (
-            word == "STASH"
+            aliases
             and not of
             and not self._in_aggregate_block
             and not self._paren_depth_at(self._index)
@@ -2058,7 +2064,7 @@ class ASQLParser(Parser):
                 word=token.text,
             )
         # `sum of` has to have an argument, and no step starts inside a block.
-        return of or word == "STASH"
+        return of or aliases
 
     def _paren_depth_at(self, index: int) -> int:
         """How many parentheses are open before the token at `index`."""
@@ -2070,16 +2076,9 @@ class ASQLParser(Parser):
                 depth -= 1
         return depth
 
-    # What follows a step word when it starts its step; for the others, the
-    # start of an operand (`extend total * 2 as double`, `per customer_id ...`).
-    _STEP_STARTS_WITH: t.ClassVar[dict[str, tuple[str, ...]]] = {
-        "DEDUPLICATE": ("BY",),
-        "DENSE": ("RANK", "BY"),
-        "NUMBER": ("BY",),
-        "RANK": ("BY",),
-        "SPINE": ("BY",),
-        "STASH": ("AS",),
-    }
+    # What a step starts with when its registration does not say
+    # (`StepDef.starts_with`): the start of an operand
+    # (`extend total * 2 as double`, `per customer_id ...`).
     _OPERAND_START = frozenset(
         {
             TokenType.VAR,
@@ -2094,25 +2093,21 @@ class ASQLParser(Parser):
         """The step word at `i` is followed by what its step starts with, so
         it is the step and not a column of that name."""
         tokens = self._tokens
-        word = tokens[i].text.upper()
-        following = self._STEP_STARTS_WITH.get(word)
-        if following is not None:
-            texts = [
-                token.text.upper() for token in tokens[i + 1 : i + 1 + len(following)]
-            ]
-            return texts == list(following)
+        step = self.STEPS.get(tokens[i].text.upper())
+        starts = step.starts_with if step is not None else None
+        if step is not None and step.token is None and step.guard is not None:
+            if not self._asked_at(i, step.guard):
+                return False
+            if starts is None:
+                return True
+        if isinstance(starts, tuple):
+            following = tokens[i + 1 : i + 1 + len(starts)]
+            return tuple(token.text.upper() for token in following) == starts
+        if starts is not None:
+            return self._asked_at(i, starts)
         if i + 1 >= len(tokens):
             return False
         after = tokens[i + 1]
-        if word == "SAMPLE":
-            return after.token_type == TokenType.NUMBER
-        if word == "RECURSE":
-            # `recurse(parent_id)`; `group by month recurse (sum(x) as s)`,
-            # with a space, is a key and its aggregate block.
-            return after.token_type == TokenType.L_PAREN and (
-                tokens[i].end + 1 == after.start
-                or not self._parenthesis_ends_the_step(i + 1)
-            )
         if after.token_type not in self._OPERAND_START:
             return False
         if after.token_type == TokenType.L_PAREN:

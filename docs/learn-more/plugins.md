@@ -180,6 +180,32 @@ built so far. Two flags say how it is staged:
 - `after_limit=True` lets the step attach to a `SELECT` that already has a
   `limit`.
 
+A step's keyword is reserved where a step can start, and a table may still
+have a column of that name. Two more arguments say where the word is the
+step; ASQL's own steps use them (`rank by`, `stash as`, `sample 10`):
+
+```python
+from asql.core import followed_by
+
+@mine.step("score", guard=followed_by("BY"))        # score by points
+def score(p, query): ...
+
+@mine.step("tail", starts_with=lambda p: p._next.token_type == TokenType.NUMBER)
+def tail(p, query): ...                             # tail 5
+```
+
+- `guard` is asked wherever the word appears: where it says no, the word is a
+  name. With the guard above `order by score` and `select id, score` read the
+  column.
+- `starts_with` is asked only where a column is as likely as the step, which
+  is after a paren-free function: `max tail` is `max(tail)`, and
+  `max size tail 5` the step. It takes the words that follow the keyword
+  (`starts_with=("AS",)`) or a check. Without it a step is taken to start
+  with an operand: a name, a number, a string, a parenthesis.
+
+Both checks get the parser standing on the keyword and must not consume
+anything.
+
 Steps use sqlglot's parser methods directly, which are not a stable API across
 sqlglot releases.
 
