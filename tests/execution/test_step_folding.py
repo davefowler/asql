@@ -499,30 +499,7 @@ XFAIL: dict[Key, str] = {
     # <known>
     ("& u as u{n} on grp = u{n}.g", "explode tags as tag{n}"): "different columns",
     ("&? u as u{n} on grp = u{n}.g", "explode tags as tag{n}"): "different columns",
-    (
-        "* one as o{n}",
-        "cross join one as o{n}",
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
     ("* one as o{n}", "explode tags as tag{n}"): "different columns",
-    (
-        "* one as o{n}",
-        "pivot sum(w) by kind values ('x', 'y')",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "* one as o{n}",
-        "pivot sum(w) by kind values ('x', 'y')",
-        "right join u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "* one as o{n}",
-        "pivot sum(w) by kind values ('x', 'y')",
-        "where val > 25",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "* one as o{n}",
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
     ("?& u as u{n} on grp = u{n}.g", "explode tags as tag{n}"): "different columns",
     (
         "?& u as u{n} on grp = u{n}.g",
@@ -536,11 +513,6 @@ XFAIL: dict[Key, str] = {
     ): "different columns",
     ("?&? u as u{n} on grp = u{n}.g", "explode tags as tag{n}"): "different columns",
     (
-        "?&? u as u{n} on grp = u{n}.g",
-        "pivot sum(w) by kind values ('x', 'y')",
-        "right join u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
-    (
         "cross join one as o{n}",
         "& u as u{n} on grp = u{n}.g",
         "explode tags as tag{n}",
@@ -552,14 +524,6 @@ XFAIL: dict[Key, str] = {
         "distinct",
     ): 'the staged form is rejected (Binder Error: column "id" must appear in the GROUP BY clause or must be part of a',
     (
-        "cross join one as o{n}",
-        "pivot sum(w) by kind values ('x', 'y')",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "cross join one as o{n}",
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
         "deduplicate by grp order by -val, -id",
         "explode tags as tag{n}",
         "join u as u{n} on grp = u{n}.g",
@@ -569,11 +533,6 @@ XFAIL: dict[Key, str] = {
         "join u as u{n} on grp = u{n}.g",
         "explode tags as tag{n}",
     ): "different columns",
-    (
-        "except e{n}",
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "left join u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
     (
         "except e{n}",
         "where grp = 'a' or id > 6",
@@ -613,11 +572,6 @@ XFAIL: dict[Key, str] = {
         "right join u as u{n} on grp = u{n}.g",
         "sample 1000 per grp",
     ): "different columns",
-    (
-        "extend id + 100 as id{n}",
-        "pivot sum(w) by kind values ('x', 'y')",
-        "?& u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
     (
         "full join u as u{n} on grp = u{n}.g",
         "explode tags as tag{n}",
@@ -668,21 +622,11 @@ XFAIL: dict[Key, str] = {
         "explode tags as tag{n}",
     ): "different columns",
     (
-        "left join u as u{n} on grp = u{n}.g",
-        "pivot sum(w) by kind values ('x', 'y')",
-        "* one as o{n}",
-    ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
-    (
         "limit 3",
         "?&? u as u{n} on grp = u{n}.g",
         "explode tags as tag{n}",
     ): "different columns",
     ("limit 3", "offset 2", "deduplicate by grp order by -val, -id"): "different rows",
-    (
-        "number by -val, id as rn{n}",
-        "pivot sum(w) by kind values ('x', 'y')",
-        "right join u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
     ("number by -val, id as rn{n}", "top 2 by id", "offset 2"): "different rows",
     (
         "offset 2",
@@ -694,16 +638,6 @@ XFAIL: dict[Key, str] = {
         "?&? u as u{n} on grp = u{n}.g",
         "explode tags as tag{n}",
     ): "different columns",
-    (
-        "offset 2",
-        "pivot sum(w) by kind values ('x', 'y')",
-        "?& u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
-    (
-        "offset 2",
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "sample 100%",
-    ): 'invalid: Parser Error: syntax error at or near "TABLESAMPLE"',
     (
         "order by -val, id",
         "?& u as u{n} on grp = u{n}.g",
@@ -721,18 +655,8 @@ XFAIL: dict[Key, str] = {
         "top 2 by id",
         "& u as u{n} on grp = u{n}.g",
     ): "different rows",
-    (
-        "order by -val, id",
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "?&? u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
     ("order by id", "number by -val, id as rn{n}", "top 2 by id"): "different rows",
     ("order by id", "per grp number by id as n{n}", "limit 3"): "different rows",
-    (
-        "order by id",
-        "pivot sum(w) by kind values ('x', 'y')",
-        "?&? u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
     (
         "order by id",
         "select grp",
@@ -740,104 +664,15 @@ XFAIL: dict[Key, str] = {
     ): 'the folded form is rejected (Binder Error: Referenced column "val" not found in FROM clause!)',
     ("order by id", "top 2 by id"): "different rows",
     (
-        "per grp number by id as n{n}",
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "?& u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
-    (
-        "pivot sum(w) by kind values ('x', 'y')",
-        "& u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "pivot sum(w) by kind values ('x', 'y')",
-        "& u as u{n} on grp = u{n}.g",
-        "qualify row_number() over (partition by grp order by -val, id) = 1",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "pivot sum(w) by kind values ('x', 'y')",
-        "&? u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "pivot sum(w) by kind values ('x', 'y')",
-        "* one as o{n}",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "pivot sum(w) by kind values ('x', 'y')",
-        "?& u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "pivot sum(w) by kind values ('x', 'y')",
-        "?&? u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "pivot sum(w) by kind values ('x', 'y')",
-        "cross join one as o{n}",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "pivot sum(w) by kind values ('x', 'y')",
-        "full join u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
         "pivot sum(w) by kind values ('x', 'y')",
         "group by grp",
         "full join u as u{n} on grp = u{n}.g",
     ): 'the staged form is rejected (Binder Error: column "id" must appear in the GROUP BY clause or must be part of a',
     (
-        "pivot sum(w) by kind values ('x', 'y')",
-        "join u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "pivot sum(w) by kind values ('x', 'y')",
-        "join u as u{n} on grp = u{n}.g",
-        "& u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "pivot sum(w) by kind values ('x', 'y')",
-        "left join u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "pivot sum(w) by kind values ('x', 'y')",
-        "left join u as u{n} on grp = u{n}.g",
-        "distinct",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "pivot sum(w) by kind values ('x', 'y')",
-        "left join u as u{n} on grp = u{n}.g",
-        "extend id + 100 as id{n}",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "pivot sum(w) by kind values ('x', 'y')",
-        "left join u as u{n} on grp = u{n}.g",
-        "select * |",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "pivot sum(w) by kind values ('x', 'y')",
-        "right join u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "pivot sum(w) by kind values ('x', 'y')",
-        "sample 100%",
-    ): 'invalid: Parser Error: syntax error at or near "TABLESAMPLE"',
-    (
-        "pivot sum(w) by kind values ('x', 'y')",
-        "sample 100%",
-        "select id, grp, 100 - val as val",
-    ): 'invalid: Parser Error: syntax error at or near "TABLESAMPLE"',
-    (
         "rank by id as rk{n}",
         "explode tags as tag{n}",
         "&? u as u{n} on grp = u{n}.g",
     ): "different columns",
-    (
-        "rank by id as rk{n}",
-        "pivot sum(w) by kind values ('x', 'y')",
-        "& u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
-    (
-        "rank by id as rk{n}",
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "cross join one as o{n}",
-    ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
     (
         "rank by id as rk{n}",
         "where grp = 'a' or id > 6",
@@ -848,16 +683,6 @@ XFAIL: dict[Key, str] = {
         "order by -val, id",
         "per grp number by id as n{n}",
     ): "different rows",
-    (
-        "recurse(parent_id)",
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "sample 100%",
-    ): 'invalid: Parser Error: syntax error at or near "TABLESAMPLE"',
-    (
-        "rename e{n} as r{n}",
-        "pivot sum(w) by kind values ('x', 'y')",
-        "join u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
     (
         "rename e{n} as r{n}",
         "select grp",
@@ -889,24 +714,9 @@ XFAIL: dict[Key, str] = {
     ): "different columns",
     (
         "right join u as u{n} on grp = u{n}.g",
-        "pivot sum(w) by kind values ('x', 'y')",
-        "?&? u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
-    (
-        "right join u as u{n} on grp = u{n}.g",
         "where grp = 'a' or id > 6",
         "explode tags as tag{n}",
     ): "different columns",
-    (
-        "sample 100%",
-        "pivot sum(w) by kind values ('x', 'y')",
-        "full join u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
-    (
-        "sample 1000 per grp",
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "left join u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
     (
         "select grp",
         "order by id",
@@ -926,127 +736,13 @@ XFAIL: dict[Key, str] = {
         "select grp",
         "order by id",
     ): 'the staged form is rejected (Binder Error: Referenced column "id" not found in FROM clause!)',
-    (
-        "select sum(val) as val, min(id) as id, max(grp) as grp",
-        "pivot sum(w) by kind values ('x', 'y')",
-        "sample 100%",
-    ): 'invalid: Parser Error: syntax error at or near "TABLESAMPLE"',
-    (
-        "stash as s{n}",
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "?&? u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "s1" not found!)',
     ("top 2 by id", "offset 2"): "different rows",
     ("top 2 by id", "offset 2", "explode tags as tag{n}"): "different rows",
     (
         "unpivot p{n}, q{n} into name{n}, value{n}",
-        "& u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "&? u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "* one as o{n}",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "* one as o{n}",
-        "cross join one as o{n}",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "* one as o{n}",
-        "order by id",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "* one as o{n}",
-        "stash as s{n}",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "?& u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "?& u as u{n} on grp = u{n}.g",
-        "rank by id as rk{n}",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "?&? u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "cross join one as o{n}",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "cross join one as o{n}",
-        "order by -val, id",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
         "explode tags as tag{n}",
         "full join u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "full join u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "join u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "left join u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "order by -val, id",
-        "& u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "order by -val, id",
-        "full join u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "pivot sum(w) by kind values ('x', 'y')",
-        "cross join one as o{n}",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "right join u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "right join u as u{n} on grp = u{n}.g",
-        "?& u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "right join u as u{n} on grp = u{n}.g",
-        "select id, grp, val, row_number() over (order by -val, id) as rw{n}",
-    ): 'the staged form is rejected (Binder Error: Referenced table "t" not found!)',
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "sample 100%",
-    ): 'invalid: Parser Error: syntax error at or near "TABLESAMPLE"',
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "sample 100%",
-        "select id, grp, val, row_number() over (order by -val, id) as rw{n}",
-    ): 'invalid: Parser Error: syntax error at or near "TABLESAMPLE"',
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "where grp = 'a' or id > 6",
-        "&? u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "t" not found!)',
+    ): "different columns",
     (
         "where grp = 'a' or id > 6",
         "explode tags as tag{n}",
@@ -1054,24 +750,9 @@ XFAIL: dict[Key, str] = {
     ): "different columns",
     (
         "where grp = 'a' or id > 6",
-        "pivot sum(w) by kind values ('x', 'y')",
-        "& u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
-    (
-        "where grp = 'a' or id > 6",
         "recurse(parent_id)",
         "number by -val, id as rn{n}",
     ): "different rows",
-    (
-        "where grp = 'a' or id > 6",
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "&? u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
-    (
-        "where val > 25",
-        "pivot sum(w) by kind values ('x', 'y')",
-        "?&? u as u{n} on grp = u{n}.g",
-    ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
     # </known>
 }
 

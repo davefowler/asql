@@ -97,7 +97,7 @@ class ASQLParser(Parser):
     What steps and syntax layers (asql/stdlib, plugins) call besides
     sqlglot's own methods has no underscore: `raise_coded`, `coded_error`,
     `expect`, `expect_word`, `unexpected`, `setting`, `close_stage`,
-    `stage_for`,
+    `stage_for`, `pivots_as_steps`,
     `aggregate_block` / `in_aggregate_block`, `step_end`, `parse_within`,
     `parse_step_expression`, `parse_step_projections`, `word_starts_step`,
     `starts_join_step`, `parenthesis_ends_step`,
@@ -221,6 +221,23 @@ class ASQLParser(Parser):
         if staging.stage_before(query, writes):
             return self.close_stage(query)
         return query
+
+    @contextlib.contextmanager
+    def pivots_as_steps(self) -> t.Iterator[None]:
+        """While a table is parsed inside this, a `pivot` or `unpivot` after
+        it is not read as part of the table: it is left to start a step."""
+        before, self._pivots_are_steps = self._pivots_are_steps, True
+        try:
+            yield
+        finally:
+            self._pivots_are_steps = before
+
+    _pivots_are_steps = False
+
+    def _parse_pivots(self) -> list[exp.Pivot] | None:
+        if self._pivots_are_steps:
+            return None
+        return super()._parse_pivots()
 
     @contextlib.contextmanager
     def aggregate_block(self) -> t.Iterator[None]:

@@ -292,6 +292,7 @@ are ASQL's own, and are what the built-in steps are written with:
 | `p.coded_error(diagnostic, token=None, **fields)` | the same error, returned and not raised |
 | `p.setting(name, default=None)` | a setting as it stands at this point of the query |
 | `p.close_stage(query, name=None)` | close the query so far into a CTE (`__tmpN`, or `name`) and return `select * from` it |
+| `p.pivots_as_steps()` | a context manager: a table parsed inside it leaves a following `pivot` / `unpivot` to start a step |
 | `p.stage_for(query, *writes)` | the query, closed into a stage first if a step that writes those parts cannot be merged into it; for a step that learns what it writes while parsing |
 | `p.step_end(stop_at_join=False)` | the token index where this step's text ends: the next step, a closing parenthesis, or the end |
 | `p.parse_step_expression()` | one expression, up to the end of the step; anything left over is an error |

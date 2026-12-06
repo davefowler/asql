@@ -16,6 +16,7 @@ from sqlglot.tokens import TokenType
 
 from asql.core import Plugin, followed_by
 from asql.dialect.staging import (
+    clauses,
     except_columns,
     expression_list,
     is_plain_star_projection,
@@ -557,6 +558,8 @@ def sample(p: ASQLParser, query: exp.Select) -> exp.Query:
         any(query.args.get(clause) for clause in _SAMPLE_READS)
         or not is_plain_star_projection(query)
         or (percent and query.args.get("joins"))
+        # a FROM that is pivoted, or sampled already, takes no TABLESAMPLE
+        or (percent and "source" in clauses(query))
     ):
         query = p.close_stage(query)
 

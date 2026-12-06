@@ -972,6 +972,7 @@ PARSER_SURFACE = (
     "setting",
     "close_stage",
     "stage_for",
+    "pivots_as_steps",
     "aggregate_block",
     "in_aggregate_block",
     "step_end",

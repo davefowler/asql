@@ -219,8 +219,9 @@ STAGE_BEFORE: t.Final[t.Mapping[str, frozenset[str]]] = {
     # A filter on the rows so far. (Before a DISTINCT or an ORDER BY of the
     # same SELECT it keeps the same rows.)
     "where": _ROWS,
-    # A join, or an UNNEST of a column of the rows so far.
-    "joins": _DISTINCT_ROWS,
+    # A join, or an UNNEST of a column of the rows so far. A pivoted FROM
+    # has no name to join to (`FROM t PIVOT(...) JOIN u` cannot say `t.*`).
+    "joins": _DISTINCT_ROWS | {"source"},
     # GROUP BY and its projection. An ORDER BY already there would sort
     # the groups, by columns they may not have.
     "group": _DISTINCT_ROWS | {"order"},
