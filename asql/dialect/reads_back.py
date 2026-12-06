@@ -33,7 +33,8 @@ same SQL.
 
     A plugin's steps, for W, the text rows 1-5 gave
     --------------------------------------------   ---------------------
-    6  W is the tree                               W
+    6  W is the tree (also where S was not and
+       Q made it so)                               W
     7  a step with no `print` hook ran and is
        not in W                                    ERR-STEP-NOT-WRITTEN
     8  B does not parse or compile                 ERR-STEP-NOT-VERIFIED
@@ -47,14 +48,25 @@ same SQL.
                                                    a step with no hook,
                                                    else ERR-STEP-PRINT-HOOK
 
+    Either table, where the writer has no text at all
+    --------------------------------------------   ---------------------
+    13 Q or B cannot be written (the writer has
+       no clause for what is there)                the writer's own error
+
 No row refuses a statement no plugin's step ran for, and row 5 writes
 what a writer with no spellings would: a text that fails when it is read,
-for a query the plain clauses cannot say. Rows 7 and 10: the text is what
+for a query the plain clauses cannot say. Row 5 does not raise the error
+the text fails with, though it is known here: a statement with no
+spelling in it is not read again (row 1) and its text fails only when it
+is read, and a query would then be refused or written depending on
+whether a writer chose a spelling for some other part of it; the error
+would also point into a text the caller has not seen. Rows 7 and 10: the text is what
 the step built, as clauses, and they are not the query (a named window the
 step set, a CTE it added); nothing else can be said for it.
 `ERR-STEP-NOT-VERIFIED` does not call a hook wrong: there is nothing right
-to hold the step's text to. Where a writer has no clause at all for
-something (Q or B cannot be written), its own error leaves as it is.
+to hold the step's text to. Row 13: the writer's error says what it has
+no text for (`ERR-STAR-MODIFIER` for a `* REPLACE` a step built, in the
+JSON), which is more than "not verified" would.
 
 Only what says a text is not a query is caught here: it does not parse, or
 it is refused when compiled. Anything else raised while reading back is a
@@ -372,8 +384,9 @@ def checked(
         else:
             # Rows 4 and 5.
             written = clauses
-            compiles = reading.read(text(clauses)).sql is not None
-            for stage in sorted(stages) if compiles and len(stages) > 1 else ():
+            # Where Q does not compile no text is the same as it (row 5),
+            # and every stage stays as its clauses.
+            for stage in sorted(stages) if len(stages) > 1 else ():
                 spelled.plain.discard(stage)
                 again = write()
                 if reading.same_sql(text(again), text(clauses)):
@@ -381,7 +394,7 @@ def checked(
                 else:
                     spelled.plain.add(stage)
             if plugin and reading.is_the_tree(text(written)):
-                return written
+                return written  # row 6, where S was not and W is
     if not plugin:
         return written
     spelled.plugin = noted

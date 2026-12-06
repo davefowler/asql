@@ -7,6 +7,7 @@ which texts were read to decide it, and what came of it.
 
 from __future__ import annotations
 
+import itertools
 import json
 import typing as t
 
@@ -66,6 +67,32 @@ def _refused(sql: str, *plugins: Plugin, read: str = "duckdb") -> ASQLCompilatio
     with pytest.raises(ASQLCompilationError) as raised:
         _write(sql, list(plugins), read)
     return raised.value
+
+
+def _eqnull() -> Plugin:
+    """`eqnull b`: WHERE b = NULL, which the plain writer writes as a
+    text that reads as a null test."""
+    plugin = Plugin("eqnull")
+
+    def found(stage: t.Any, where: exp.Where) -> bool:
+        condition = where.this
+        return isinstance(condition, exp.EQ) and isinstance(
+            condition.expression, exp.Null
+        )
+
+    @plugin.step(
+        "eqnull",
+        reads_output=False,
+        slot="where",
+        recognise=found,
+        print=lambda stage, where, w: f"eqnull {w.sql(where.this.this)}",
+    )
+    def eqnull(p: t.Any, query: exp.Query) -> exp.Query:
+        key = p.expect(p._parse_column(), "a column", after="eqnull")
+        condition = exp.EQ(this=key, expression=exp.Null())
+        return t.cast(exp.Select, query).where(condition, copy=False)
+
+    return plugin
 
 
 class TestTheSpellingsOfTheLanguage:
@@ -152,6 +179,17 @@ class TestAPluginsSteps:
             "from t\ngroup by b, c\nselect * EXCEPT (a)\nnewest b"
         )
 
+    def test_row_6_the_clauses_of_the_language_make_the_text_the_tree(
+        self, read: list[str]
+    ) -> None:
+        # `except a` after the `group by` is another query; as its clause
+        # the text is the tree. The step's own clauses are not: `b = NULL`
+        # as plain clauses reads as a null test. The step's text is kept.
+        sql = "SELECT * EXCLUDE (a) FROM t WHERE b = NULL GROUP BY b, c"
+        written = "from t\neqnull b\ngroup by b, c\nselect * EXCEPT (a)"
+        assert _asql(sql, _eqnull()) == written
+        assert read == ["from t\neqnull b\ngroup by b, c\nexcept a", written]
+
     def test_row_7_a_step_with_no_hook_that_is_not_in_the_text(self) -> None:
         # `flip` changed what `newest` wrote, and left no record.
         refused = _refused("from t newest x flip", _in_place(), read="asql")
@@ -236,6 +274,28 @@ class TestAPluginsSteps:
         refused = _refused("from t nth", plugin, read="asql")
         assert refused.code == "ERR-STEP-NOT-WRITTEN"
         assert "`nth`" in str(refused)
+
+
+class TestNoTextAtAll:
+    def test_row_13_the_writers_own_error_leaves(self) -> None:
+        # A step with no hook builds a `* REPLACE`, and what it builds is
+        # not all in its text (it counts the times it was read), so B is
+        # written: the JSON has no text for that star.
+        plugin = Plugin("bump")
+        counted = itertools.count(1)
+
+        @plugin.step("bump", reads_output=False)
+        def bump(p: t.Any, query: exp.Query) -> exp.Query:
+            star = exp.Star(replace=[exp.alias_(exp.column("a") + next(counted), "a")])
+            query.set("expressions", [star])
+            return query
+
+        with pytest.raises(ASQLCompilationError) as raised:
+            asql.transpile("from t bump", write="visual_asql", plugins=[plugin])
+        assert raised.value.code == "ERR-STAR-MODIFIER"
+        # Where the writer has the text, the step is the reason (row 12).
+        refused = _refused("from t bump", plugin, read="asql")
+        assert refused.code == "ERR-STEP-NOT-WRITTEN"
 
 
 def test_the_fix_of_not_verified_says_what_to_write() -> None:
