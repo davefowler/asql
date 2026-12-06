@@ -936,6 +936,33 @@ class TestALimitAfterAUnion:
         assert _rows(dup, query) == [(1,)]
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "open: an `order by` that a later step closes into a stage is not "
+        "given again to the `limit` that reads the stage. DuckDB returns a "
+        "stage's rows in the order it wrote them, so the rows agree here and "
+        "the matrix does not see it; no database promises that order."
+    ),
+)
+@pytest.mark.parametrize(
+    "query",
+    [
+        "from t order by -id extend val * 2 as d limit 2",
+        "from t order by id per grp first by -val extend 1 as one limit 2",
+    ],
+)
+def test_a_limit_reads_a_stage_in_the_order_it_had(query: str) -> None:
+    tree = sqlglot.parse_one(asql.transpile(query)[0], read="duckdb")
+    assert tree.args.get("limit") is not None
+    unordered = [
+        cte.alias
+        for cte in tree.find_all(exp.CTE)
+        if cte.this.args.get("order") and not cte.this.args.get("limit")
+    ]
+    assert tree.args.get("order") is not None or not unordered
+
+
 def test_a_group_by_without_a_block_closed_into_a_stage_has_its_keys(
     dup: duckdb.DuckDBPyConnection,
 ) -> None:
