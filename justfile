@@ -109,6 +109,15 @@ smoke:
         assert skills.render(name).strip(), name
     assert skills.STUB.exists()
     '
+    # The visual editor's metadata ships too: the generated file and the
+    # overlay it is built from
+    .smoke-venv/bin/python -I -c '
+    from asql import ui_schema
+    from asql.stdlib import REGISTRY
+    assert "site-packages" in str(ui_schema.SCHEMA_PATH), ui_schema.SCHEMA_PATH
+    assert ui_schema.get_schema()["transforms"]["where"]["keywords"] == ["WHERE"]
+    assert "days_since" in ui_schema.build_schema(REGISTRY)["functions"]["date"]
+    '
     (cd .smoke-venv && bin/asql skill | grep -q "^# ASQL")
     (cd .smoke-venv && bin/asql init skills --dir skills-check && test -f skills-check/asql/SKILL.md)
     echo "smoke: package builds, installs, transpiles, the asql command runs, and the skill is packaged"

@@ -682,3 +682,24 @@ class TestRegistryIsTheSourceOfTruth:
         assert {added[symbol] for symbol in symbols} <= step_tokens
         assert symbols <= {join["symbol"] for join in get_schema()["joins"].values()}
         assert words | symbols == {"otherwise", "?&?", "&?", "?&"}
+
+    def test_name_tables_kept_for_speed_agree_with_the_registry(self):
+        """Module-level name sets that passes and printers test membership
+        in: each names registered functions, and the printer's set of unit
+        functions is the builders' table."""
+        from asql import functions
+        from asql.dialect import generator
+        from asql.stdlib import REGISTRY
+        from asql.stdlib.rewrites import spine_helpers
+
+        registered = {name.lower() for name in REGISTRY.function_builders()}
+        truncations = {name.lower() for name in functions.DATE_TRUNC_FUNCS}
+        assert truncations <= registered
+        assert {
+            name for name in truncations if not name.startswith("week_")
+        } == generator._TRUNC_UNIT_FUNCTIONS
+        # `date_trunc` is SQL's; the rest are the units a date spine can step by.
+        assert spine_helpers.DATE_TRUNC_FUNCTIONS - {"date_trunc"} <= truncations
+        assert spine_helpers.DATE_TRUNC_FUNCTIONS - {"date_trunc"} == set(
+            spine_helpers.TRUNC_TO_INTERVAL
+        )
