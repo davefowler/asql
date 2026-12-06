@@ -23,6 +23,7 @@ from asql.errors import ASQLCompilationError, ASQLError, ASQLSyntaxError
 from asql.json_schema import json_to_asql
 from asql.schema import Schema
 from asql.stdlib.diagnostics.syntax import coded, coded_token_error
+from asql.transpile import transpile_sql
 from asql.visual_dialect import VisualASQLGenerator
 
 from .examples import (
@@ -504,7 +505,7 @@ def api_reverse_compile(request: ReverseCompileRequest) -> dict[str, t.Any]:
     if not request.sql.strip():
         return {"error": "Empty SQL query"}
     try:
-        results = sqlglot.transpile(
+        results = transpile_sql(
             request.sql,
             read=checked_dialect(request.source_dialect) or None,
             write=ASQL(**checked_settings(request.settings)),

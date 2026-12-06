@@ -23,6 +23,7 @@ from asql.core import Context, Diagnostic, Plugin, Registry
 from asql.core.diagnostics import ignored_codes
 from asql.core.macros import nested_too_deeply
 from asql.core.passes import run_passes
+from asql.date_differences import mark_source_differences
 from asql.errors import ASQLDialectError, ASQLSyntaxError
 
 if t.TYPE_CHECKING:
@@ -135,7 +136,7 @@ def compile(
             )
         try:
             return CompileResult(
-                sqlglot.transpile(sql, read=read, write=write, pretty=pretty, **kwargs)
+                transpile_sql(sql, read=read, write=write, pretty=pretty, **kwargs)
             )
         except (ParseError, TokenError) as error:
             _reraise_coded(error, sql)
@@ -175,6 +176,41 @@ def compile(
     except RecursionError:
         # sqlglot walks the tree on the Python stack.
         raise nested_too_deeply() from None
+
+
+def transpile_sql(
+    sql: str,
+    read: t.Any = None,
+    write: t.Any = None,
+    identity: bool = True,
+    error_level: ErrorLevel | None = None,
+    **opts: t.Any,
+) -> list[str]:
+    """`sqlglot.transpile` for SQL that is not ASQL. When it is printed as
+    ASQL, each date difference first gets a record of what it counts in the
+    dialect it was read from (`asql.date_differences`), which the ASQL
+    printer keeps. Any other output is sqlglot's own, untouched."""
+    from asql.dialect import ASQL
+    from asql.visual_dialect import VisualASQL
+
+    # As sqlglot.transpile chooses it.
+    target = (read if write is None else write) if identity else write
+    writer = Dialect.get_or_raise(target)
+    if not isinstance(writer, (ASQL, VisualASQL)):
+        return sqlglot.transpile(
+            sql,
+            read=read,
+            write=write,
+            identity=identity,
+            error_level=error_level,
+            **opts,
+        )
+    return [
+        writer.generate(mark_source_differences(tree, read), copy=False, **opts)
+        if tree
+        else ""
+        for tree in sqlglot.parse(sql, read, error_level=error_level)
+    ]
 
 
 def _compile(

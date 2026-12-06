@@ -93,3 +93,8 @@ Window functions that follow the query's `order by`; put that step first.
 | `now` |  | The current timestamp. | `from orders where estimated_delivery > now()` |
 | `spine` |  | Inside `group by`, mark a key for gap filling: every value in its range gets a row, with or without data. | `from orders group by spine(month(created_at)), region (sum(amount) as revenue)` |
 | `day_of_week` | `dayofweek` | The day of the week of a date, as a number: 0 is Sunday, 6 Saturday. | `from orders select id, day_of_week(created_at) as weekday` |
+
+| Function | Also written | What it does | Example |
+|---|---|---|---|
+| `date_sub` | `datesub` |  |  |
+| `datediff` | `date_diff` |  |  |

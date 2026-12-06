@@ -20,6 +20,7 @@ import typing as t
 from sqlglot import exp
 from sqlglot.helper import seq_get
 
+from asql import date_differences
 from asql.core.diagnostics import ARGUMENT_COUNT
 from asql.errors import ASQLCompilationError
 
@@ -29,6 +30,11 @@ from asql.errors import ASQLCompilationError
 # These create function builders for families of similar functions.
 # Pattern: build_*(parameterized_part) -> callable(args) -> Expression
 # =============================================================================
+
+
+def whole_units(node: exp.DateDiff) -> exp.DateDiff:
+    """Mark a difference ASQL's own syntax built: whole elapsed units."""
+    return t.cast(exp.DateDiff, date_differences.mark(node, date_differences.WHOLE))
 
 
 def build_date_diff(unit: str, from_col: bool = True) -> t.Callable[..., t.Any]:
@@ -44,20 +50,129 @@ def build_date_diff(unit: str, from_col: bool = True) -> t.Callable[..., t.Any]:
         col = seq_get(args, 0)
         if from_col:
             # Time since: DATEDIFF(unit, col, CURRENT_TIMESTAMP)
-            return exp.DateDiff(
-                this=exp.CurrentTimestamp(),
-                expression=col,
-                unit=exp.Literal.string(unit),
+            return whole_units(
+                exp.DateDiff(
+                    this=exp.CurrentTimestamp(),
+                    expression=col,
+                    unit=exp.Literal.string(unit),
+                )
             )
         else:
             # Time until: DATEDIFF(unit, CURRENT_TIMESTAMP, col)
-            return exp.DateDiff(
-                this=col,
-                expression=exp.CurrentTimestamp(),
-                unit=exp.Literal.string(unit),
+            return whole_units(
+                exp.DateDiff(
+                    this=col,
+                    expression=exp.CurrentTimestamp(),
+                    unit=exp.Literal.string(unit),
+                )
             )
 
     return builder
+
+
+DATE_DIFF_UNITS = date_differences.DATE_DIFF_UNITS
+
+
+def _unit_argument(arg: t.Any, last: bool = False) -> tuple[str | None, int]:
+    """The unit an argument names (or None), and how surely it is a unit.
+
+    A string names a unit in any spelling sqlglot knows (`'days'`, `'dd'`),
+    and is nothing else (3). A bare word may also be a column: it names a unit
+    by its full name or plural (`day`, `months`; 2), and by an abbreviation
+    (`d`, `hh`; 1) only as the last argument, where ASQL puts the unit.
+    """
+    if isinstance(arg, exp.Literal):
+        unit = date_differences.date_diff_unit(arg.name) if arg.is_string else None
+        return unit, 3
+    bare = isinstance(arg, exp.Var) or (
+        isinstance(arg, exp.Column)
+        and not arg.table
+        and not (isinstance(arg.this, exp.Identifier) and arg.this.quoted)
+    )
+    if not bare:
+        return None, 0
+    unit = date_differences.date_diff_unit(arg.name, abbreviations=False)
+    if unit is None and last:
+        return date_differences.date_diff_unit(arg.name), 1
+    return unit, 2
+
+
+def _difference(end: t.Any, start: t.Any, unit: str) -> exp.DateDiff:
+    """Whole units in a unit ASQL defines; another unit (`quarter`) is the
+    target database's own count."""
+    node = exp.DateDiff(this=end, expression=start, unit=exp.var(unit))
+    if unit in DATE_DIFF_UNITS:
+        return whole_units(node)
+    return t.cast(exp.DateDiff, date_differences.mark(node, date_differences.TARGET))
+
+
+def build_two_date_diff(args: list[t.Any]) -> exp.DateDiff | None:
+    """`datediff(end, start, unit)`: whole units from start to end.
+
+    Also read: `datediff(end, start)` in days, and the unit first, as DuckDB
+    and Snowflake write it (`date_diff('day', start, end)`). Which form a call
+    is follows from where the unit stands; when both the first and the last
+    argument could be it, the call is refused rather than guessed at.
+    """
+    if len(args) == 2:
+        return whole_units(exp.DateDiff(this=args[0], expression=args[1]))
+    if len(args) != 3:
+        return None
+    first, second, third = args
+    first_unit, first_sure = _unit_argument(first)
+    third_unit, third_sure = _unit_argument(third, last=True)
+    if first_unit is not None and third_unit is not None:
+        # The surer one is the unit; two of a kind do not decide.
+        if first_sure == third_sure:
+            raise ASQLCompilationError(
+                f"`datediff({first.sql(dialect='asql')}, "
+                f"{second.sql(dialect='asql')}, {third.sql(dialect='asql')})` "
+                f"is ambiguous: both `{first.name}` and `{third.name}` name a "
+                "unit. Write the unit as a string, last "
+                "(`datediff(end, start, 'day')`) or first "
+                "(`datediff('day', start, end)`), and qualify a column that "
+                "is named like a unit with its table (`t.day`)."
+            )
+        if first_sure > third_sure:
+            third_unit = None
+        else:
+            first_unit = None
+    if third_unit is not None:
+        return _difference(first, second, third_unit)
+    if first_unit is not None:
+        return _difference(third, second, first_unit)
+    # Neither names a unit: compiled, the third argument would be dropped or
+    # printed where the target expects a date part.
+    raise ASQLCompilationError(
+        f"`datediff({first.sql(dialect='asql')}, {second.sql(dialect='asql')}, "
+        f"{third.sql(dialect='asql')})` names no unit. Write it last "
+        "(`datediff(end, start, day)`) or first (`datediff('day', start, "
+        "end)`): second, minute, hour, day, week, month or year for the "
+        "whole units elapsed; quarter, decade, century, millennium, "
+        "millisecond, microsecond and nanosecond are left to the database."
+    )
+
+
+# DuckDB's DATE_SUB agrees with ASQL's rule in these units. In months it
+# counts Jan 31 to Feb 29 as one (Feb 29 ends its month), which ASQL does not.
+_DATE_SUB_UNITS = frozenset({"SECOND", "MINUTE", "HOUR", "DAY", "WEEK"})
+
+
+def build_date_sub(args: list[t.Any]) -> exp.Expr:
+    """DuckDB's `date_sub('unit', start, end)` is the whole units elapsed,
+    which is what ASQL compiles a date difference to there for seconds to
+    weeks: read it back as one. In another unit it is kept as written. Any
+    other call, `date_sub('2024-03-01', 1, day)` included, is SQL's
+    DATE_SUB(date, amount, unit)."""
+    if len(args) == 3 and isinstance(args[0], exp.Literal) and args[0].is_string:
+        unit = date_differences.date_diff_unit(args[0].name)
+        if unit in _DATE_SUB_UNITS:
+            return whole_units(
+                exp.DateDiff(this=args[2], expression=args[1], unit=exp.var(unit))
+            )
+        if unit is not None:
+            return exp.Anonymous(this="DATE_SUB", expressions=args)
+    return exp.DateSub.from_arg_list(args)
 
 
 # Auto-alias names the node after the ASQL function written (`month(x)` →
