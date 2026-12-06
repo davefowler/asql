@@ -198,6 +198,8 @@ hours(end_date - start_date)    -- Integer hours between
 
 Calculate time elapsed since a date, or time remaining until a future date.
 
+They count the whole units elapsed, truncated toward zero, on DuckDB, PostgreSQL, Redshift, Snowflake, BigQuery, MySQL and SQLite: January 31 to February 1 is 0 months, 36 hours is 1 day. See [Dates](../syntax/dates.md) for the rule. `datediff(end, start, unit)` is the same count between two values.
+
 ### days_since / days_until
 
 ```asql

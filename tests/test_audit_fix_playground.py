@@ -133,6 +133,25 @@ class TestEveryStatement:
             "SELECT b FROM u",
         ]
 
+    def test_reverse_compile_keeps_what_a_date_difference_counts(self) -> None:
+        # By the source dialect: Redshift counts boundaries, Databricks whole
+        # months, and Trino's count is not recorded.
+        def convert(dialect: str, call: str) -> dict[str, t.Any]:
+            return post(
+                "/api/reverse-compile",
+                {"sql": f"SELECT {call} FROM t", "source_dialect": dialect},
+            )
+
+        assert "DATEDIFF(month(e), month(s), MONTH)" in str(
+            convert("redshift", "DATEDIFF(month, s, e)")
+        )
+        assert "DATEDIFF(e, s, MONTH)" in str(
+            convert("databricks", "DATEDIFF(MONTH, s, e)")
+        )
+        assert (
+            "no ASQL spelling" in convert("trino", "date_diff('month', s, e)")["error"]
+        )
+
     def test_reverse_compile_ignores_empty_statements(self) -> None:
         data = post(
             "/api/reverse-compile", {"sql": "SELECT a FROM t;;", "source_dialect": ""}

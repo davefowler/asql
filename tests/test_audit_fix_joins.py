@@ -314,8 +314,7 @@ class TestUnderscoreShorthandScope:
             "from orders & users on orders.user_id = users.id "
             "select days_since_signup_date as age"
         )
-        tree = sqlglot.parse_one(sql, dialect="duckdb")
-        assert tree.find(exp.DateDiff) is not None
+        assert "DATE_SUB('DAY', signup_date, CURRENT_TIMESTAMP)" in sql
         assert "days_since_signup_date" not in sql
 
     def test_first_stage_of_a_pipeline(self) -> None:
