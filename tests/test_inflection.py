@@ -931,6 +931,75 @@ class TestInferredKeysWithSchema:
             assert schema._find_table_by_name(name) is None
 
 
+class TestAnyFormWithoutARelationship:
+    """The two places that match a key to a table by name alone, with no
+    relationship to read: `# <entity>` by the key's name, and `on <key>`."""
+
+    @pytest.mark.parametrize(
+        ("entity", "key"),
+        [
+            ("users", "user_id"),
+            ("bases", "base_id"),
+            ("bases", "basis_id"),
+            ("data", "data_id"),
+            ("data", "datum_id"),
+            ("media", "medium_id"),
+            ("axes", "axe_id"),
+            # the table's name as it stands, as for its own primary key
+            ("criteria", "criteria_id"),
+            ("criteria", "criterion_id"),
+            ("users", "users_id"),
+        ],
+    )
+    def test_count_of_an_entity_by_the_name_of_its_key(
+        self, entity: str, key: str
+    ) -> None:
+        # No `infer_relationships()`: only the convention is left.
+        schema = Schema()
+        schema.add_table(Table.from_column_list("orders", ["id", key]))
+        schema.add_table(Table.from_column_list(entity, ["id", "name"]))
+        assert not schema.relationships
+        sql = transpile(
+            f"from orders select # {entity} as n",
+            settings=CompileSettings(schema=schema),
+        )
+        assert f"COUNT(DISTINCT {key}) AS n" in sql
+
+    def test_count_takes_the_usual_form_first(self) -> None:
+        schema = Schema()
+        schema.add_table(
+            Table.from_column_list("orders", ["id", "basis_id", "base_id", "bases_id"])
+        )
+        schema.add_table(Table.from_column_list("bases", ["id"]))
+        sql = transpile(
+            "from orders select # bases as n", settings=CompileSettings(schema=schema)
+        )
+        assert "COUNT(DISTINCT base_id) AS n" in sql
+
+    @pytest.mark.parametrize(
+        ("table", "key"),
+        [
+            ("bases", "base_id"),
+            ("bases", "basis_id"),
+            ("data", "data_id"),
+            ("data", "datum_id"),
+            ("media", "medium_id"),
+            ("axes", "axe_id"),
+        ],
+    )
+    def test_on_a_key_of_any_singular(self, table: str, key: str) -> None:
+        settings = CompileSettings(infer_join_keys=True)
+        for query in (
+            f"from orders & {table} on {key} select orders.id",
+            f"from {table} & orders on {key} select orders.id",
+        ):
+            sql = transpile(query, settings=settings)
+            assert f"orders.{key} = {table}.id" in sql, sql
+        condition = resolve_join_condition("orders", table, None, hint_column=key)
+        assert condition is not None
+        assert (condition.left_table, condition.right_table) == ("orders", table)
+
+
 class TestDbtManifestRefs:
     """A ref from one model to another is a relationship when the model has
     the `<singular>_id` column: the singular is the same one as everywhere."""

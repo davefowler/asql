@@ -136,8 +136,9 @@ def _entity_key(
 
     # The key named for the entity: `user_id` for `users`. An entity with two
     # singulars (`bases`: `base`, `basis`) is taken by the first that a table
-    # in scope has a column for.
-    conventions = [f"{singular}_id" for singular in singular_forms(entity)]
+    # in scope has a column for; the entity's name as it stands comes last
+    # (`criteria_id`), as for a table's own key.
+    conventions = [f"{name}_id" for name in (*singular_forms(entity), entity)]
     convention = next(
         (c for c in conventions if any(tbl.has_column(c) for _, tbl in known)),
         conventions[0],
