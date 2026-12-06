@@ -43,10 +43,28 @@ def _number(p: ASQLParser, after: str) -> exp.Expr:
     return t.cast(exp.Expr, number)
 
 
-def _limit(p: ASQLParser) -> exp.Expr:
+def limit(p: ASQLParser, query: exp.Query) -> exp.Query:
+    """`limit N`. On a query that has a limit already it reads the rows that
+    one kept, as any other step after a limit does: `limit 2 limit 10` is two
+    rows. (`query.limit()` would replace the first, a step's own included.)
+    """
     if not p._curr:
         p.raise_coded(dx.MISSING_NUMBER, after="limit")
-    return t.cast(exp.Expr, p._parse_limit(skip_limit_token=True))
+    limit_ = p._parse_limit(skip_limit_token=True)
+    if limit_ is None:
+        p.raise_coded(dx.MISSING_NUMBER, after="limit")
+    if query.args.get("limit"):
+        query = p._build_pipe_cte(query, [exp.Star()])
+    return query.limit(limit_, copy=False)
+
+
+def offset(p: ASQLParser, query: exp.Query) -> exp.Query:
+    """`offset N`. With the `limit` before or after it, it is SQL's pair
+    (skip N, then keep); a second offset skips rows of what the first left."""
+    number = _number(p, "offset")
+    if query.args.get("offset"):
+        query = p._build_pipe_cte(query, [exp.Star()])
+    return query.offset(number, copy=False)
 
 
 def order_by(p: ASQLParser, query: exp.Query) -> exp.Query:
@@ -163,7 +181,10 @@ _DOCS: dict[str, tuple[str, str]] = {
         "Sort the rows; `-col` sorts descending.",
         "from orders order by -amount, created_at",
     ),
-    "LIMIT": ("Keep the first N rows.", "from orders order by -amount limit 10"),
+    "LIMIT": (
+        "Keep the first N rows; a second `limit` keeps rows of those.",
+        "from orders order by -amount limit 10",
+    ),
     "OFFSET": (
         "Skip the first N rows.",
         "from orders order by id limit 10 offset 20",
@@ -242,14 +263,14 @@ _clause(
 _clause(
     "LIMIT",
     TokenType.LIMIT,
-    lambda p, q: q.limit(_limit(p), copy=False),
+    limit,
     reads_output=False,
     after_limit=True,
 )
 _clause(
     "OFFSET",
     TokenType.OFFSET,
-    lambda p, q: q.offset(_number(p, "offset"), copy=False),
+    offset,
     reads_output=False,
     after_limit=True,
 )

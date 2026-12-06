@@ -201,6 +201,8 @@ CASES: list[tuple[str, str]] = [
     ("order_nulls", "from t order by a nulls last, b DESC NULLS FIRST"),
     ("order_expression", "from t order by -upper(name), lower(x)"),
     ("limit_only", "from t limit 10"),
+    ("limit_twice", "from t order by a limit 10 limit 2"),
+    ("limit_offset_twice", "from t order by a limit 5 offset 2 limit 10 offset 1"),
     # --- misc stages ---------------------------------------------------
     ("sample_n", "from orders sample 100"),
     ("sample_pct", "from orders sample 10%"),
