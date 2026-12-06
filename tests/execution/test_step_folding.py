@@ -32,6 +32,7 @@ have (`select grp where val > 25`), which is checked against those rows.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import itertools
 import re
@@ -55,7 +56,8 @@ from asql.schema import Schema
 # is not NULL. `grp`, `val`, `w` and `tags` have NULLs. `u.g` is unique: a
 # join on it never repeats a row of `t`.
 # `_o` is the name the compiler gives an ordering key it carries through a
-# stage: the table having one of its own must not confuse it.
+# stage: the tables having one of their own must not confuse it, nor a
+# column of the same name on both sides of a join.
 
 _SETUP = """
 create table t as select *, (id * 7) % 5 as "_o" from (values
@@ -73,8 +75,8 @@ create table t as select *, (id * 7) % 5 as "_o" from (values
   (12, 8,    NULL, 15,   date '2024-01-13', 'y', 10,   [12],             3, 5, 7, 9, 2, 4, 0, 0, 0)
 ) v(id, parent_id, grp, val, d, kind, w, tags, p1, q1, p2, q2, p3, q3, e1, e2, e3);
 create table u as select * from (values
-  ('a', 'A'), ('b', 'B'), ('z', 'Z')
-) v(g, label);
+  ('a', 'A', 1), ('b', 'B', 2), ('z', 'Z', 3)
+) v(g, label, "_o");
 create table one as select 1 as k;
 """
 
@@ -233,6 +235,12 @@ VARIANTS: dict[str, tuple[str, ...]] = {
     "SPINE": ("spine by d, grp (sum(val) as val, min(id) as id)",),
 }
 
+# Every column of `t`, with `id` computed anew under its own name.
+_RESELECT = (
+    "select 100 - id as id, parent_id, grp, val, d, kind, w, tags, "
+    "p1, q1, p2, q2, p3, q3, e1, e2, e3, _o"
+)
+
 # Step definitions: the call → (the step's keyword, the body it stands for).
 # A call is the body spliced in, so it is held to everything the tables
 # below say of the body.
@@ -241,6 +249,11 @@ DEFS: dict[str, tuple[str, str]] = {
     "skip2()": ("OFFSET", "offset 2"),
     "big()": ("WHERE", "where val > 25"),
     "by_id()": ("ORDER BY", "order by id"),
+    # The rows kept in the order of a key the steps then shadow or rename:
+    # what comes after has to keep that order without the key by its name.
+    "shadowed3()": ("LIMIT", "order by id replace id with 100 - id limit 3"),
+    "renamed3()": ("LIMIT", "order by id rename id as id0 limit 3"),
+    "reselected3()": ("LIMIT", f"order by id {_RESELECT} limit 3"),
 }
 _PRELUDE = "".join(f"def {call} = {body}\n" for call, (_, body) in DEFS.items())
 
@@ -314,6 +327,9 @@ ORDERING: dict[str, tuple[str, ...]] = {
     "top 2 by id": ("id",),
     "highest 2 by id": ("id",),
     "best 2 by id": ("id",),
+    DEFS["shadowed3()"][1]: ("id",),
+    DEFS["renamed3()"][1]: ("id0",),
+    DEFS["reselected3()"][1]: ("id",),
 }
 
 
@@ -326,6 +342,10 @@ DIRECTIONS: dict[str, tuple[bool, ...]] = {
     "top 2 by id": (True,),
     "highest 2 by id": (True,),
     "best 2 by id": (True,),
+    **{
+        DEFS[call][1]: (False,)
+        for call in ("shadowed3()", "renamed3()", "reselected3()")
+    },
 }
 # The steps after which the rows have no order (asql.dialect.staging
 # `ENDS_ORDER`, as the language has it: groups, a reshaped FROM, a sample,
@@ -560,22 +580,115 @@ def picks_any(steps: Steps, cuts: t.Collection[int] = ()) -> bool:
     return False
 
 
-def ordered_by(steps: Steps) -> tuple[bool, ...] | None:
-    """The directions of the keys the result of `steps` is sorted by, read
-    off the steps alone: those of the last step that sorts, when no step
-    after it ends the order. None when the result has no order, or the
-    steps do not say (`MAY_END_ORDER`)."""
-    directions = None
+def sorted_by(steps: Steps) -> Step | None:
+    """The step whose ordering the result of `steps` has, read off the steps
+    alone: the last step that sorts, when no step after it ends the order.
+    None when the result has no order, or the steps do not say
+    (`MAY_END_ORDER`)."""
+    sorting = None
     for step in steps:
         if step.known_as in DIRECTIONS:
-            directions = DIRECTIONS[step.known_as]
+            sorting = step
         elif (
             step.keyword in ENDS_ORDER
             or step.known_as in ENDS_ORDER_SPELLINGS
             or step.known_as in MAY_END_ORDER
         ):
-            directions = None
-    return directions
+            sorting = None
+    return sorting
+
+
+def ordered_by(steps: Steps) -> tuple[bool, ...] | None:
+    """The directions of the keys the result of `steps` is sorted by."""
+    sorting = sorted_by(steps)
+    return DIRECTIONS[sorting.known_as] if sorting is not None else None
+
+
+# The names the compiler gives a column it adds to carry a key (`_o`, `_o2`,
+# `__o`), and the relations of the pipeline itself: the table, the stages
+# of the compiler's and of the steps (`stash as stage1`, `s1`), a walk, and
+# the name given to a pivot or a query in parentheses.
+_HELPER = re.compile(r"_{1,2}o\d*")
+_OF_THE_PIPELINE = re.compile(r"t|__tmp\d+|stage\d+|s\d+|_recurse_t|_ordered")
+
+
+def _helpers(tree: exp.Expr) -> dict[str, exp.Expr]:
+    """What each column the compiler added to carry a key holds."""
+    return {
+        alias.alias: alias.this
+        for alias in tree.find_all(exp.Alias)
+        if _HELPER.fullmatch(alias.alias)
+    }
+
+
+def _plain_key(key: exp.Expr, helpers: dict[str, exp.Expr]) -> str | None:
+    """`key` read back to the columns of the rows the steps sorted: through
+    the columns added to carry it, without the relations of the pipeline.
+    None when it reads a column of another relation (a joined table)."""
+    key = key.copy()
+    for _ in range(5):
+        columns = list(key.find_all(exp.Column))
+        if any(c.table and not _OF_THE_PIPELINE.fullmatch(c.table) for c in columns):
+            return None
+        carried = [c for c in columns if c.name in helpers]
+        for column in columns:
+            column.set("table", None)
+        if not carried:
+            break
+        for column in carried:
+            replaced = helpers[column.name].copy()
+            if column is key:
+                key = replaced
+            else:
+                column.replace(replaced)
+    return key.sql("duckdb")
+
+
+@functools.cache
+def _wanted_keys(body: str, dialect: str) -> tuple[tuple[str | None, bool], ...]:
+    """The keys `from t <body>` sorts by, alone."""
+    sql = asql.transpile(f"from t {body}", write=dialect, plugins=PLUGINS)[-1]
+    return _keys_of(sqlglot.parse_one(sql, read=dialect))
+
+
+def _keys_of(tree: exp.Expr) -> tuple[tuple[str | None, bool], ...]:
+    order = tree.args.get("order")
+    helpers = _helpers(tree)
+    return tuple(
+        (_plain_key(key.this, helpers), bool(key.args.get("desc")))
+        for key in (order.expressions if order is not None else ())
+    )
+
+
+def _by_output_name(
+    keys: tuple[tuple[str | None, bool], ...], tree: exp.Expr
+) -> tuple[tuple[str | None, bool], ...]:
+    """`keys` with what an output of the statement computes written as its
+    name: `order by -abs(val)` after `select sum(val) as val` sorts by
+    `ABS(SUM(val))`, which is the step's `abs(val)`."""
+    outputs = {
+        _plain_key(projection.this, {}): projection.alias
+        for projection in tree.expressions
+        if isinstance(projection, exp.Alias)
+        and not (
+            isinstance(projection.this, exp.Column)
+            and projection.this.name == projection.alias
+        )
+    }
+
+    def named(node: exp.Expr) -> exp.Expr:
+        name = outputs.get(_plain_key(node.unnest(), {}))
+        return exp.column(name) if name else node
+
+    return tuple(
+        (
+            sqlglot.parse_one(key, read="duckdb").transform(named).sql("duckdb")
+            if key is not None
+            else None,
+            desc,
+        )
+        for key, desc in keys
+    )
 
 
 def order_problem(steps: Steps, sql: str, dialect: str) -> str | None:
@@ -584,18 +697,21 @@ def order_problem(steps: Steps, sql: str, dialect: str) -> str | None:
     has to have the ORDER BY, key for key. One inside a CTE or a subquery
     is no ordering of the result, though DuckDB returns the rows that way.
     """
-    wanted = ordered_by(steps)
-    if wanted is None:
+    sorting = sorted_by(steps)
+    if sorting is None:
         return None
     tree = sqlglot.parse_one(sql, read=dialect)
     order = tree.args.get("order")
     if order is None:
         return f"{dialect}: the steps sort the result and the SQL has no ORDER BY of its own"
-    got = tuple(bool(key.args.get("desc")) for key in order.expressions)
-    if got != wanted:
+    # The keys themselves, read back through the columns that carry them
+    # to the rows the step sorted, and not only their directions.
+    got = _keys_of(tree)
+    wanted = _wanted_keys(sorting.known_as, dialect)
+    if wanted not in (got, _by_output_name(got, tree)):
         return (
-            f"{dialect}: sorted by {order.sql(dialect)}, and the steps sort by "
-            f"{len(wanted)} key(s), descending: {wanted}"
+            f"{dialect}: sorted by {order.sql(dialect)}, read back as {got}, and "
+            f"`{sorting.known_as}` sorts by {wanted}"
         )
     return None
 
@@ -648,6 +764,7 @@ _NO_SUCH_COLUMN = (
     re.compile(r'Column "(?P<name>[^"]+)" referenced in UNPIVOT but no matching'),
     re.compile(r'Values list "[^"]+" does not have a column named "(?P<name>[^"]+)"'),
     re.compile(r'Table "[^"]+" does not have a column named "(?P<name>[^"]+)"'),
+    re.compile(r'Column "(?P<name>[^"]+)" referenced that exists in the SELECT clause'),
 )
 # ... and for a column that is no key of the GROUP BY a step completes.
 # DuckDB names the first one it meets, which may be one the query reads
@@ -804,6 +921,7 @@ class Verdict:
     nothing_ran: str | None
     ran: frozenset[str] = frozenset()  # the names of the forms that ran
     folded: Outcome | None = None
+    outcomes: tuple[Outcome, ...] = ()  # of every form
 
     @property
     def one_sided(self) -> bool:
@@ -852,7 +970,8 @@ def check(con: duckdb.DuckDBPyConnection, steps: Steps) -> Verdict:
             break
     ran = frozenset(form.name for form, outcome in outcomes if outcome.ran)
     nothing_ran = None if ran else "; ".join(sorted(whys))
-    return Verdict(tuple(broken), differs, nothing_ran, ran, folded)
+    every = tuple(outcome for _, outcome in outcomes)
+    return Verdict(tuple(broken), differs, nothing_ran, ran, folded, every)
 
 
 # =============================================================================
@@ -933,6 +1052,10 @@ _PIVOTS = (
 
 BY_DESIGN: dict[Key, str] = {
     ("limit 3", "offset 2"): _PAGING_PAIR,
+    **{
+        (DEFS[call][1], "offset 2"): _PAGING_PAIR
+        for call in ("shadowed3()", "renamed3()", "reselected3()")
+    },
     **{(start, walk): _RECURSE_START for start in _STARTS for walk in _WALKS},
     **{(replace, _QUALIFY): _QUALIFY_COMPLETES for replace in _REPLACES},
     **{(pivot, "group by grp"): _PIVOT_KEYS for pivot in _PIVOTS},
@@ -1059,12 +1182,20 @@ def _construct_inside(steps: Steps) -> bool:
     )
 
 
+# A column the compiler added to carry a key, by a name the tables do not
+# have (they have `_o`): never returned.
+_ADDED = re.compile(r"__o\d*|_o\d+")
+
+
 def _assert_contract(con: duckdb.DuckDBPyConnection, steps: Steps) -> None:
     verdict = check(con, steps)
     key = _key(steps)
     if verdict.folded is not None and verdict.folded.ran:
         unordered = order_problem(steps, verdict.folded.sql, "duckdb")
         assert unordered is None, _report(unordered, verdict.folded)
+    for outcome in verdict.outcomes:
+        added = [name for name in outcome.columns if _ADDED.fullmatch(name)]
+        assert not added, _report(f"returns the compiler's {added}", outcome)
     if _construct_inside(steps):
         # Nothing to compare, and a form may be the query's own error; it
         # may still not crash, nor print SQL the database does not take.
