@@ -84,6 +84,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Compiled SQL is deterministic: alias-reuse CTE names (`_alias0_0`, ...) are numbered per statement, where a process-wide counter used to give the same query a different name on each call
 - `docs/architecture.md` is rewritten to describe the code as it is (core, standard library, pipeline parser, passes)
 
+### Removed
+- `asql.errors.ASQLDialectWarning`: defined, never raised and in no documented API. A warning is a `Diagnostic` of the compile (`asql.compile(...).diagnostics`, declared with `plugin.diagnostic` and reported with `ctx.warn`); nothing in ASQL goes through the `warnings` module
+
 ### Fixed
 - A `VisualASQL` instance takes the settings ASQL does, a plugin's included (`VisualASQL.with_plugins([p])(scale=2)` was "Unknown setting"), and reading JSON through it applies them.
 - The column a second `limit` (or paging after a keep-one-per-group step, on targets without QUALIFY) carries its ordering key in takes a name nothing in the query has (`_o`, `_o2`, ...; with a schema, no column of the tables read either) and is kept out of alias reuse. A select that read a table column named `_o` got the ordering key in its place on PostgreSQL.
