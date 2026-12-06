@@ -216,7 +216,9 @@ A date difference is the number of **whole units elapsed** from the earlier inst
 - A month is complete once the later instant reaches the earlier one's day of the month and time of day. January 31 to February 29 is 0 months; to March 1 it is 1.
 - Years are whole months divided by 12: February 29, 2024 to February 28, 2025 is 11 months and 0 years.
 
-`datediff(end, start, unit)` is the same count between any two values (`datediff(shipped_at, ordered_at, day)`); `days_since(x)` is `datediff(now(), x, day)`. Each database gets the SQL that produces this count, which is not always its own `DATEDIFF`: DuckDB's, Snowflake's and Redshift's count the unit boundaries crossed (December 31 to January 1 is 1 year there).
+`datediff(end, start, unit)` is the same count between any two values (`datediff(shipped_at, ordered_at, day)`); `days_since(x)` is `datediff(now(), x, day)`. Each database gets the SQL that produces this count, which is not always its own `DATEDIFF`: DuckDB's, Snowflake's and Redshift's count the unit boundaries crossed (December 31 to January 1 is 1 year there). A database's own spelling written in ASQL means the same thing: `date_diff('day', s, e)` is the whole days from `s` to `e`, not DuckDB's count of midnights. For the boundaries crossed, take the difference of the truncated values: `datediff(month(e), month(s), month)`; SQL → ASQL prints a boundary-counting `DATEDIFF` that way, and refuses one in weeks whose week start the SQL does not say.
+
+A difference in months or years evaluates each value several times on most databases, so a subquery or a call that returns a new value each time (`random()`, `uuid()`) is refused there with an error: compute it in an earlier step and take the difference of that column. Any other expression is repeated as written.
 
 Not guaranteed to be equal across databases: a remainder under one second, the session time zone a value with a zone (such as `now()`) is read in when the other side has none, and the integer type of the result.
 

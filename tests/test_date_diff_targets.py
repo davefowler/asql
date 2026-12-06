@@ -131,14 +131,11 @@ class TestWrittenForms:
             "snowflake",
         )
 
-    def test_sql_to_asql_round_trips(self) -> None:
-        text = sqlglot.transpile(
-            "SELECT DATE_DIFF('day', s, e) AS n FROM t", read="duckdb", write="asql"
-        )[0]
-        assert "DATEDIFF(e, s, DAY)" in text
-        assert asql.transpile(text, write="duckdb")[0] == _compile(
-            "datediff(e, s, day)", "duckdb"
-        )
+    def test_duckdb_date_sub_round_trips(self) -> None:
+        # What ASQL compiles a difference to on DuckDB reads back as one.
+        compiled = _compile("datediff(e, s, day)", "duckdb")
+        text = sqlglot.transpile(compiled, read="duckdb", write="asql")[0]
+        assert asql.transpile(text, write="duckdb")[0] == compiled
 
 
 # What the later instant lacks of a whole month, on a target whose DATEDIFF
@@ -399,3 +396,67 @@ class TestDuckDBSpelling:
         assert con.execute(_compile("datediff(e, s, month)", "duckdb")).fetchone() == (
             0,
         )
+
+
+REPEATING = ("duckdb", "snowflake", "redshift", "bigquery", "sqlite")
+
+
+class TestRepeatedOperands:
+    """Months and years write each operand several times on most targets."""
+
+    @pytest.mark.parametrize("write", TARGETS)
+    @pytest.mark.parametrize("unit", ["month", "year"])
+    def test_now_and_a_column_compile(self, unit: str, write: str) -> None:
+        sqlglot.parse_one(_compile(f"{unit}s_since(c)", write), read=write)
+        sqlglot.parse_one(_compile(f"datediff(e, s, {unit})", write), read=write)
+
+    @pytest.mark.parametrize("write", TARGETS)
+    def test_a_deterministic_expression_is_repeated_as_written(
+        self, write: str
+    ) -> None:
+        # Same value each time: repetition costs time, not meaning.
+        sql = _compile("datediff(coalesce(e, f), s + 1, month)", write)
+        tree = sqlglot.parse_one(sql, read=write)
+        coalesces = len(list(tree.find_all(exp.Coalesce)))
+        assert coalesces == {"mysql": 1, "postgres": 2, "sqlite": 6}.get(write, 7)
+
+    @pytest.mark.parametrize("write", [*REPEATING, "postgres"])
+    @pytest.mark.parametrize(
+        ("operand", "reason"),
+        [
+            ("(from u select max(d))", "a subquery"),
+            ("d + random()", "a different value each time"),
+            ("uuid()", "a different value each time"),
+        ],
+    )
+    def test_an_operand_that_cannot_be_repeated_is_refused(
+        self, write: str, operand: str, reason: str
+    ) -> None:
+        with pytest.raises(ASQLDialectError) as raised:
+            _compile(f"datediff({operand}, s, month)", write)
+        message = str(raised.value)
+        assert f"A difference in months on {write}" in message
+        assert reason in message
+        assert "in an earlier step" in message
+
+    @pytest.mark.parametrize("write", REPEATING)
+    def test_years_too(self, write: str) -> None:
+        with pytest.raises(ASQLDialectError, match="difference in years"):
+            _compile("datediff(e, (from u select max(d)), year)", write)
+
+    @pytest.mark.parametrize("write", TARGETS)
+    def test_units_that_write_each_operand_once_take_anything(self, write: str) -> None:
+        for unit in ("second", "hour", "day", "week"):
+            _compile(f"datediff((from u select max(d)), s, {unit})", write)
+
+    def test_mysql_writes_each_operand_once(self) -> None:
+        _compile("datediff((from u select max(d)), s, month)", "mysql")
+        _compile("datediff((from u select max(d)), s, year)", "mysql")
+
+    def test_naming_it_first_compiles(self) -> None:
+        sql = asql.transpile(
+            "from t select *, (from u select max(d)) as last "
+            "select datediff(last, s, month) as n",
+            write="duckdb",
+        )[0]
+        assert sql.count("FROM u") == 1
