@@ -9,18 +9,31 @@ are run on DuckDB over the same rows, and the results have to be the same.
 
 The steps come from the registry, so a new step is covered when it is
 registered. It needs one or more concrete spellings in `INSTANCES`; a step
-that has none fails `test_every_step_has_an_instance`.
+that has none fails `test_every_step_has_an_instance`. `VARIANTS` holds the
+other forms a step is written in (`select distinct on`, a join to a
+subquery, `per ... last by`), and `DEFS` step definitions (`def`), which
+stand for the step in their body.
 
-Three tables say where the two forms are not expected to agree, each entry
+A third form is compared too: the steps but the last inside a query in
+parentheses (`from (from t <step>) <step>`), which is a stage as well.
+
+The tables that say where the forms are not expected to agree, each entry
 with its reason: `BOUND` (a step that completes the one before it has no
-staged form of its own), `BY_DESIGN` (the language defines the folded pair
-as one construct) and `XFAIL` (known compiler bugs, strict).
+staged form of its own), `DECLINES` (the compiler refuses to fold, with a
+code), `BY_DESIGN` (the language defines the folded pair as one construct:
+both forms run and return different rows), `COMPLETES` (the same, where the
+folded form is an error of the query's) and `XFAIL` (known compiler bugs,
+strict).
+
+A form the database rejects is a failure unless the rejection is the
+query's own error: a step that reads a column the rows it is given do not
+have (`select grp where val > 25`), which is checked against those rows.
 """
 
 from __future__ import annotations
 
+import hashlib
 import itertools
-import random
 import re
 import typing as t
 from dataclasses import dataclass
@@ -167,6 +180,69 @@ INSTANCES: dict[str, tuple[str, ...]] = {
     "BEST": ("best 2 by id",),
 }
 
+# The other forms the steps are written in. A variant is paired with every
+# spelling of INSTANCES, in both orders, and with itself; not with the other
+# variants (triples mix them all).
+_SUB = "(from u where label != 'Z' order by g limit 2) as u{n} on grp = u{n}.g"
+VARIANTS: dict[str, tuple[str, ...]] = {
+    "DISTINCT": ("distinct on (grp)",),
+    "SELECT": (
+        "select distinct grp",
+        "select distinct on (grp) grp, id, val",
+        "select id, grp, val, sum(val) over (partition by grp) as tot{n}",
+    ),
+    "GROUP BY": (
+        "group by grp, kind (sum(val) as val, min(id) as id, # as n{n})",
+        "group by month(d) as m{n} (sum val, first(id order by -id) as id, ##grp)",
+    ),
+    "ORDER BY": ("order by val desc nulls last, id", "order by -abs(val), id"),
+    "LIMIT": ("limit 50%",),
+    "LEFT": (f"left outer join {_JOIN}", f"left join {_SUB}"),
+    "JOIN": (
+        f"join {_SUB}",
+        "join (from u pivot count(*) by label values ('A', 'B') group by g) "
+        "as u{n} on grp = u{n}.g",
+    ),
+    "EXTEND": (
+        "extend val * 2 as x{n}, id + 1 as y{n}",
+        "extend sum(val) over (partition by grp) as tot{n}",
+        "extend running_sum(val) over (order by id) as rs{n}",
+        "extend row_number() over (order by -val, id) as rw{n}",
+    ),
+    "PIVOT": (
+        "pivot sum(w) by kind values ('x', 'y') group by grp",
+        "pivot (sum(w) for kind in ('x', 'y'))",
+    ),
+    "UNPIVOT": ("unpivot (value{n} for name{n} in (p{n}, q{n}))",),
+    "EXCEPT": ("except (e{n})",),
+    "REPLACE": (
+        "replace val with 100 - val, w with w + 1",
+        "replace val with sum(val) over (partition by grp)",
+        "replace val with running_sum(val) over (order by id)",
+    ),
+    "SAMPLE": ("sample 100 %",),
+    "PER": (
+        "per grp, kind first by -val, -id",
+        "per grp last by id",
+        "per grp rank by -id as pr{n}",
+        "per grp dense rank by -id as pd{n}",
+    ),
+    "DEDUPLICATE": ("deduplicate by grp, kind order by -val, -id",),
+    "RECURSE": ("recurse(parent_id, 2)",),
+    "SPINE": ("spine by d, grp (sum(val) as val, min(id) as id)",),
+}
+
+# Step definitions: the call → (the step's keyword, the body it stands for).
+# A call is the body spliced in, so it is held to everything the tables
+# below say of the body.
+DEFS: dict[str, tuple[str, str]] = {
+    "first3()": ("LIMIT", "limit 3"),
+    "skip2()": ("OFFSET", "offset 2"),
+    "big()": ("WHERE", "where val > 25"),
+    "by_id()": ("ORDER BY", "order by id"),
+}
+_PRELUDE = "".join(f"def {call} = {body}\n" for call, (_, body) in DEFS.items())
+
 # A step that completes an earlier one and has no staged form of its own:
 # keyword → (the steps it completes, its own word, the word it is spelled
 # with over a stage). `having` filters the groups of the `group by` before
@@ -188,7 +264,10 @@ ORDER_SENSITIVE = frozenset(
     {
         "PER",
         "NUMBER",
+        "RANK",
+        "DENSE",
         "DEDUPLICATE",
+        "DISTINCT",
         "QUALIFY",
         "LIMIT",
         "OFFSET",
@@ -196,8 +275,16 @@ ORDER_SENSITIVE = frozenset(
         "HIGHEST",
         "BEST",
         "SELECT",
+        "EXTEND",
+        "REPLACE",
     }
 )
+
+# `distinct on (k)` keeps one row for each `k`, and which one is not said:
+# it is whichever the database meets first, in the order of an ORDER BY of
+# the same SELECT when there is one. The forms then have the same columns
+# and, where it is the last step, as many rows; which rows is not compared.
+PICKS_ANY = frozenset({"distinct on (grp)", "select distinct on (grp) grp, id, val"})
 
 # The spellings that order the rows, and the columns they order by. A result
 # whose last step is one of these is compared in order, on those columns:
@@ -206,6 +293,8 @@ ORDER_SENSITIVE = frozenset(
 ORDERING: dict[str, tuple[str, ...]] = {
     "order by id": ("id",),
     "order by -val, id": ("val", "id"),
+    "order by val desc nulls last, id": ("val", "id"),
+    "order by -abs(val), id": ("val", "id"),
     "top 2 by id": ("id",),
     "highest 2 by id": ("id",),
     "best 2 by id": ("id",),
@@ -216,19 +305,39 @@ ORDERING: dict[str, tuple[str, ...]] = {
 class Step:
     keyword: str
     text: str
+    # What the tables know the step as: the body, for a step definition.
+    body: str = ""
+    variant: bool = False
+
+    @property
+    def known_as(self) -> str:
+        return self.body or self.text
 
 
 Steps = tuple[Step, ...]
 
 
 def all_steps(
-    registry: t.Any = REGISTRY, instances: t.Mapping[str, tuple[str, ...]] = INSTANCES
+    registry: t.Any = REGISTRY,
+    instances: t.Mapping[str, tuple[str, ...]] = INSTANCES,
+    variants: bool = True,
 ) -> list[Step]:
-    return [
+    steps = [
         Step(keyword, text)
         for keyword in sorted(registry.steps)
         for text in instances.get(keyword, ())
     ]
+    if variants:
+        steps += [
+            Step(keyword, text, variant=True)
+            for keyword in sorted(VARIANTS)
+            for text in VARIANTS[keyword]
+        ]
+        steps += [
+            Step(keyword, call, body, variant=True)
+            for call, (keyword, body) in DEFS.items()
+        ]
+    return steps
 
 
 def missing_instances(
@@ -237,18 +346,46 @@ def missing_instances(
     return sorted(keyword for keyword in registry.steps if not instances.get(keyword))
 
 
-def spell(steps: Steps, cuts: t.Collection[int] = ()) -> str | None:
-    """The query for `steps`; a stage is forced before each position in
-    `cuts` (1 is between the first step and the second).
+# A form of a query: where a stage is forced (1 is between the first step
+# and the second), and how many of the first steps are put in a query in
+# parentheses (`from (from t <steps>) <steps>`; 0 for none).
+@dataclass(frozen=True)
+class Form:
+    cuts: tuple[int, ...] = ()
+    nested: int = 0
 
-    None when a cut separates a bound step from the step it completes and
-    anything but bound steps of its kind is between them: there is no such
-    query.
+    @property
+    def boundaries(self) -> tuple[int, ...]:
+        """Where the rows are handed over as a stage, of either kind."""
+        return (*self.cuts, *((self.nested,) if self.nested else ()))
+
+    @property
+    def name(self) -> str:
+        if self.nested:
+            return "nested"
+        return "staged" if self.cuts else "folded"
+
+
+FOLDED = Form()
+
+
+def spell(steps: Steps, form: Form | t.Collection[int] = FOLDED) -> str | None:
+    """The query for `steps` in `form` (or with a stage forced before each
+    of the positions given).
+
+    None when a boundary separates a bound step from the step it completes
+    and anything but bound steps of its kind is between them: there is no
+    such query.
     """
+    if not isinstance(form, Form):
+        form = Form(tuple(form))
+    boundaries = form.boundaries
     parts = ["from t"]
     for position, step in enumerate(steps):
         text = step.text
-        if position in cuts:
+        if position and position == form.nested:
+            parts = ["from (" + " ".join(parts).removesuffix(" |") + ")"]
+        if position in form.cuts:
             parts.append(f"stash as stage{position}")
         if step.keyword in BOUND:
             completes, written, staged = BOUND[step.keyword]
@@ -256,7 +393,7 @@ def spell(steps: Steps, cuts: t.Collection[int] = ()) -> str | None:
                 (i for i in range(position) if steps[i].keyword in completes),
                 default=None,
             )
-            if owner is not None and any(owner < cut <= position for cut in cuts):
+            if owner is not None and any(owner < cut <= position for cut in boundaries):
                 between = steps[owner + 1 : position]
                 if any(other.keyword != step.keyword for other in between):
                     return None
@@ -265,7 +402,8 @@ def spell(steps: Steps, cuts: t.Collection[int] = ()) -> str | None:
         # operator; the pipe says a step starts.
         parts.append(("" if text[0].isalpha() else "| ") + text)
         parts[-1] = parts[-1].replace("{n}", str(position + 1))
-    return " ".join(parts).replace("| |", "|").removesuffix(" |")
+    query = " ".join(parts).replace("| |", "|").removesuffix(" |")
+    return (_PRELUDE if any(step.body for step in steps) else "") + query
 
 
 # =============================================================================
@@ -309,7 +447,8 @@ class Outcome:
 def compile_(query: str, dialect: str = "duckdb") -> tuple[str, str, str]:
     """(kind, sql, detail): "sql", "refused" or "crashed"."""
     try:
-        return "sql", asql.transpile(query, write=dialect, plugins=PLUGINS)[0], ""
+        # The last statement: the ones before it are step definitions.
+        return "sql", asql.transpile(query, write=dialect, plugins=PLUGINS)[-1], ""
     except ASQLError as error:
         if error.code is None:
             return "crashed", "", f"an error without a code: {error}"
@@ -343,18 +482,6 @@ def _multiset(rows: t.Iterable[tuple[t.Any, ...]]) -> list[str]:
     return sorted(repr(row) for row in rows)
 
 
-def _order_keys(steps: Steps, outcome: Outcome) -> list[tuple[t.Any, ...]] | None:
-    """The values of the ordering columns, row by row, when the last step
-    orders the rows; else None."""
-    keys = ORDERING.get(steps[-1].text)
-    if keys is None:
-        return None
-    if not set(keys) <= set(outcome.columns):
-        return list(outcome.rows)  # ordered by a column the result does not have
-    at = [outcome.columns.index(key) for key in keys]
-    return [tuple(row[index] for index in at) for row in outcome.rows]
-
-
 def _names(columns: tuple[str, ...]) -> tuple[str, ...]:
     """Column names without the suffix DuckDB gives a repeated name when it
     leaves a CTE (`k`, `k_1`): the two forms have different CTEs."""
@@ -365,6 +492,18 @@ def _names(columns: tuple[str, ...]) -> tuple[str, ...]:
         names.append(base if base in seen else column)
         seen.add(names[-1])
     return tuple(names)
+
+
+def _order_keys(steps: Steps, outcome: Outcome) -> list[tuple[t.Any, ...]] | None:
+    """The values of the ordering columns, row by row, when the last step
+    orders the rows; else None."""
+    keys = ORDERING.get(steps[-1].known_as)
+    if keys is None:
+        return None
+    if not set(keys) <= set(outcome.columns):
+        return list(outcome.rows)  # ordered by a column the result does not have
+    at = [outcome.columns.index(key) for key in keys]
+    return [tuple(row[index] for index in at) for row in outcome.rows]
 
 
 def arbitrary_pick(steps: Steps, cuts: t.Collection[int] = ()) -> bool:
@@ -391,7 +530,7 @@ def arbitrary_pick(steps: Steps, cuts: t.Collection[int] = ()) -> bool:
         repeated = repeated or step.keyword in REPEATS_ROWS
         if step.keyword in RANDOM_ORDER:
             shuffled = True
-        elif step.text in ORDERING:
+        elif step.known_as in ORDERING:
             shuffled = False
             ordered_at = position
         elif step.keyword in PAGING:
@@ -404,41 +543,111 @@ def arbitrary_pick(steps: Steps, cuts: t.Collection[int] = ()) -> bool:
     return False
 
 
+# DuckDB's words for a column the rows do not have; the name is the last
+# thing quoted, or the word after "column".
+_NO_SUCH_COLUMN = (
+    re.compile(r'Referenced column "(?P<name>[^"]+)" not found in FROM clause'),
+    re.compile(r"Referenced column (?P<name>\w+) not found in FROM clause"),
+    re.compile(r'Column "(?P<name>[^"]+)" in EXCLUDE list not found'),
+    re.compile(r'Column "(?P<name>[^"]+)" referenced in UNPIVOT but no matching'),
+    re.compile(r'Values list "[^"]+" does not have a column named "(?P<name>[^"]+)"'),
+    re.compile(r'Table "[^"]+" does not have a column named "(?P<name>[^"]+)"'),
+    # Not a key of the GROUP BY the step completes, nor a column of its rows.
+    re.compile(r'column "?(?P<name>\w+)"? must appear in the GROUP BY clause'),
+)
+
+
+def rows_read(con: duckdb.DuckDBPyConnection, steps: Steps) -> Outcome | None:
+    """The rows the step that cannot run is given: those of the longest
+    run of the first steps that does run, each step reading a stage."""
+    for count in range(len(steps) - 1, -1, -1):
+        query = spell(steps[:count], Form(tuple(range(1, count))))
+        if query is None:
+            continue
+        outcome = run(con, query)
+        if outcome.ran:
+            return outcome
+    return None
+
+
+def _names_a_column(outcome: Outcome) -> bool:
+    first = outcome.detail.splitlines()[0] if outcome.detail else ""
+    return any(pattern.search(first) for pattern in _NO_SUCH_COLUMN)
+
+
+def own_error(
+    con: duckdb.DuckDBPyConnection, steps: Steps, outcome: Outcome
+) -> str | None:
+    """Why a rejection by the database is the query's own error, or None
+    when it is not: the SQL is wrong for a query that is right."""
+    first = outcome.detail.splitlines()[0] if outcome.detail else ""
+    for pattern in _NO_SUCH_COLUMN:
+        found = pattern.search(first)
+        if not found:
+            continue
+        given = rows_read(con, steps)
+        name = found["name"].lower()
+        if given is not None and name not in {c.lower() for c in given.columns}:
+            return f"a step reads `{name}`, which the rows it is given do not have"
+    return None
+
+
+@dataclass(frozen=True)
+class Problem:
+    """`kind`: "crashed" or "invalid" (no SQL, or SQL that does not parse),
+    "rejected" (SQL the database refuses for a query that is right),
+    "one-sided" (one form is an error and the other runs), or "columns",
+    "rows", "order" (both run, and return something else)."""
+
+    kind: str
+    report: str
+    form: str = ""  # of a broken form: its name
+
+    @property
+    def both_ran(self) -> bool:
+        return self.kind in ("columns", "rows", "order")
+
+
 def difference(
     steps: Steps, folded: Outcome, staged: Outcome, cuts: t.Collection[int] = ()
-) -> str | None:
-    """Why the two forms disagree, or None. Both declining is agreement."""
-    for outcome in (folded, staged):
-        if outcome.kind in ("invalid", "crashed"):
-            return _report(f"{outcome.kind}: {outcome.detail}", folded, staged)
+) -> Problem | None:
+    """How two forms that are each a query or an error of the query's own
+    disagree, or None. Both being an error is agreement."""
+
+    def problem(kind: str, what: str) -> Problem:
+        return Problem(kind, _report(what, folded, staged))
+
     if folded.declined and staged.declined:
         return None
     if folded.code in DECLINES or staged.code in DECLINES:
         return None
     if folded.declined != staged.declined:
         declined, other = (folded, staged) if folded.declined else (staged, folded)
-        which = "folded" if declined is folded else "staged"
-        return _report(
+        which = "first" if declined is folded else "second"
+        return problem(
+            "one-sided",
             f"the {which} form is {declined.kind} ({declined.detail.splitlines()[0]}) "
             f"and the other returns {len(other.rows)} rows",
-            folded,
-            staged,
         )
     if _names(folded.columns) != _names(staged.columns):
-        return _report("different columns", folded, staged)
+        return problem("columns", "different columns")
+    if any(step.known_as in PICKS_ANY for step in steps):
+        if steps[-1].known_as in PICKS_ANY and len(folded.rows) != len(staged.rows):
+            return problem("rows", "a different number of rows")
+        return None
     if arbitrary_pick(steps, cuts):
         return None
     if _multiset(folded.rows) != _multiset(staged.rows):
-        return _report("different rows", folded, staged)
+        return problem("rows", "different rows")
     if _order_keys(steps, folded) != _order_keys(steps, staged):
-        return _report("different order", folded, staged)
+        return problem("order", "different order")
     return None
 
 
-def _report(what: str, folded: Outcome, staged: Outcome) -> str:
+def _report(what: str, *outcomes: Outcome) -> str:
     lines = [what]
-    for name, outcome in (("folded", folded), ("staged", staged)):
-        lines += [f"  {name}: {outcome.query}", f"    sql:  {outcome.sql}"]
+    for outcome in outcomes:
+        lines += [f"  {outcome.query}", f"    sql:  {outcome.sql}"]
         if outcome.ran:
             lines.append(f"    cols: {outcome.columns}")
             lines += [f"    {row}" for row in outcome.rows]
@@ -447,33 +656,86 @@ def _report(what: str, folded: Outcome, staged: Outcome) -> str:
     return "\n".join(lines)
 
 
-def stagings(count: int) -> list[tuple[int, ...]]:
-    """Every way to force one or more stages between `count` steps."""
+def forms(count: int) -> list[Form]:
+    """The folded form, every way to force one or more stages between
+    `count` steps, and the steps but the last in parentheses."""
     positions = range(1, count)
-    return [
-        cuts
+    staged = [
+        Form(cuts)
         for size in range(1, count)
         for cuts in itertools.combinations(positions, size)
     ]
+    return [FOLDED, *staged, *([Form(nested=count - 1)] if count > 1 else [])]
 
 
-def check(con: duckdb.DuckDBPyConnection, steps: Steps) -> tuple[str | None, bool]:
-    """(what differs between the folded form and a staged one, whether any
-    form ran at all)."""
-    written = spell(steps)
-    assert written is not None
-    folded = run(con, written)
-    ran = folded.ran
-    for cuts in stagings(len(steps)):
-        query = spell(steps, cuts)
-        if query is None:
+def stagings(count: int) -> list[Form]:
+    return forms(count)[1:]
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """What the forms of one case did.
+
+    `broken`: forms that are no query though the steps are (a crash, SQL
+    that does not parse, SQL the database refuses). `differs`: the first
+    disagreement between the folded form and another. `nothing_ran`: why,
+    when no form returned rows (the codes ASQL refused with, or the
+    query's own error); None when one did.
+    """
+
+    broken: tuple[Problem, ...]
+    differs: Problem | None
+    nothing_ran: str | None
+    ran: frozenset[str] = frozenset()  # the names of the forms that ran
+
+    @property
+    def one_sided(self) -> bool:
+        """The folded form runs and no other does, or the other way round;
+        and the side that does not is an error, not a crash."""
+        crashed = any(p.kind in ("crashed", "invalid") for p in self.broken)
+        return not crashed and ("folded" in self.ran) != bool(self.ran - {"folded"})
+
+    @property
+    def problem(self) -> Problem | None:
+        return self.broken[0] if self.broken else self.differs
+
+
+def check(con: duckdb.DuckDBPyConnection, steps: Steps) -> Verdict:
+    outcomes: list[tuple[Form, Outcome]] = []
+    for form in forms(len(steps)):
+        query = spell(steps, form)
+        if query is not None:
+            outcomes.append((form, run(con, query)))
+    broken = []
+    whys = set()
+    for form, outcome in outcomes:
+        if outcome.kind in ("invalid", "crashed"):
+            report = _report(f"{form.name} form: {outcome.kind}", outcome)
+            broken.append(Problem(outcome.kind, report, form.name))
+        elif outcome.kind == "rejected":
+            if own_error(con, steps, outcome) is None:
+                what = (
+                    f"{form.name} form: the database rejects the SQL, and the "
+                    "column it names is one the step is given"
+                    if _names_a_column(outcome)
+                    else f"{form.name} form: the database rejects the SQL"
+                )
+                broken.append(Problem("rejected", _report(what, outcome), form.name))
+            else:
+                whys.add("a step reads a column the rows it is given do not have")
+        elif outcome.kind == "refused":
+            whys.add(outcome.code)
+    folded = outcomes[0][1]
+    differs = None
+    for form, outcome in outcomes[1:]:
+        if {folded.kind, outcome.kind} & {"invalid", "crashed"}:
             continue
-        staged = run(con, query)
-        ran = ran or staged.ran
-        problem = difference(steps, folded, staged, cuts)
-        if problem:
-            return problem, ran
-    return None, ran
+        differs = difference(steps, folded, outcome, form.boundaries)
+        if differs:
+            break
+    ran = frozenset(form.name for form, outcome in outcomes if outcome.ran)
+    nothing_ran = None if ran else "; ".join(sorted(whys))
+    return Verdict(tuple(broken), differs, nothing_ran, ran)
 
 
 # =============================================================================
@@ -511,8 +773,9 @@ DECLINES: dict[str, str] = {
     "ERR-PIVOT-GROUP-KEY-NOT-COLUMN": "`pivot ... group by` takes columns only",
 }
 
-# The language defines the folded pair as one construct. The entry is checked
-# to differ, so one that starts to agree has to be removed from here.
+# The language defines the folded pair as one construct. Both forms have
+# to run and return something else, so an entry that starts to agree, or to
+# fail, has to be removed from here.
 _PAGING_PAIR = "`limit N offset M` is SQL's pair: skip M rows, then keep N"
 _RECURSE_START = (
     "`where ... recurse(...)`: the `where` picks the rows the walk starts "
@@ -532,38 +795,297 @@ _AGGREGATES = "select sum(val) as val, min(id) as id, max(grp) as grp"
 _SPINE = "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)"
 _GROUP_SELECT = (
     "`group by k select ...` is one construct: the `select` is the "
-    "projection of the grouping (and `select *` of one is SQL's own error)"
+    "projection of the grouping"
 )
 _PIVOT_KEYS = "`pivot ... group by keys` is one construct: the keys of the pivot"
 
+_REPLACES = (
+    "replace val with 100 - val",
+    "replace val with 100 - val, w with w + 1",
+    "replace val with sum(val) over (partition by grp)",
+    "replace val with running_sum(val) over (order by id)",
+    "select id, grp, 100 - val as val",
+)
+_STARTS = ("where val > 25", "where grp = 'a' or id > 6")
+_WALKS = ("recurse(parent_id)", "recurse(parent_id, 2)")
+_PIVOTS = (
+    "pivot sum(w) by kind values ('x', 'y')",
+    "pivot (sum(w) for kind in ('x', 'y'))",
+)
+
 BY_DESIGN: dict[Key, str] = {
     ("limit 3", "offset 2"): _PAGING_PAIR,
-    ("where val > 25", "recurse(parent_id)"): _RECURSE_START,
-    ("where grp = 'a' or id > 6", "recurse(parent_id)"): _RECURSE_START,
-    ("select grp", "order by id"): _ORDER_COMPLETES,
-    ("select grp", "order by -val, id"): _ORDER_COMPLETES,
+    **{(start, walk): _RECURSE_START for start in _STARTS for walk in _WALKS},
+    **{(replace, _QUALIFY): _QUALIFY_COMPLETES for replace in _REPLACES},
+    **{(pivot, "group by grp"): _PIVOT_KEYS for pivot in _PIVOTS},
+}
+
+# The same, where one of the two readings is an error of the query's own
+# that the database reports, and the other runs: `select grp order by id`
+# sorts by a column a stage would not have; a QUALIFY after a `group by`
+# block reads the columns that SELECT read, which are not grouped. Checked
+# to be exactly that: one side runs, the other is rejected, nothing crashes.
+_DROPS = ("select grp", "select distinct grp")
+_SORTS = (
+    "order by id",
+    "order by -val, id",
+    "order by val desc nulls last, id",
+    "order by -abs(val), id",
     # A plugin's step that sorts, and says it completes the SELECT.
-    ("select grp", "highest 2 by id"): _ORDER_COMPLETES,
-    ("select grp", "best 2 by id"): _ORDER_COMPLETES,
-    ("group by grp", _AGGREGATES): _GROUP_SELECT,
-    ("group by grp", "select * |"): _GROUP_SELECT,
+    "highest 2 by id",
+    "best 2 by id",
+)
+_GROUPED = (
+    _GROUP,
+    "group by grp, kind (sum(val) as val, min(id) as id, # as n{n})",
+    _AGGREGATES,
+    _SPINE,
+    "spine by d, grp (sum(val) as val, min(id) as id)",
+)
+
+COMPLETES: dict[Key, str] = {
+    **{
+        (drop, sort): _ORDER_COMPLETES
+        for drop in _DROPS
+        for sort in _SORTS
+        # `highest` declares nothing it writes: after a DISTINCT it reads a stage.
+        if (drop, sort) != ("select distinct grp", "highest 2 by id")
+    },
     ("select grp", _QUALIFY): _QUALIFY_COMPLETES,
-    ("select id, grp, 100 - val as val", _QUALIFY): _QUALIFY_COMPLETES,
-    ("replace val with 100 - val", _QUALIFY): _QUALIFY_COMPLETES,
-    (_GROUP, _QUALIFY): _QUALIFY_COMPLETES,
-    (_AGGREGATES, _QUALIFY): _QUALIFY_COMPLETES,
-    (_SPINE, _QUALIFY): _QUALIFY_COMPLETES,
-    ("pivot sum(w) by kind values ('x', 'y')", "group by grp"): _PIVOT_KEYS,
+    **{(grouped, _QUALIFY): _QUALIFY_COMPLETES for grouped in _GROUPED},
+    ("group by grp", _AGGREGATES): _GROUP_SELECT,
+    ("group by grp", "select * |"): _GROUP_SELECT
+    + "; `select *` of one is SQL's own error",
 }
 
 # Compiler bugs that are known and open. Strict: a fix has to remove the entry.
 XFAIL: dict[Key, str] = {
     # <known>
+    (
+        "best 2 by id",
+        "replace val with running_sum(val) over (order by id)",
+    ): "different rows",
+    (
+        "best 2 by id",
+        "replace val with sum(val) over (partition by grp)",
+    ): "different rows",
+    ("best 2 by id", "select distinct grp"): "different rows",
+    (
+        "by_id()",
+        "best 2 by id",
+        "replace val with sum(val) over (partition by grp)",
+    ): "different rows",
+    (
+        "dense rank by -id as dr{n}",
+        "spine by d, grp (sum(val) as val, min(id) as id)",
+        "limit 3",
+    ): "different rows",
+    (
+        "extend id + 100 as id{n}",
+        "skip2()",
+        "select distinct on (grp) grp, id, val",
+    ): "a different number of rows",
+    (
+        "extend running_sum(val) over (order by id) as rs{n}",
+        "select sum(val) as val, min(id) as id, max(grp) as grp",
+        "order by -abs(val), id",
+    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
+    (
+        "extend running_sum(val) over (order by id) as rs{n}",
+        "top 2 by id",
+        "select distinct grp",
+    ): "different rows",
+    (
+        "group by grp (sum(val) as val, min(id) as id)",
+        "order by -abs(val), id",
+    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
+    (
+        "highest 2 by id",
+        "replace val with running_sum(val) over (order by id)",
+    ): "different rows",
+    (
+        "highest 2 by id",
+        "replace val with sum(val) over (partition by grp)",
+    ): "different rows",
+    ("highest 2 by id", "select distinct grp"): "different rows",
+    (
+        "join (from u pivot count(*) by label values ('A', 'B') group by g) as u{n} on grp = u{n}.g",
+        "group by grp",
+    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
+    ("limit 3", "replace val with sum(val) over (partition by grp)"): "different rows",
+    ("limit 3", "select distinct grp"): "different rows",
+    (
+        "limit 3",
+        "select distinct grp",
+        "?&? u as u{n} on grp = u{n}.g",
+    ): "different rows",
+    ("limit 3", "select distinct on (grp) grp, id, val"): "a different number of rows",
+    ("limit 50%", "offset 2"): "different rows",
+    ("offset 2", "limit 50%"): "different rows",
+    (
+        "offset 2",
+        "replace val with running_sum(val) over (order by id)",
+    ): "different rows",
+    ("offset 2", "replace val with sum(val) over (partition by grp)"): "different rows",
+    ("offset 2", "select distinct grp"): "different rows",
+    ("offset 2", "select distinct on (grp) grp, id, val"): "a different number of rows",
+    ("order by -val, id", "offset 2", "limit 50%"): "different rows",
+    (
+        "order by -val, id",
+        "offset 2",
+        "replace val with running_sum(val) over (order by id)",
+    ): "different rows",
+    ("order by val desc nulls last, id", "offset 2", "limit 50%"): "different rows",
+    (
+        "pivot (sum(w) for kind in ('x', 'y'))",
+        "group by grp",
+    ): "the BY_DESIGN entry does not hold",
+    (
+        "pivot (sum(w) for kind in ('x', 'y'))",
+        "unpivot p{n}, q{n} into name{n}, value{n}",
+        "group by grp",
+    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
+    (
+        "pivot sum(w) by kind values ('x', 'y')",
+        "group by grp",
+    ): "the BY_DESIGN entry does not hold",
+    (
+        "pivot sum(w) by kind values ('x', 'y') group by grp",
+        "group by grp",
+    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
+    (
+        "qualify row_number() over (partition by grp order by -val, id) = 1",
+        "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
+        "skip2()",
+    ): "different rows",
+    (
+        "recurse(parent_id)",
+        "recurse(parent_id)",
+    ): "folded form: the database rejects the SQL",
+    (
+        "recurse(parent_id)",
+        "recurse(parent_id)",
+        "per grp last by id",
+    ): "folded form: the database rejects the SQL",
+    (
+        "recurse(parent_id)",
+        "recurse(parent_id, 2)",
+    ): "folded form: the database rejects the SQL",
+    (
+        "recurse(parent_id, 2)",
+        "recurse(parent_id)",
+    ): "folded form: the database rejects the SQL",
+    (
+        "recurse(parent_id, 2)",
+        "recurse(parent_id, 2)",
+    ): "folded form: the database rejects the SQL",
+    (
+        "replace val with 100 - val",
+        "offset 2",
+        "select distinct on (grp) grp, id, val",
+    ): "a different number of rows",
+    ("replace val with 100 - val", "order by -abs(val), id"): "different order",
+    ("select id, grp, 100 - val as val", "order by -abs(val), id"): "different order",
+    (
+        "select id, grp, val",
+        "replace val with sum(val) over (partition by grp)",
+        "order by -abs(val), id",
+    ): "different order",
+    (
+        "select id, grp, val, sum(val) over (partition by grp) as tot{n}",
+        "limit 3",
+        "select distinct on (grp) grp, id, val",
+    ): "a different number of rows",
+    (
+        "select sum(val) as val, min(id) as id, max(grp) as grp",
+        "order by -abs(val), id",
+    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
+    (
+        "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
+        "left outer join u as u{n} on grp = u{n}.g",
+        "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
+    ): "the second form is refused (ERR-SPINE-OUTSIDE-GROUP-BY: error[ERR-SPINE-OUTSIDE-GROUP-BY]: spine(...) marks a ",
+    (
+        "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
+        "order by -abs(val), id",
+    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
+    (
+        "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
+        "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
+    ): "the second form is refused (ERR-SPINE-OUTSIDE-GROUP-BY: error[ERR-SPINE-OUTSIDE-GROUP-BY]: spine(...) marks a ",
+    (
+        "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
+        "spine by d, grp (sum(val) as val, min(id) as id)",
+    ): "the second form is refused (ERR-SPINE-OUTSIDE-GROUP-BY: error[ERR-SPINE-OUTSIDE-GROUP-BY]: spine(...) marks a ",
+    (
+        "spine by d, grp (sum(val) as val, min(id) as id)",
+        "extend val * 2 as x{n}",
+        "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
+    ): "the second form is refused (ERR-SPINE-OUTSIDE-GROUP-BY: error[ERR-SPINE-OUTSIDE-GROUP-BY]: spine(...) marks a ",
+    (
+        "spine by d, grp (sum(val) as val, min(id) as id)",
+        "order by -abs(val), id",
+        "pivot sum(w) by kind values ('x', 'y')",
+    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
+    (
+        "spine by d, grp (sum(val) as val, min(id) as id)",
+        "order by val desc nulls last, id",
+        "extend row_number() over (order by -val, id) as rw{n}",
+    ): "different rows",
+    (
+        "spine by d, grp (sum(val) as val, min(id) as id)",
+        "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
+    ): "the second form is refused (ERR-SPINE-OUTSIDE-GROUP-BY: error[ERR-SPINE-OUTSIDE-GROUP-BY]: spine(...) marks a ",
+    (
+        "spine by d, grp (sum(val) as val, min(id) as id)",
+        "spine by d, grp (sum(val) as val, min(id) as id)",
+    ): "the second form is refused (ERR-SPINE-OUTSIDE-GROUP-BY: error[ERR-SPINE-OUTSIDE-GROUP-BY]: spine(...) marks a ",
+    (
+        "top 2 by id",
+        "replace val with running_sum(val) over (order by id)",
+    ): "different rows",
+    (
+        "top 2 by id",
+        "replace val with sum(val) over (partition by grp)",
+    ): "different rows",
+    ("top 2 by id", "select distinct grp"): "different rows",
+    (
+        "top 2 by id",
+        "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
+        "limit 50%",
+    ): "different rows",
+    (
+        "unpivot (value{n} for name{n} in (p{n}, q{n}))",
+        "group by grp",
+    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
+    (
+        "unpivot (value{n} for name{n} in (p{n}, q{n}))",
+        "group by grp",
+        "unpivot p{n}, q{n} into name{n}, value{n}",
+    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
+    (
+        "unpivot p{n}, q{n} into name{n}, value{n}",
+        "group by grp",
+    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
+    (
+        "unpivot p{n}, q{n} into name{n}, value{n}",
+        "pivot sum(w) by kind values ('x', 'y') group by grp",
+    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
+    (
+        "unpivot p{n}, q{n} into name{n}, value{n}",
+        "select id, grp, val, sum(val) over (partition by grp) as tot{n}",
+        "group by grp",
+    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
     # </known>
 }
 
 
 def _key(steps: Steps) -> Key:
+    """What the tables know the steps as: a step definition is its body."""
+    return tuple(step.known_as for step in steps)
+
+
+def _texts(steps: Steps) -> Key:
     return tuple(step.text for step in steps)
 
 
@@ -571,23 +1093,36 @@ def _id(steps: Steps) -> str:
     return " | ".join(step.text for step in steps)
 
 
-PAIRS: list[Steps] = list(itertools.product(all_steps(), repeat=2))
+def _pairs() -> list[Steps]:
+    """Every pair of the spellings in INSTANCES; a variant with each of
+    those, in both orders, and with itself."""
+    steps = all_steps()
+    return [
+        (first, second)
+        for first in steps
+        for second in steps
+        if not (first.variant and second.variant) or first == second
+    ]
 
-# Triples: every step spelling takes each position a few times.
-_TRIPLES_PER_SPELLING = 12
+
+PAIRS: list[Steps] = _pairs()
+
+# Triples: one in this many, chosen by a hash of the triple's own text, so
+# that a new step or spelling adds triples and moves none.
+_ONE_TRIPLE_IN = 300
+
+
+def _sampled(steps: Steps) -> bool:
+    digest = hashlib.sha256(_id(steps).encode()).digest()
+    return int.from_bytes(digest[:8], "big") % _ONE_TRIPLE_IN == 0
 
 
 def _triples() -> list[Steps]:
-    steps = all_steps()
-    rng = random.Random(20240601)
-    chosen: dict[Key, Steps] = {}
-    for position in range(3):
-        for step in steps:
-            for _ in range(_TRIPLES_PER_SPELLING):
-                triple = [rng.choice(steps) for _ in range(3)]
-                triple[position] = step
-                chosen[_key(tuple(triple))] = tuple(triple)
-    return list(chosen.values())
+    return [
+        triple
+        for triple in itertools.product(all_steps(), repeat=3)
+        if _sampled(triple)
+    ]
 
 
 TRIPLES: list[Steps] = _triples()
@@ -597,31 +1132,50 @@ def _params(cases: list[Steps]) -> list[t.Any]:
     params = []
     for steps in cases:
         marks = []
-        if _key(steps) in XFAIL:
-            marks.append(pytest.mark.xfail(reason=XFAIL[_key(steps)], strict=True))
+        if _texts(steps) in XFAIL:
+            marks.append(pytest.mark.xfail(reason=XFAIL[_texts(steps)], strict=True))
         params.append(pytest.param(steps, id=_id(steps), marks=marks))
     return params
 
 
-def _has_a_pair_by_design(steps: Steps) -> bool:
+def _construct_inside(steps: Steps) -> bool:
+    """A triple with a pair in it that the language reads as one construct:
+    its forms are not expected to agree."""
     return len(steps) > 2 and any(
-        _key(steps[i : i + 2]) in BY_DESIGN for i in range(len(steps) - 1)
+        _key(steps[i : i + 2]) in BY_DESIGN or _key(steps[i : i + 2]) in COMPLETES
+        for i in range(len(steps) - 1)
     )
 
 
 def _assert_contract(con: duckdb.DuckDBPyConnection, steps: Steps) -> None:
-    problem, ran = check(con, steps)
-    if _has_a_pair_by_design(steps):
-        return  # the pair inside it is one construct; nothing to compare
-    if _key(steps) in BY_DESIGN:
-        assert problem, (
-            f"`{_id(steps)}` is listed in BY_DESIGN "
-            f"({BY_DESIGN[_key(steps)]}) and the two forms agree: remove it"
+    verdict = check(con, steps)
+    key = _key(steps)
+    if _construct_inside(steps):
+        # Nothing to compare, and a form may be the query's own error; it
+        # may still not crash, or print SQL that does not parse.
+        crashes = [p for p in verdict.broken if p.kind in ("crashed", "invalid")]
+        assert not crashes, crashes[0].report
+        return
+    if key in BY_DESIGN:
+        assert not verdict.broken, verdict.broken[0].report
+        assert verdict.differs is not None and verdict.differs.both_ran, (
+            f"`{_id(steps)}` is listed in BY_DESIGN ({BY_DESIGN[key]}), which is "
+            "for forms that both run and return something else; these "
+            + ("agree" if verdict.differs is None else verdict.differs.report)
         )
         return
-    assert problem is None, problem
-    if not ran:
-        pytest.skip("not a query in either form")
+    if key in COMPLETES:
+        assert verdict.one_sided, (
+            f"`{_id(steps)}` is listed in COMPLETES ({COMPLETES[key]}), which is "
+            "for a folded form that runs beside staged ones the database "
+            f"rejects, or the reverse; the forms that ran: {sorted(verdict.ran)}"
+            + "".join("\n" + p.report for p in verdict.broken)
+        )
+        return
+    problem = verdict.problem
+    assert problem is None, problem.report
+    if verdict.nothing_ran is not None:
+        pytest.skip(f"no form is a query: {verdict.nothing_ran}")
 
 
 class TestFoldingContract:
@@ -640,14 +1194,49 @@ class TestFoldingContract:
         assert missing_instances(registry, INSTANCES) == ["SHUFFLE"]
 
     def test_the_tables_name_spellings_that_exist(self) -> None:
-        known = {step.text for step in all_steps()}
-        for table in (BY_DESIGN, XFAIL):
+        steps = all_steps()
+        known = {step.known_as for step in steps}
+        for table in (BY_DESIGN, COMPLETES):
             for key in table:
                 assert set(key) <= known, key
+        for key in XFAIL:
+            assert set(key) <= {step.text for step in steps}, key
         assert set(ORDERING) <= known
+        assert set(VARIANTS) <= set(REGISTRY.steps)
+        assert {keyword for keyword, _ in DEFS.values()} <= set(REGISTRY.steps)
+        assert {body for _, body in DEFS.values()} <= known
 
     def test_the_decline_codes_exist(self) -> None:
         assert set(DECLINES) <= set(REGISTRY.diagnostics)
+
+    @pytest.mark.parametrize("step", all_steps(), ids=lambda step: step.text)
+    def test_every_spelling_runs_alone(
+        self, con: duckdb.DuckDBPyConnection, step: Step
+    ) -> None:
+        if step.keyword in BOUND:
+            pytest.skip("completes another step")
+        query = spell((step,))
+        assert query is not None
+        outcome = run(con, query)
+        assert outcome.ran, _report("not a query on its own", outcome)
+
+    def test_a_new_spelling_moves_no_triple(self) -> None:
+        # The sample is a property of each triple, not of the list.
+        first = TRIPLES[0]
+        assert _sampled(first)
+        assert sum(map(_sampled, itertools.product(first, repeat=3))) >= 1
+
+    def test_a_rejection_is_the_query_s_own_error_only_for_a_missing_column(
+        self, con: duckdb.DuckDBPyConnection
+    ) -> None:
+        by = {step.text: step for step in all_steps()}
+        dropped = (by["select grp"], by["where val > 25"])
+        outcome = run(con, t.cast(str, spell(dropped)))
+        assert outcome.kind == "rejected"
+        assert own_error(con, dropped, outcome) is not None
+        # The same words from the database, for a column the rows do have.
+        kept = (by["select id, grp, val"], by["where val > 25"])
+        assert own_error(con, kept, outcome) is None
 
     @pytest.mark.parametrize("steps", _params(PAIRS))
     def test_pair(self, con: duckdb.DuckDBPyConnection, steps: Steps) -> None:
@@ -1062,9 +1651,13 @@ def test_recurse_then_explode_compiles_for_bigquery() -> None:
 def test_every_case_compiles_or_is_refused(dialect: str) -> None:
     crashed = []
     for steps in [*PAIRS, *TRIPLES]:
-        # The staged forms of the triples are the pairs' queries over again.
-        for cuts in [(), *(stagings(2) if len(steps) == 2 else ())]:
-            query = spell(steps, cuts)
+        # The staged forms of the triples are the pairs' queries over again,
+        # and those of a variant differ from its folded form in the stage
+        # only: the staged and nested forms are compiled for the pairs of
+        # INSTANCES.
+        plain = len(steps) == 2 and not any(step.variant for step in steps)
+        for form in [FOLDED, *(stagings(2) if plain else ())]:
+            query = spell(steps, form)
             if query is None:
                 continue
             kind, _, detail = compile_(query, dialect)
