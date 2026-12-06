@@ -405,6 +405,13 @@ An `order by` before a `select` names a column of one of several tables. An `ord
 - Message: `order by {key}` is written before a step that names an output `{key}`, and the query reads {tables}: which table's `{key}` it orders by cannot be told
 - Fix: Write the table before the column (`order by <table>.{key}`) to order by that table's column, or move the `order by` after the `select` to order by the output named `{key}`.
 
+### ERR-ORDER-NOT-KEPT
+
+A second limit or offset cannot keep the order of the first. A `limit` or `offset` after another reads the rows the first kept as a table, and a table has no order: the ordering is given again on the query that reads it. A key the first query's output holds is read there by name, and a key the select leaves out is carried along in a column that is not selected. That cannot be done for a left-out key when the query is a `*`, has `distinct` or a `group by`, or has a column without a name, nor for a key that mixes a select's alias with a column the select leaves out (`order by created_at select distinct status limit 5 limit 2`).
+
+- Message: This `{step}` cuts the rows the one before it kept, in their order, and they cannot be read in the order of `{key}`: {why}
+- Fix: Put the `order by` after the `select` and order by a column the select outputs, or add `{key}` to the select under a name.
+
 ### ERR-ORDER-POSITION-AFTER-STAR
 
 `order by <number>` counts across `*` where a window needs the ordering. A running or rolling window, `prior()` and `next()` without their own `over (order by ...)` are ordered by the expression the query's `order by` names. A position is looked up in the select list as written, and `*` there stands for however many columns the table has, so a position at or after it could be any of them, or the window itself.

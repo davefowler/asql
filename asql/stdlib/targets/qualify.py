@@ -20,7 +20,7 @@ import sqlglot
 from sqlglot import exp, transforms
 from sqlglot.helper import find_new_name
 
-from asql.dialect.staging import reads_output_by_name
+from asql.dialect.staging import ORDER_BEFORE_PROJECTION, reads_output_by_name
 
 _PAGING = ("order", "limit", "offset")
 
@@ -57,7 +57,11 @@ def lift_paging_out_of_qualify(ast: exp.Expr, target: str) -> exp.Expr:
             carried = [
                 ordered
                 for ordered in order.expressions
-                if not reads_output_by_name(select, ordered.this)
+                if not reads_output_by_name(
+                    select,
+                    ordered.this,
+                    bool(order.meta.get(ORDER_BEFORE_PROJECTION)),
+                )
             ]
             if carried and (not pages or select.args.get("distinct")):
                 # Nothing to cut, or a key that DISTINCT could not carry:

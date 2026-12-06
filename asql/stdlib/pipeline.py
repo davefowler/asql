@@ -12,11 +12,13 @@ from __future__ import annotations
 import typing as t
 
 from sqlglot import exp
+from sqlglot.helper import find_new_name
 from sqlglot.tokens import TokenType
 
 from asql.core import Plugin
 from asql.dialect import staging
 from asql.dialect.staging import AUTO_CTE_RE, STASHED
+from asql.errors import ASQLCompilationError
 from asql.stdlib import grouping, joins
 from asql.stdlib.diagnostics import syntax as dx
 
@@ -43,30 +45,92 @@ def _number(p: ASQLParser, after: str) -> exp.Expr:
     return t.cast(exp.Expr, number)
 
 
-def _stage_in_order(p: ASQLParser, query: exp.Query) -> exp.Query:
+def _output_column(projection: exp.Expr) -> exp.Column:
+    """The column a query that reads `projection`'s select names it by."""
+    name = projection.args.get("alias") if isinstance(projection, exp.Alias) else None
+    if name is None and isinstance(projection, exp.Column):
+        name = projection.this
+    if not isinstance(name, exp.Identifier):
+        name = exp.to_identifier(projection.alias_or_name)
+    return exp.Column(this=name.copy())
+
+
+def _stage_in_order(p: ASQLParser, query: exp.Query, step: str) -> exp.Query:
     """Close `query` into a stage for a second `limit` or `offset`, which
     cuts its rows in the order it had.
 
-    A stage has no order of its own, so the ordering is repeated on the
+    A stage has no order of its own, so the ordering is given again on the
     query that reads it: `order by x limit 3 limit 2` is the first two of
-    the three by `x`. Not when a key cannot be named there (the projection
-    dropped it), and not a random one, which would be drawn again.
+    the three by `x`. It has to be the ordering the stage sorted by:
+
+    - a key that is the same read against the stage's output (the column
+      itself, or the alias the key named) is repeated by name;
+    - a key of input columns the output does not hold under their names
+      (`order by x select -x as x`, `order by x select x * 2 as y`) is
+      computed in the stage as a column of its own, `_o`, and the reading
+      query selects the stage's other columns and sorts by that one;
+    - where neither can be done the query is refused (`ERR-ORDER-NOT-KEPT`).
+
+    A random order is not given again: it would be drawn a second time.
     """
     order = query.args.get("order")
-    staged = p.close_stage(query)
-    if (
-        order is not None
-        and isinstance(query, exp.Select)
-        and not order.find(exp.Rand)
-        and all(
-            staging.reads_output_by_name(query, ordered.this)
-            for ordered in order.expressions
+    if order is None or not isinstance(query, exp.Select) or order.find(exp.Rand):
+        return p.close_stage(query)
+    reads_input = bool(order.meta.get(staging.ORDER_BEFORE_PROJECTION))
+    readings = [
+        staging.output_reading(query, ordered.this, reads_input)
+        for ordered in order.expressions
+    ]
+    outside = exp.Order(expressions=[ordered.copy() for ordered in order.expressions])
+    for column in outside.find_all(exp.Column):
+        column.set("table", None)
+    if all(reading == "name" for reading in readings):
+        staged = p.close_stage(query)
+        staged.set("order", outside)
+        return staged
+
+    def refuse(key: exp.Expr, why: str) -> t.NoReturn:
+        p.raise_coded(
+            dx.ORDER_NOT_KEPT,
+            error=ASQLCompilationError,
+            step=step,
+            key=key.sql(dialect=p.dialect),
+            why=why,
         )
+
+    first = next(
+        ordered.this
+        for ordered, reading in zip(order.expressions, readings, strict=True)
+        if reading != "name"
+    )
+    if None in readings:
+        key = order.expressions[readings.index(None)].this
+        refuse(key, "it reads a column of the select and one the select leaves out")
+    if query.args.get("distinct"):
+        refuse(first, "the `distinct` rows do not have it")
+    if query.args.get("group"):
+        refuse(first, "the grouped rows do not have it")
+    projections = list(query.expressions)
+    if any(projection.is_star for projection in projections):
+        refuse(first, "the rows of a `*` do not have it under one name")
+    if not all(projection.alias_or_name for projection in projections):
+        refuse(first, "the select leaves it out, and has a column without a name")
+
+    taken = {projection.alias_or_name for projection in projections}
+    carried: list[exp.Expr] = []
+    for ordered, kept, reading in zip(
+        order.expressions, outside.expressions, readings, strict=True
     ):
-        repeated = order.copy()
-        for column in repeated.find_all(exp.Column):
-            column.set("table", None)
-        staged.set("order", repeated)
+        if reading == "carry":
+            name = find_new_name(taken, "_o")
+            taken.add(name)
+            carried.append(exp.alias_(ordered.this.copy(), name))
+            kept.set("this", exp.column(name))
+    # First in the list: no alias of the select's is in scope before it.
+    query.set("expressions", [*carried, *projections])
+    staged = p.close_stage(query)
+    staged.set("expressions", [_output_column(each) for each in projections])
+    staged.set("order", outside)
     return staged
 
 
@@ -81,7 +145,7 @@ def limit(p: ASQLParser, query: exp.Query) -> exp.Query:
     if limit_ is None:
         p.raise_coded(dx.MISSING_NUMBER, after="limit")
     if query.args.get("limit"):
-        query = _stage_in_order(p, query)
+        query = _stage_in_order(p, query, "limit")
     return query.limit(limit_, copy=False)
 
 
@@ -90,7 +154,7 @@ def offset(p: ASQLParser, query: exp.Query) -> exp.Query:
     (skip N, then keep); a second offset skips rows of what the first left."""
     number = _number(p, "offset")
     if query.args.get("offset"):
-        query = _stage_in_order(p, query)
+        query = _stage_in_order(p, query, "offset")
     return query.offset(number, copy=False)
 
 

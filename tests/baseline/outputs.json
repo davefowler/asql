@@ -2359,6 +2359,86 @@
    "from t\norder by a\nlimit 5\noffset 2 stash as __tmp1\n\nfrom __tmp1\norder by a\nlimit 10\noffset 1"
   ]
  },
+ "limit_twice_order_before_shadowing_select": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT a AS _o, -a AS a FROM t ORDER BY t.a NULLS FIRST LIMIT 10) SELECT a FROM __tmp1 ORDER BY _o NULLS FIRST LIMIT 2"
+  ],
+  "postgres": [
+   "WITH __tmp1 AS (SELECT a AS _o, -a AS a FROM t ORDER BY t.a NULLS FIRST LIMIT 10) SELECT a FROM __tmp1 ORDER BY _o NULLS FIRST LIMIT 2"
+  ],
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT a AS _o, -a AS a FROM t ORDER BY t.a NULLS FIRST LIMIT 10) SELECT a FROM __tmp1 ORDER BY _o NULLS FIRST LIMIT 2"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT a AS _o, -a AS a FROM t ORDER BY t.a LIMIT 10) SELECT a FROM __tmp1 ORDER BY _o LIMIT 2"
+  ],
+  "mysql": [
+   "WITH __tmp1 AS (SELECT a AS _o, -a AS a FROM t ORDER BY t.a LIMIT 10) SELECT a FROM __tmp1 ORDER BY _o LIMIT 2"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect a AS _o, -a AS a\norder by t.a\nlimit 10 stash as __tmp1\n\nfrom __tmp1\nselect a\norder by _o\nlimit 2"
+  ]
+ },
+ "limit_twice_order_after_select": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT -a AS a FROM t ORDER BY a NULLS FIRST LIMIT 10) SELECT * FROM __tmp1 ORDER BY a NULLS FIRST LIMIT 2"
+  ],
+  "postgres": [
+   "WITH __tmp1 AS (SELECT -a AS a FROM t ORDER BY a NULLS FIRST LIMIT 10) SELECT * FROM __tmp1 ORDER BY a NULLS FIRST LIMIT 2"
+  ],
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT -a AS a FROM t ORDER BY a NULLS FIRST LIMIT 10) SELECT * FROM __tmp1 ORDER BY a NULLS FIRST LIMIT 2"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT -a AS a FROM t ORDER BY a LIMIT 10) SELECT * FROM __tmp1 ORDER BY a LIMIT 2"
+  ],
+  "mysql": [
+   "WITH __tmp1 AS (SELECT -a AS a FROM t ORDER BY a LIMIT 10) SELECT * FROM __tmp1 ORDER BY a LIMIT 2"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect -a AS a\norder by a\nlimit 10 stash as __tmp1\n\nfrom __tmp1\norder by a\nlimit 2"
+  ]
+ },
+ "limit_twice_order_key_not_selected": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT a AS _o, b, a * 2 AS c FROM t ORDER BY a NULLS FIRST, b DESC LIMIT 10) SELECT b, c FROM __tmp1 ORDER BY _o NULLS FIRST, b DESC LIMIT 2"
+  ],
+  "postgres": [
+   "WITH __tmp1 AS (SELECT a AS _o, b, a * 2 AS c FROM t ORDER BY a NULLS FIRST, b DESC NULLS LAST LIMIT 10) SELECT b, c FROM __tmp1 ORDER BY _o NULLS FIRST, b DESC NULLS LAST LIMIT 2"
+  ],
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT a AS _o, b, a * 2 AS c FROM t ORDER BY a NULLS FIRST, b DESC NULLS LAST LIMIT 10) SELECT b, c FROM __tmp1 ORDER BY _o NULLS FIRST, b DESC NULLS LAST LIMIT 2"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT a AS _o, b, a * 2 AS c FROM t ORDER BY a, b DESC LIMIT 10) SELECT b, c FROM __tmp1 ORDER BY _o, b DESC LIMIT 2"
+  ],
+  "mysql": [
+   "WITH __tmp1 AS (SELECT a AS _o, b, a * 2 AS c FROM t ORDER BY a, b DESC LIMIT 10) SELECT b, c FROM __tmp1 ORDER BY _o, b DESC LIMIT 2"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect a AS _o, b, a * 2 AS c\norder by a, -b\nlimit 10 stash as __tmp1\n\nfrom __tmp1\nselect b, c\norder by _o, -b\nlimit 2"
+  ]
+ },
+ "offset_twice_order_before_shadowing_select": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT a AS _o, -a AS a FROM t ORDER BY t.a NULLS FIRST OFFSET 2) SELECT a FROM __tmp1 ORDER BY _o NULLS FIRST OFFSET 3"
+  ],
+  "postgres": [
+   "WITH __tmp1 AS (SELECT a AS _o, -a AS a FROM t ORDER BY t.a NULLS FIRST OFFSET 2) SELECT a FROM __tmp1 ORDER BY _o NULLS FIRST OFFSET 3"
+  ],
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT a AS _o, -a AS a FROM t ORDER BY t.a NULLS FIRST LIMIT NULL OFFSET 2) SELECT a FROM __tmp1 ORDER BY _o NULLS FIRST LIMIT NULL OFFSET 3"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT a AS _o, -a AS a FROM t ORDER BY t.a OFFSET 2) SELECT a FROM __tmp1 ORDER BY _o OFFSET 3"
+  ],
+  "mysql": [
+   "WITH __tmp1 AS (SELECT a AS _o, -a AS a FROM t ORDER BY t.a OFFSET 2) SELECT a FROM __tmp1 ORDER BY _o OFFSET 3"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect a AS _o, -a AS a\norder by t.a\noffset 2 stash as __tmp1\n\nfrom __tmp1\nselect a\norder by _o\noffset 3"
+  ]
+ },
  "sample_n": {
   "duckdb": [
    "WITH __tmp1 AS (SELECT * FROM orders ORDER BY RANDOM() LIMIT 100) SELECT * FROM __tmp1"

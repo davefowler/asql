@@ -253,11 +253,6 @@ class TestSecondLimitKeepsTheOrder:
     def test_rows(self, con, steps, expected):
         assert _xs(con, f"from n {steps}") == expected
 
-    def test_a_key_the_stage_does_not_output_is_not_repeated(self):
-        # Nothing outside can name it; the stage's rows are read as they come.
-        sql = _sql("from n order by x select x * 2 as y limit 3 limit 2")
-        assert sql.endswith("SELECT * FROM __tmp1 LIMIT 2")
-
     def test_a_random_order_is_not_drawn_again(self):
         sql = _sql("from n order by random() limit 3 limit 2")
         assert sql.endswith("SELECT * FROM __tmp1 LIMIT 2")
@@ -266,3 +261,86 @@ class TestSecondLimitKeepsTheOrder:
         query = "from n order by -x limit 3 limit 2"
         (printed,) = asql.transpile(query, write="asql")
         assert sqlglot.parse_one(_sql(printed)) == sqlglot.parse_one(_sql(query))
+
+
+class TestSecondLimitOrdersByWhatTheFirstDid:
+    """The ordering repeated outside the stage is the one the stage sorted
+    by. A name is enough when it is the same column on both sides; a key the
+    stage's output does not hold under its name is carried out of it, and
+    not selected."""
+
+    # `n.x` runs 1..20. The stage keeps 20, 19, 18 in that order.
+    @pytest.mark.parametrize(
+        ("steps", "expected"),
+        [
+            # Written before the select, the key is the input column, and
+            # the select gives its name to something else.
+            ("order by -x select -x as x limit 3 limit 2", [-20, -19]),
+            ("order by -x limit 3 select -x as x limit 2", [-20, -19]),
+            ("order by -x select -x as x offset 2 offset 3 limit 2", [-15, -14]),
+            (
+                "order by -x select -x as x limit 9 offset 1 offset 1 limit 2",
+                [-18, -17],
+            ),
+            # Written after it, the key is the alias.
+            ("select -x as x order by x limit 3 limit 2", [-20, -19]),
+            ("select -x as x order by -x limit 3 limit 2", [-1, -2]),
+            ("select -x as x order by x offset 2 offset 3 limit 2", [-15, -14]),
+            ("select x * 2 as y order by -y - 1 limit 3 limit 2", [40, 38]),
+            # A key the select does not output.
+            ("order by -x select x * 2 as y limit 3 limit 2", [40, 38]),
+            ("select x * 2 as y order by -x limit 3 limit 2", [40, 38]),
+            ("order by -x select x * 2 as y offset 2 offset 3 limit 2", [30, 28]),
+            ("order by -x select x * 2 as _o limit 3 limit 2", [40, 38]),
+            ("order by x % 2, -x select x * 2 as y limit 3 limit 2", [40, 36]),
+            # The same column on both sides.
+            ("order by -x select x, x * 2 as y limit 3 limit 2", [20, 19]),
+            ("order by -n.x select n.x as x limit 3 limit 2", [20, 19]),
+        ],
+    )
+    @pytest.mark.parametrize("dialect", ["duckdb", "postgres"])
+    def test_rows(self, con, steps, expected, dialect):
+        query = f"from n {steps}"
+        assert _xs(con, query, dialect) == expected
+        # Printed as ASQL and compiled, it is the same rows.
+        (printed,) = asql.transpile(query, write="asql")
+        assert _xs(con, printed, dialect) == expected
+
+    def test_a_carried_key_is_not_selected(self, con):
+        sql = _sql("from n order by -x select x * 2 as y limit 3 limit 2")
+        assert sql == (
+            "WITH __tmp1 AS (SELECT x AS _o, x * 2 AS y FROM n "
+            "ORDER BY x DESC LIMIT 3) "
+            "SELECT y FROM __tmp1 ORDER BY _o DESC LIMIT 2"
+        )
+        assert con.sql(sql).columns == ["y"]
+
+    def test_a_shadowed_name_is_never_read_outside(self):
+        sql = _sql("from n order by x select -x as x limit 3 limit 2")
+        assert "FROM __tmp1 ORDER BY x" not in sql
+        assert sql.endswith("SELECT x FROM __tmp1 ORDER BY _o NULLS FIRST LIMIT 2")
+
+    def test_the_same_column_is_read_by_name(self):
+        sql = _sql("from n order by -x select x, x * 2 as y limit 3 limit 2")
+        assert sql.endswith("SELECT * FROM __tmp1 ORDER BY x DESC LIMIT 2")
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            # No column list to write outside the stage.
+            "from orders join customers on orders.customer = customers.name "
+            "order by customers.id limit 3 limit 2",
+            "from n order by -x select x * 2 limit 3 limit 2",
+            # Another column would change what DISTINCT or the grouping keeps.
+            "from n order by -x select distinct x % 3 as y limit 3 limit 2",
+            "from n group by x % 3 as k (# as c) order by -max(x) limit 3 limit 2",
+            # One key reads an alias and a column the select does not output.
+            "from n select x * 2 as y order by y + x limit 3 limit 2",
+            "from n select x * 2 as y order by y + x offset 3 offset 2",
+        ],
+    )
+    def test_an_order_that_cannot_be_kept_is_refused(self, query):
+        with pytest.raises(asql.errors.ASQLError) as error:
+            asql.transpile(query, write="duckdb")
+        assert error.value.code == "ERR-ORDER-NOT-KEPT"
+        assert "after the `select`" in str(error.value)
