@@ -18,6 +18,7 @@ from functools import lru_cache
 
 import sqlglot
 from sqlglot import exp, transforms
+from sqlglot.helper import find_new_name
 
 _PAGING = ("order", "limit", "offset")
 
@@ -32,35 +33,94 @@ def has_qualify(target: str) -> bool:
         return True  # an unknown target: leave the query to its generator
 
 
-def _liftable(select: exp.Select, order: exp.Order) -> bool:
-    """Whether `order` can be read against the subquery's output: every
-    column it names is one the SELECT projects."""
-    if select.is_star:
-        return True
-    projected = set(select.named_selects)
-    return all(column.name in projected for column in order.find_all(exp.Column))
+def _reads_output_by_name(select: exp.Select, key: exp.Expr) -> bool:
+    """Whether `key`, an ORDER BY expression of `select`, means the same
+    read against the subquery's output: every column in it is exactly one
+    output column by its name alone.
+
+    `customers.id` after a join is not: outside the subquery there is one
+    relation, and `id` there is whichever table's comes first, or ambiguous.
+    Nor is `orders.id` under `select amount as id`, where the name is taken.
+    """
+    joined = bool(select.args.get("joins"))
+    source = select.args.get("from_")
+    source_name = source.this.alias_or_name if source is not None else ""
+    stars = [p for p in select.expressions if p.is_star]
+    named = [p for p in select.expressions if not p.is_star]
+    plain_star = len(stars) == 1 and isinstance(stars[0], exp.Star)
+    if stars and not plain_star:
+        return False  # `orders.*, customers.*`
+    for column in key.find_all(exp.Column):
+        matches = [p for p in named if p.alias_or_name == column.name]
+        if len(matches) > 1:
+            return False
+        if column.table:
+            if joined and not matches:
+                return False  # under `*`, another table may have the name
+            if matches:
+                projected = matches[0].unalias()
+                same = (
+                    isinstance(projected, exp.Column)
+                    and projected.name == column.name
+                    and projected.table in ("", column.table)
+                    and (projected.table or not joined)
+                )
+                if not same:
+                    return False
+            elif not stars or column.table != source_name:
+                return False
+        elif not matches and not stars:
+            return False  # a column the projection drops
+    return True
 
 
 def lift_paging_out_of_qualify(ast: exp.Expr, target: str) -> exp.Expr:
     """Rewrite each `SELECT ... QUALIFY ... [ORDER BY] [LIMIT] [OFFSET]` as
-    the subquery sqlglot would print, with the paging outside it."""
+    the subquery sqlglot would print, with the paging outside it.
+
+    An ordering key that cannot be read from the subquery's output by name
+    is computed inside it under a name of its own (`_o1`) and ordered by
+    outside, so order and limit stay together. Like `_w`, that column shows
+    in a `select *`; a query with named projections does not select it.
+    Without a limit or an offset such an ordering is left where it is.
+    """
     if has_qualify(target):
         return ast
     for select in list(ast.find_all(exp.Select)):
         if not select.args.get("qualify"):
             continue
         order = select.args.get("order")
+        pages = any(select.args.get(key) is not None for key in ("limit", "offset"))
+        carried: list[exp.Ordered] = []
+        if order is not None:
+            carried = [
+                ordered
+                for ordered in order.expressions
+                if not _reads_output_by_name(select, ordered.this)
+            ]
+            if carried and (not pages or select.args.get("distinct")):
+                # Nothing to cut, or a key that DISTINCT could not carry:
+                # the ordering stays with the columns it names.
+                if pages:
+                    continue
+                order = None
         moved = {
-            key: select.args[key] for key in _PAGING if select.args.get(key) is not None
+            key: select.args[key]
+            for key in _PAGING
+            if select.args.get(key) is not None
+            and (key != "order" or order is not None)
         }
-        if order is not None and not _liftable(select, order):
-            # Ordered by a column the projection drops: the ordering stays
-            # where the column is, and the rows are cut after the filter.
-            del moved["order"]
-        if not (moved.keys() & {"limit", "offset"}) and "order" not in moved:
+        if not moved:
             continue
         for node in moved.values():
             node.pop()
+        taken = set(select.named_selects)
+        keys: list[exp.Expr] = []
+        for ordered in carried:
+            name = find_new_name(taken, "_o")
+            taken.add(name)
+            keys.append(exp.alias_(ordered.this.copy(), name))
+            ordered.set("this", exp.column(name))
         if "order" in moved:
             # The outer query reads the subquery's columns by name alone.
             for column in moved["order"].find_all(exp.Column):
@@ -74,6 +134,8 @@ def lift_paging_out_of_qualify(ast: exp.Expr, target: str) -> exp.Expr:
         if not root:
             select.replace(holder)
         outer = transforms.eliminate_qualify(select)
+        if keys:
+            select.select(*keys, copy=False)
         for key, node in moved.items():
             outer.set(key, node)
         if with_ is not None:

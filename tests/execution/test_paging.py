@@ -151,3 +151,76 @@ class TestLimitAfterKeepOnePerGroup:
             "SELECT * FROM orders QUALIFY ROW_NUMBER() OVER (PARTITION BY customer "
             "ORDER BY seq DESC) = 1 ORDER BY id NULLS FIRST LIMIT 3"
         )
+
+
+@pytest.fixture
+def joined(con) -> duckdb.DuckDBPyConnection:
+    # Each order's customer has an id that runs against the order ids, so
+    # sorting by the wrong table's `id` gives another answer.
+    con.sql(
+        "create table customers as select * from (values "
+        "(40, 'a'), (30, 'b'), (20, 'c'), (10, 'd')) t(id, name)"
+    )
+    return con
+
+
+class TestPagingAfterKeepOnePerGroupOverAJoin:
+    """The ordering key of a joined query names a table. Outside the subquery
+    a target without QUALIFY gets, there is one relation, `_t`: a key that
+    is not one output column by its name alone is carried out under a name
+    of its own."""
+
+    JOIN = (
+        "from orders join customers on orders.customer = customers.name "
+        "per orders.customer first by -orders.seq "
+    )
+
+    @pytest.mark.parametrize("dialect", ["duckdb", "postgres", "mysql"])
+    @pytest.mark.parametrize(
+        ("steps", "expected"),
+        [
+            # customers d, c, b, a: their last orders are 8, 6, 4, 2
+            ("order by customers.id limit 2", [8, 6]),
+            ("order by -customers.id limit 2", [2, 4]),
+            ("order by orders.id limit 2", [2, 4]),
+            ("order by customers.id", [8, 6, 4, 2]),
+            ("order by customers.id limit 2 offset 1", [6, 4]),
+            ("order by customers.id + 0, orders.id limit 3", [8, 6, 4]),
+        ],
+    )
+    def test_ordered_by_the_table_named(self, joined, dialect, steps, expected):
+        assert _xs(joined, self.JOIN + steps, dialect) == expected
+
+    def test_the_key_is_not_read_by_its_bare_name(self):
+        sql = asql.transpile(
+            self.JOIN + "order by customers.id limit 2", write="postgres"
+        )[0]
+        outer = sql[sql.rindex("_w = 1") :]
+        assert "ORDER BY id" not in outer
+        assert "LIMIT 2" in outer
+
+    @pytest.mark.parametrize("dialect", ["duckdb", "postgres"])
+    def test_a_key_the_projection_renames(self, joined, dialect):
+        # `customers.id` is the input column, not the output named `id`.
+        query = (
+            "from orders join customers on orders.customer = customers.name "
+            "select orders.id as id, customers.name as who, row_number() over "
+            "(partition by orders.customer order by -orders.seq) as nth "
+            "qualify nth = 1 order by customers.id limit 2"
+        )
+        assert _xs(joined, query, dialect) == [8, 6]
+
+    def test_a_dropped_key_keeps_order_and_limit_together(self, con):
+        # Ordered by a column the projection drops: order and limit are both
+        # outside, the key carried out under a name the projection lacks.
+        sql = asql.transpile(
+            "from orders per customer first by -seq select customer "
+            "order by -id limit 2",
+            write="postgres",
+        )[0]
+        outer = sql[sql.rindex("_w = 1") :]
+        assert "ORDER BY" in outer
+        assert "LIMIT 2" in outer
+        rows = con.sql(sqlglot.transpile(sql, read="postgres", write="duckdb")[0])
+        assert rows.fetchall() == [("d",), ("c",)]
+        assert rows.columns == ["customer"]
