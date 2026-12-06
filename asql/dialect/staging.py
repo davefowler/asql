@@ -203,6 +203,9 @@ def clauses(query: exp.Query) -> frozenset[str]:
 # What fixes the rows, or their names, for a step that reads them.
 _ROWS = frozenset({"group", "having", "qualify", "projection", "limit", "offset"})
 _PAGED = frozenset({"limit", "offset"})
+# DISTINCT is applied to the projection, after everything but ORDER BY and
+# LIMIT: a step that changes what a row is reads the distinct rows.
+_DISTINCT_ROWS = _ROWS | {"distinct"}
 
 # What a step writes → what on the SELECT forces a stage before it.
 STAGE_BEFORE: t.Final[t.Mapping[str, frozenset[str]]] = {
@@ -210,14 +213,14 @@ STAGE_BEFORE: t.Final[t.Mapping[str, frozenset[str]]] = {
     # same SELECT it keeps the same rows.)
     "where": _ROWS,
     # A join, or an UNNEST of a column of the rows so far.
-    "joins": _ROWS,
+    "joins": _DISTINCT_ROWS,
     # GROUP BY and its projection.
-    "group": _ROWS,
+    "group": _DISTINCT_ROWS,
     # A window function over the rows so far, in the projection or QUALIFY.
-    "window": _ROWS,
+    "window": _DISTINCT_ROWS,
     # The output columns, each computed from one row. It may follow a limit:
     # it changes the columns, not the rows kept.
-    "projection": frozenset({"group", "having", "qualify", "projection"}),
+    "projection": frozenset({"group", "having", "qualify", "projection", "distinct"}),
     # A filter on the groups of the GROUP BY of this SELECT.
     "having": _PAGED,
     # A filter on the windows this SELECT already computes (`qualify nth = 1`).

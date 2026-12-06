@@ -543,8 +543,6 @@ XFAIL: dict[Key, str] = {
         "explode tags as tag{n}",
         "join u as u{n} on grp = u{n}.g",
     ): "different columns",
-    ("distinct", "select grp"): "different rows",
-    ("distinct", "select grp", "sample 1000 |"): "different rows",
     (
         "except e{n}",
         "join u as u{n} on grp = u{n}.g",
@@ -647,29 +645,6 @@ XFAIL: dict[Key, str] = {
         "group by grp (sum(val) as val, min(id) as id)",
         "qualify row_number() over (partition by grp order by -val, id) = 1",
     ): 'the folded form is rejected (Binder Error: column "val" must appear in the GROUP BY clause or must be part of ',
-    (
-        "having val > 25",
-        "* one as o{n}",
-        "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
-    ): "the staged form is rejected (Binder Error: column val must appear in the GROUP BY clause or be used in an aggr",
-    (
-        "having val > 25",
-        "group by grp (sum(val) as val, min(id) as id)",
-    ): "the staged form is rejected (Binder Error: column val must appear in the GROUP BY clause or be used in an aggr",
-    (
-        "having val > 25",
-        "select sum(val) as val, min(id) as id, max(grp) as grp",
-    ): "the staged form is rejected (Binder Error: column val must appear in the GROUP BY clause or be used in an aggr",
-    (
-        "having val > 25",
-        "select sum(val) as val, min(id) as id, max(grp) as grp",
-        "extend val * 2 as x{n}",
-    ): "the staged form is rejected (Binder Error: column val must appear in the GROUP BY clause or be used in an aggr",
-    (
-        "having val > 25",
-        "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
-    ): "the staged form is rejected (Binder Error: column val must appear in the GROUP BY clause or be used in an aggr",
-    ("join u as u{n} on grp = u{n}.g", "distinct", "select grp"): "different rows",
     ("join u as u{n} on grp = u{n}.g", "explode tags as tag{n}"): "different columns",
     (
         "join u as u{n} on grp = u{n}.g",
@@ -986,11 +961,6 @@ XFAIL: dict[Key, str] = {
         "group by grp",
         "select sum(val) as val, min(id) as id, max(grp) as grp",
     ): 'the staged form is rejected (Binder Error: column "id" must appear in the GROUP BY clause or must be part of a',
-    (
-        "right join u as u{n} on grp = u{n}.g",
-        "having val > 25",
-        "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
-    ): "the staged form is rejected (Binder Error: column val must appear in the GROUP BY clause or be used in an aggr",
     (
         "right join u as u{n} on grp = u{n}.g",
         "join u as u{n} on grp = u{n}.g",
@@ -1328,6 +1298,61 @@ class TestFoldingContract:
     @pytest.mark.parametrize("steps", _params(TRIPLES))
     def test_triple(self, con: duckdb.DuckDBPyConnection, steps: Steps) -> None:
         _assert_contract(con, steps)
+
+
+# =============================================================================
+# What the contract found, on rows that show it
+# =============================================================================
+# `t` has no two rows alike, so some wrong foldings return the right rows
+# there. `dup` has: (1, 'a') twice and (2, 'a'), (3, 'b') once.
+
+
+@pytest.fixture(scope="module")
+def dup() -> duckdb.DuckDBPyConnection:
+    con = duckdb.connect()
+    con.sql(
+        "create table dup as select * from (values (1, 'a'), (1, 'a'), (2, 'a'), "
+        "(3, 'b')) v(x, g); create table names as select * from (values "
+        "('a', 'A'), ('a', 'A')) v(g, name);"
+        "create table a as select * from range(1, 6) v(x);"
+        "create table b as select * from range(11, 16) v(x);"
+    )
+    return con
+
+
+def _rows(con: duckdb.DuckDBPyConnection, query: str, **kw: t.Any) -> list[t.Any]:
+    return sorted(con.sql(asql.transpile(query, **kw)[0]).fetchall(), key=repr)
+
+
+class TestDistinctRowsAreReadByTheNextStep:
+    """`distinct` used to stay on the SELECT a later step was merged into,
+    where SQL applies it last: `distinct select g` was `SELECT DISTINCT g`."""
+
+    @pytest.mark.parametrize(
+        ("steps", "expected"),
+        [
+            # three distinct rows, their `g`
+            ("distinct select g", [("a",), ("a",), ("b",)]),
+            ("distinct group by g (count(*) as n)", [("a", 2), ("b", 1)]),
+            ("distinct number by x as n", [(1, "a", 1), (2, "a", 2), (3, "b", 3)]),
+            ("distinct extend x * 2 as y", [(1, "a", 2), (2, "a", 4), (3, "b", 6)]),
+            ("distinct except x", [("a",), ("a",), ("b",)]),
+            # each distinct row of `a` meets both rows of `names`
+            (
+                "distinct join names on dup.g = names.g select x",
+                [(1,), (1,), (2,), (2,)],
+            ),
+        ],
+    )
+    def test_reads_the_distinct_rows(
+        self, dup: duckdb.DuckDBPyConnection, steps: str, expected: list[t.Any]
+    ) -> None:
+        assert _rows(dup, f"from dup {steps}") == expected
+
+    def test_distinct_still_completes_the_select_before_it(self) -> None:
+        assert asql.transpile("from dup select g distinct order by g") == [
+            "SELECT DISTINCT g FROM dup ORDER BY g NULLS FIRST"
+        ]
 
 
 # =============================================================================
