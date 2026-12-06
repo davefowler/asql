@@ -11,6 +11,7 @@ import typing as t
 from sqlglot import exp
 
 from asql.core.provenance import origin_of
+from asql.dialect.staging import ORDER_BEFORE_PROJECTION
 
 
 def _is_bare_frame_helper(node: exp.Expr) -> bool:
@@ -51,6 +52,13 @@ def resolve_running_window_order(ast: exp.Expr) -> exp.Expr:
       running total is undefined, so raise instead of emitting a wrong-but-plausible
       number.
     """
+    # Pass 0: an `order by` written before the projection of its SELECT reads
+    # the input columns.
+    for ordered in list(ast.find_all(exp.Select)):
+        written = ordered.args.get("order")
+        if written is not None and written.meta.get(ORDER_BEFORE_PROJECTION):
+            _bind_to_input(written, ordered)
+
     # Pass 1: collapse `<frame window> OVER (partition/order)` into one window.
     for outer in list(ast.find_all(exp.Window)):
         if outer.args.get("spec") is not None:
@@ -102,18 +110,78 @@ def resolve_running_window_order(ast: exp.Expr) -> exp.Expr:
 
 INHERITED_ORDER = "asql_inherited_order"
 
+# What ORDER BY binds a name to when an output alias and a column of the rows
+# read share it, found by running the queries of
+# tests/execution/test_window_order_inheritance.py on DuckDB 1.x and
+# PostgreSQL 15 (`select id, amount as created_at from o order by ...`):
+#
+#   order by created_at          the alias (`amount`), on both, also when the
+#                                alias is written in another case
+#   order by o.created_at        the input column, on both
+#   order by created_at + 0      the input column, on both
+#   over (order by created_at)   the input column, on both
+#   * replace (amount as created_at) ... order by created_at   the replaced
+#                                value on DuckDB; `o.created_at` the input
+#
+# So a name qualified with the relation the SELECT reads is the one form no
+# projection can capture, and an ordering that means the rows read is always
+# written that way. PostgreSQL 15 also refuses a subquery in FROM without an
+# alias, so an unnamed one is given a name.
+ORDERED = "_ordered"
+
+
+def _relation(select: exp.Select) -> str | None:
+    """The name of the one relation `select` reads, giving a parenthesized
+    query a name if it has none; None when it reads several."""
+    source = select.args.get("from_")
+    if source is None or select.args.get("joins"):
+        return None
+    relation = source.this
+    if isinstance(relation, exp.Subquery) and not relation.alias:
+        relation.set("alias", exp.TableAlias(this=exp.to_identifier(ORDERED)))
+    return relation.alias_or_name or None
+
+
+def _qualify(order: exp.Order, relation: str) -> None:
+    for ordered in order.expressions:
+        for column in ordered.this.find_all(exp.Column):
+            if not column.table:
+                column.set("table", exp.to_identifier(relation))
+
+
+def _plain(select: exp.Select) -> bool:
+    """Every output column of `select` is an input column under its own
+    name, so no output name can mean anything else."""
+    return all(
+        (isinstance(e, exp.Column) and not e.is_star)
+        or (isinstance(e, exp.Star) and not any(e.args.values()))
+        for e in select.expressions
+    )
+
+
+def _bind_to_input(order: exp.Order, select: exp.Select) -> None:
+    """`order by created_at select id, amount as created_at`: the ordering
+    was written for the rows before the select."""
+    if _plain(select):
+        return
+    relation = _relation(select)
+    if relation is not None:
+        # With a join there is no telling which table a bare name is from;
+        # it stays as written.
+        _qualify(order, relation)
+
 
 def _query_order(
     select: exp.Select | None, node: exp.Expr, function: str
 ) -> tuple[exp.Order, bool]:
     """The ordering a window in `select` takes from the query, and whether
-    it is inherited.
+    it is in the names of the rows the select reads.
 
     It is the `order by` of the select itself, or of the step before it:
     `group by ... order by k` and then `extend running_sum(x)` puts the
-    ordering on the stage the `extend` reads. An inherited ordering is in
-    the names of the rows the select reads, so it goes into `OVER (...)` as
-    it is: a name this select gives to one of its own columns is another
+    ordering on the stage the `extend` reads. An ordering of the rows read
+    goes into `OVER (...)` as it is, qualified with the relation they come
+    from: a name this select gives to one of its own columns is another
     column. The select is ordered the same way, so the rows come back in the
     order the window ran in.
     """
@@ -129,24 +197,14 @@ def _query_order(
         )
     order = select.args.get("order")
     if order is not None:
-        # A second window of the same select finds the ordering the first
-        # one inherited.
-        return t.cast(exp.Order, order), bool(order.meta.get(INHERITED_ORDER))
+        # Written before this select's projection, or what an earlier window
+        # of the select inherited.
+        of_input = order.meta.get(INHERITED_ORDER) or order.meta.get(
+            ORDER_BEFORE_PROJECTION
+        )
+        return t.cast(exp.Order, order), bool(of_input)
     inherited, lost = _order_of_source(select)
-    if inherited is not None:
-        # The select's own ORDER BY would read a name it defines itself as
-        # that column, and not as the one the rows are ordered by: there the
-        # key is written with the name of the rows it comes from.
-        relation = select.args["from_"].this.alias_or_name
-        for ordered in inherited.expressions:
-            if not _shadowed(ordered.this, select):
-                continue
-            if not relation:
-                lost = ordered.this.sql(dialect="asql")
-                break
-            for column in ordered.this.find_all(exp.Column):
-                column.set("table", exp.to_identifier(relation))
-    if inherited is None or lost is not None:
+    if inherited is None:
         if lost is not None:
             raise ASQLCompilationError.from_code(
                 WINDOW_ORDER_COLUMN_DROPPED,
@@ -157,21 +215,30 @@ def _query_order(
         raise ASQLCompilationError.from_code(
             WINDOW_NEEDS_ORDER, node=node, function=function
         )
+    relation = _relation(select)
+    assert relation is not None  # `_source_select` found the one it reads
+    _qualify(inherited, relation)
     inherited.meta[INHERITED_ORDER] = True
     if not (select.args.get("distinct") or select.args.get("group")):
         select.set("order", inherited)
     return inherited, True
 
 
+def _names(key: exp.Expr) -> set[str]:
+    return {column.name.lower() for column in key.find_all(exp.Column)}
+
+
 def _shadowed(key: exp.Expr, select: exp.Select) -> bool:
     """`select` gives the name of a column in `key` to something else
-    (`amount as created_at`), or takes it out of its `*`."""
-    names = {column.name for column in key.find_all(exp.Column)}
+    (`amount as created_at`). Names are compared as the databases compare
+    unquoted ones, without case."""
+    names = _names(key)
     for projection in select.expressions:
-        if isinstance(projection, exp.Alias) and projection.alias in names:
+        if isinstance(projection, exp.Alias) and projection.alias.lower() in names:
             written = projection.this
             if not (
-                isinstance(written, exp.Column) and written.name == projection.alias
+                isinstance(written, exp.Column)
+                and written.name.lower() == projection.alias.lower()
             ):
                 return True
     return False
@@ -180,14 +247,15 @@ def _shadowed(key: exp.Expr, select: exp.Select) -> bool:
 def _left_out_of_star(key: exp.Expr, select: exp.Select) -> bool:
     """A `*` of `select` leaves a column of `key` out (`except`, `rename`
     and `replace` all do)."""
-    names = {column.name for column in key.find_all(exp.Column)}
-    return any(
-        column.name in names
+    names = _names(key)
+    star_names = (
+        named.alias_or_name.lower()
         for projection in select.expressions
         if projection.is_star
-        for column in (projection.find(exp.Star) or projection).args.get("except_")
-        or ()
+        for arg in ("except_", "replace", "rename")
+        for named in (projection.find(exp.Star) or projection).args.get(arg) or ()
     )
+    return any(name in names for name in star_names)
 
 
 def _source_select(select: exp.Select) -> exp.Select | None:
@@ -221,8 +289,10 @@ def _order_of_source(select: exp.Select) -> tuple[exp.Order | None, str | None]:
     source = _source_select(select)
     if source is None:
         return None, None
+    _relation(source)  # names a parenthesized query it reads, if unnamed
     order = source.args.get("order")
-    own = order is not None
+    # An ordering written after the select may name its output columns.
+    own = order is not None and not order.meta.get(ORDER_BEFORE_PROJECTION)
     if order is None:
         order, lost = _order_of_source(source)
         if order is None:
@@ -266,8 +336,11 @@ def _output_name(key: exp.Expr, source: exp.Select, own: bool) -> str | None:
     if own and isinstance(key, exp.Column) and not key.table:
         # A select's own `order by` may name one of its output columns.
         for projection in projections:
-            if isinstance(projection, exp.Alias) and projection.alias == key.name:
-                return key.name
+            if (
+                isinstance(projection, exp.Alias)
+                and projection.alias.lower() == key.name.lower()
+            ):
+                return projection.alias
     for projection in projections:
         if projection.is_star or not projection.alias_or_name:
             continue
@@ -275,7 +348,7 @@ def _output_name(key: exp.Expr, source: exp.Select, own: bool) -> str | None:
         if written == key or (
             isinstance(key, exp.Column)
             and isinstance(written, exp.Column)
-            and written.name == key.name
+            and written.name.lower() == key.name.lower()
             and (not key.table or not written.table or key.table == written.table)
         ):
             return projection.alias_or_name

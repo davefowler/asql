@@ -222,8 +222,8 @@ def test_prior_and_next_take_the_query_ordering() -> None:
         "prior(revenue) as prev, next(revenue, 2) as after",
         write="duckdb",
     )[0]
-    assert "LAG(revenue, 1) OVER (ORDER BY sale_date" in sql
-    assert "LEAD(revenue, 2) OVER (ORDER BY sale_date" in sql
+    assert "LAG(revenue, 1) OVER (ORDER BY sales.sale_date" in sql
+    assert "LEAD(revenue, 2) OVER (ORDER BY sales.sale_date" in sql
     con = duckdb.connect()
     con.sql(
         "create table sales as select * from (values (date '2024-01-01', 1), (date '2024-01-02', 2), (date '2024-01-03', 3)) t(sale_date, revenue)"

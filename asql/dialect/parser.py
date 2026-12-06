@@ -1246,7 +1246,18 @@ class ASQLParser(Parser):
             # `per user first by -ts where ...` filters the rows the dedupe
             # kept; on the same SELECT the WHERE would run before QUALIFY.
             query = self._build_pipe_cte(query, [exp.Star()])
-        return t.cast("exp.Query | None", step.parse(self, query))
+        order = query.args.get("order")
+        projection = list(query.expressions)
+        result = t.cast("exp.Query | None", step.parse(self, query))
+        if (
+            order is not None
+            and result is query
+            and query.args.get("order") is order
+            and not query.args.get("group")
+            and query.expressions != projection
+        ):
+            order.meta[staging.ORDER_BEFORE_PROJECTION] = True
+        return result
 
     # sqlglot reads these clauses of a SELECT in whatever order they come.
     _ROW_LIMITS = frozenset({TokenType.LIMIT, TokenType.OFFSET, TokenType.FETCH})

@@ -36,29 +36,26 @@ WINDOW_NEEDS_ORDER = plugin.diagnostic(
 
 WINDOW_ORDER_COLUMN_DROPPED = plugin.diagnostic(
     "ERR-WINDOW-ORDER-COLUMN-DROPPED",
-    title=(
-        "The ordering a window needs is by a column a later step dropped or "
-        "renamed over"
-    ),
+    title="The ordering a window needs is by a column a later step dropped",
     message=(
         "{function} needs an ordering, and the `order by {order}` before it "
-        "is by a column that a step since then drops, or whose name a step "
-        "since then gives to another column"
+        "is by a column that is not in the rows the function reads: a step "
+        "since then left it out or gave its name to another column"
     ),
     fix=(
-        "Keep `{order}` under its own name up to the step that holds the "
-        "function and give that name to nothing else, move the `order by` to "
-        "just before that step, or write an explicit `over (order by ...)` on "
-        "the function."
+        "Keep `{order}` up to the step before the one that holds the "
+        "function, move the `order by` to just before that step, or write an "
+        "explicit `over (order by ...)` on the function."
     ),
     doc=(
         "A running or rolling window and `prior()` / `next()` take the "
         "ordering of the rows they read. When an `order by` is followed by a "
         "`select`, `except` or `group by` that leaves the ordering column out, "
-        "the next step can no longer order by it. When a step names another "
-        "column like it (`select amount as created_at` after `order by "
-        "created_at`), the name no longer means the column the rows were "
-        "ordered by, and ASQL does not order the window by the new one."
+        "or by a step that puts another column under its name (`replace "
+        "created_at with amount`), and the window comes a step after that, "
+        "the column is gone from the rows it reads. The step that holds the "
+        "window may itself drop or rename over the column: the ordering was "
+        "written for the rows before it."
     ),
 )
 

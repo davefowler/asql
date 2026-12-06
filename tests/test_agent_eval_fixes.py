@@ -181,7 +181,7 @@ STAGE = (
     "SUM(amount) AS revenue FROM orders GROUP BY m ORDER BY m NULLS FIRST) "
 )
 RUNNING = (
-    "COALESCE(SUM(revenue) OVER (ORDER BY m NULLS FIRST "
+    "COALESCE(SUM(revenue) OVER (ORDER BY __tmp1.m NULLS FIRST "
     "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS total"
 )
 
@@ -209,11 +209,11 @@ def test_window_takes_the_order_of_the_grouped_rows_it_reads() -> None:
             GROUPED + "order by m select m, running_sum(revenue) as total",
             dialect="duckdb",
         )
-    ) == _tree(STAGE + f"SELECT m, {RUNNING} FROM __tmp1 ORDER BY m NULLS FIRST")
+    ) == _tree(STAGE + f"SELECT m, {RUNNING} FROM __tmp1 ORDER BY __tmp1.m NULLS FIRST")
     assert _windows(
         GROUPED + "order by m extend revenue - prior(revenue) as change"
-    ) == [_window("LAG(revenue, 1) OVER (ORDER BY m NULLS FIRST)")]
-    running = [_window(f"SUM(revenue) OVER (ORDER BY m NULLS FIRST {FRAME})")]
+    ) == [_window("LAG(revenue, 1) OVER (ORDER BY __tmp1.m NULLS FIRST)")]
+    running = [_window(f"SUM(revenue) OVER (ORDER BY __tmp1.m NULLS FIRST {FRAME})")]
     assert (
         _windows(GROUPED + "order by m extend running_sum(revenue) as total") == running
     )
@@ -226,7 +226,7 @@ def test_window_takes_the_order_of_the_grouped_rows_it_reads() -> None:
         "order by m extend running_sum(revenue) over (partition by region) as total"
     ) == [
         _window(
-            f"SUM(revenue) OVER (PARTITION BY region ORDER BY m NULLS FIRST {FRAME})"
+            f"SUM(revenue) OVER (PARTITION BY region ORDER BY __tmp1.m NULLS FIRST {FRAME})"
         )
     ]
 
@@ -236,11 +236,11 @@ def test_window_order_follows_a_renamed_or_expression_key() -> None:
     # name that stage gives it.
     assert _windows(
         GROUPED + "order by -revenue limit 3 extend running_sum(revenue) as total"
-    ) == [_window(f"SUM(revenue) OVER (ORDER BY revenue DESC {FRAME})")]
+    ) == [_window(f"SUM(revenue) OVER (ORDER BY __tmp1.revenue DESC {FRAME})")]
     assert _windows(
         "from orders select id, amount, created_at order by created_at "
         "select id, running_sum(amount) as total"
-    ) == [_window(f"SUM(amount) OVER (ORDER BY created_at NULLS FIRST {FRAME})")]
+    ) == [_window(f"SUM(amount) OVER (ORDER BY __tmp1.created_at NULLS FIRST {FRAME})")]
 
 
 def test_window_order_is_not_guessed_when_its_column_is_gone() -> None:
@@ -590,91 +590,3 @@ def test_pivot_straight_after_from_is_unchanged() -> None:
     assert transpile("from sales unpivot jan, feb into month, amount") == (
         "SELECT * FROM sales UNPIVOT(amount FOR month IN (jan, feb))"
     )
-
-
-# The inherited ordering is the source's column, whatever this select names ----
-def _window_rows(query: str) -> list[tuple[object, ...]]:
-    import duckdb
-
-    connection = duckdb.connect()
-    connection.execute(
-        "create table orders as select * from (values (1, 30, date '2024-01-01', 'b'), "
-        "(2, 10, date '2024-01-02', 'a'), (3, 20, date '2024-01-03', 'a')) "
-        "as t(id, amount, created_at, region)"
-    )
-    return connection.execute(transpile(query, dialect="duckdb")).fetchall()
-
-
-ORDERED = "from orders select id, amount, created_at, region order by created_at "
-BY_DATE = [(1, None), (2, 1), (3, 2)]
-
-
-def test_inherited_window_order_is_not_an_alias_of_the_same_name() -> None:
-    """`amount as created_at` in the select that holds the window: the
-    window was ordered by amount and returned other rows."""
-    from asql.errors import ASQLCompilationError
-
-    # The rows the review of PR #48 got were [(2, 10, None), (3, 20, 2), (1, 30, 3)].
-    assert _window_rows(
-        ORDERED + "select id, amount as created_at, prior(id) as p"
-    ) == [(1, 30, None), (2, 10, 1), (3, 20, 2)]
-    assert [
-        row[0::4]
-        for row in _window_rows(
-            ORDERED + "extend running_sum(amount) as total, id as created_at"
-        )
-    ] == [(1, 30), (2, 40), (3, 60)]
-    # Shadowed in a step between the ordering and the window: the column the
-    # rows were ordered by is gone from what the window reads.
-    with pytest.raises(ASQLCompilationError, match="ERR-WINDOW-ORDER-COLUMN-DROPPED"):
-        transpile(ORDERED + "select id, amount as created_at select id, prior(id) as p")
-    with pytest.raises(ASQLCompilationError, match="ERR-WINDOW-ORDER-COLUMN-DROPPED"):
-        transpile(ORDERED + "extend amount as created_at extend prior(id) as p")
-
-
-@pytest.mark.parametrize(
-    "steps",
-    [
-        # the key is not in the select that holds the window
-        "select id, prior(id) as p",
-        # kept under another name there
-        "select id, prior(id) as p, created_at as day",
-        # kept under its own name, written as an alias
-        "select id, prior(id) as p, created_at as created_at",
-        # renamed in a step between: the window reads it by the new name
-        "rename created_at as day select id, prior(id) as p",
-        "select id, created_at as day select id, prior(id) as p",
-        # through two stages
-        "where amount > 0 extend amount * 2 as double select id, prior(id) as p",
-    ],
-)
-def test_inherited_window_order_runs_in_the_source_order(steps: str) -> None:
-    assert [row[:2] for row in _window_rows(ORDERED + steps)] == BY_DATE
-
-
-def test_inherited_window_order_with_two_keys() -> None:
-
-    rows = _window_rows(
-        "from orders select id, amount, region order by region, -amount "
-        "select id, region as area, running_sum(amount) as total"
-    )
-    assert rows == [(3, "a", 20), (2, "a", 30), (1, "b", 60)]
-    # One of the two is shadowed by the select that holds the window.
-    assert _window_rows(
-        "from orders select id, amount, region order by region, -amount "
-        "select id, id as amount, running_sum(amount) as total"
-    ) == [(3, 3, 20), (2, 2, 30), (1, 1, 60)]
-
-
-def test_inherited_window_order_key_taken_out_of_the_star() -> None:
-    from asql.errors import ASQLCompilationError
-
-    with pytest.raises(ASQLCompilationError, match="ERR-WINDOW-ORDER-COLUMN-DROPPED"):
-        transpile(
-            "from orders order by created_at except created_at extend prior(id) as p"
-        )
-    with pytest.raises(ASQLCompilationError, match="ERR-WINDOW-ORDER-COLUMN-DROPPED"):
-        transpile(
-            "from orders order by created_at select * "
-            "except created_at extend prior(id) as p"
-        )

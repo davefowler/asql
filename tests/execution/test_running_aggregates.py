@@ -97,7 +97,7 @@ def test_explicit_over_partition_only_inherits_query_order(txns: Any) -> None:
     sql = transpile(
         "from txns order by d select grp, d, running_sum(amount) over (partition by grp) as cum"
     )
-    assert "OVER (PARTITION BY GRP ORDER BY D" in sql.upper()
+    assert "OVER (PARTITION BY GRP ORDER BY TXNS.D" in sql.upper()
     rows = txns.execute(sql).fetchall()
     # group 'a' ordered by date: 10, 30, 60
     assert [r[2] for r in rows] == [10, 30, 60]
