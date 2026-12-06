@@ -150,13 +150,15 @@ def compile(
 
         sql = json_to_asql(json.loads(sql))
         # With the plugins the visual dialect was given. A visual dialect
-        # checks no setting itself: what an instance holds is as given.
+        # checks no value itself: what an instance holds is as given, and
+        # is given here, once, under whatever this call gives.
         if isinstance(read, str) or read is None:
             read = "asql"
         else:
-            given = read.settings if isinstance(read, Dialect) else {}
+            if isinstance(read, Dialect):
+                kwargs = {**read.settings, **kwargs}
             visual: t.Any = read if isinstance(read, type) else type(read)
-            read = visual.ASQL_DIALECT(**given) if given else visual.ASQL_DIALECT
+            read = visual.ASQL_DIALECT
 
     # Every stage (parser transforms included) expects a Schema, never a dict.
     if isinstance(schema, dict):

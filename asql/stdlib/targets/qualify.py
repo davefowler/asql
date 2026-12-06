@@ -14,13 +14,18 @@ and not the right ones. Here they are moved to the outer query.
 
 from __future__ import annotations
 
+import typing as t
 from functools import lru_cache
 
 import sqlglot
 from sqlglot import exp, transforms
-from sqlglot.helper import find_new_name
 
-from asql.dialect.staging import ORDER_BEFORE_PROJECTION, reads_output_by_name
+from asql.dialect.staging import (
+    ORDER_BEFORE_PROJECTION,
+    carried_key,
+    helper_name,
+    reads_output_by_name,
+)
 
 _PAGING = ("order", "limit", "offset")
 
@@ -35,12 +40,15 @@ def has_qualify(target: str) -> bool:
         return True  # an unknown target: leave the query to its generator
 
 
-def lift_paging_out_of_qualify(ast: exp.Expr, target: str) -> exp.Expr:
+def lift_paging_out_of_qualify(
+    ast: exp.Expr, target: str, schema: t.Any = None
+) -> exp.Expr:
     """Rewrite each `SELECT ... QUALIFY ... [ORDER BY] [LIMIT] [OFFSET]` as
     the subquery sqlglot would print, with the paging outside it.
 
     An ordering key that cannot be read from the subquery's output by name
-    is computed inside it under a name of its own (`_o1`) and ordered by
+    is computed inside it under a name of its own (`_o`, or `_o2`, ...:
+    one the statement and, with a schema, its tables do not have) and ordered by
     outside, so order and limit stay together. Like `_w`, that column shows
     in a `select *`; a query with named projections does not select it.
     Without a limit or an offset such an ordering is left where it is.
@@ -77,15 +85,17 @@ def lift_paging_out_of_qualify(ast: exp.Expr, target: str) -> exp.Expr:
         }
         if not moved:
             continue
-        for node in moved.values():
-            node.pop()
-        taken = set(select.named_selects)
         keys: list[exp.Expr] = []
         for ordered in carried:
-            name = find_new_name(taken, "_o")
-            taken.add(name)
-            keys.append(exp.alias_(ordered.this.copy(), name))
+            # A name the statement does not have (nor, with a schema, its
+            # tables); each is in the tree before the next is chosen.
+            name = helper_name(select, "_o", schema)
+            helper = carried_key(ordered.this, name)
+            keys.append(helper)
             ordered.set("this", exp.column(name))
+            select.select(helper, copy=False)
+        for node in moved.values():
+            node.pop()
         if "order" in moved:
             # The outer query reads the subquery's columns by name alone.
             for column in moved["order"].find_all(exp.Column):
@@ -98,6 +108,9 @@ def lift_paging_out_of_qualify(ast: exp.Expr, target: str) -> exp.Expr:
         root = select.parent is None
         if not root:
             select.replace(holder)
+        # Added again after the rewrite, which would list them outside.
+        for helper in keys:
+            helper.pop()
         outer = transforms.eliminate_qualify(select)
         if keys:
             select.select(*keys, copy=False)

@@ -558,6 +558,42 @@ SETTING_PATHS: list[tuple[str, t.Callable[..., str], str, list[object]]] = [
         _SQL_20,
         [2],
     ),
+    (
+        "visual JSON, dialect instance",
+        lambda: asql.transpile(
+            _visual_json(), read=asql.VisualASQL.with_plugins([SCALED])(scale=2)
+        )[0],
+        _SQL_20,
+        [2],
+    ),
+    (
+        "visual JSON, dialect instance, sqlglot.transpile",
+        lambda: sqlglot.transpile(
+            _visual_json(),
+            read=asql.VisualASQL.with_plugins([SCALED])(scale=2),
+            write="duckdb",
+        )[0],
+        _SQL_20,
+        [2],
+    ),
+    (
+        "visual JSON, dialect instance, keyword over it",
+        lambda: asql.transpile(
+            _visual_json(),
+            read=asql.VisualASQL.with_plugins([SCALED])(scale=2),
+            scale=3,
+        )[0],
+        "SELECT 30 AS s FROM t",
+        [3],
+    ),
+    (
+        "default, visual JSON, dialect instance",
+        lambda: asql.transpile(
+            _visual_json(), read=asql.VisualASQL.with_plugins([SCALED])()
+        )[0],
+        _SQL_1,
+        [],
+    ),
     # The default is the declaration's own.
     ("default", lambda: asql.transpile(_Q, plugins=[SCALED])[0], _SQL_1, []),
     (
@@ -619,3 +655,11 @@ def test_check_plugin_shows_the_validator_the_value_as_given():
     SCALED_SEEN.clear()
     check_plugin(SCALED, [_Q], scale=2)
     assert set(SCALED_SEEN) == {2}
+
+
+def test_a_visual_dialect_takes_the_settings_asql_does():
+    assert asql.VisualASQL(auto_spine=False).settings == {"auto_spine": False}
+    with pytest.raises(ValueError, match="scale"):
+        asql.VisualASQL(scale=2)  # the plugin is not loaded
+    with pytest.raises(ValueError, match="auto_spin"):
+        asql.VisualASQL(auto_spin=False)

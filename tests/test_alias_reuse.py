@@ -1,6 +1,7 @@
 """Tests for alias reuse functionality."""
 
 import pytest
+import sqlglot
 
 from asql.errors import ASQLCompilationError
 
@@ -207,3 +208,51 @@ def test_alias_reuse_bigquery() -> None:
     assert "discount_price" in sql
     assert "total_price" in sql
     assert_valid_sql(sql, dialect="bigquery")
+
+
+class TestACarriedKeyIsNoAliasOfTheQuery:
+    """A projection the compiler adds to carry an ordering key out of a stage
+    (`staging.carried_key`) takes no part in alias reuse, whatever its name
+    and wherever it stands: no projection reads it, and the names in it are
+    columns of the rows read."""
+
+    @staticmethod
+    def _rows(select, target: str) -> list[tuple]:
+        import duckdb
+
+        from asql.stdlib.rewrites.alias_reuse import apply_alias_reuse
+
+        con = duckdb.connect()
+        con.sql("create table t as select 1 as x, 50 as o")
+        sql = apply_alias_reuse(select, dialect=target).sql(dialect="duckdb")
+        return con.sql(sql).fetchall()
+
+    @staticmethod
+    def _select(sql: str, carried: int | None):
+        from asql.dialect import staging
+
+        select = sqlglot.parse_one(sql, read="duckdb")
+        if carried is not None:
+            select.expressions[carried].meta[staging.CARRIED_KEY] = True
+        return select
+
+    @pytest.mark.parametrize("target", ["postgres", "bigquery", "mysql", "duckdb"])
+    def test_a_later_projection_reads_the_column_not_the_carried_key(self, target):
+        # `o` after it is the table's column, 50; the key is `x`, 1.
+        sql = "SELECT x AS o, o + 0 AS y, y + 1 AS z FROM t"
+        assert self._rows(self._select(sql, 0), target) == [(1, 50, 51)]
+
+    def test_unmarked_it_is_an_alias_like_any_other(self):
+        sql = "SELECT x AS o, o + 0 AS y, y + 1 AS z FROM t"
+        assert self._rows(self._select(sql, None), "postgres") == [(1, 1, 2)]
+
+    @pytest.mark.parametrize("target", ["postgres", "bigquery", "mysql", "duckdb"])
+    def test_a_name_in_the_carried_key_is_not_an_earlier_alias(self, target):
+        # Last in the list, after an alias of the name it reads.
+        sql = "SELECT o AS x, x + 0 AS y, x AS k FROM t"
+        assert self._rows(self._select(sql, 2), target) == [(50, 50, 1)]
+
+    @pytest.mark.parametrize("target", ["postgres", "duckdb"])
+    def test_in_an_aggregating_select(self, target):
+        sql = "SELECT x AS o, SUM(o) AS s, s + 1 AS z FROM t GROUP BY x"
+        assert self._rows(self._select(sql, 0), target) == [(1, 50, 51)]
