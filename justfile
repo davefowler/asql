@@ -57,6 +57,14 @@ fix:
 vocabulary:
     uv run --all-extras --locked python -c "from asql.editor import write_editor_files; print(*write_editor_files(), sep='\n')"
 
+# Regenerate the visual editor's metadata (asql/ui-metadata.json) from the
+# registry and the hand-written overlay (asql/ui-overlay.json)
+ui-metadata:
+    uv run --all-extras --locked python -c "from asql.ui_schema import write_ui_metadata; print(write_ui_metadata())"
+
+# Regenerate every committed file that follows the registry
+generate: vocabulary ui-metadata skills
+
 # Regenerate the committed skill pages (asql/skills/asql/) from the registry
 # and the templates in asql/skills/templates/
 skills:

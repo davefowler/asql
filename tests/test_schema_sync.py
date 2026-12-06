@@ -1,7 +1,8 @@
 """The editor schema covers the language, and the language covers the schema.
 
-The schema is `asql/ui-metadata.json` (labels, descriptions, widgets) with the
-registry's facts laid over it by `asql.ui_schema.get_schema`.
+The schema is `asql/ui-metadata.json`, generated from the registry and the
+hand-written overlay (`asql/ui-overlay.json`) by `asql.ui_schema`;
+`tests/test_ui_metadata_generated.py` checks the generation itself.
 """
 
 import json
@@ -208,15 +209,14 @@ class TestOperatorsSync:
             f"Schema string ops not in parser: {extra_in_schema}"
         )
 
-    def test_string_operators_have_case_sensitivity(self):
-        """String operators should indicate case sensitivity."""
+    def test_string_operators_say_what_they_do(self):
+        """Each string operator carries its registration's description."""
         schema = get_schema()
         string_ops = schema["operators"]["string"]
 
         for op_name, op_data in string_ops.items():
-            assert "case_sensitive" in op_data, (
-                f"String operator '{op_name}' missing case_sensitive field"
-            )
+            assert op_data["description"], op_name
+            assert op_data["position"] == "infix", op_name
 
 
 class TestAggregatesSync:
@@ -340,7 +340,7 @@ class TestFunctionsSync:
         missing = registry_funcs - functions - aggregates
         assert not missing, (
             f"Registered functions missing from ui-metadata.json: {missing}\n"
-            "Add these functions to the appropriate category in asql/ui-metadata.json"
+            "Run `just ui-metadata`"
         )
 
     def test_natural_agg_funcs_in_schema(self):
@@ -363,43 +363,7 @@ class TestFunctionsSync:
         missing = natural_funcs - all_schema
         assert not missing, (
             f"Natural functions missing from ui-metadata.json: {missing}\n"
-            "Add these functions to the appropriate category in asql/ui-metadata.json"
-        )
-
-    def test_schema_functions_have_parser_support(self):
-        """All ui-metadata.json functions should be supported by the parser.
-
-        Ensures no orphaned entries in the metadata that don't actually work.
-        """
-        from asql.dialect import ASQLParser
-        from asql.stdlib import REGISTRY
-
-        # Get ASQL-specific function names
-        asql_funcs = set(REGISTRY.function_builders())
-        # FUNCTION_PARSERS contains functions with custom parsing (like BUCKET)
-        function_parsers = set(ASQLParser.FUNCTION_PARSERS.keys())
-
-        # Get schema functions marked as asql_only
-        schema = get_schema()
-        functions = schema.get("functions", {})
-
-        asql_only_funcs = set()
-        for _category, funcs in functions.items():
-            for func_name, func_data in funcs.items():
-                if func_data.get("asql_only"):
-                    asql_only_funcs.add(func_name.upper())
-                    # Also check aliases
-                    for alias in func_data.get("aliases", []):
-                        asql_only_funcs.add(alias.upper())
-
-        # All ASQL-only functions should be registered, as a builder or a parser
-        # (parser base functions like UPPER, LOWER don't need to be in registry)
-        asql_supported = asql_funcs | function_parsers
-        missing = asql_only_funcs - asql_supported
-        assert not missing, (
-            f"ui-metadata.json ASQL-only functions missing from parser: {missing}\n"
-            "Either register these in asql/stdlib/functions.py, "
-            "or remove asql_only flag"
+            "Run `just ui-metadata`"
         )
 
     def test_aggregate_aliases_documented(self):
@@ -423,18 +387,14 @@ class TestFunctionsSync:
                         f"Aggregate '{agg_name}' missing alias '{alias}' in ui-metadata.json"
                     )
 
-    def test_window_function_aliases_documented(self):
-        """Window function aliases (prior, next) should be documented."""
-        schema = get_schema()
-        window_funcs = schema.get("functions", {}).get("window", {})
+    def test_prior_and_next_are_functions_of_their_own(self):
+        """`prior` and `next` are registered functions (their offset defaults
+        to 1), listed beside SQL's `lag` and `lead`, not as names for them."""
+        window_funcs = get_schema()["functions"]["window"]
 
-        # Check lag -> prior alias
-        lag_aliases = window_funcs.get("lag", {}).get("aliases", [])
-        assert "prior" in lag_aliases, "lag function missing 'prior' alias"
-
-        # Check lead -> next alias
-        lead_aliases = window_funcs.get("lead", {}).get("aliases", [])
-        assert "next" in lead_aliases, "lead function missing 'next' alias"
+        assert {"prior", "next", "lag", "lead"} <= set(window_funcs)
+        assert "aliases" not in window_funcs["lag"]
+        assert "aliases" not in window_funcs["lead"]
 
 
 class TestSchemaStructure:
@@ -529,28 +489,15 @@ class TestRegistryIsTheSourceOfTruth:
         return entries
 
     def test_aliases_and_paren_free_forms_come_from_the_registry(self):
-        """The file does not repeat them; the schema carries the registry's."""
-        import json
-
         from asql.stdlib import REGISTRY
-        from asql.ui_schema import _SCHEMA_PATH
 
         entries = self._entries()
-        written = json.loads(_SCHEMA_PATH.read_text())
-        on_file: dict = {}
-        for functions in written["functions"].values():
-            on_file.update(functions)
-        on_file.update(written["aggregates"])
         for function in REGISTRY.describe()["functions"]:
             name = function["name"]
-            entry = entries.get(name)
-            if entry is None:
-                continue
+            entry = entries[name]
             assert entry.get("aliases", []) == function["aliases"], name
             paren_free = function["natural"] or function["spoken"]
             assert bool(entry.get("natural_syntax")) == paren_free, name
-            repeated = {"aliases", "natural_syntax"} & set(on_file.get(name, {}))
-            assert not repeated, f"{name}: {repeated} belongs to the registry"
 
     def test_every_standard_function_has_prose(self):
         """A standard function without an entry would land under "plugin"."""
@@ -590,7 +537,8 @@ class TestRegistryIsTheSourceOfTruth:
         assert added["pct"] == {
             "label": "pct",
             "description": "Share of a total, in percent.",
-            "args": [],
+            "args": ["num", "den"],
+            "returns": "any",
             "aliases": ["percent"],
         }
         assert added["safe_divide"]["description"] == (

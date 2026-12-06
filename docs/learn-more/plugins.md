@@ -456,6 +456,22 @@ written from:
 asql skill --plugin mine_plugin:mine
 ```
 
+A visual editor lists functions by group, with their arguments. A function
+says where it goes with `category=` (`"date"`, `"string"`, `"math"`,
+`"window"`, `"aggregate"`, ...; without one it is listed under "plugin"),
+`label=` (the name shown; default: the name with spaces), `args=` (default:
+the parameter names) and `returns=`; an operator takes `category=` too:
+
+```python
+@mine.function(category="math", returns="number")
+def pct(num, den):
+    """Share of a total, in percent."""
+    return 100 * num / den
+```
+
+`asql.ui_schema.get_schema(registry)` is what the playground's editor reads:
+these registrations, laid over SQL's own functions and operators.
+
 prints the language guide with a section for the plugins loaded: a table of
 their functions, steps and operators, the syntax layers and spellings that
 say something about themselves, every setting with its default, and their

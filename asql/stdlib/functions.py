@@ -35,12 +35,24 @@ _WEEK_DOCS = {
     "WEEK_SUNDAY": "Truncate a date to the Sunday that starts its week.",
 }
 
+_WEEK_LABELS = {
+    "WEEK_MONDAY": "week (Monday start)",
+    "WEEK_SUNDAY": "week (Sunday start)",
+}
+# The units finer than a day take and give a timestamp.
+_CLOCK_UNITS = ("hour", "minute", "second")
+
 for _name, _build in f.DATE_TRUNC_FUNCS.items():
+    _type = "timestamp" if _name.lower() in _CLOCK_UNITS else "date"
     plugin.builder(
         _name,
         _build,
         natural=True,
         remember=True,
+        category="date",
+        label=_WEEK_LABELS.get(_name, ""),
+        args=[_type],
+        returns=_type,
         doc=_WEEK_DOCS.get(
             _name,
             f"Truncate a date or timestamp to the start of its {_name.lower()}.",
@@ -60,6 +72,9 @@ for _unit in ("day", "week", "month", "year", "hour", "minute", "second"):
             aliases=[f"{_unit}_{_direction}".upper()],
             spoken=True,
             remember=True,
+            category="date",
+            args=["timestamp" if _unit in _CLOCK_UNITS else "date"],
+            returns="integer",
             doc=(
                 f"The number of {_unit}s from a date to now."
                 if _direction == "since"
@@ -85,22 +100,35 @@ class _Aggregate(t.NamedTuple):
     node: type[exp.AggFunc]
     word: str
     doc: str
+    # The type of what it folds and of what it gives, for an editor.
+    takes: str
+    gives: str
     # What a running or rolling window of no rows gives: 0, else NULL.
     zero_when_empty: bool = False
 
 
 _AGGREGATES = [
-    _Aggregate("SUM", "TOTAL", exp.Sum, "sum", "Sum of a column", True),
-    _Aggregate("AVG", "AVERAGE", exp.Avg, "average", "Average of a column"),
+    _Aggregate(
+        "SUM", "TOTAL", exp.Sum, "sum", "Sum of a column", "number", "number", True
+    ),
+    _Aggregate(
+        "AVG", "AVERAGE", exp.Avg, "average", "Average of a column", "number", "number"
+    ),
     _Aggregate(
         "COUNT",
         None,
         exp.Count,
         "count",
         "Number of rows with a value (`#` counts every row)",
+        "any",
+        "integer",
     ),
-    _Aggregate("MIN", "MINIMUM", exp.Min, "minimum", "Smallest value of a column"),
-    _Aggregate("MAX", "MAXIMUM", exp.Max, "maximum", "Largest value of a column"),
+    _Aggregate(
+        "MIN", "MINIMUM", exp.Min, "minimum", "Smallest value of a column", "any", "any"
+    ),
+    _Aggregate(
+        "MAX", "MAXIMUM", exp.Max, "maximum", "Largest value of a column", "any", "any"
+    ),
 ]
 
 # -- running and rolling aggregates ------------------------------------------
@@ -118,6 +146,9 @@ for _kind, _factory in (
                 [f"{_kind}_{_aggregate.second_name}"] if _aggregate.second_name else []
             ),
             remember=True,
+            category="window",
+            args=["column"] if _kind == "RUNNING" else ["column", "window_size"],
+            returns=_aggregate.gives,
             doc=(
                 f"Cumulative {_aggregate.word} from the first row to the "
                 "current one, in `order by` order."
@@ -138,6 +169,9 @@ plugin.builder(
     "FILL_FORWARD",
     f.build_fill_function("forward"),
     remember=True,
+    category="window",
+    args=["column"],
+    returns="any",
     doc="Replace a null with the last non-null value before it, in `order by` order.",
     example="from products order by updated_at "
     "select name, fill_forward(price) as price",
@@ -146,6 +180,9 @@ plugin.builder(
     "FILL_BACKWARD",
     f.build_fill_function("backward"),
     remember=True,
+    category="window",
+    args=["column"],
+    returns="any",
     doc="Replace a null with the next non-null value after it, in `order by` order.",
     example="from products order by updated_at "
     "select name, fill_backward(price) as price",
@@ -162,6 +199,9 @@ for _aggregate in _AGGREGATES:
         natural=True,
         call=False,
         aggregate=True,
+        category="aggregate",
+        args=[_aggregate.takes],
+        returns=_aggregate.gives,
         doc=f"{_aggregate.doc}; also written `{_written} amount` or "
         f"`{_written}_amount`.",
         example=f"from orders group by region ({_written}(amount) as amount)",
@@ -185,6 +225,9 @@ plugin.builder(
     f.build_count_distinct,
     natural=True,
     aggregate=True,
+    category="aggregate",
+    args=["any"],
+    returns="integer",
     doc="Number of distinct values: `count(distinct col)`.",
     example="from orders group by region (uniq(customer_id) as customers)",
 )
@@ -201,6 +244,9 @@ def _offset(node: type[exp.Func]) -> t.Callable[[list[t.Any]], exp.Expr]:
 plugin.builder(
     "PRIOR",
     _offset(exp.Lag),
+    category="window",
+    args=["column", "offset?"],
+    returns="any",
     doc="The value on the previous row, or N rows back with `prior(col, N)`, in "
     "`order by` order (SQL `LAG`).",
     example="from orders order by created_at select amount, prior(amount) as previous",
@@ -208,6 +254,9 @@ plugin.builder(
 plugin.builder(
     "NEXT",
     _offset(exp.Lead),
+    category="window",
+    args=["column", "offset?"],
+    returns="any",
     doc="The value on the next row, or N rows ahead with `next(col, N)`, in "
     "`order by` order (SQL `LEAD`).",
     example="from orders order by created_at select amount, next(amount) as following",
@@ -244,6 +293,9 @@ plugin.builder(
     "DAY_OF_WEEK",
     exp.DayOfWeek.from_arg_list,
     aliases=["DAYOFWEEK"],
+    category="date",
+    args=["date"],
+    returns="integer",
     targets={
         target: _of_first_argument(f.extract_part(part))
         for target, part in f.DAY_OF_WEEK_PARTS.items()
@@ -273,12 +325,17 @@ def _spine(args: list[t.Any]) -> Spine:
 plugin.builder(
     "NOW",
     _now,
+    category="date",
+    returns="timestamp",
     doc="The current timestamp.",
     example="from orders where estimated_delivery > now()",
 )
 plugin.builder(
     "SPINE",
     _spine,
+    category="special",
+    args=["group_key"],
+    returns="any",
     doc="Inside `group by`, mark a key for gap filling: every value in its range "
     "gets a row, with or without data.",
     example="from orders group by spine(month(created_at)), region "
@@ -377,6 +434,9 @@ def _arg_extreme(is_max: bool) -> t.Callable[[t.Any], exp.Expr]:
 plugin.function_parser(
     "BUCKET",
     _bucket,
+    category="special",
+    args=["value", "boundaries", "labels?"],
+    returns="string",
     doc="Bin a number into labeled ranges: `bucket(x, [edges], [labels])` or "
     "`bucket(x, start=, end=, width=)`; out of range is null.",
     example="from leads select name, "
@@ -385,6 +445,9 @@ plugin.function_parser(
 plugin.function_parser(
     "KEY",
     _key,
+    category="special",
+    args=["column", "..."],
+    returns="string",
     doc="A stable surrogate key from one or more columns (MD5 of the values, "
     "nulls as empty text).",
     example="from events select key(user_id, event_type) as event_key",
@@ -392,12 +455,18 @@ plugin.function_parser(
 plugin.function_parser(
     "SLUGIFY",
     _slugify,
+    category="string",
+    args=["text"],
+    returns="string",
     doc="A URL slug: lowercase, each run of other characters replaced by `-`.",
     example="from posts select slugify(title) as slug",
 )
 plugin.function_parser(
     "LAST",
     _last,
+    category="aggregate",
+    args=["value order by key"],
+    returns="any",
     doc="`last(value order by x)`: the value on the last row by that ordering "
     "(`first(value order by x)` for the first).",
     example="from orders group by customer_id "
@@ -406,6 +475,9 @@ plugin.function_parser(
 plugin.function_parser(
     "ARG_MAX",
     _arg_extreme(is_max=True),
+    category="special",
+    args=["value_column", "max_column"],
+    returns="any",
     doc="`arg_max(value, key)`: `value` on the row where `key` is largest.",
     example="from orders group by customer_id "
     "(arg_max(status, created_at) as latest_status)",
@@ -413,6 +485,9 @@ plugin.function_parser(
 plugin.function_parser(
     "ARG_MIN",
     _arg_extreme(is_max=False),
+    category="special",
+    args=["value_column", "min_column"],
+    returns="any",
     doc="`arg_min(value, key)`: `value` on the row where `key` is smallest.",
     example="from orders group by customer_id "
     "(arg_min(status, created_at) as first_status)",

@@ -158,6 +158,10 @@ def test_plugin_registrations_take_an_example():
         "aggregate": False,
         "doc": "Twice the value.",
         "example": "from t select double(a)",
+        "category": "",
+        "label": "",
+        "args": ["x"],
+        "returns": "",
     }
     steps = {s["keyword"]: s for s in described["steps"]}
     assert steps["top"] == {
