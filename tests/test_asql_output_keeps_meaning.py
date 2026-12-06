@@ -273,6 +273,29 @@ _WRONG: dict[str, list[tuple[str, str]]] = {
         ("sql_join_using", "asql_as_asql"),
         ("sql_join_using", "sql_as_asql"),
     ],
+    # PR 49 x PR 53: DuckDB's DATE_DIFF counts unit boundaries; read as SQL
+    # it is printed as the difference of the truncated values, which ASQL
+    # compiles to its whole-unit SQL over them. The numbers are the same
+    # (test_a_boundary_count_printed_back_counts_the_same runs both).
+    "a DuckDB DATE_DIFF read as SQL is printed as the whole units between the truncated values: the same numbers, another query": [
+        ("datediff", "sql_as_asql"),
+        ("datediff", "sql_as_json"),
+        ("docs:examples.md#36", "sql_as_asql"),
+        ("docs:examples.md#36", "sql_as_json"),
+        ("docs:examples.md#37", "sql_as_json"),
+        ("docs:examples.md#38", "sql_as_asql"),
+        ("docs:examples.md#38", "sql_as_json"),
+        ("docs:examples.md#39", "sql_as_asql"),
+        ("docs:examples.md#39", "sql_as_json"),
+        ("playground:cohort:User Retention Cohort", "sql_as_asql"),
+        ("playground:cohort:User Retention Cohort", "sql_as_json"),
+        ("playground:cohort:Revenue Cohort with Running Total", "sql_as_asql"),
+        ("playground:cohort:Revenue Cohort with Running Total", "sql_as_json"),
+        ("playground:cohort:Retention with Period Filter", "sql_as_asql"),
+        ("playground:cohort:Retention with Period Filter", "sql_as_json"),
+        ("playground:cohort:Segmented Cohorts", "sql_as_asql"),
+        ("playground:cohort:Segmented Cohorts", "sql_as_json"),
+    ],
     "`string_agg(a, ',' order by b)` is printed with the separator after the ORDER BY, which reads it as a second sort key": [
         ("string_agg_forms", "asql_as_asql"),
         ("string_agg_forms", "sql_as_asql"),
@@ -427,3 +450,36 @@ def test_the_list_of_wrong_ones_names_cases_that_exist():
     assert not set(REFUSED) & set(PRINTED_BACK_WRONG)
     assert {name for name, _ in PRINTED_BACK_WRONG} <= names
     assert {way for _, way in PRINTED_BACK_WRONG} <= set(WAYS)
+
+
+_INSTANTS = [
+    "2024-01-31 23:00",
+    "2024-02-01 00:30",
+    "2023-12-31 12:00",
+    "2024-01-01 00:00",
+    "2024-02-29 08:00",
+    "2025-02-28 09:00",
+    "2024-04-30 23:59",
+    "2020-06-15 10:10",
+    "2024-06-15 10:09",
+]
+
+
+@pytest.mark.parametrize(
+    "unit", ["YEAR", "QUARTER", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND"]
+)
+def test_a_boundary_count_printed_back_counts_the_same(unit):
+    """DuckDB's DATE_DIFF, printed as ASQL (`DATEDIFF(month(e), month(s),
+    MONTH)`, PR 49) and compiled again, gives the numbers DuckDB's own did,
+    in both directions and across month ends, year ends and a leap day."""
+    import duckdb
+
+    con = duckdb.connect()
+    con.sql("CREATE TABLE t (s TIMESTAMP, e TIMESTAMP)")
+    con.executemany(
+        "INSERT INTO t VALUES (?, ?)", [(a, b) for a in _INSTANTS for b in _INSTANTS]
+    )
+    sql = f"SELECT DATE_DIFF('{unit}', s, e) AS n FROM t ORDER BY s, e"
+    (text,) = sqlglot.transpile(sql, read="duckdb", write="asql")
+    (again,) = asql.transpile(text, write="duckdb")
+    assert con.sql(again).fetchall() == con.sql(sql).fetchall(), text
