@@ -45,7 +45,11 @@ review base="main": check
     @echo "Changes vs {{base}}:"
     @git --no-pager diff --stat {{base}}...HEAD
     @echo
-    @echo "Next: /review in Claude Code (runs /code-review and fixes confirmed findings)"
+    @echo "Next: /review in Claude Code (your own pass), then open the PR and run: just pr-review <number> --post"
+
+# Independent review of a pull request by a fresh agent: `just pr-review 40 [--post]`
+pr-review *args:
+    scripts/pr-review.sh {{args}}
 
 # Apply ruff fixes and formatting
 fix:

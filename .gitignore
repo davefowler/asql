@@ -61,3 +61,8 @@ node_modules/
 
 # Agent eval runs (evals/README.md)
 evals/results/
+# Scratch output: independent reviews (just pr-review)
+.tmp/
+
+# Agent worktrees
+.claude/worktrees/
