@@ -679,18 +679,7 @@
           "name": "aggregates",
           "type": "aggregate[]",
           "required": false,
-          "widget": "aggregate_list",
-          "functions": [
-            "count",
-            "sum",
-            "avg",
-            "min",
-            "max",
-            "count_distinct",
-            "stddev",
-            "variance",
-            "median"
-          ]
+          "widget": "aggregate_list"
         }
       ]
     },

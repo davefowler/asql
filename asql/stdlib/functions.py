@@ -465,7 +465,7 @@ plugin.function_parser(
     "LAST",
     _last,
     category="aggregate",
-    args=["value order by key"],
+    args=["any"],
     returns="any",
     doc="`last(value order by x)`: the value on the last row by that ordering "
     "(`first(value order by x)` for the first).",

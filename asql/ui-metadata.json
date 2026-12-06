@@ -214,9 +214,10 @@
       "label": "last",
       "description": "`last(value order by x)`: the value on the last row by that ordering (`first(value order by x)` for the first).",
       "args": [
-        "value order by key"
+        "any"
       ],
-      "returns": "any"
+      "returns": "any",
+      "asql_only": true
     },
     "max": {
       "label": "max",
@@ -261,6 +262,7 @@
         "any"
       ],
       "returns": "integer",
+      "asql_only": true,
       "natural_syntax": true
     },
     "stddev": {
@@ -314,6 +316,7 @@
           "date"
         ],
         "returns": "date",
+        "asql_only": true,
         "natural_syntax": true
       },
       "day_of_week": {
@@ -323,6 +326,7 @@
           "date"
         ],
         "returns": "integer",
+        "asql_only": true,
         "aliases": [
           "dayofweek"
         ]
@@ -334,6 +338,7 @@
           "date"
         ],
         "returns": "integer",
+        "asql_only": true,
         "aliases": [
           "day_since"
         ],
@@ -346,6 +351,7 @@
           "date"
         ],
         "returns": "integer",
+        "asql_only": true,
         "aliases": [
           "day_until"
         ],
@@ -358,6 +364,7 @@
           "timestamp"
         ],
         "returns": "timestamp",
+        "asql_only": true,
         "natural_syntax": true
       },
       "hours_since": {
@@ -367,6 +374,7 @@
           "timestamp"
         ],
         "returns": "integer",
+        "asql_only": true,
         "aliases": [
           "hour_since"
         ],
@@ -379,6 +387,7 @@
           "timestamp"
         ],
         "returns": "integer",
+        "asql_only": true,
         "aliases": [
           "hour_until"
         ],
@@ -391,6 +400,7 @@
           "timestamp"
         ],
         "returns": "timestamp",
+        "asql_only": true,
         "natural_syntax": true
       },
       "minutes_since": {
@@ -400,6 +410,7 @@
           "timestamp"
         ],
         "returns": "integer",
+        "asql_only": true,
         "aliases": [
           "minute_since"
         ],
@@ -412,6 +423,7 @@
           "timestamp"
         ],
         "returns": "integer",
+        "asql_only": true,
         "aliases": [
           "minute_until"
         ],
@@ -424,6 +436,7 @@
           "date"
         ],
         "returns": "date",
+        "asql_only": true,
         "natural_syntax": true
       },
       "months_since": {
@@ -433,6 +446,7 @@
           "date"
         ],
         "returns": "integer",
+        "asql_only": true,
         "aliases": [
           "month_since"
         ],
@@ -445,6 +459,7 @@
           "date"
         ],
         "returns": "integer",
+        "asql_only": true,
         "aliases": [
           "month_until"
         ],
@@ -454,7 +469,8 @@
         "label": "now",
         "description": "The current timestamp.",
         "args": [],
-        "returns": "timestamp"
+        "returns": "timestamp",
+        "asql_only": true
       },
       "quarter": {
         "label": "quarter",
@@ -463,6 +479,7 @@
           "date"
         ],
         "returns": "date",
+        "asql_only": true,
         "natural_syntax": true
       },
       "second": {
@@ -472,6 +489,7 @@
           "timestamp"
         ],
         "returns": "timestamp",
+        "asql_only": true,
         "natural_syntax": true
       },
       "seconds_since": {
@@ -481,6 +499,7 @@
           "timestamp"
         ],
         "returns": "integer",
+        "asql_only": true,
         "aliases": [
           "second_since"
         ],
@@ -493,6 +512,7 @@
           "timestamp"
         ],
         "returns": "integer",
+        "asql_only": true,
         "aliases": [
           "second_until"
         ],
@@ -505,6 +525,7 @@
           "date"
         ],
         "returns": "date",
+        "asql_only": true,
         "natural_syntax": true
       },
       "week_monday": {
@@ -514,6 +535,7 @@
           "date"
         ],
         "returns": "date",
+        "asql_only": true,
         "natural_syntax": true
       },
       "week_sunday": {
@@ -523,6 +545,7 @@
           "date"
         ],
         "returns": "date",
+        "asql_only": true,
         "natural_syntax": true
       },
       "weeks_since": {
@@ -532,6 +555,7 @@
           "date"
         ],
         "returns": "integer",
+        "asql_only": true,
         "aliases": [
           "week_since"
         ],
@@ -544,6 +568,7 @@
           "date"
         ],
         "returns": "integer",
+        "asql_only": true,
         "aliases": [
           "week_until"
         ],
@@ -556,6 +581,7 @@
           "date"
         ],
         "returns": "date",
+        "asql_only": true,
         "natural_syntax": true
       },
       "years_since": {
@@ -565,6 +591,7 @@
           "date"
         ],
         "returns": "integer",
+        "asql_only": true,
         "aliases": [
           "year_since"
         ],
@@ -577,6 +604,7 @@
           "date"
         ],
         "returns": "integer",
+        "asql_only": true,
         "aliases": [
           "year_until"
         ],
@@ -650,7 +678,8 @@
         "args": [
           "text"
         ],
-        "returns": "string"
+        "returns": "string",
+        "asql_only": true
       },
       "upper": {
         "label": "upper",
@@ -904,7 +933,8 @@
         "args": [
           "column"
         ],
-        "returns": "any"
+        "returns": "any",
+        "asql_only": true
       },
       "fill_forward": {
         "label": "fill forward",
@@ -912,7 +942,8 @@
         "args": [
           "column"
         ],
-        "returns": "any"
+        "returns": "any",
+        "asql_only": true
       },
       "next": {
         "label": "next",
@@ -921,7 +952,8 @@
           "column",
           "offset?"
         ],
-        "returns": "any"
+        "returns": "any",
+        "asql_only": true
       },
       "prior": {
         "label": "prior",
@@ -930,7 +962,8 @@
           "column",
           "offset?"
         ],
-        "returns": "any"
+        "returns": "any",
+        "asql_only": true
       },
       "rolling_avg": {
         "label": "rolling avg",
@@ -940,6 +973,7 @@
           "window_size"
         ],
         "returns": "number",
+        "asql_only": true,
         "aliases": [
           "rolling_average"
         ]
@@ -951,7 +985,8 @@
           "column",
           "window_size"
         ],
-        "returns": "integer"
+        "returns": "integer",
+        "asql_only": true
       },
       "rolling_max": {
         "label": "rolling max",
@@ -961,6 +996,7 @@
           "window_size"
         ],
         "returns": "any",
+        "asql_only": true,
         "aliases": [
           "rolling_maximum"
         ]
@@ -973,6 +1009,7 @@
           "window_size"
         ],
         "returns": "any",
+        "asql_only": true,
         "aliases": [
           "rolling_minimum"
         ]
@@ -985,6 +1022,7 @@
           "window_size"
         ],
         "returns": "number",
+        "asql_only": true,
         "aliases": [
           "rolling_total"
         ]
@@ -996,6 +1034,7 @@
           "column"
         ],
         "returns": "number",
+        "asql_only": true,
         "aliases": [
           "running_average"
         ]
@@ -1006,7 +1045,8 @@
         "args": [
           "column"
         ],
-        "returns": "integer"
+        "returns": "integer",
+        "asql_only": true
       },
       "running_max": {
         "label": "running max",
@@ -1015,6 +1055,7 @@
           "column"
         ],
         "returns": "any",
+        "asql_only": true,
         "aliases": [
           "running_maximum"
         ]
@@ -1026,6 +1067,7 @@
           "column"
         ],
         "returns": "any",
+        "asql_only": true,
         "aliases": [
           "running_minimum"
         ]
@@ -1037,6 +1079,7 @@
           "column"
         ],
         "returns": "number",
+        "asql_only": true,
         "aliases": [
           "running_total"
         ]
@@ -1160,6 +1203,7 @@
           "max_column"
         ],
         "returns": "any",
+        "asql_only": true,
         "aliases": [
           "argmax"
         ]
@@ -1172,6 +1216,7 @@
           "min_column"
         ],
         "returns": "any",
+        "asql_only": true,
         "aliases": [
           "argmin"
         ]
@@ -1184,7 +1229,8 @@
           "boundaries",
           "labels?"
         ],
-        "returns": "string"
+        "returns": "string",
+        "asql_only": true
       },
       "key": {
         "label": "key",
@@ -1193,7 +1239,8 @@
           "column",
           "..."
         ],
-        "returns": "string"
+        "returns": "string",
+        "asql_only": true
       },
       "spine": {
         "label": "spine",
@@ -1201,7 +1248,8 @@
         "args": [
           "group_key"
         ],
-        "returns": "any"
+        "returns": "any",
+        "asql_only": true
       }
     }
   },
@@ -1325,18 +1373,7 @@
           "name": "aggregates",
           "type": "aggregate[]",
           "required": false,
-          "widget": "aggregate_list",
-          "functions": [
-            "count",
-            "sum",
-            "avg",
-            "min",
-            "max",
-            "count_distinct",
-            "stddev",
-            "variance",
-            "median"
-          ]
+          "widget": "aggregate_list"
         }
       ]
     },
