@@ -12,11 +12,17 @@ from __future__ import annotations
 import typing as t
 
 from sqlglot import exp
+from sqlglot.errors import ErrorLevel, ParseError
 from sqlglot.tokens import TokenType
 
 from asql.dialect import staging
-from asql.dialect.staging import GROUP_STAGE, expression_list, unwrap_spine
-from asql.errors import ASQLSyntaxError
+from asql.dialect.staging import (
+    GROUP_STAGE,
+    expression_list,
+    has_aggregate,
+    unwrap_spine,
+)
+from asql.errors import ASQLError, ASQLSyntaxError
 from asql.stdlib.diagnostics import syntax as dx
 
 if t.TYPE_CHECKING:
@@ -175,7 +181,33 @@ def _block_start(p: ASQLParser, query: exp.Select) -> int | None:
         return None if known_function else start  # `now()` / `region ()`
     if _looks_like_aggregate_block_at(p, start, allow_unaliased=not known_function):
         return start
+    if not known_function and _reads_as_aggregates(p, start, last):
+        return start
     return None
+
+
+def _reads_as_aggregates(p: ASQLParser, start: int, last: int) -> bool:
+    """Whether the parentheses from `start` to `last` hold aggregates.
+
+    The names registered as aggregates are found without parsing
+    (`_looks_like_aggregate_block_at`). This finds the rest by reading the
+    items: a function whose builder returns an aggregate (`exp.Sum`, an
+    expression of several), a `def` of the query, an aggregate only sqlglot
+    knows (`count_if`). The word before the parenthesis is no function ASQL
+    knows, so the other reading is a call to the user's own `region(...)`
+    with an aggregate for an argument.
+    """
+    index, error_level = p._index, p.error_level
+    p._advance(start + 1 - index)
+    p.error_level = ErrorLevel.IMMEDIATE
+    try:
+        items = aggregate_block_items(p)
+        return p._index == last and any(has_aggregate(item) for item in items)
+    except (ASQLError, ParseError):
+        return False
+    finally:
+        p._retreat(index)
+        p.error_level = error_level
 
 
 def _metric_names(p: ASQLParser) -> t.Collection[str]:
@@ -254,18 +286,20 @@ def _looks_like_aggregate_block_at(
                 following = p._tokens[next_idx] if next_idx < p._tokens_size else None
                 if following and following.token_type == TokenType.L_PAREN:
                     found_inner_func = True
-                    if allow_unaliased and upper in p._AGG_BLOCK_FUNCS:
+                    if allow_unaliased and upper in p.AGGREGATE_FUNCTIONS:
                         return True  # Parens form: (sum(amount))
                 elif allow_unaliased:
                     if tok.text.lower() in _metric_names(p):
                         return True  # Semantic-graph metric: (volume)
+                    # The paren-free spellings of an aggregate.
+                    words = p.AGGREGATE_FUNCTIONS & p.NATURAL_FUNCTIONS.keys()
                     if (
-                        upper in p._AGG_BLOCK_FUNCS
+                        upper in words
                         and following
                         and following.token_type == TokenType.VAR
                     ):
                         return True  # Space shorthand: (sum amount)
-                    if any(upper.startswith(f"{agg}_") for agg in p._AGG_BLOCK_FUNCS):
+                    if any(upper.startswith(f"{word}_") for word in words):
                         return True  # Underscore shorthand: (sum_amount)
 
         peek_idx += 1

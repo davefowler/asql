@@ -650,3 +650,195 @@ class TestReturnedNodeArity:
     def test_sql_s_own_functions_keep_their_arity_check(self):
         with pytest.raises(sqlglot.errors.ParseError, match="number of provided"):
             asql.transpile("from t select prior(a, 1, 2, 3, 4) as r")
+
+
+def _aggregates() -> asql.Plugin:
+    plugin = asql.Plugin("aggregates")
+
+    def paid(amount, status):
+        return exp.If(
+            this=exp.EQ(this=status, expression=exp.Literal.string("paid")),
+            true=amount,
+        )
+
+    # Declared: the node is not one sqlglot knows as an aggregate.
+    @plugin.function(aggregate=True)
+    def revenue(amount, status):
+        return exp.Anonymous(this="SUM", expressions=[paid(amount, status)])
+
+    # Inferred: the node is an `exp.AggFunc`.
+    @plugin.function
+    def paid_total(amount, status):
+        return exp.Sum(this=paid(amount, status))
+
+    @plugin.function(aggregate=True, natural=True)
+    def net(amount):
+        return exp.Sum(this=exp.Mul(this=amount, expression=exp.Literal.number(2)))
+
+    plugin.macro(
+        "margin(r, c)", "(sum(r) - sum(c)) / nullif(sum(r), 0)", aggregate=True
+    )
+    plugin.builder(
+        "MIDDLE", lambda args: exp.Median(this=args[0]), aggregate=True, natural=True
+    )
+    return plugin
+
+
+AGGREGATES = _aggregates()
+_PAID = "SUM(CASE WHEN status = 'paid' THEN amount END)"
+
+
+def _same(left: str, right: str) -> bool:
+    return sqlglot.parse_one(left, read="duckdb") == sqlglot.parse_one(
+        right, read="duckdb"
+    )
+
+
+class TestAggregates:
+    def _compile(self, query: str, **kwargs) -> str:
+        (sql,) = asql.transpile(query, plugins=[AGGREGATES], **kwargs)
+        return sql
+
+    def test_registry_knows_them(self):
+        from asql.stdlib import REGISTRY
+
+        declared = REGISTRY.extended([AGGREGATES]).aggregate_functions()
+        assert {"REVENUE", "NET", "MARGIN", "MIDDLE"} <= declared
+        assert "PAID_TOTAL" not in declared
+        # ASQL's own are declared the same way, second names included.
+        assert {
+            "SUM",
+            "TOTAL",
+            "AVG",
+            "AVERAGE",
+            "COUNT",
+            "UNIQ",
+            "MIN",
+            "MINIMUM",
+            "MAX",
+            "MAXIMUM",
+        } <= REGISTRY.aggregate_functions()
+        assert "MONTH" not in REGISTRY.aggregate_functions()
+
+    def test_no_name_list_is_left_in_the_parser(self):
+        from asql.dialect.parser import ASQLParser
+
+        assert not hasattr(ASQLParser, "_AGG_BLOCK_FUNCS")
+
+    def test_a_declared_aggregate_opens_a_block_without_an_alias(self):
+        assert _same(
+            self._compile("from orders group by region (revenue(amount, status))"),
+            f"SELECT region, {_PAID} AS revenue_amount FROM orders GROUP BY region",
+        )
+
+    def test_an_inferred_aggregate_does_too(self):
+        assert _same(
+            self._compile("from orders group by region (paid_total(amount, status))"),
+            f"SELECT region, {_PAID} AS paid_total_amount FROM orders GROUP BY region",
+        )
+
+    def test_a_macro_and_a_def(self):
+        assert _same(
+            self._compile("from orders group by region (margin(amount, cost))"),
+            "SELECT region, ((SUM(amount) - SUM(cost)) / NULLIF(SUM(amount), 0)) "
+            "AS margin_amount FROM orders GROUP BY region",
+        )
+        assert _same(
+            asql.transpile(
+                "def paid(a, s) = sum(s = 'paid' ? a : 0)\n"
+                "from orders group by region (paid(amount, status))"
+            )[0],
+            "SELECT region, SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END) "
+            "AS paid_amount FROM orders GROUP BY region",
+        )
+
+    @pytest.mark.parametrize(
+        "block", ["net(amount)", "net amount", "net of amount", "net_amount"]
+    )
+    def test_the_paren_free_spellings_open_a_block(self, block):
+        assert _same(
+            self._compile(f"from orders group by region ({block})"),
+            "SELECT region, SUM(amount * 2) AS net_amount FROM orders GROUP BY region",
+        )
+
+    def test_a_raw_builder(self):
+        assert _same(
+            self._compile("from orders group by region (middle(amount), middle tax)"),
+            "SELECT region, MEDIAN(amount) AS median_amount, MEDIAN(tax) AS median_tax "
+            "FROM orders GROUP BY region",
+        )
+
+    def test_several_and_mixed_with_built_in_ones(self):
+        assert _same(
+            self._compile(
+                "from orders group by region, status "
+                "(sum(amount), revenue(amount, status), #)"
+            ),
+            f"SELECT region, status, SUM(amount) AS sum_amount, {_PAID} AS "
+            "revenue_amount, COUNT(*) AS num FROM orders GROUP BY region, status",
+        )
+
+    def test_order_by_the_alias(self):
+        sql = self._compile(
+            "from orders group by region (revenue(amount, status)) "
+            "order by -revenue_amount"
+        )
+        assert sql.endswith("ORDER BY revenue_amount DESC")
+        sql = self._compile(
+            "from orders group by region (revenue(amount, status) as revenue) "
+            "order by -revenue"
+        )
+        assert sql.endswith("ORDER BY revenue DESC")
+
+    def test_the_alias_follows_the_function_s_template(self):
+        # The written name is the function's name to every alias setting.
+        sql = self._compile(
+            "SET revenue_alias_template = '{prefix}';\n"
+            "from orders group by region (revenue(amount, status)) order by -revenue"
+        )
+        assert _same(
+            sql,
+            f"SELECT region, {_PAID} AS revenue FROM orders GROUP BY region "
+            "ORDER BY revenue DESC",
+        )
+
+    def test_named_in_a_plain_select_too(self):
+        assert _same(
+            self._compile("from orders select revenue(amount, status)"),
+            f"SELECT {_PAID} AS revenue_amount FROM orders",
+        )
+
+    def test_a_later_step_reads_the_name(self):
+        sql = self._compile(
+            "from orders group by region (revenue(amount, status)) "
+            "where revenue_amount > 10"
+        )
+        assert "WHERE revenue_amount > 10" in sql
+
+    def test_a_function_call_as_a_key_is_still_a_key(self):
+        # `month(created_at)` at the end of the keys is a call, not a block.
+        assert _same(
+            self._compile("from orders group by month(created_at)"),
+            asql.transpile("from orders group by month(created_at)")[0],
+        )
+        # A function that is not an aggregate, with a non-aggregate argument.
+        sql = asql.transpile("from orders group by clean (upper(region))")[0]
+        assert "CLEAN(UPPER(region))" in sql
+
+    def test_sqlglot_s_own_aggregates_are_inferred(self):
+        assert _same(
+            asql.transpile("from orders group by region (count_if(amount > 1))")[0],
+            "SELECT region, COUNT_IF(amount > 1) FROM orders GROUP BY region",
+        )
+
+    def test_round_trip(self):
+        from asql.testing import check_plugin
+
+        check_plugin(
+            AGGREGATES,
+            [
+                "from orders group by region (revenue(amount, status))",
+                "from orders group by region (paid_total(amount, status) as p)",
+                "from orders group by region (net amount, margin(amount, cost))",
+            ],
+        )

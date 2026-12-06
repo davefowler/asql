@@ -42,6 +42,10 @@ def arguments_checked(node: exp.Expr) -> exp.Expr:
     return node
 
 
+# On a node a function declared `aggregate=True` built.
+AGGREGATE_META = "asql_aggregate"
+
+
 def takes_dialect(build: Builder) -> bool:
     """Whether a builder has a `dialect` parameter."""
     try:
@@ -78,6 +82,13 @@ class FunctionDef:
     natural: bool = False
     spoken: bool = False
     call: bool = True
+    # The function folds a group of rows into one value. Its name opens an
+    # aggregate block (`group by region (revenue(amount, status))`) and an
+    # unaliased call is named after it. A function whose builder returns a
+    # sqlglot `AggFunc` needs no declaration; this is for one that returns
+    # something else (`exp.Anonymous("SUM", ...)`, an expression of several
+    # aggregates) and for the paren-free spellings in a block (`net amount`).
+    aggregate: bool = False
     # Another registered function this one is a second name for (`total` for
     # `sum`), when the two cannot share one registration. Descriptive only.
     alias_of: str | None = None

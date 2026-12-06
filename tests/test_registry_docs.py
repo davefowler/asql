@@ -155,6 +155,7 @@ def test_plugin_registrations_take_an_example():
         "aliases": [],
         "natural": False,
         "spoken": False,
+        "aggregate": False,
         "doc": "Twice the value.",
         "example": "from t select double(a)",
     }

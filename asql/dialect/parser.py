@@ -611,6 +611,9 @@ class ASQLParser(Parser):
     # paren-free spellings.
     NATURAL_FUNCTIONS: t.ClassVar[dict[str, t.Callable[..., exp.Expr]]]
     SPOKEN_FUNCTIONS: t.ClassVar[dict[tuple[str, ...], t.Callable[..., exp.Expr]]]
+    # The names of the functions registered `aggregate=True`: what opens an
+    # aggregate block without an alias.
+    AGGREGATE_FUNCTIONS: t.ClassVar[frozenset[str]]
 
     @classmethod
     def for_registry(cls, registry: Registry) -> type[ASQLParser]:
@@ -1798,23 +1801,6 @@ class ASQLParser(Parser):
         if self._curr and self._index < end_index:
             self._unexpected("a comma, an operator or the next pipeline step")
 
-    # True aggregate names for unaliased aggregate-block detection. Subset of
-    # NATURAL_AGG_FUNCS: date parts like MONTH are group keys, not aggregates.
-    _AGG_BLOCK_FUNCS = frozenset(
-        {
-            "SUM",
-            "TOTAL",
-            "AVG",
-            "AVERAGE",
-            "COUNT",
-            "UNIQ",
-            "MIN",
-            "MINIMUM",
-            "MAX",
-            "MAXIMUM",
-        }
-    )
-
     def _parse_table(
         self,
         schema: bool = False,
@@ -2221,6 +2207,7 @@ def _bind(
         "FUNCTION_PARSERS": {**Parser.FUNCTION_PARSERS, **registry.function_parsers()},
         "NATURAL_FUNCTIONS": registry.natural_functions(),
         "SPOKEN_FUNCTIONS": registry.spoken_functions(),
+        "AGGREGATE_FUNCTIONS": registry.aggregate_functions(),
         "STEPS": registry.steps,
         "TOKEN_STEPS": registry.token_steps(),
         "WORD_STEPS": registry.word_steps(),

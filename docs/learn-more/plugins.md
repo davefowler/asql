@@ -113,6 +113,52 @@ has: `half amount`, `half of amount` and `half_amount`.
 `mine.macro(signature, body)` is the template form: the body is ASQL, and it
 is what `def` uses.
 
+#### Aggregates
+
+A function that folds a group of rows into one value is an aggregate. One
+whose expansion is a sqlglot aggregate (`exp.Sum`, `exp.Max`, any
+`exp.AggFunc`, or an expression with one in it) is recognised by what it
+returns, and so is a `def` or a macro whose body has an aggregate:
+
+```python
+@mine.function
+def paid_total(amount, status):
+    paid = exp.EQ(this=status, expression=exp.Literal.string("paid"))
+    return exp.Sum(this=exp.If(this=paid, true=amount))
+```
+
+```asql
+from orders group by region (paid_total(amount, status))
+```
+
+`aggregate=True` declares it, on `function`, `builder`, `macro` and
+`function_parser`. Declare a function when
+
+- it returns a node sqlglot does not know as an aggregate, such as
+  `exp.Anonymous("MY_UDAF", ...)`: without the declaration
+  `group by region (my_udaf(x))` reads as a call to a function named `region`;
+- it is `natural=True` and should open a block in its paren-free spellings
+  (`group by region (net amount)`): those are found by name, before anything
+  is built;
+- it should always be named after itself.
+
+```python
+@mine.function(aggregate=True, natural=True)
+def net(amount):
+    return exp.Anonymous(this="NET_OF_FEES", expressions=[amount])
+```
+
+An unaliased call is named as the built-in aggregates are, from the function
+and its first argument: `net(amount)` is `net_amount`, which a later step can
+read (`order by -net_amount`). The alias settings apply to the name as
+written (`SET net_alias_template = '{prefix}'` names it `net`). A function
+that is not declared is named this way only where its expansion has no name
+of its own; `total(amount)`, which expands to `SUM(amount)`, stays
+`sum_amount`.
+
+ASQL's own aggregates are registered the same way, and
+`Registry.aggregate_functions()` lists the declared names.
+
 ### Steps
 
 ```python

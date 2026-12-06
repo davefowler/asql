@@ -33,6 +33,21 @@ def unwrap_spine(key: exp.Expr) -> exp.Expr:
     return key
 
 
+def has_aggregate(node: exp.Expr) -> bool:
+    """Whether `node` computes an aggregate of its own query's rows: an
+    aggregate function that is not a window's and not inside a subquery."""
+    for found in node.find_all(exp.AggFunc):
+        current: exp.Expr = found
+        while current is not node and not isinstance(
+            current.parent, (exp.Window, exp.Query)
+        ):
+            assert current.parent is not None
+            current = current.parent
+        if current is node:
+            return True
+    return False
+
+
 def except_columns(names: set[tuple[str, str]]) -> list[exp.Column]:
     """EXCEPT list entries, qualified as written and in a stable order."""
     return [exp.column(name, table=table or None) for table, name in sorted(names)]

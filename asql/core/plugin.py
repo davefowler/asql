@@ -20,6 +20,7 @@ from asql.core import macros
 from asql.core.context import Context
 from asql.core.diagnostics import ARGUMENT_COUNT, ARGUMENTS_REFUSED, DiagnosticDef
 from asql.core.hooks import (
+    AGGREGATE_META,
     Builder,
     FunctionDef,
     OperatorDef,
@@ -200,6 +201,7 @@ class Plugin:
         name: str | None = None,
         aliases: t.Sequence[str] = (),
         natural: bool = False,
+        aggregate: bool = False,
         doc: str | None = None,
         example: str = "",
     ) -> t.Callable[[F], F]: ...
@@ -211,6 +213,7 @@ class Plugin:
         name: str | None = None,
         aliases: t.Sequence[str] = (),
         natural: bool = False,
+        aggregate: bool = False,
         doc: str | None = None,
         example: str = "",
     ) -> F | t.Callable[[F], F]:
@@ -223,6 +226,9 @@ class Plugin:
             @plugin.function
             def pct(num, den):
                 return 100 * num / exp.Nullif(this=den, expression=exp.Literal.number(0))
+
+        `aggregate=True` declares a function that folds rows into one value
+        (see `FunctionDef.aggregate`).
         """
 
         written_name = fn if isinstance(fn, str) else name
@@ -235,6 +241,7 @@ class Plugin:
                     build=_positional_builder(written, func),
                     aliases=tuple(aliases),
                     natural=natural,
+                    aggregate=aggregate,
                     remember=True,
                     checks_arguments=True,
                     doc=summary(func, doc),
@@ -256,6 +263,7 @@ class Plugin:
         natural: bool = False,
         spoken: bool = False,
         call: bool = True,
+        aggregate: bool = False,
         remember: bool = False,
         alias_of: str | None = None,
         doc: str = "",
@@ -271,6 +279,7 @@ class Plugin:
                 natural=natural,
                 spoken=spoken,
                 call=call,
+                aggregate=aggregate,
                 remember=remember,
                 alias_of=alias_of,
                 doc=doc,
@@ -283,6 +292,7 @@ class Plugin:
         name: str,
         parse: t.Callable[[t.Any], exp.Expr | None],
         *,
+        aggregate: bool = False,
         doc: str | None = None,
         example: str = "",
     ) -> None:
@@ -290,12 +300,22 @@ class Plugin:
         `Parser.FUNCTION_PARSERS` protocol)."""
         self.functions.append(
             FunctionDef(
-                name=name, parse=parse, doc=summary(parse, doc), example=example
+                name=name,
+                parse=parse,
+                aggregate=aggregate,
+                doc=summary(parse, doc),
+                example=example,
             )
         )
 
     def macro(
-        self, signature: str, body: str, *, doc: str | None = None, example: str = ""
+        self,
+        signature: str,
+        body: str,
+        *,
+        aggregate: bool = False,
+        doc: str | None = None,
+        example: str = "",
     ) -> None:
         """Register a template function whose body is ASQL.
 
@@ -309,6 +329,7 @@ class Plugin:
             FunctionDef(
                 name=name,
                 build=macros.template_builder(name, params, body),
+                aggregate=aggregate,
                 remember=True,
                 checks_arguments=True,
                 doc=doc if doc is not None else f"{signature} = {body}",
@@ -662,6 +683,18 @@ class Registry:
             },
         )
 
+    def aggregate_functions(self) -> frozenset[str]:
+        """The NAMEs (second names included) of the functions declared
+        `aggregate=True`."""
+        return self._table(
+            "aggregate_functions",
+            lambda: frozenset(
+                written
+                for written, function in self.functions.items()
+                if function.aggregate
+            ),
+        )
+
     def spoken_functions(self) -> dict[tuple[str, ...], Builder]:
         """(WORD, ...) → builder for the spaced form (`days since x`)."""
         return self._table(
@@ -753,6 +786,7 @@ class Registry:
                 ),
                 "natural": function.natural,
                 "spoken": function.spoken,
+                "aggregate": function.aggregate,
                 "doc": function.doc,
                 "example": function.example,
             }
@@ -864,6 +898,8 @@ def _remembering(written: str, function: FunctionDef) -> Builder:
             )
         if function.checks_arguments:
             arguments_checked(built)
+        if function.aggregate:
+            built.meta[AGGREGATE_META] = True
         return remember_call(written, args, built) if function.remember else built
 
     return builder
