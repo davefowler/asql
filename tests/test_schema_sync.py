@@ -539,6 +539,7 @@ class TestRegistryIsTheSourceOfTruth:
             "description": "Share of a total, in percent.",
             "args": ["num", "den"],
             "returns": "any",
+            "asql_only": True,
             "aliases": ["percent"],
         }
         assert added["safe_divide"]["description"] == (
@@ -613,38 +614,43 @@ class TestRegistryIsTheSourceOfTruth:
             *words["builtins"],
             *words["keywords"],
             *words["grammar"],
+            *(word for phrase in words["phrases"] for word in phrase.split()),
         }
+        # CodeMirror and highlight.js style names that are also ASQL words,
+        # and the literal `null` (of `is null`).
+        styles = {"number", "def", "null"}
         for script in (
             VOCABULARY_JS.with_name("asql-mode.js"),
             DOCS_VOCABULARY_JS.with_name("asql-lang.js"),
         ):
             text = script.read_text()
             assert "ASQL_VOCABULARY" in text
-            for line in text.splitlines():
-                # One quoted word is a token style (`return "number"`); a
-                # line of several is a list.
-                quoted = set(re.findall(r"""['"]([a-z_ ]+)['"]""", line))
-                assert len(quoted & named) < 2, f"{script.name} lists words: {line}"
-                # A name spelled into a pattern: `/\b(sum|avg|count)\b/`.
-                piped = set(re.findall(r"[a-z_]+", line)) if "|" in line else set()
-                assert len(piped & set(words["functions"])) < 3, (
-                    f"{script.name} lists functions: {line}"
-                )
+            # Comments describe the language in its own words.
+            code = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+            code = "\n".join(
+                line for line in code.splitlines() if not line.lstrip().startswith("//")
+            )
+            # A quoted word of the language, however the list is laid out.
+            # The few allowed are token styles the script returns.
+            quoted = set(re.findall(r"""['"]([a-z_ ]+)['"]""", code)) & named
+            assert quoted <= styles, f"{script.name} lists {sorted(quoted - styles)}"
+            # A word spelled into a pattern: `/^group\s+by/`, `(sum|avg)`.
+            in_patterns = set(
+                re.findall(r"(?<![A-Za-z_.$])([a-z_]+)(?=\\+s[+*]|\|[a-z(])", code)
+            ) | set(re.findall(r"(?:\\+s[+*]|[a-z)]\|)([a-z_]+)", code))
+            assert not in_patterns & named, (
+                f"{script.name} spells {sorted(in_patterns & named)} into a pattern"
+            )
 
     def test_vocabulary_names_every_word_once(self):
         from asql.editor import vocabulary
         from asql.stdlib import REGISTRY
 
         words = vocabulary()
-        assert set(words) == {
-            "keywords",
-            "phrases",
-            "functions",
-            "grammar",
-            "units",
-            "builtins",
-        }
-        assert {"day", "days", "hours"} <= set(words["units"])
+        assert set(words) == {"keywords", "phrases", "functions", "grammar", "builtins"}
+        # A relative date, for each unit the syntax reads.
+        assert {"day ago", "days ago", "hours ago"} <= set(words["phrases"])
+        assert "quarters ago" not in words["phrases"]
         # A word the registry names is not also written as a grammar word,
         # and SQL's functions are the ones the registry does not register.
         assert not set(words["grammar"]) & set(words["keywords"])
@@ -703,3 +709,26 @@ class TestRegistryIsTheSourceOfTruth:
         assert spine_helpers.DATE_TRUNC_FUNCTIONS - {"date_trunc"} == set(
             spine_helpers.TRUNC_TO_INTERVAL
         )
+
+    def test_grammar_phrases_are_in_the_vocabulary(self):
+        from asql.editor import GRAMMAR_PHRASES, vocabulary
+
+        phrases = set(vocabulary()["phrases"])
+        assert set(GRAMMAR_PHRASES) <= phrases
+        assert {"not in", "is not null", "stash as", "group by"} <= phrases
+
+    def test_vscode_function_pattern_names_no_step(self):
+        """The steps pattern is tried first, so a step's word in the function
+        pattern could never match."""
+        import re
+
+        from asql.editor import vscode_grammar
+
+        repository = vscode_grammar()["repository"]
+        steps = re.compile(repository["steps"]["patterns"][0]["match"])
+        functions = repository["functions"]["patterns"][0]["match"]
+        listed = re.search(r"\\b\((.*?)\)", functions).group(1).split("|")
+        assert len(listed) > 50
+        taken = [name for name in listed if steps.fullmatch(name)]
+        assert not taken, taken
+        assert "coalesce" in listed and "days_since" in listed

@@ -44,6 +44,14 @@ GRAMMAR_WORDS = (
 )  # fmt: skip
 
 
+# Words of the grammar that are read together. A relative date (`7 days
+# ago`) is one too, for each unit the syntax takes.
+GRAMMAR_PHRASES = (
+    "dense rank", "from now", "is not", "is not null", "is null", "not in",
+    "stash as",
+)  # fmt: skip
+
+
 def _sql_functions() -> set[str]:
     """SQL's own functions and aggregates, as the visual editor lists them."""
     from asql.ui_schema import OVERLAY_PATH
@@ -60,11 +68,11 @@ def vocabulary(registry: Registry | None = None) -> dict[str, list[str]]:
     """Words by role, lowercase and sorted.
 
     From the registry: `keywords` (the words of steps and word operators),
-    `phrases` (those of more than one word, whole: `group by`, `starts
-    with`) and `functions` (names and aliases). `units` are the words of a
-    relative date (`7 days ago`), from the syntax that reads them. Written
-    by hand, less whatever the registry already names: `grammar`
-    (`GRAMMAR_WORDS`) and `builtins` (SQL's own functions).
+    `functions` (names and aliases) and the `phrases` among the keywords
+    (`group by`, `starts with`). The phrases also hold the grammar's own
+    (`GRAMMAR_PHRASES`) and a relative date for each unit the syntax reads
+    (`days ago`). Written by hand, less whatever the registry already
+    names: `grammar` (`GRAMMAR_WORDS`) and `builtins` (SQL's own functions).
     """
     from asql.stdlib.syntax import TIME_UNITS
 
@@ -83,10 +91,15 @@ def vocabulary(registry: Registry | None = None) -> dict[str, list[str]]:
         functions.update(function["aliases"])
     return {
         "keywords": sorted(keywords),
-        "phrases": sorted(s for s in spellings if " " in s),
+        "phrases": sorted(
+            {
+                *(spelling for spelling in spellings if " " in spelling),
+                *GRAMMAR_PHRASES,
+                *(f"{unit} ago" for unit in TIME_UNITS),
+            }
+        ),
         "functions": sorted(functions),
         "grammar": sorted(set(GRAMMAR_WORDS) - keywords),
-        "units": sorted(TIME_UNITS),
         "builtins": sorted(_sql_functions() - functions),
     }
 
@@ -134,7 +147,12 @@ def vscode_grammar(registry: Registry | None = None) -> dict[str, t.Any]:
         for operator in position
     ]
     words = vocabulary(registry)
-    functions = [*words["functions"], *words["builtins"]]
+    # The steps pattern is tried first: a word it takes (`left`, `rank`)
+    # could never match as a function.
+    taken = {step.lower() for step in steps}
+    functions = [
+        name for name in (*words["functions"], *words["builtins"]) if name not in taken
+    ]
     return {
         "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
         "$comment": "Generated from the ASQL registry by `just vocabulary`. Do not edit.",

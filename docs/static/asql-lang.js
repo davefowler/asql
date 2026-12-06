@@ -92,17 +92,12 @@
       relevance: 10
     };
 
-    // Phrases: the registry's (`group by`, `starts with`, `day of week`)
-    // and those of the grammar itself.
-    const units = alternation(words('units'));
-    const ASQL_GRAMMAR_PHRASES =
-      'not\\s+in|is\\s+not\\s+null|is\\s+null|is\\s+not|stash\\s+as|' +
-      'dense\\s+rank|from\\s+now' + (units ? '|(?:' + units + ')\\s+ago' : '');
+    // Phrases, each one keyword: the vocabulary's.
     const phrases = alternation(words('phrases'));
     const ASQL_MULTIWORD_KEYWORDS = {
       className: 'keyword',
-      begin: new RegExp(
-        '\\b(' + (phrases ? phrases + '|' : '') + ASQL_GRAMMAR_PHRASES + ')\\b', 'i'),
+      // With no vocabulary loaded, a pattern that matches nothing.
+      begin: new RegExp(phrases ? '\\b(' + phrases + ')\\b' : '(?!)', 'i'),
       relevance: 10
     };
 
