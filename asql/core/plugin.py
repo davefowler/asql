@@ -21,7 +21,6 @@ from asql.core import macros
 from asql.core.context import Context
 from asql.core.diagnostics import ARGUMENT_COUNT, ARGUMENTS_REFUSED, DiagnosticDef
 from asql.core.hooks import (
-    AGGREGATE_META,
     Builder,
     FunctionDef,
     OperatorDef,
@@ -32,6 +31,7 @@ from asql.core.hooks import (
     SyntaxDef,
     TableDef,
     arguments_checked,
+    declare_aggregate,
     summary,
     takes_dialect,
 )
@@ -1044,7 +1044,7 @@ def _remembering(written: str, function: FunctionDef) -> Builder:
         if function.checks_arguments:
             arguments_checked(built)
         if function.aggregate:
-            built.meta[AGGREGATE_META] = True
+            declare_aggregate(built, args)
         return remember_call(written, args, built) if function.remember else built
 
     return builder

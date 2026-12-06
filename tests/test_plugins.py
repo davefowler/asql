@@ -231,6 +231,22 @@ class TestSteps:
 
         assert set(STAGE_BEFORE) == WRITES
 
+    def test_the_documented_staging_table_is_the_table(self):
+        import re
+        from pathlib import Path
+
+        from asql.dialect.staging import STAGE_BEFORE
+
+        page = Path(__file__).parent.parent / "docs" / "learn-more" / "plugins.md"
+        documented = {}
+        for line in page.read_text().splitlines():
+            cells = [cell.strip() for cell in line.strip("|").split("|")]
+            names = re.findall(r'`"(\w+)"`', cells[0])
+            if line.startswith('| `"') and len(cells) == 3:
+                for name in names:
+                    documented[name] = frozenset(re.findall(r"`(\w+)`", cells[2]))
+        assert documented == dict(STAGE_BEFORE)
+
     def test_step_completes_the_select_it_follows(self):
         assert self.compile(
             "from orders group by region ( sum(amount) as revenue ) top 5 by revenue"
@@ -906,6 +922,18 @@ def _udaf() -> asql.Plugin:
 
 
 _ITEMS = "from orders & order_items on orders.order_id = order_items.order_id "
+_MOST = "(from orders select max(cost))"
+
+
+def _without_parentheses(outcome: str) -> str:
+    """An outcome with the parentheses a plugin function puts around an
+    argument taken out; an error code as it is."""
+    if outcome.startswith(("ERR-", "WARN-")):
+        return outcome
+    tree = sqlglot.parse_one(outcome, read="duckdb")
+    return tree.transform(
+        lambda node: node.this if isinstance(node, exp.Paren) else node
+    ).sql("duckdb")
 
 
 class TestADeclaredAggregateIsOneEverywhere:
@@ -932,27 +960,14 @@ class TestADeclaredAggregateIsOneEverywhere:
     @pytest.mark.parametrize(
         ("query", "write", "schema"),
         [
-            # (a) alias reuse: an alias read by a later item of the block, by
-            # an aggregate, in HAVING; a target without lateral aliases
-            (
-                "from orders group by customer_id (AGG(cost) as c, c * 2 as d)",
-                "postgres",
-                False,
-            ),
+            # Each of these differs from the built-in without the helper
+            # (`is_aggregate` answering for `exp.AggFunc` alone).
+            # (a) alias reuse: an alias read inside an aggregate, on a target
+            # without lateral aliases
             ("from orders select cost as c, AGG(c) as total", "postgres", False),
             (
-                "from orders select AGG(cost) as total, total / count(*) as each",
+                f"from orders select cost as c, AGG(c + {_MOST}) as total",
                 "postgres",
-                False,
-            ),
-            (
-                "from orders group by customer_id (AGG(cost) as c) having c > 5",
-                "postgres",
-                False,
-            ),
-            (
-                "from orders select cost * 2 as c, AGG(c) as total, total + 1 as more",
-                "duckdb",
                 False,
             ),
             # (b) fan-out: the one side's aggregate over a join that repeats
@@ -977,7 +992,12 @@ class TestADeclaredAggregateIsOneEverywhere:
             ),
             (
                 _ITEMS
-                + "group by orders.customer_id (count(*) as n) having AGG(orders.shipping_cost) > 1",
+                + "group by order_items.product_id (AGG(orders.shipping_cost) as ship)",
+                "duckdb",
+                True,
+            ),
+            (
+                _ITEMS + f"select AGG(orders.shipping_cost + {_MOST}) as ship",
                 "duckdb",
                 True,
             ),
@@ -985,19 +1005,56 @@ class TestADeclaredAggregateIsOneEverywhere:
             ("from orders group by AGG(cost)", "duckdb", False),
             ("from orders limit 3 select AGG(cost) as total", "duckdb", False),
             ("from orders order by cost select AGG(cost) as total", "duckdb", False),
+            ("from orders offset 2 select AGG(cost) as total", "duckdb", False),
+            # (d) an argument with an aggregate of its own in it (a scalar
+            # subquery's) is still the argument of one aggregate call
+            (f"from orders group by AGG(cost + {_MOST})", "duckdb", False),
             (
-                "from orders group by customer_id (AGG(cost) as c) where c > 5",
+                f"from orders limit 3 select AGG(cost + {_MOST}) as total",
                 "duckdb",
                 False,
             ),
-            ("from orders select customer_id, AGG(cost)", "duckdb", False),
-            ("from orders where cost > AGG(cost)", "duckdb", False),
+            (
+                f"from orders order by cost select AGG(cost + {_MOST}) as total",
+                "duckdb",
+                False,
+            ),
+            (
+                f"from orders limit 3 select AGG(case when cost > {_MOST} then 1 end) "
+                "as total",
+                "duckdb",
+                False,
+            ),
         ],
     )
     def test_as_a_built_in_aggregate(self, query: str, write: str, schema: bool):
         declared = self._outcome(query, "my_agg", write, schema)
         built_in = self._outcome(query, "stddev", write, schema)
-        assert declared == built_in
+        assert _without_parentheses(declared) == _without_parentheses(built_in)
+
+    def test_an_expansion_made_of_aggregates_is_its_parts(self):
+        # `(sum(r) - sum(c)) / sum(r)` is not one aggregate call: the sums
+        # are, and each is found as one (here, by the alias pass).
+        plugin = asql.Plugin("margin")
+
+        @plugin.function(aggregate=True)
+        def margin(revenue, cost):
+            return exp.Div(
+                this=exp.paren(
+                    exp.Sub(this=exp.Sum(this=revenue), expression=exp.Sum(this=cost))
+                ),
+                expression=exp.Sum(this=revenue.copy()),
+            )
+
+        (sql,) = asql.transpile(
+            "from orders select cost as c, margin(c, c) as m",
+            write="postgres",
+            plugins=[plugin],
+        )
+        # The alias is read inside each sum, as inside a built-in one: no
+        # stage for `c`, as an aggregate that hid its parts would need.
+        assert "WITH" not in sql
+        assert sql.count("SUM(cost)") == 3
 
     def test_what_those_are(self):
         # So that the comparison above is not of two wrong answers.

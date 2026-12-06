@@ -42,23 +42,57 @@ def arguments_checked(node: exp.Expr) -> exp.Expr:
     return node
 
 
-# On a node a function declared `aggregate=True` built.
+# On a node a function declared `aggregate=True` built: "call" when the
+# node is one aggregate call, "parts" when it is an expression made of
+# sqlglot aggregates (see `declare_aggregate`).
 AGGREGATE_META = "asql_aggregate"
+
+
+def declare_aggregate(built: exp.Expr, args: t.Sequence[t.Any]) -> exp.Expr:
+    """Mark what a function declared `aggregate=True` built from `args`.
+
+    Decided here, where the arguments can still be told from what the
+    function wrote around them: `exp.Anonymous("MY_AGG", [x])` is one
+    aggregate call whatever `x` is (`my_agg(cost + (from t select max(c)))`
+    has an aggregate in its argument, not in itself), and
+    `(sum(r) - sum(c)) / sum(r)` is an expression whose parts are aggregates.
+    """
+    given = [arg for arg in args if isinstance(arg, exp.Expr)]
+
+    def own(node: exp.Expr) -> t.Iterator[exp.Expr]:
+        # The nodes of `node` the function wrote: not an argument (the node
+        # it was given, or a copy of it), nor anything in one.
+        if any(node is arg or node == arg for arg in given):
+            return
+        yield node
+        for child in node.iter_expressions():
+            yield from own(child)
+
+    made_of_aggregates = any(isinstance(node, exp.AggFunc) for node in own(built))
+    built.meta[AGGREGATE_META] = "parts" if made_of_aggregates else "call"
+    return built
+
+
+def is_declared_aggregate(node: exp.Expr) -> bool:
+    """Whether a function declared `aggregate=True` built `node`, be it one
+    aggregate call or an expression of several (what names it: its call)."""
+    meta = node._meta
+    return bool(meta and meta.get(AGGREGATE_META))
 
 
 def is_aggregate(node: exp.Expr) -> bool:
     """Whether `node` is an aggregate call: the one answer for every pass.
 
     It is a sqlglot `AggFunc`, or what a function registered `aggregate=True`
-    built when that has no `AggFunc` in it (`exp.Anonymous("MY_AGG", ...)`, a
-    warehouse's own aggregate). A declared expansion made of sqlglot
-    aggregates (`(sum(r) - sum(c)) / sum(r)`) is not one aggregate: its
-    parts are, and they are found as such.
+    built when the function wrote no `AggFunc` of its own
+    (`exp.Anonymous("MY_AGG", ...)`, a warehouse's own aggregate). A declared
+    expansion made of sqlglot aggregates (`(sum(r) - sum(c)) / sum(r)`) is
+    not one aggregate: its parts are, and they are found as such.
     """
     if isinstance(node, exp.AggFunc):
         return True
     meta = node._meta
-    return bool(meta and meta.get(AGGREGATE_META)) and node.find(exp.AggFunc) is None
+    return meta is not None and meta.get(AGGREGATE_META) == "call"
 
 
 def find_aggregates(node: exp.Expr) -> t.Iterator[exp.Expr]:
