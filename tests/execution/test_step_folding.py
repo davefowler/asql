@@ -252,8 +252,14 @@ BOUND: dict[str, tuple[frozenset[str], str, str]] = {
     "HAVING": (frozenset({"GROUP BY", "SPINE"}), "having", "where"),
 }
 
-# Steps after which `limit` / `offset` pick rows in an order no one chose.
-RANDOM_ORDER = frozenset({"SAMPLE"})
+# Steps after which `limit` / `offset` pick rows in an order no one chose:
+# a sample, and the join a spine is (a `group by` alone comes back from
+# DuckDB in one order in both forms; the join does not).
+RANDOM_ORDER = frozenset({"SAMPLE", "SPINE"})
+# This spine has a row for each day and group, most with no row of `t`
+# behind them: `val` and `id` are NULL there, and those rows tie in every
+# ordering used here, like the rows of `REPEATS_ROWS`.
+FILLS_GAPS = frozenset({"spine by d, grp (sum(val) as val, min(id) as id)"})
 PAGING = frozenset({"LIMIT", "OFFSET"})
 # `recurse` with no `where` before it starts from every row and returns a
 # row once for each ancestor it has: rows alike but for `_level`, which tie
@@ -527,7 +533,9 @@ def arbitrary_pick(steps: Steps, cuts: t.Collection[int] = ()) -> bool:
     for position, step in enumerate(steps):
         if repeated and step.keyword in ORDER_SENSITIVE:
             return True
-        repeated = repeated or step.keyword in REPEATS_ROWS
+        repeated = (
+            repeated or step.keyword in REPEATS_ROWS or step.known_as in FILLS_GAPS
+        )
         if step.keyword in RANDOM_ORDER:
             shuffled = True
         elif step.known_as in ORDERING:
@@ -862,85 +870,6 @@ COMPLETES: dict[Key, str] = {
 # Compiler bugs that are known and open. Strict: a fix has to remove the entry.
 XFAIL: dict[Key, str] = {
     # <known>
-    (
-        "dense rank by -id as dr{n}",
-        "spine by d, grp (sum(val) as val, min(id) as id)",
-        "limit 3",
-    ): "different rows",
-    (
-        "extend running_sum(val) over (order by id) as rs{n}",
-        "select sum(val) as val, min(id) as id, max(grp) as grp",
-        "order by -abs(val), id",
-    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
-    (
-        "group by grp (sum(val) as val, min(id) as id)",
-        "order by -abs(val), id",
-    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
-    ("limit 50%", "offset 2"): "different rows",
-    ("offset 2", "limit 50%"): "different rows",
-    ("order by -val, id", "offset 2", "limit 50%"): "different rows",
-    ("order by val desc nulls last, id", "offset 2", "limit 50%"): "different rows",
-    (
-        "qualify row_number() over (partition by grp order by -val, id) = 1",
-        "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
-        "skip2()",
-    ): "different rows",
-    ("replace val with 100 - val", "order by -abs(val), id"): "different order",
-    ("select id, grp, 100 - val as val", "order by -abs(val), id"): "different order",
-    (
-        "select id, grp, val",
-        "replace val with sum(val) over (partition by grp)",
-        "order by -abs(val), id",
-    ): "different order",
-    (
-        "select sum(val) as val, min(id) as id, max(grp) as grp",
-        "order by -abs(val), id",
-    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
-    (
-        "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
-        "left outer join u as u{n} on grp = u{n}.g",
-        "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
-    ): "the second form is refused (ERR-SPINE-OUTSIDE-GROUP-BY: error[ERR-SPINE-OUTSIDE-GROUP-BY]: spine(...) marks a ",
-    (
-        "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
-        "order by -abs(val), id",
-    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
-    (
-        "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
-        "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
-    ): "the second form is refused (ERR-SPINE-OUTSIDE-GROUP-BY: error[ERR-SPINE-OUTSIDE-GROUP-BY]: spine(...) marks a ",
-    (
-        "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
-        "spine by d, grp (sum(val) as val, min(id) as id)",
-    ): "the second form is refused (ERR-SPINE-OUTSIDE-GROUP-BY: error[ERR-SPINE-OUTSIDE-GROUP-BY]: spine(...) marks a ",
-    (
-        "spine by d, grp (sum(val) as val, min(id) as id)",
-        "extend val * 2 as x{n}",
-        "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
-    ): "the second form is refused (ERR-SPINE-OUTSIDE-GROUP-BY: error[ERR-SPINE-OUTSIDE-GROUP-BY]: spine(...) marks a ",
-    (
-        "spine by d, grp (sum(val) as val, min(id) as id)",
-        "order by -abs(val), id",
-        "pivot sum(w) by kind values ('x', 'y')",
-    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
-    (
-        "spine by d, grp (sum(val) as val, min(id) as id)",
-        "order by val desc nulls last, id",
-        "extend row_number() over (order by -val, id) as rw{n}",
-    ): "different rows",
-    (
-        "spine by d, grp (sum(val) as val, min(id) as id)",
-        "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
-    ): "the second form is refused (ERR-SPINE-OUTSIDE-GROUP-BY: error[ERR-SPINE-OUTSIDE-GROUP-BY]: spine(...) marks a ",
-    (
-        "spine by d, grp (sum(val) as val, min(id) as id)",
-        "spine by d, grp (sum(val) as val, min(id) as id)",
-    ): "the second form is refused (ERR-SPINE-OUTSIDE-GROUP-BY: error[ERR-SPINE-OUTSIDE-GROUP-BY]: spine(...) marks a ",
-    (
-        "top 2 by id",
-        "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
-        "limit 50%",
-    ): "different rows",
     # </known>
 }
 
@@ -1066,7 +995,7 @@ class TestFoldingContract:
                 assert set(key) <= known, key
         for key in XFAIL:
             assert set(key) <= {step.text for step in steps}, key
-        assert set(ORDERING) <= known
+        assert set(ORDERING) | PICKS_ANY | FILLS_GAPS <= known
         assert set(VARIANTS) <= set(REGISTRY.steps)
         assert {keyword for keyword, _ in DEFS.values()} <= set(REGISTRY.steps)
         assert {body for _, body in DEFS.values()} <= known
@@ -1637,3 +1566,101 @@ class TestRecurseOverARecurse:
         )
         relation = con.sql(asql.transpile(query)[0])
         assert {"depth", "_level"} <= set(relation.columns)
+
+
+class TestAPercentLimitBesideAnOffset:
+    """`limit 50%` is half of the rows it is given. SQL's LIMIT 50% OFFSET 2
+    is half of the whole table, counted from the third row, whichever of the
+    two was written first."""
+
+    def test_offset_then_half_of_what_is_left(
+        self, con: duckdb.DuckDBPyConnection
+    ) -> None:
+        sql = asql.transpile("from t order by id offset 2 limit 50% select id")[0]
+        assert [row[0] for row in con.sql(sql).fetchall()] == [3, 4, 5, 6, 7]
+
+    def test_half_then_offset(self, con: duckdb.DuckDBPyConnection) -> None:
+        sql = asql.transpile("from t order by id limit 50% offset 2 select id")[0]
+        assert [row[0] for row in con.sql(sql).fetchall()] == [3, 4, 5, 6]
+
+    def test_a_row_count_still_pairs_with_an_offset(self) -> None:
+        sql = asql.transpile("from t order by id offset 2 limit 5")[0]
+        assert "WITH" not in sql
+
+
+class TestADistinctAfterADistinctOn:
+    """`distinct on (k)` keeps a row for each `k`. A `distinct` after it
+    reads those rows; it replaced the `on`, and every row came back."""
+
+    @pytest.mark.parametrize(
+        "steps",
+        [
+            "distinct on (grp) distinct",
+            "distinct on (grp) select distinct *",
+            "select distinct on (grp) * distinct",
+        ],
+    )
+    def test_reads_the_rows_it_kept(
+        self, con: duckdb.DuckDBPyConnection, steps: str
+    ) -> None:
+        groups = len(con.sql("select distinct grp from t").fetchall())
+        assert len(con.sql(asql.transpile(f"from t {steps}")[0]).fetchall()) == groups
+
+    def test_a_second_on_is_a_stage_too(self) -> None:
+        (sql,) = asql.transpile("from t distinct on (grp) distinct on (val)")
+        inner = sqlglot.parse_one(sql, read="duckdb").find(exp.CTE)
+        assert inner is not None and inner.this.args["distinct"].args.get("on")
+
+    def test_a_plain_distinct_twice_is_one(self) -> None:
+        assert asql.transpile("from t distinct distinct on (grp)") == [
+            "SELECT DISTINCT ON (grp) * FROM t"
+        ]
+
+
+class TestAnOrderKeyComputedFromAColumnTheSelectRenamed:
+    """`select 100 - val as val order by -abs(val)` sorts the rows of the
+    select: by the new `val`. DuckDB reads a name inside an ORDER BY
+    expression as the table's column first (other targets were given the
+    expression already), so the two disagreed, and a grouped query failed."""
+
+    def test_sorts_by_the_new_value(self, con: duckdb.DuckDBPyConnection) -> None:
+        query = "from t select id, 100 - val as val order by -abs(val), id limit 3"
+        staged = "from t select id, 100 - val as val stash as s order by -abs(val), id limit 3"
+        assert _rows_in_order(con, query) == _rows_in_order(con, staged)
+
+    def test_after_a_group_by(self, con: duckdb.DuckDBPyConnection) -> None:
+        # Was: column "val" must appear in the GROUP BY clause.
+        query = "from t group by grp (sum(val) as val) order by -abs(val), grp"
+        values = [value for _, value in _rows_in_order(con, query)]
+        assert values == sorted(values, reverse=True)
+
+    def test_an_alias_of_an_alias(self, con: duckdb.DuckDBPyConnection) -> None:
+        query = (
+            "from t select id, 100 - val as val, val * 2 as twice "
+            "order by -abs(twice), id limit 3"
+        )
+        staged = query.replace(" order by", " stash as s order by")
+        assert _rows_in_order(con, query) == _rows_in_order(con, staged)
+
+    def test_a_key_that_is_the_alias_alone_is_left(self) -> None:
+        (sql,) = asql.transpile("from t select id, val + 1 as v2 order by -v2")
+        assert sql == "SELECT id, val + 1 AS v2 FROM t ORDER BY v2 DESC"
+
+
+def _rows_in_order(
+    con: duckdb.DuckDBPyConnection, query: str
+) -> list[tuple[t.Any, ...]]:
+    return con.sql(asql.transpile(query)[0]).fetchall()
+
+
+class TestASpineOverAQueryWithASpine:
+    def test_in_parentheses_is_the_same_as_after_it(
+        self, con: duckdb.DuckDBPyConnection
+    ) -> None:
+        # Was ERR-SPINE-OUTSIDE-GROUP-BY: the outer spine was built first,
+        # around a copy of the inner one nothing went back for.
+        inner = "spine by d, grp (sum(val) as val)"
+        outer = "spine by d (sum(val) as val) order by d"
+        nested = _rows_in_order(con, f"from (from t {inner}) {outer}")
+        assert nested == _rows_in_order(con, f"from t {inner} {outer}")
+        assert nested

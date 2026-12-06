@@ -145,16 +145,31 @@ def limit(p: ASQLParser, query: exp.Query) -> exp.Query:
     limit_ = p._parse_limit(skip_limit_token=True)
     if limit_ is None:
         p.raise_coded(dx.MISSING_NUMBER, after="limit")
-    if query.args.get("limit") or query.meta.get(staging.PAGED_BY_STEP):
+    if (
+        query.args.get("limit")
+        or query.meta.get(staging.PAGED_BY_STEP)
+        or (query.args.get("offset") and _is_a_share(limit_))
+    ):
         query = _stage_in_order(p, query, "limit")
     return query.limit(limit_, copy=False)
+
+
+def _is_a_share(limit_: exp.Expr | None) -> bool:
+    """`limit 50%`: a share of the rows it is given, not a count. Beside an
+    OFFSET, SQL takes the share of all the rows and skips after."""
+    options = limit_.args.get("limit_options") if limit_ is not None else None
+    return options is not None and bool(options.args.get("percent"))
 
 
 def offset(p: ASQLParser, query: exp.Query) -> exp.Query:
     """`offset N`. With the `limit` before or after it, it is SQL's pair
     (skip N, then keep); a second offset skips rows of what the first left."""
     number = _number(p, "offset")
-    if query.args.get("offset") or query.meta.get(staging.PAGED_BY_STEP):
+    if (
+        query.args.get("offset")
+        or query.meta.get(staging.PAGED_BY_STEP)
+        or _is_a_share(query.args.get("limit"))
+    ):
         query = _stage_in_order(p, query, "offset")
     return query.offset(number, copy=False)
 
@@ -195,7 +210,7 @@ def select(p: ASQLParser, query: exp.Query) -> exp.Query:
             query = p.stage_for(query, "window")
     if distinct_ is not None:
         # `limit 2 select distinct a`: the distinct `a` of the two rows.
-        query = p.stage_for(query, "distinct")
+        query = _past_a_distinct_on(p, p.stage_for(query, "distinct"))
         query.set("distinct", distinct_)
 
     p.apply_star_column_override(expressions, staging.pipe_cte_output_columns(query))
@@ -205,7 +220,19 @@ def select(p: ASQLParser, query: exp.Query) -> exp.Query:
 
 def distinct(p: ASQLParser, query: exp.Query) -> exp.Query:
     """Parse DISTINCT / DISTINCT ON (...) for ASQL pipelines."""
-    query.set("distinct", _parse_distinct(p))
+    distinct_ = _parse_distinct(p)
+    query = _past_a_distinct_on(p, query)
+    query.set("distinct", distinct_)
+    return query
+
+
+def _past_a_distinct_on(p: ASQLParser, query: exp.Query) -> exp.Query:
+    """`distinct on (k) distinct`: the second reads the row kept for each
+    `k`, so the first is closed into a stage. (A plain `distinct` before
+    another changes nothing the second would not, and stays.)"""
+    earlier = query.args.get("distinct")
+    if earlier is not None and earlier.args.get("on"):
+        return p.close_stage(query)
     return query
 
 

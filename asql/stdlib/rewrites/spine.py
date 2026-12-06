@@ -127,7 +127,9 @@ def transform_spine_expressions(
     """
     # A pipeline step after the aggregate block moves the block into a CTE, so the
     # Spine can sit in a nested SELECT rather than the root.
-    for select in list(stmt.find_all(exp.Select)):
+    # Innermost first: the spine of an outer SELECT is built around a copy
+    # of the query it reads (`from (from t spine by ...) spine by ...`).
+    for select in reversed(list(stmt.find_all(exp.Select))):
         group = select.args.get("group")
         if group is None or not any(_spine_of(g) for g in group.expressions):
             continue
