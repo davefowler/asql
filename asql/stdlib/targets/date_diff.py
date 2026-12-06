@@ -24,6 +24,7 @@ import typing as t
 
 from sqlglot import exp
 
+from asql import date_differences
 from asql.errors import ASQLDialectError
 
 ELAPSED_SECONDS = {
@@ -45,6 +46,18 @@ def unit_of(node: exp.DateDiff) -> str:
     return (node.text("unit") or "DAY").upper()
 
 
+def _native(node: exp.Expr) -> exp.Expr:
+    """A DATEDIFF this pass wrote for the target to evaluate as its own (a
+    piece of a whole-unit difference, or one the target already counts that
+    way): not to be rewritten again."""
+    return t.cast(exp.Expr, date_differences.mark(node, date_differences.TARGET))
+
+
+def is_native(node: exp.Expr) -> bool:
+    """Whether a DATEDIFF is one this pass left to the target."""
+    return date_differences.counts(node) == date_differences.TARGET
+
+
 def _number(value: int) -> exp.Expr:
     return exp.Literal.number(value)
 
@@ -55,8 +68,8 @@ _date_trunc: t.Callable[..., exp.Expr] = exp.DateTrunc
 
 def _var_diff(unit: str) -> Binary:
     """The target's own DATEDIFF, which sqlglot spells for it."""
-    return lambda end, start: exp.DateDiff(
-        this=end.copy(), expression=start.copy(), unit=exp.var(unit)
+    return lambda end, start: _native(
+        exp.DateDiff(this=end.copy(), expression=start.copy(), unit=exp.var(unit))
     )
 
 
@@ -124,10 +137,14 @@ def _microseconds_into_month(operand: Unary) -> Unary:
     boundary count is the elapsed time."""
 
     def in_month(x: exp.Expr) -> exp.Expr:
-        return exp.DateDiff(
-            this=operand(x),
-            expression=_date_trunc(this=operand(x), unit=exp.Literal.string("MONTH")),
-            unit=exp.var("MICROSECOND"),
+        return _native(
+            exp.DateDiff(
+                this=operand(x),
+                expression=_date_trunc(
+                    this=operand(x), unit=exp.Literal.string("MONTH")
+                ),
+                unit=exp.var("MICROSECOND"),
+            )
         )
 
     return in_month
@@ -158,12 +175,21 @@ _DUCKDB = _Target(
 # is 1; Redshift's reference says as much in those words). In seconds
 # that is the elapsed time up to the sub-second remainder, and `/` then TRUNC
 # is truncation on both (Redshift's sqlglot spelling divides as DOUBLE).
-_BOUNDARY_COUNTING = _Target(
+_SNOWFLAKE = _Target(
     seconds=_var_diff("SECOND"),
     divide=_truncated,
     months=_var_diff("MONTH"),
     in_month=_microseconds_into_month(_same),
 )
+
+
+def _bigint_truncated(dividend: exp.Expr, divisor: int) -> exp.Expr:
+    return exp.cast(_truncated(dividend, divisor), exp.DataType.Type.BIGINT)
+
+
+# Redshift's DATEDIFF returns BIGINT; sqlglot spells the division for it as
+# DOUBLE PRECISION, so the truncated quotient is cast back to BIGINT.
+_REDSHIFT = dataclasses.replace(_SNOWFLAKE, divide=_bigint_truncated)
 
 
 def _bigquery_timestamp(x: exp.Expr) -> exp.Expr:
@@ -243,8 +269,8 @@ _SQLITE = _Target(
 
 _TARGETS = {
     "duckdb": _DUCKDB,
-    "snowflake": _BOUNDARY_COUNTING,
-    "redshift": _BOUNDARY_COUNTING,
+    "snowflake": _SNOWFLAKE,
+    "redshift": _REDSHIFT,
     "bigquery": _BIGQUERY,
     "sqlite": _SQLITE,
 }
@@ -283,8 +309,32 @@ def _postgres(unit: str, end: exp.Expr, start: exp.Expr) -> exp.Expr | None:
     return exp.cast(exp.func("TRUNC", elapsed), exp.DataType.Type.BIGINT)
 
 
+# Calls that give a new value each time they are evaluated, by any target's
+# name for them. `now()` and CURRENT_TIMESTAMP are one value per statement
+# everywhere; PostgreSQL's clock_timestamp() and timeofday(), MySQL's
+# SYSDATE() and SQL Server's SYSDATETIME() family read the clock at each call.
 _VOLATILE_CALLS = frozenset(
-    {"RANDOM", "RAND", "RANDN", "UUID", "GEN_RANDOM_UUID", "NEWID", "UUID_STRING"}
+    {
+        "RANDOM",
+        "RAND",
+        "RANDN",
+        "RANDOMBLOB",
+        "SETSEED",
+        "UUID",
+        "UUIDV4",
+        "UUIDV7",
+        "UUID_STRING",
+        "GEN_RANDOM_UUID",
+        "GENERATE_UUID",
+        "UUID_GENERATE_V4",
+        "NEWID",
+        "CLOCK_TIMESTAMP",
+        "TIMEOFDAY",
+        "SYSDATE",
+        "SYSDATETIME",
+        "SYSTIMESTAMP",
+        "NEXTVAL",
+    }
 )
 
 
@@ -299,7 +349,11 @@ def _why_not_repeatable(operand: exp.Expr) -> str | None:
         if isinstance(node, (exp.Subquery, exp.Select)):
             return "a subquery, which would run each time"
         if isinstance(node, (exp.Rand, exp.Randn, exp.Uuid)) or (
-            isinstance(node, exp.Anonymous) and node.name.upper() in _VOLATILE_CALLS
+            isinstance(node, exp.Func)
+            and (
+                node.name if isinstance(node, exp.Anonymous) else node.sql_name()
+            ).upper()
+            in _VOLATILE_CALLS
         ):
             return "a different value each time it is evaluated"
     return None
@@ -327,10 +381,14 @@ def _check_repeatable(unit: str, target: str, *operands: exp.Expr) -> None:
 def transform_whole_unit_differences(ast: exp.Expr, target: str) -> exp.Expr:
     """Replace each date difference in a unit ASQL defines with the target's
     SQL for the whole units elapsed. Other units (`quarter`, `millisecond`)
-    stay the target's own DATEDIFF."""
-    for node in list(ast.find_all(exp.DateDiff)):
+    stay the target's own DATEDIFF.
+
+    Innermost first: a difference inside another's operand is rewritten
+    before the outer one copies that operand into its own SQL.
+    """
+    for node in reversed(list(ast.find_all(exp.DateDiff))):
         unit = unit_of(node)
-        if unit not in UNITS:
+        if unit not in UNITS or is_native(node):
             continue
         end, start = node.this, node.expression
         _check_repeatable(unit, target, end, start)
@@ -342,6 +400,8 @@ def transform_whole_unit_differences(ast: exp.Expr, target: str) -> exp.Expr:
         else:
             spelled = _TARGETS[target].whole_units(unit, end, start)
         if spelled is None:
+            # The target's own function is the whole-unit count already.
+            _native(node)
             continue
         spelled.comments = node.comments
         if node is ast:

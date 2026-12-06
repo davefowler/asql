@@ -18,7 +18,9 @@ import sqlglot
 from sqlglot import exp
 
 import asql
+from asql import date_differences
 from asql.errors import ASQLCompilationError, ASQLDialectError
+from asql.stdlib.targets import date_diff
 
 TARGETS = ("duckdb", "postgres", "redshift", "snowflake", "bigquery", "mysql", "sqlite")
 UNITS = ("second", "minute", "hour", "day", "week", "month", "year")
@@ -28,6 +30,13 @@ SECONDS = {"minute": 60, "hour": 3600, "day": 86400, "week": 604800}
 
 def _compile(expression: str, write: str) -> str:
     return asql.transpile(f"from t select {expression} as n", write=write)[0]
+
+
+def _expression(expression: str, write: str) -> str:
+    """The compiled SQL of the expression alone."""
+    return (
+        _compile(expression, write).removeprefix("SELECT ").removesuffix(" AS n FROM t")
+    )
 
 
 def _same(sql: str, expected: str, dialect: str) -> None:
@@ -159,8 +168,9 @@ class TestSnowflakeAndRedshift:
     So in SECOND it is the elapsed seconds (to the sub-second remainder), and
     the larger fixed-length units are that divided and truncated: Snowflake's
     `/` on integers is a decimal quotient and TRUNC drops the fraction toward
-    zero; sqlglot's Redshift division casts to DOUBLE PRECISION first, and
-    TRUNC does the same there. In MONTH it is the month boundaries crossed,
+    zero; sqlglot's Redshift division casts to DOUBLE PRECISION first, TRUNC
+    does the same there, and the result is cast back to the BIGINT that
+    Redshift's DATEDIFF returns. In MONTH it is the month boundaries crossed,
     which is one too many (too few, backwards) exactly when the later instant
     is earlier in its month than the other is in its own; the position in the
     month is `DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', x), x)`, an exact
@@ -192,7 +202,8 @@ class TestSnowflakeAndRedshift:
     def test_redshift_elapsed_units(self, unit: str) -> None:
         _same(
             _compile(f"datediff(e, s, {unit})", "redshift"),
-            f"TRUNC(CAST(DATEDIFF(SECOND, s, e) AS DOUBLE PRECISION) / {SECONDS[unit]})",
+            "CAST(TRUNC(CAST(DATEDIFF(SECOND, s, e) AS DOUBLE PRECISION) "
+            f"/ {SECONDS[unit]}) AS BIGINT)",
             "redshift",
         )
 
@@ -210,7 +221,7 @@ class TestSnowflakeAndRedshift:
     def test_redshift_years(self) -> None:
         _same(
             _compile("datediff(e, s, year)", "redshift"),
-            f"TRUNC(CAST({self._months()} AS DOUBLE PRECISION) / 12)",
+            f"CAST(TRUNC(CAST({self._months()} AS DOUBLE PRECISION) / 12) AS BIGINT)",
             "redshift",
         )
 
@@ -228,7 +239,8 @@ class TestSnowflakeAndRedshift:
         )
         _same(
             _compile("days_until(c)", "redshift"),
-            "TRUNC(CAST(DATEDIFF(SECOND, GETDATE(), c) AS DOUBLE PRECISION) / 86400)",
+            "CAST(TRUNC(CAST(DATEDIFF(SECOND, GETDATE(), c) AS DOUBLE PRECISION) "
+            "/ 86400) AS BIGINT)",
             "redshift",
         )
 
@@ -460,3 +472,246 @@ class TestRepeatedOperands:
             write="duckdb",
         )[0]
         assert sql.count("FROM u") == 1
+
+
+NESTED = [
+    "datediff(e, datediff(e, s, day) >= 1 ? s : e, hour)",
+    "datediff(e, datediff(e, s, month) >= 1 ? s : e, day)",
+    "months_since(days_since(d) > 3 ? d : s)",
+    "datediff(e, s, month) - datediff(e, s, year) * 12",
+    "datediff(e, s + datediff(e, datediff(f, s, week) > 2 ? s : f, day), year)",
+    "from t where days_since(d) > 3 select hours_until(e) as n",
+]
+
+
+class TestNestedDifferences:
+    """A difference inside another's operand is a whole-unit difference too."""
+
+    @staticmethod
+    def _passed(query: str, write: str) -> exp.Expr:
+        if not query.startswith("from"):
+            query = f"from t select {query} as n"
+        tree = sqlglot.parse_one(query, read="asql")
+        return date_diff.transform_whole_unit_differences(tree, write)
+
+    @pytest.mark.parametrize("write", TARGETS)
+    @pytest.mark.parametrize("query", NESTED)
+    def test_no_difference_is_left_untreated(self, query: str, write: str) -> None:
+        tree = self._passed(query, write)
+        left = [
+            node.sql(dialect=write)
+            for node in tree.find_all(exp.DateDiff)
+            if not date_diff.is_native(node)
+        ]
+        assert not left
+
+    @pytest.mark.parametrize("write", TARGETS)
+    def test_the_pass_changes_nothing_the_second_time(self, write: str) -> None:
+        for query in NESTED:
+            once = self._passed(query, write)
+            text = once.sql(dialect=write)
+            again = date_diff.transform_whole_unit_differences(once, write)
+            assert again.sql(dialect=write) == text
+
+    def test_the_inner_difference_is_the_one_the_target_gets(self) -> None:
+        inner = _expression("datediff(e, s, day)", "duckdb")
+        outer = _expression(NESTED[0], "duckdb")
+        assert inner == "DATE_SUB('DAY', s, e)"
+        assert outer == f"DATE_SUB('HOUR', CASE WHEN {inner} >= 1 THEN s ELSE e END, e)"
+
+    @pytest.mark.parametrize("write", ["snowflake", "redshift", "bigquery", "mysql"])
+    def test_the_targets_not_executed_here(self, write: str) -> None:
+        # The inner difference's SQL, as compiled on its own, is what stands
+        # inside the outer one, each time the outer one writes its operand.
+        inner = _expression("datediff(e, s, day)", write)
+        for outer_unit, times in (("hour", 1), ("month", None)):
+            outer = _expression(
+                f"datediff(e, datediff(e, s, day) >= 1 ? s : e, {outer_unit})", write
+            )
+            assert f"{inner} >= 1" in outer
+            if times is not None:
+                assert outer.count(f"{inner} >= 1") == times
+            tree = sqlglot.parse_one(outer, read=write)
+            conditions = [
+                node.this.sql(dialect=write)
+                for node in tree.find_all(exp.GTE)
+                if node.expression.sql() == "1"
+            ]
+            assert conditions
+            assert set(conditions) == {inner}
+
+
+class TestWhichArgumentIsTheUnit:
+    """By position and arity; a call that could be read two ways is refused."""
+
+    @pytest.mark.parametrize(
+        ("written", "same_as"),
+        [
+            ("datediff(e, s, day)", "datediff(e, s, 'day')"),
+            ("datediff(e, s, days)", "datediff(e, s, 'day')"),
+            ("datediff(day, s, e)", "datediff(e, s, 'day')"),
+            ("datediff('day', s, e)", "datediff(e, s, 'day')"),
+            ("datediff('dd', s, e)", "datediff(e, s, 'day')"),
+            ("date_diff('mons', s, e)", "datediff(e, s, 'month')"),
+            # A string is the unit; the bare word beside it is a column.
+            ("datediff('day', s, quarter)", "datediff(t.quarter, s, 'day')"),
+            ("datediff(day, s, 'month')", "datediff(t.day, s, 'month')"),
+            # One-letter names are columns: `s` and `d` here are not units.
+            ("datediff(d, s, day)", "datediff(t.d, t.s, 'day')"),
+            ("datediff(day, s, d)", "datediff(t.d, t.s, 'day')"),
+            # Last, where ASQL puts the unit, an abbreviation is one too.
+            ("datediff(e, s, d)", "datediff(e, s, 'day')"),
+            ("datediff(e, s, hh)", "datediff(e, s, 'hour')"),
+            ("datediff(d, s, d)", "datediff(t.d, t.s, 'day')"),
+        ],
+    )
+    def test_reads_as(self, written: str, same_as: str) -> None:
+        def columns(sql: str) -> str:
+            tree = sqlglot.parse_one(sql, read="duckdb")
+            for column in tree.find_all(exp.Column):
+                column.set("table", None)
+            return tree.sql("duckdb")
+
+        assert columns(_compile(written, "duckdb")) == columns(
+            _compile(same_as, "duckdb")
+        )
+
+    @pytest.mark.parametrize(
+        "written",
+        [
+            "datediff(day, a, quarter)",
+            "datediff(month, a, day)",
+            "datediff(days, a, year)",
+            "datediff('day', a, 'month')",
+        ],
+    )
+    def test_two_units_are_ambiguous(self, written: str) -> None:
+        with pytest.raises(ASQLCompilationError, match="is ambiguous") as raised:
+            _compile(written, "duckdb")
+        message = str(raised.value)
+        assert "datediff(end, start, 'day')" in message
+        assert "t.day" in message
+
+    @pytest.mark.parametrize(
+        "written",
+        [
+            "datediff(e, s, zz)",
+            "datediff(d, s, e)",
+            "datediff(e, s, 1)",
+            "datediff(e, s, '2024-03-01')",
+            "datediff(e, s, s + 1)",
+            "datediff('fortnight', s, e)",
+            "datediff(e, s, t.day)",
+        ],
+    )
+    def test_no_unit_is_refused(self, written: str) -> None:
+        # It compiled to SQL without the third argument, or with it where
+        # the target wants a date part.
+        with pytest.raises(ASQLCompilationError, match="names no unit"):
+            _compile(written, "duckdb")
+
+    @pytest.mark.parametrize("unit", ["quarter", "decade", "millisecond"])
+    def test_a_unit_asql_does_not_define_is_the_targets_own(self, unit: str) -> None:
+        assert _expression(f"datediff(e, s, {unit})", "duckdb") == (
+            f"DATE_DIFF('{unit.upper()}', s, e)"
+        )
+        assert _expression(f"datediff('{unit}', s, e)", "snowflake") == (
+            f"DATEDIFF({unit.upper()}, s, e)"
+        )
+
+    def test_qualifying_the_column_settles_it(self) -> None:
+        assert _expression("datediff(t.day, a, quarter)", "duckdb") == (
+            "DATE_DIFF('QUARTER', a, t.day)"
+        )
+        assert _expression("datediff(day, a, t.quarter)", "duckdb") == (
+            "DATE_SUB('DAY', a, t.quarter)"
+        )
+
+
+class TestDateSub:
+    """`date_sub` is DuckDB's whole-unit difference only when its first
+    argument names a unit; otherwise it is SQL's DATE_SUB."""
+
+    @pytest.mark.parametrize("write", TARGETS)
+    @pytest.mark.parametrize(
+        "written",
+        [
+            "date_sub('2024-03-01', 1, day)",
+            "date_sub(d, 1, day)",
+            "date_sub(d, 1, month)",
+            "date_sub('2024-03-01'::date, 2, week)",
+            "date_sub(d, interval 1 day)",
+        ],
+    )
+    def test_subtracting_an_interval_is_sqlglots_date_sub(
+        self, written: str, write: str
+    ) -> None:
+        ours = sqlglot.parse_one(f"from t select {written} as n", read="asql")
+        node = ours.selects[0].this
+        assert isinstance(node, exp.DateSub), written
+        theirs = exp.DateSub.from_arg_list(
+            [
+                arg.copy()
+                for arg in (node.this, node.expression, node.args.get("unit"))
+                if arg
+            ]
+        )
+        assert node.sql(dialect=write) == theirs.sql(dialect=write)
+
+    def test_a_date_string_on_postgres(self) -> None:
+        sql = _compile("date_sub('2024-03-01', 1, day)", "postgres")
+        assert "DATE_SUB" not in sql
+        assert sqlglot.parse_one(sql, read="postgres") == sqlglot.parse_one(
+            "SELECT '2024-03-01' - INTERVAL '1 DAY' AS n FROM t", read="postgres"
+        )
+
+    @pytest.mark.parametrize("unit", ["second", "minute", "hour", "day", "week", "hrs"])
+    def test_a_unit_first_is_the_whole_unit_difference(self, unit: str) -> None:
+        full = date_differences.date_diff_unit(unit)
+        assert _compile(f"date_sub('{unit}', s, e)", "duckdb") == _compile(
+            f"datediff(e, s, {full})", "duckdb"
+        )
+
+    @pytest.mark.parametrize("unit", ["month", "year", "quarter", "months"])
+    def test_another_unit_first_is_kept_as_written(self, unit: str) -> None:
+        assert f"DATE_SUB('{unit}', s, e)" in _compile(
+            f"date_sub('{unit}', s, e)", "duckdb"
+        )
+
+
+class TestVolatileCalls:
+    @pytest.mark.parametrize(
+        "call",
+        [
+            "clock_timestamp()",
+            "timeofday()::timestamp",
+            "sysdate()",
+            "random()",
+            "gen_random_uuid()",
+            "newid()",
+        ],
+    )
+    @pytest.mark.parametrize("write", [*REPEATING, "postgres"])
+    def test_refused_where_the_operand_is_repeated(self, call: str, write: str) -> None:
+        with pytest.raises(ASQLDialectError, match="a different value each time"):
+            _compile(f"datediff({call}, s, month)", write)
+
+    def test_now_is_one_value_per_statement(self) -> None:
+        for write in TARGETS:
+            _compile("datediff(now(), s, month)", write)
+            _compile("datediff(current_timestamp, s, year)", write)
+
+
+class TestRedshiftReturnsAnInteger:
+    @pytest.mark.parametrize("unit", ["minute", "hour", "day", "week", "year"])
+    def test_cast_to_bigint(self, unit: str) -> None:
+        tree = sqlglot.parse_one(_compile(f"datediff(e, s, {unit})", "redshift"))
+        node = tree.selects[0].this
+        assert isinstance(node, exp.Cast)
+        assert node.to.this == exp.DataType.Type.BIGINT
+
+    @pytest.mark.parametrize("unit", ["second", "month"])
+    def test_already_an_integer(self, unit: str) -> None:
+        # DATEDIFF returns BIGINT; the month correction is integer arithmetic.
+        sql = _compile(f"datediff(e, s, {unit})", "redshift")
+        assert "DOUBLE PRECISION" not in sql

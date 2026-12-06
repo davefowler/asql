@@ -319,3 +319,83 @@ class TestAgainstNow:
             )
         sql = asql.transpile(f"from t select {self._columns()}", write="postgres")[0]
         self._check(postgres.execute(sql)[0])
+
+
+# --- a difference inside another's operand ----------------------------------
+
+# (ASQL, the same in terms of the rule): the inner difference decides which
+# value the outer one is taken from, so an inner boundary count shows.
+NESTED: list[tuple[str, t.Callable[[str, str], int]]] = [
+    (
+        "datediff(e, datediff(e, s, day) >= 1 ? s : e, hour)",
+        lambda s, e: whole_units("hour", s if whole_units("day", s, e) >= 1 else e, e),
+    ),
+    (
+        "datediff(e, datediff(e, s, month) >= 1 ? s : e, day)",
+        lambda s, e: whole_units("day", s if whole_units("month", s, e) >= 1 else e, e),
+    ),
+    (
+        "datediff(e, datediff(e, s, year) <= -1 ? s : e, month)",
+        lambda s, e: whole_units(
+            "month", s if whole_units("year", s, e) <= -1 else e, e
+        ),
+    ),
+    (
+        "datediff(e, s, month) - datediff(e, s, year) * 12",
+        lambda s, e: whole_units("month", s, e) - whole_units("year", s, e) * 12,
+    ),
+]
+
+
+def _nested_query(kind: str, write: str) -> str:
+    columns = ", ".join(f"{text} as n{i}" for i, (text, _) in enumerate(NESTED))
+    return asql.transpile(f"from {kind} select id, {columns} order by id", write=write)[
+        0
+    ]
+
+
+def _nested_expected(kind: str) -> list[tuple[int, ...]]:
+    return [
+        (number, *(rule(*pair) for _, rule in NESTED))
+        for number, pair in enumerate(PAIRS)
+        if _kind(pair) == kind
+    ]
+
+
+def _integers(rows: list[tuple[t.Any, ...]]) -> list[tuple[int, ...]]:
+    return [tuple(int(value) for value in row) for row in rows]
+
+
+def test_the_nested_cases_tell_an_inner_boundary_count_apart() -> None:
+    # 2024-01-01 → 2024-01-02 12:00 has crossed... the pairs include ones
+    # where a boundary is crossed with no whole unit elapsed.
+    assert whole_units("day", "2023-12-31 23:59:59", "2024-01-01 00:00:00") == 0
+    assert ("2023-12-31 23:59:59", "2024-01-01 00:00:00") in PAIRS
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_nested_duckdb(kind: str) -> None:
+    con = duckdb.connect()
+    _create_typed(con.execute, kind)
+    rows = con.execute(_nested_query(kind, "duckdb")).fetchall()
+    assert _integers(rows) == _nested_expected(kind)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_nested_sqlite(kind: str) -> None:
+    con = sqlite3.connect(":memory:")
+    con.execute(f"CREATE TABLE {kind} (id INTEGER, s TEXT, e TEXT)")
+    con.executemany(f"INSERT INTO {kind} VALUES (?, ?, ?)", list(_typed_rows(kind)))
+    rows = con.execute(_nested_query(kind, "sqlite")).fetchall()
+    assert _integers(rows) == _nested_expected(kind)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_nested_postgres(postgres: t.Any, kind: str) -> None:
+    def execute(sql: str) -> None:
+        with postgres.conn.cursor() as cursor:
+            cursor.execute(sql)
+
+    _create_typed(execute, kind)
+    rows = postgres.execute(_nested_query(kind, "postgres"))
+    assert _integers(rows) == _nested_expected(kind)

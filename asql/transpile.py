@@ -21,6 +21,7 @@ from sqlglot.errors import ErrorLevel, UnsupportedError
 from asql.core import Context, Plugin, Registry
 from asql.core.macros import nested_too_deeply
 from asql.core.passes import run_passes
+from asql.date_differences import mark_source_differences
 from asql.errors import ASQLDialectError
 
 if t.TYPE_CHECKING:
@@ -86,7 +87,7 @@ def transpile(
                 f"{read!r}. To print SQL as ASQL with plugins, pass "
                 "write=ASQL.with_plugins(...)."
             )
-        return sqlglot.transpile(sql, read=read, write=write, pretty=pretty, **kwargs)
+        return transpile_sql(sql, read=read, write=write, pretty=pretty, **kwargs)
     if _reads_visual(read):
         # Visual ASQL is JSON for the same language: read it as its text.
         import json
@@ -123,6 +124,41 @@ def transpile(
     except RecursionError:
         # sqlglot walks the tree on the Python stack.
         raise nested_too_deeply() from None
+
+
+def transpile_sql(
+    sql: str,
+    read: t.Any = None,
+    write: t.Any = None,
+    identity: bool = True,
+    error_level: ErrorLevel | None = None,
+    **opts: t.Any,
+) -> list[str]:
+    """`sqlglot.transpile` for SQL that is not ASQL. When it is printed as
+    ASQL, each date difference first gets a record of what it counts in the
+    dialect it was read from (`asql.date_differences`), which the ASQL
+    printer keeps. Any other output is sqlglot's own, untouched."""
+    from asql.dialect import ASQL
+    from asql.visual_dialect import VisualASQL
+
+    # As sqlglot.transpile chooses it.
+    target = (read if write is None else write) if identity else write
+    writer = Dialect.get_or_raise(target)
+    if not isinstance(writer, (ASQL, VisualASQL)):
+        return sqlglot.transpile(
+            sql,
+            read=read,
+            write=write,
+            identity=identity,
+            error_level=error_level,
+            **opts,
+        )
+    return [
+        writer.generate(mark_source_differences(tree, read), copy=False, **opts)
+        if tree
+        else ""
+        for tree in sqlglot.parse(sql, read, error_level=error_level)
+    ]
 
 
 def _compile(sql: str, asql_dialect: t.Any, write: t.Any, pretty: bool) -> list[str]:

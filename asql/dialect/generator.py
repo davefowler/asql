@@ -12,13 +12,13 @@ from sqlglot.generator import Generator
 from sqlglot.optimizer.scope import find_all_in_scope
 from sqlglot.transforms import eliminate_window_clause
 
+from asql import date_differences
 from asql.core.macros import nested_too_deeply
 from asql.errors import ASQLCompilationError
 from asql.functions import (
     ALIAS_FUNC_META,
     DATE_DIFF_UNITS,
     DATE_TRUNC_FUNCS,
-    WHOLE_UNITS_META,
     unit_function_arg,
 )
 
@@ -494,44 +494,104 @@ class ASQLGenerator(Generator):
         else:
             return f"{cast_operand_sql(expression.this, expr_sql)}::{type_sql}"
 
-    def datediff_sql(self, expression: exp.DateDiff) -> str:
-        """Keep what a date difference counts.
+    def datediff_sql(self, expression: exp.Expr) -> str:
+        """Keep what a date difference counts (see `asql.date_differences`).
 
-        ASQL's `datediff(end, start, unit)` is the whole units elapsed. A
-        DATEDIFF read from SQL counts the unit boundaries crossed (Dec 31 to
-        Jan 1 is 1 year), which in ASQL is the whole units between the two
-        values truncated to the unit: `DATEDIFF(year(end), year(start), YEAR)`.
+        ASQL's `datediff(end, start, unit)` is the whole units elapsed. One
+        that counts the unit boundaries crossed (Dec 31 to Jan 1 is 1 year)
+        is, in ASQL, the difference of the two values truncated to the unit:
+        `DATEDIFF(year(end), year(start), YEAR)`.
         """
+        what = date_differences.counts(expression)
         unit_node = expression.args.get("unit")
-        unit = (expression.text("unit") or "DAY").upper()
-        truncation = unit
+        end, start = expression.this, expression.expression
+        if what == date_differences.TARGET:
+            return self.func("DATEDIFF", end, start, unit_node)
+        if what is None:
+            raise no_spelling(
+                "a date difference that is not known to count whole units "
+                "or unit boundaries "
+                f"({expression.sql(dialect='duckdb')})",
+                "`asql.transpile(sql, read=<dialect>, write='asql')` knows "
+                "what the DATEDIFF of DuckDB, Snowflake, Redshift, BigQuery, "
+                "MySQL, SQL Server, ClickHouse, Databricks and Spark counts "
+                "(not a Databricks DATEDIFF in days, whose two forms read "
+                "alike). Otherwise write `datediff(end, start, month)` for "
+                "the whole months elapsed, or "
+                "`datediff(month(end), month(start), month)` for the month "
+                "boundaries crossed.",
+            )
+        start_day = None
         if isinstance(unit_node, exp.WeekStart):
             # BigQuery's WEEK (Sunday) and WEEK(MONDAY) say where a week starts.
-            unit, truncation = "WEEK", f"WEEK_{unit_node.name.upper()}"
-            unit_node = exp.var("WEEK")
-        elif unit == "ISOWEEK":
-            unit, truncation, unit_node = "WEEK", "WEEK_MONDAY", exp.var("WEEK")
-        end, start = expression.this, expression.expression
-        if not expression.meta.get(WHOLE_UNITS_META) and unit in DATE_DIFF_UNITS:
-            if truncation not in DATE_TRUNC_FUNCS or truncation == "WEEK":
-                # A plain WEEK starts on the source database's own day
-                # (Snowflake: a session parameter), which the node does not say.
+            unit, start_day = "WEEK", unit_node.name.upper()
+        elif unit_node is None:
+            unit = "DAY"
+        else:
+            unit = date_differences.date_diff_unit(unit_node.name) or (
+                unit_node.name.upper()
+            )
+            if unit in ("ISOWEEK", "WEEKISO"):
+                unit, start_day = "WEEK", "MONDAY"
+        plain = unit_node and exp.var(unit)
+        if unit in date_differences.SUBSECOND_UNITS:
+            return self.func("DATEDIFF", end, start, plain)
+        if what == date_differences.WHOLE:
+            if unit not in DATE_DIFF_UNITS:
                 raise no_spelling(
-                    "a difference in weeks that counts week boundaries "
-                    "(DATEDIFF(..., WEEK))",
-                    "Write `datediff(end, start, week)` for the whole weeks "
-                    "elapsed, or the difference of the truncated dates, "
-                    "`datediff(week(end), week(start), week)`, for the weeks "
-                    "crossed from the week start ASQL uses (`week_sunday(x)` "
-                    "and `week_monday(x)` name one).",
+                    f"the whole {unit.lower()}s elapsed between two values",
+                    "ASQL counts whole seconds, minutes, hours, days, weeks, "
+                    "months and years: write it from one of those "
+                    "(`datediff(end, start, month) / 3` for quarters).",
                 )
-            truncate = DATE_TRUNC_FUNCS[truncation]
-            end, start = truncate([end.copy()]), truncate([start.copy()])
-        return self.func("DATEDIFF", end, start, unit_node)
+            return self.func("DATEDIFF", end, start, plain)
+        truncation = f"WEEK_{start_day}" if start_day else unit
+        if unit == "WEEK" and start_day is None:
+            # A plain WEEK starts on the source database's own day
+            # (Snowflake: a session parameter), which the node does not say.
+            raise no_spelling(
+                "a difference in weeks that counts week boundaries "
+                "(DATEDIFF(..., WEEK))",
+                "Write `datediff(end, start, week)` for the whole weeks "
+                "elapsed, or the difference of the truncated dates, "
+                "`datediff(week(end), week(start), week)`, for the weeks "
+                "crossed from the week start ASQL uses (`week_sunday(x)` "
+                "and `week_monday(x)` name one).",
+            )
+        if truncation not in DATE_TRUNC_FUNCS:
+            named = (
+                f"weeks that start on {start_day.capitalize()} (WEEK({start_day}))"
+                if start_day
+                else f"{unit.lower()}s"
+            )
+            raise no_spelling(
+                f"a difference that counts the boundaries of {named}",
+                "ASQL truncates to a second, minute, hour, day, month, "
+                "quarter or year, and to a week that starts on Sunday or "
+                "Monday (`week_sunday(x)`, `week_monday(x)`); the boundaries "
+                "crossed are the difference of the truncated values, "
+                "`datediff(month(end), month(start), month)`.",
+            )
+        truncate = DATE_TRUNC_FUNCS[truncation]
+        return self.func(
+            "DATEDIFF", truncate([end.copy()]), truncate([start.copy()]), plain
+        )
+
+    def _other_difference_sql(self, expression: exp.Func) -> str:
+        """TIMESTAMPDIFF, DATETIME_DIFF and Redshift's DATEDIFF node: as a
+        date difference when what it counts is known, else as written."""
+        if date_differences.counts(expression) is None:
+            return self.function_fallback_sql(expression)
+        return self.datediff_sql(expression)
 
     def datetimediff_sql(self, expression: exp.DatetimeDiff) -> str:
-        """BigQuery's DATETIME_DIFF counts boundaries as its DATE_DIFF does."""
-        return self.datediff_sql(exp.DateDiff(**expression.args))
+        return self._other_difference_sql(expression)
+
+    def timestampdiff_sql(self, expression: exp.TimestampDiff) -> str:
+        return self._other_difference_sql(expression)
+
+    def tsordsdiff_sql(self, expression: exp.TsOrDsDiff) -> str:
+        return self._other_difference_sql(expression)
 
     def preprocess(self, expression: exp.Expr) -> exp.Expr:
         """Refuse the TRY_/SAFE variants that would print as the failing form.
