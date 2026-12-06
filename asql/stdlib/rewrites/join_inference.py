@@ -13,14 +13,11 @@ and to infer the condition when no ON clause is written.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import lru_cache
-from typing import TYPE_CHECKING
 
 from asql.errors import ASQLResolutionError
+from asql.inflection import singular_forms, singularize
+from asql.schema import Schema
 from asql.stdlib.diagnostics.joins import JOIN_AMBIGUOUS_RELATIONSHIP
-
-if TYPE_CHECKING:
-    from asql.schema import Schema
 
 
 @dataclass
@@ -191,8 +188,8 @@ def _resolve_from_convention(
         # The table whose singular name is the column's prefix is the target:
         # `user_id` joins to `users.id`, wherever the column lives.
         prefix = hint_column.removesuffix("_id")
-        right_is_target = _singularize(right) == prefix
-        left_is_target = _singularize(left) == prefix
+        right_is_target = prefix in singular_forms(right.lower())
+        left_is_target = prefix in singular_forms(left.lower())
         if right_is_target == left_is_target:
             return None
         target, source = (right, left) if right_is_target else (left, right)
@@ -206,7 +203,7 @@ def _resolve_from_convention(
 
     # No hint: try to guess FK from table names
     # Convention: {singular_right}_id on left table
-    right_singular = _singularize(right)
+    right_singular = singularize(right.lower())
     guessed_fk = f"{right_singular}_id"
 
     return JoinCondition(
@@ -216,17 +213,3 @@ def _resolve_from_convention(
         right_column="id",
         source="convention",
     )
-
-
-@lru_cache(maxsize=256)
-def _singularize(name: str) -> str:
-    """Singularize table names using inflect library for accuracy.
-
-    The engine is shared and loaded on first use (`asql.schema`).
-    """
-    from asql.schema import inflect_engine
-
-    result = inflect_engine().singular_noun(
-        name.lower()  # pyright: ignore[reportArgumentType] — inflect stubs declare Word, but str is accepted at runtime
-    )
-    return result if result else name.lower()
