@@ -23,6 +23,7 @@ from asql.core import Context, Diagnostic, Plugin, Registry
 from asql.core.diagnostics import ignored_codes
 from asql.core.macros import nested_too_deeply
 from asql.core.passes import run_passes
+from asql.core.targets import TARGET_ALIASES
 from asql.errors import ASQLDialectError, ASQLSyntaxError
 
 if t.TYPE_CHECKING:
@@ -296,7 +297,7 @@ def _with_plugins(dialect_class: t.Any, plugins: t.Sequence[Plugin | str]) -> t.
 
 
 # Names people use for a target that sqlglot spells differently.
-_WRITE_ALIASES = {"postgresql": "postgres"}
+_WRITE_ALIASES = TARGET_ALIASES
 _ASQL_NAMES = frozenset({"asql", "visual_asql", "visualasql"})
 
 

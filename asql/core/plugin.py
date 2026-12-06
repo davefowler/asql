@@ -37,7 +37,12 @@ from asql.core.hooks import (
 from asql.core.passes import order_passes
 from asql.core.provenance import remember_call
 from asql.core.settings import Group, Setting
-from asql.core.targets import TargetBuilder, building, normalize_targets
+from asql.core.targets import (
+    TargetBuilder,
+    building,
+    named_targets,
+    normalize_targets,
+)
 from asql.errors import ASQLCompilationError
 
 F = t.TypeVar("F", bound=t.Callable[..., t.Any])
@@ -254,6 +259,8 @@ class Plugin:
         """
 
         written_name = fn if isinstance(fn, str) else name
+        # Checked now, not when the decorator is applied.
+        targets = named_targets(targets)
 
         def register(func: F) -> F:
             written = written_name or func.__name__
@@ -459,6 +466,7 @@ class Plugin:
             raise ValueError(f"position must be 'infix' or 'prefix', not {position!r}")
         if not words.split():
             raise ValueError("an operator needs at least one word")
+        targets = named_targets(targets)
 
         def register(func: F) -> F:
             self.operators.append(

@@ -1245,3 +1245,65 @@ class TestFunctionsPerTarget:
             assert asql.transpile(query, write="duckdb") == [
                 "SELECT DAYOFWEEK(d) AS dow FROM t"
             ]
+
+
+class TestTargetNames:
+    """A `targets=` key is a dialect, by any name `write=` takes; a name
+    that is none is refused when the plugin registers it."""
+
+    @staticmethod
+    def _weekday(**targets) -> asql.Plugin:
+        plugin = asql.Plugin("names")
+        plugin.builder(
+            "WD",
+            lambda args: exp.Anonymous(this="DAYNAME", expressions=args),
+            targets={
+                name: (lambda args: exp.Anonymous(this="PG_DAY", expressions=args))
+                for name in targets.values()
+            },
+        )
+        return plugin
+
+    @pytest.mark.parametrize(
+        "key", ["postgresql", "postgres", "Postgres", "POSTGRESQL"]
+    )
+    @pytest.mark.parametrize("write", ["postgresql", "postgres"])
+    def test_an_alias_is_the_dialect(self, key, write):
+        plugin = self._weekday(key=key)
+        (sql,) = asql.transpile(
+            "from t select wd(d) as x", plugins=[plugin], write=write
+        )
+        assert sql == "SELECT PG_DAY(d) AS x FROM t"
+
+    @pytest.mark.parametrize("name", ["bigqury", "postgre", "sql", ""])
+    def test_a_name_that_is_no_dialect_is_refused(self, name):
+        with pytest.raises(ValueError, match="not a dialect") as error:
+            self._weekday(key=name)
+        assert repr(name) in str(error.value)
+
+    def test_the_same_dialect_twice_is_refused(self):
+        plugin = asql.Plugin("twice")
+        with pytest.raises(ValueError, match="two builders for the target 'postgres'"):
+            plugin.function(
+                targets={"postgres": lambda d: d, "postgresql": lambda d: d}
+            )(lambda d: d)
+
+    def test_operators_and_functions_too(self):
+        plugin = asql.Plugin("others")
+        with pytest.raises(ValueError, match="not a dialect"):
+            plugin.operator("nearly", targets={"bigqury": lambda a, b: a})
+        with pytest.raises(ValueError, match="not a dialect"):
+            plugin.function(targets={"bigqury": lambda d: d})
+
+    def test_registering_imports_no_dialect(self):
+        import subprocess
+        import sys
+
+        code = (
+            "import sys, asql\n"
+            "from sqlglot import exp\n"
+            "p = asql.Plugin('p')\n"
+            "p.builder('WD', exp.Upper.from_arg_list, targets={'snowflake': exp.Lower.from_arg_list})\n"
+            "assert 'sqlglot.dialects.snowflake' not in sys.modules\n"
+        )
+        subprocess.run([sys.executable, "-c", code], check=True)

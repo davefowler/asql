@@ -138,7 +138,10 @@ weekday_name(d)     duckdb, snowflake, ...   DAYNAME(d)
                     postgres, redshift       TO_CHAR(d, 'Day')
 ```
 
-The function itself is the expansion for every target not named. A target's
+A key is a dialect by any name `write=` takes (`"postgresql"` is
+`"postgres"`), or a tuple of them; a name that is no dialect is a `ValueError`
+when the plugin registers the function. The function itself is the expansion
+for every target not named. A target's
 builder takes the same arguments, and `ctx` if it asks for it, with
 `ctx.target` set. `asql.transpile` applies it as the first step of the
 compile stage, to the arguments as the parse-stage passes left them. The
