@@ -310,7 +310,10 @@ def _fields(template: str) -> set[str]:
 # ERR-FANOUT-UNPROTECTED builds its advice from the shape of the query. So do
 # the stage-boundary error (what the stage outputs decides the way out) and the
 # SQL -> ASQL codes that cover several clauses, each with its own replacement.
+# An aggregate in GROUP BY is fixed one way after SELECT and another after
+# `from`.
 _FIX_HAS_ITS_OWN_FIELDS = {
+    "ERR-AGGREGATE-IN-GROUP-BY",
     "ERR-FANOUT-UNPROTECTED",
     "ERR-CLOSED-STAGE-REFERENCE",
     "ERR-NO-ASQL-SPELLING",

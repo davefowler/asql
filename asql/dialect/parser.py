@@ -27,6 +27,7 @@ registry is read.
 from __future__ import annotations
 
 import functools
+import re
 import typing as t
 
 from sqlglot import exp
@@ -642,7 +643,10 @@ class ASQLParser(Parser):
                 self._settings_written.append((len(self._definitions), written))
             self._reload_shared_definitions()
         elif statement is not None:
-            self._reject_aggregates_in_group_by(statement)
+            self._reject_aggregates_in_group_by(
+                statement,
+                from_first=start.token_type == TokenType.FROM,
+            )
             staging.repoint_stage_references(statement, self._get_setting("schema"))
             if self._definitions:
                 statement.meta[DEFINITIONS_META] = list(self._definitions)
@@ -835,7 +839,7 @@ class ASQLParser(Parser):
                 start,
                 ASQLCompilationError,
                 name=name,
-                taken="defined",
+                taken=self._holder_of(upper),
             )
         try:
             macros.check_params(name, params)
@@ -881,6 +885,29 @@ class ASQLParser(Parser):
         self.FUNCTIONS = {**self.FUNCTIONS, upper: build}  # type: ignore[misc]
         assert self._prev is not None
         self._definitions.append(self.sql[start.start : self._prev.end + 1])
+
+    def _holder_of(self, upper: str) -> str:
+        """Who has the name a `def` asks for, for ERR-DEF-NAME-TAKEN: ASQL
+        itself, a plugin (by registration or by a `def` of its own), or an
+        earlier `def` of this query."""
+        for kind, what in (("function", "function"), ("step", "pipeline step")):
+            owner = self.REGISTRY.owner(kind, upper)
+            if owner is None:
+                continue
+            if owner.startswith("asql."):
+                return f"one of ASQL's own {what}s"
+            return f"a {what} of the plugin {owner!r}"
+        shared = self._shared_definitions
+        if upper in shared.get("STEPS", {}) or (
+            shared.get("FUNCTIONS", {}).get(upper)
+            is not type(self).FUNCTIONS.get(upper)
+        ):
+            defines = re.compile(rf"\bdef\s+{re.escape(upper)}\s*\(", re.IGNORECASE)
+            for plugin_name, source in self.REGISTRY.definitions():
+                if defines.search(source):
+                    return f"defined by the plugin {plugin_name!r}"
+            return "defined by a plugin"
+        return "defined earlier in this query"
 
     def _is_step_definition(self, word: str) -> bool:
         """`word` names a step a `def` made (in the query or in a plugin)."""
@@ -966,7 +993,7 @@ class ASQLParser(Parser):
                 start,
                 ASQLCompilationError,
                 name=name,
-                taken="a pipeline step",
+                taken=self._holder_of(upper),
             )
         end = self._step_body_end()
         body = list(self._tokens[self._index : end])
@@ -1028,13 +1055,18 @@ class ASQLParser(Parser):
             entry[2] += size - (last - call)
         self._expansions = [*inside, [name, call, call + size]]
 
-    def _reject_aggregates_in_group_by(self, statement: exp.Expr) -> None:
+    def _reject_aggregates_in_group_by(
+        self, statement: exp.Expr, from_first: bool = False
+    ) -> None:
         """Reject aggregate functions inside GROUP BY expressions.
 
-        No SQL dialect allows aggregates in GROUP BY, so this only fires on the
-        SELECT-first misparse of an ASQL aggregate block: `select * from orders
-        group by region ( sum(amount) as rev )` parses as the function call
-        REGION(SUM(amount) AS rev) and would silently emit wrong SQL.
+        No SQL dialect allows aggregates in GROUP BY. After a SELECT-first
+        query this is the misparse of an ASQL aggregate block: `select * from
+        orders group by region ( sum(amount) as rev )` parses as the function
+        call REGION(SUM(amount) AS rev) and would silently emit wrong SQL. In
+        a FROM-first query (`from_first`) the aggregate was written as a key,
+        or the parenthesis after the last key was read as a call
+        (`group by left ( sum(x) )`); the message says which.
         """
         for group in statement.find_all(exp.Group):
             for group_expr in group.expressions:
@@ -1044,12 +1076,48 @@ class ASQLParser(Parser):
                 key_expr: exp.Expr = group_expr
                 for node in key_expr.walk(prune=lambda n: isinstance(n, exp.Select)):
                     if isinstance(node, exp.AggFunc):
+                        aggregate = node.sql(dialect="duckdb")
                         raise ASQLSyntaxError.at_node(
                             dx.AGGREGATE_IN_GROUP_BY,
                             node,
                             self.sql,
-                            aggregate=node.sql(dialect="duckdb"),
+                            aggregate=aggregate,
+                            **self._aggregate_key_reading(
+                                unwrap_spine(key_expr), node, aggregate, from_first
+                            ),
                         )
+
+    @staticmethod
+    def _aggregate_key_reading(
+        key: exp.Expr, node: exp.Expr, aggregate: str, from_first: bool
+    ) -> dict[str, str]:
+        """The `reading` and `remedy` of ERR-AGGREGATE-IN-GROUP-BY."""
+        if not from_first:
+            return {
+                "reading": "this looks like an ASQL aggregate block after a "
+                "SELECT query",
+                "remedy": "Start the query with `from` to use an aggregate block "
+                "(`from orders group by region ( sum(amount) as rev )`), or "
+                f"write standard SQL with {aggregate} in the SELECT list and "
+                "plain keys in GROUP BY.",
+            }
+        call = key.this if isinstance(key, exp.Alias) else key
+        if call is not node and isinstance(call, exp.Func):
+            name = (
+                call.name if isinstance(call, exp.Anonymous) else call.sql_name()
+            ).lower()
+            return {
+                "reading": f"`{name} (...)` was read as a call to the function "
+                f"`{name}`, not as a key named `{name}` and an aggregate block",
+                "remedy": "Name the aggregate, which only an aggregate block "
+                f"allows: `group by {name} ( {aggregate} as total )`; or quote "
+                f"the key (``group by `{name}` ( {aggregate} )``).",
+            }
+        return {
+            "reading": "a grouping key cannot be an aggregate",
+            "remedy": "Put the aggregate in the block after the keys: "
+            f"`group by region ( {aggregate} as total )`.",
+        }
 
     def _parse_statement_unvalidated(self) -> exp.Expr | None:
         """Parse a single statement.

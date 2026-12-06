@@ -290,20 +290,18 @@ HIVE_ORDERING = plugin.diagnostic(
 AGGREGATE_IN_GROUP_BY = plugin.diagnostic(
     "ERR-AGGREGATE-IN-GROUP-BY",
     title="An aggregate inside GROUP BY",
-    message=(
-        "{aggregate} is an aggregate inside GROUP BY: this looks like an ASQL "
-        "aggregate block after a SELECT query"
-    ),
-    fix=(
-        "Start the query with `from` to use an aggregate block (`from orders "
-        "group by region ( sum(amount) as rev )`), or write standard SQL "
-        "with {aggregate} in the SELECT list and plain keys in GROUP BY."
-    ),
+    message="{aggregate} is an aggregate inside GROUP BY: {reading}",
+    fix="{remedy}",
     doc=(
-        "After a query that starts with SELECT, `group by region ( "
-        "sum(amount) as rev )` is read by SQL's rules, as a call to a "
-        "function named `region`. No database accepts an aggregate as a "
-        "grouping key, and the aggregate block was almost certainly meant."
+        "No database accepts an aggregate as a grouping key. After a query "
+        "that starts with SELECT, `group by region ( sum(amount) as rev )` "
+        "is read by SQL's rules, as a call to a function named `region`, "
+        "where the aggregate block was almost certainly meant: start the "
+        "query with `from`. In a query that starts with `from`, the "
+        "aggregate was written among the keys, or the parenthesis after the "
+        "last key was read as the arguments of a function of that name "
+        "(`group by left ( sum(amount) )`): name the aggregate with `as`, "
+        "which only an aggregate block allows."
     ),
 )
 
@@ -466,8 +464,10 @@ DEF_NAME_TAKEN = plugin.diagnostic(
     fix="Choose another name for the definition.",
     doc=(
         "A `def` may stand in for a plain SQL function, but not for one of "
-        "ASQL's own functions or steps, nor for an earlier definition: the "
-        "meaning of a name does not change part-way through a file."
+        "ASQL's own functions or steps, for one a loaded plugin registers "
+        "or defines, nor for an earlier definition: the meaning of a name "
+        "does not change part-way through a file. The message says which of "
+        "these has the name."
     ),
 )
 

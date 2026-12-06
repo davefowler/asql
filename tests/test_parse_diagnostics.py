@@ -359,3 +359,75 @@ def test_core_texts_name_no_standard_library_feature() -> None:
     for declared in FRAMEWORK_DIAGNOSTICS:
         text = " ".join((declared.message, declared.fix, declared.doc))
         assert "recurse" not in text and "running_sum" not in text
+
+
+# --- messages that say what happened in this query ---------------------------------
+
+
+def test_aggregate_in_group_by_of_a_from_first_query_does_not_blame_select() -> None:
+    # A bare aggregate as a key: nothing here "follows a SELECT query".
+    error = _error("from orders group by sum(amount)")
+    assert error.code == "ERR-AGGREGATE-IN-GROUP-BY"
+    text = str(error)
+    assert "SELECT query" not in text and "Start the query with `from`" not in text
+    assert "group by" in error.diagnostic.fix and "(" in error.diagnostic.fix
+
+
+def test_aggregate_in_group_by_names_the_call_it_was_read_as() -> None:
+    # `upper` is a function, so `upper (...)` is a call to it.
+    error = _error("from orders group by upper (sum(amount))")
+    assert error.code == "ERR-AGGREGATE-IN-GROUP-BY"
+    assert "SELECT query" not in str(error)
+    assert "`upper`" in error.diagnostic.message
+    assert "as " in error.diagnostic.fix
+
+
+def test_aggregate_in_group_by_after_select_still_says_so() -> None:
+    error = _error("select * from orders group by region ( sum(amount) as rev )")
+    assert "after a SELECT query" in error.diagnostic.message
+    assert "Start the query with `from`" in error.diagnostic.fix
+
+
+@pytest.mark.parametrize(
+    ("query", "owner"),
+    [
+        ("def month(a) = a\nfrom t", "one of ASQL's own functions"),
+        ("def limit() = limit 1\nfrom t", "one of ASQL's own pipeline steps"),
+        ("def extend() = limit 1\nfrom t", "one of ASQL's own pipeline steps"),
+        ("def f(a) = a\ndef f(a) = a + 1\nfrom t", "defined earlier in this query"),
+        (
+            "def g() = limit 1\ndef g() = limit 2\nfrom t",
+            "defined earlier in this query",
+        ),
+        ("def pct(a, b) = a / b\nfrom t", "a function of the plugin 'acme'"),
+        ("def top() = limit 1\nfrom t", "a pipeline step of the plugin 'acme'"),
+        ("def margin(a) = a\nfrom t", "defined by the plugin 'acme_defs'"),
+        ("def paid() = limit 1\nfrom t", "defined by the plugin 'acme_defs'"),
+    ],
+)
+def test_a_taken_definition_name_says_who_has_it(query: str, owner: str) -> None:
+    from asql.core import Plugin
+
+    acme = Plugin("acme")
+    acme.function("pct")(lambda a, b: a)
+    acme.step("top")(lambda p, query: query)
+    defs = Plugin("acme_defs")
+    defs.define("def margin(a, b) = a - b\ndef paid() = where status = 'paid'")
+
+    error = _error(query, plugins=[acme, defs])
+    assert error.code == "ERR-DEF-NAME-TAKEN"
+    assert owner in error.diagnostic.message
+
+
+def test_an_operator_on_a_keyword_says_what_an_operator_can_start_with() -> None:
+    from asql.core import Plugin
+
+    plugin = Plugin("acme")
+    plugin.operator("is internal", position="prefix")(lambda operand: operand)
+    with pytest.raises(ValueError, match="cannot start with") as raised:
+        asql.compile("from t", plugins=[plugin])
+    text = str(raised.value)
+    assert "operator 'is internal' cannot start with 'is'" in text
+    # What to do instead, not only what is wrong.
+    assert "first word" in text and "plugin.syntax" in text
+    assert "acme" in text

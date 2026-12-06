@@ -563,7 +563,9 @@ class Registry:
         self.steps: dict[str, StepDef] = {}
         self.operators: list[OperatorDef] = []
         self.diagnostics: dict[str, DiagnosticDef] = {}
+        # (kind, key) → the name of the plugin that registered it.
         owners: dict[tuple[str, str], str] = {}
+        self._owners = owners
 
         def claim(kind: str, key: str, plugin: Plugin) -> None:
             holder = owners.get((kind, key))
@@ -595,7 +597,7 @@ class Registry:
                 self.steps[step.keyword] = step
             for operator in plugin.operators:
                 claim(f"{operator.position} operator", operator.spelling, plugin)
-                _check_operator_words(operator)
+                _check_operator_words(operator, plugin.name)
                 self.operators.append(operator)
             for declared in plugin.passes:
                 claim("pass", declared.name, plugin)
@@ -613,6 +615,12 @@ class Registry:
         if name not in self._tables:
             self._tables[name] = build()
         return t.cast(_T, self._tables[name])
+
+    def owner(self, kind: str, key: str) -> str | None:
+        """The name of the plugin that registered `key` ("function", "step",
+        "setting", "pass", "diagnostic"; a function or step by its upper-case
+        name), or None."""
+        return self._owners.get((kind, key))
 
     def extended(self, plugins: t.Sequence[Plugin]) -> Registry:
         """This registry plus `plugins` (those already present are skipped)."""
@@ -807,15 +815,20 @@ class Registry:
         return setting.normalize(value) if setting else value
 
 
-def _check_operator_words(operator: OperatorDef) -> None:
+def _check_operator_words(operator: OperatorDef, plugin: str) -> None:
     """An operator is recognized where a plain word can appear, so its first
     word cannot be one the tokenizer already reads as a SQL keyword."""
     first = operator.words[0]
     token = Tokenizer.KEYWORDS.get(first)
     if token is not None and token is not TokenType.VAR:
         raise ValueError(
-            f"operator {operator.spelling!r} cannot start with {first.lower()!r}: "
-            "it is a SQL keyword"
+            f"operator {operator.spelling!r} cannot start with "
+            f"{first.lower()!r} (plugin {plugin!r}): it is a SQL keyword, and the tokenizer "
+            "reads it as that keyword before any operator is looked for. An "
+            "operator's first word must be a plain word; the words after it "
+            "may be anything (`marked internal`, `not within`). For syntax "
+            "that has to start at a keyword, layer the parser method that "
+            "reads the keyword with plugin.syntax(...)."
         )
 
 
