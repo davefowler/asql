@@ -194,6 +194,8 @@ def select(p: ASQLParser, query: exp.Query) -> exp.Query:
         elif any(each.find(exp.Window, *staging.WINDOW_ONLY) for each in expressions):
             query = p.stage_for(query, "window")
     if distinct_ is not None:
+        # `limit 2 select distinct a`: the distinct `a` of the two rows.
+        query = p.stage_for(query, "distinct")
         query.set("distinct", distinct_)
 
     p.apply_star_column_override(expressions, staging.pipe_cte_output_columns(query))

@@ -869,7 +869,6 @@ XFAIL: dict[Key, str] = {
         "best 2 by id",
         "replace val with sum(val) over (partition by grp)",
     ): "different rows",
-    ("best 2 by id", "select distinct grp"): "different rows",
     (
         "by_id()",
         "best 2 by id",
@@ -881,20 +880,10 @@ XFAIL: dict[Key, str] = {
         "limit 3",
     ): "different rows",
     (
-        "extend id + 100 as id{n}",
-        "skip2()",
-        "select distinct on (grp) grp, id, val",
-    ): "a different number of rows",
-    (
         "extend running_sum(val) over (order by id) as rs{n}",
         "select sum(val) as val, min(id) as id, max(grp) as grp",
         "order by -abs(val), id",
     ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
-    (
-        "extend running_sum(val) over (order by id) as rs{n}",
-        "top 2 by id",
-        "select distinct grp",
-    ): "different rows",
     (
         "group by grp (sum(val) as val, min(id) as id)",
         "order by -abs(val), id",
@@ -907,19 +896,11 @@ XFAIL: dict[Key, str] = {
         "highest 2 by id",
         "replace val with sum(val) over (partition by grp)",
     ): "different rows",
-    ("highest 2 by id", "select distinct grp"): "different rows",
     (
         "join (from u pivot count(*) by label values ('A', 'B') group by g) as u{n} on grp = u{n}.g",
         "group by grp",
     ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
     ("limit 3", "replace val with sum(val) over (partition by grp)"): "different rows",
-    ("limit 3", "select distinct grp"): "different rows",
-    (
-        "limit 3",
-        "select distinct grp",
-        "?&? u as u{n} on grp = u{n}.g",
-    ): "different rows",
-    ("limit 3", "select distinct on (grp) grp, id, val"): "a different number of rows",
     ("limit 50%", "offset 2"): "different rows",
     ("offset 2", "limit 50%"): "different rows",
     (
@@ -927,8 +908,6 @@ XFAIL: dict[Key, str] = {
         "replace val with running_sum(val) over (order by id)",
     ): "different rows",
     ("offset 2", "replace val with sum(val) over (partition by grp)"): "different rows",
-    ("offset 2", "select distinct grp"): "different rows",
-    ("offset 2", "select distinct on (grp) grp, id, val"): "a different number of rows",
     ("order by -val, id", "offset 2", "limit 50%"): "different rows",
     (
         "order by -val, id",
@@ -979,11 +958,6 @@ XFAIL: dict[Key, str] = {
         "recurse(parent_id, 2)",
         "recurse(parent_id, 2)",
     ): "folded form: the database rejects the SQL",
-    (
-        "replace val with 100 - val",
-        "offset 2",
-        "select distinct on (grp) grp, id, val",
-    ): "a different number of rows",
     ("replace val with 100 - val", "order by -abs(val), id"): "different order",
     ("select id, grp, 100 - val as val", "order by -abs(val), id"): "different order",
     (
@@ -991,11 +965,6 @@ XFAIL: dict[Key, str] = {
         "replace val with sum(val) over (partition by grp)",
         "order by -abs(val), id",
     ): "different order",
-    (
-        "select id, grp, val, sum(val) over (partition by grp) as tot{n}",
-        "limit 3",
-        "select distinct on (grp) grp, id, val",
-    ): "a different number of rows",
     (
         "select sum(val) as val, min(id) as id, max(grp) as grp",
         "order by -abs(val), id",
@@ -1048,7 +1017,6 @@ XFAIL: dict[Key, str] = {
         "top 2 by id",
         "replace val with sum(val) over (partition by grp)",
     ): "different rows",
-    ("top 2 by id", "select distinct grp"): "different rows",
     (
         "top 2 by id",
         "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
@@ -1433,6 +1401,23 @@ class TestAPivotInsideAJoinedSubquery:
         )
         tree = sqlglot.parse_one(sql, read="duckdb")
         assert not any(join.this.args.get("pivots") for join in tree.find_all(exp.Join))
+
+
+class TestSelectDistinctAfterALimit:
+    def test_reads_the_rows_kept(self, dup: duckdb.DuckDBPyConnection) -> None:
+        # Was SELECT DISTINCT g FROM dup ORDER BY x LIMIT 2: the distinct
+        # `g` of every row, two of them (and no query at all on PostgreSQL).
+        query = "from dup order by x limit 2 select distinct g"
+        assert _rows(dup, query) == [("a",)]
+
+    def test_distinct_on(self, dup: duckdb.DuckDBPyConnection) -> None:
+        query = "from dup order by -x limit 1 select distinct on (g) g, x"
+        assert _rows(dup, query) == [("b", 3)]
+
+    def test_without_a_limit_it_is_one_select(self) -> None:
+        assert asql.transpile("from dup where x > 1 select distinct g") == [
+            "SELECT DISTINCT g FROM dup WHERE x > 1"
+        ]
 
 
 class TestHavingBelongsToItsGroupBy:
