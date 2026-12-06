@@ -107,3 +107,20 @@ TARGET_CALENDAR_INTERVAL_TYPE_UNKNOWN = plugin.diagnostic(
         "guess is a query BigQuery rejects."
     ),
 )
+
+TARGET_NO_TRY_CAST = plugin.diagnostic(
+    "ERR-TARGET-NO-TRY-CAST",
+    title="The target dialect has no cast that returns NULL on failure",
+    message="{target} has no try_cast{why}",
+    fix=(
+        "Write a plain cast (`{cast}`) where the input is clean, or test the "
+        "value first (`{test} ? {cast} : null`{kept})."
+    ),
+    doc=(
+        "`try_cast(x as type)` is NULL for a value that does not convert. "
+        "DuckDB, BigQuery (`SAFE_CAST`), Snowflake and Redshift have such a "
+        "cast; PostgreSQL, MySQL and SQLite do not. A plain `CAST` fails on "
+        "the rows `try_cast` is there for (on SQLite it returns 0, or the "
+        "number the text starts with), so the compiler does not pick it."
+    ),
+)

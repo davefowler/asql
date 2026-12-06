@@ -309,8 +309,10 @@ def _fields(template: str) -> set[str]:
 
 # ERR-FANOUT-UNPROTECTED builds its advice from the shape of the query. So do
 # the stage-boundary error (what the stage outputs decides the way out) and the
-# SQL -> ASQL codes that cover several clauses, each with its own replacement.
+# SQL -> ASQL codes that cover several clauses, each with its own replacement,
+# and the try_cast refusal (the cast and the test to write, from the argument).
 _FIX_HAS_ITS_OWN_FIELDS = {
+    "ERR-TARGET-NO-TRY-CAST",
     "ERR-FANOUT-UNPROTECTED",
     "ERR-CLOSED-STAGE-REFERENCE",
     "ERR-NO-ASQL-SPELLING",

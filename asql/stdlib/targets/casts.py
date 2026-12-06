@@ -6,6 +6,7 @@ from sqlglot import exp
 
 from asql.dialect.generator import cast_operand_sql
 from asql.errors import ASQLDialectError
+from asql.stdlib.diagnostics.targets import TARGET_NO_TRY_CAST
 
 # sqlglot reports TRY_CAST as unsupported for these and would print CAST.
 NO_TRY_CAST = ("postgres", "mysql", "sqlite")
@@ -25,33 +26,33 @@ def reject_try_cast(stmt: exp.Expr, dialect: str) -> exp.Expr:
     # The argument where it stands alone, parenthesized by the same rule.
     value = cast_operand_sql(node.this, node.this.sql(dialect="asql"))
     integer = node.to.is_type(*exp.DataType.INTEGER_TYPES)
+    test = "<a test that the value converts>"
+    kept = ""
     if dialect == "sqlite":
-        raise ASQLDialectError(_sqlite_message(cast, value, integer))
-    if integer:
-        test = f"{value} matches '^-?[0-9]+$'"
+        # SQLite's cast never fails, and stock SQLite has no REGEXP for `matches`.
+        why = (
+            ", and a cast there does not fail: a value that does not convert "
+            "to a number becomes 0, or the number it starts with ('12abc' "
+            "becomes 12), instead of NULL"
+        )
+        if integer:
+            # '12' and '-3' survive the trip to a number and back; 'abc',
+            # '12abc', '007' and ' 5' do not.
+            test = f"{cast}::TEXT = {value}"
+            kept = ", which keeps text that is exactly an integer"
     else:
-        test = "<a test that the value converts>"
-    raise ASQLDialectError(
-        f"{dialect} has no try_cast: a cast there fails on a value that does not "
-        f"convert, and nothing returns NULL instead. Write a plain cast (`{cast}`) "
-        f"where the input is clean, or test the value first (`{test} ? {cast} : null`)."
-    )
-
-
-def _sqlite_message(cast: str, value: str, integer: bool) -> str:
-    """SQLite's cast never fails, and stock SQLite has no REGEXP for `matches`."""
-    if integer:
-        # '12' and '-3' survive the trip to a number and back; 'abc', '12abc',
-        # '007' and ' 5' do not.
-        test = f"{cast}::TEXT = {value}"
-        kept = ", which keeps text that is exactly an integer"
-    else:
-        test = "<a test that the value converts>"
-        kept = ""
-    return (
-        "sqlite has no try_cast, and a cast there does not fail: a value that "
-        "does not convert to a number becomes 0, or the number it starts with "
-        "('12abc' becomes 12), instead of NULL. Write a plain cast "
-        f"(`{cast}`) where the input is clean, or test the value first "
-        f"(`{test} ? {cast} : null`{kept})."
+        why = (
+            ": a cast there fails on a value that does not convert, and "
+            "nothing returns NULL instead"
+        )
+        if integer:
+            test = f"{value} matches '^-?[0-9]+$'"
+    raise ASQLDialectError.from_code(
+        TARGET_NO_TRY_CAST,
+        node=node,
+        target=dialect,
+        why=why,
+        cast=cast,
+        test=test,
+        kept=kept,
     )

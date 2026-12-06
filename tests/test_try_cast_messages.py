@@ -23,6 +23,18 @@ def _message(query: str, write: str) -> str:
     return str(raised.value)
 
 
+@pytest.mark.parametrize("write", ["postgres", "mysql", "sqlite"])
+def test_refusal_has_a_code_and_a_position(write: str) -> None:
+    with pytest.raises(ASQLDialectError) as raised:
+        asql.transpile("from t\nselect try_cast(a as int) as n", write=write)
+    diagnostic = raised.value.diagnostic
+    assert diagnostic is not None
+    assert diagnostic.code == "ERR-TARGET-NO-TRY-CAST"
+    assert diagnostic.message.startswith(f"{write} has no try_cast")
+    assert "a::INT" in diagnostic.fix
+    assert raised.value.pass_name == "try_cast"
+
+
 def _suggestions(message: str) -> tuple[str, str]:
     """The plain cast and the guarded form the message quotes."""
     plain, guarded = re.findall(r"`([^`]+)`", message)[:2]

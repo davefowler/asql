@@ -650,6 +650,13 @@ The target dialect cannot generate a date spine. `spine by month(created_at)` bu
 - Message: A date spine needs a series generator, which {target} does not have
 - Fix: Join a calendar table instead, or spine a column whose values exist in the data (`spine by region`).
 
+### ERR-TARGET-NO-TRY-CAST
+
+The target dialect has no cast that returns NULL on failure. `try_cast(x as type)` is NULL for a value that does not convert. DuckDB, BigQuery (`SAFE_CAST`), Snowflake and Redshift have such a cast; PostgreSQL, MySQL and SQLite do not. A plain `CAST` fails on the rows `try_cast` is there for (on SQLite it returns 0, or the number the text starts with), so the compiler does not pick it.
+
+- Message: {target} has no try_cast{why}
+- Fix: Write a plain cast (`{cast}`) where the input is clean, or test the value first (`{test} ? {cast} : null`{kept}).
+
 ### ERR-TARGET-STAR-NEEDS-SCHEMA
 
 `except` / `rename` / `replace` on a dialect without `* EXCLUDE`. DuckDB, BigQuery and Snowflake can write `* EXCEPT (password)`. For the other dialects ASQL expands `*` to the remaining columns, and it can only do that when the schema lists the table's columns.
