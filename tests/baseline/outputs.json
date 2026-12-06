@@ -2319,6 +2319,46 @@
    "from t\nlimit 10"
   ]
  },
+ "limit_twice": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT * FROM t ORDER BY a NULLS FIRST LIMIT 10) SELECT * FROM __tmp1 LIMIT 2"
+  ],
+  "postgres": [
+   "WITH __tmp1 AS (SELECT * FROM t ORDER BY a NULLS FIRST LIMIT 10) SELECT * FROM __tmp1 LIMIT 2"
+  ],
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT * FROM t ORDER BY a NULLS FIRST LIMIT 10) SELECT * FROM __tmp1 LIMIT 2"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT * FROM t ORDER BY a LIMIT 10) SELECT * FROM __tmp1 LIMIT 2"
+  ],
+  "mysql": [
+   "WITH __tmp1 AS (SELECT * FROM t ORDER BY a LIMIT 10) SELECT * FROM __tmp1 LIMIT 2"
+  ],
+  "asql<-duckdb": [
+   "from t\norder by a\nlimit 10 stash as __tmp1\n\nfrom __tmp1\nlimit 2"
+  ]
+ },
+ "limit_offset_twice": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT * FROM t ORDER BY a NULLS FIRST LIMIT 5 OFFSET 2) SELECT * FROM __tmp1 LIMIT 10 OFFSET 1"
+  ],
+  "postgres": [
+   "WITH __tmp1 AS (SELECT * FROM t ORDER BY a NULLS FIRST LIMIT 5 OFFSET 2) SELECT * FROM __tmp1 LIMIT 10 OFFSET 1"
+  ],
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT * FROM t ORDER BY a NULLS FIRST LIMIT 5 OFFSET 2) SELECT * FROM __tmp1 LIMIT 10 OFFSET 1"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT * FROM t ORDER BY a LIMIT 5 OFFSET 2) SELECT * FROM __tmp1 LIMIT 10 OFFSET 1"
+  ],
+  "mysql": [
+   "WITH __tmp1 AS (SELECT * FROM t ORDER BY a LIMIT 5 OFFSET 2) SELECT * FROM __tmp1 LIMIT 10 OFFSET 1"
+  ],
+  "asql<-duckdb": [
+   "from t\norder by a\nlimit 5\noffset 2 stash as __tmp1\n\nfrom __tmp1\nlimit 10\noffset 1"
+  ]
+ },
  "sample_n": {
   "duckdb": [
    "WITH __tmp1 AS (SELECT * FROM orders ORDER BY RANDOM() LIMIT 100) SELECT * FROM __tmp1"
