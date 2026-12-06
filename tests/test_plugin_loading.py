@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 import types
+import typing as t
 from importlib import metadata
 from pathlib import Path
 
@@ -406,3 +407,215 @@ class TestAValidatorRunsOncePerValueGiven:
         )
         with pytest.raises(ValueError, match="compile.fiscal_year_start.*1 to 12"):
             config.compile_kwargs()
+
+
+def _scaled_dialect() -> type[asql.ASQL]:
+    return asql.ASQL.with_plugins([SCALED])
+
+
+def _visual_json() -> str:
+    """`from t select scale() as s` as the visual editor's JSON."""
+    (text,) = asql.transpile(
+        "from t select scale() as s", write="visual_asql", plugins=[SCALED]
+    )
+    return text
+
+
+def _through_the_command(tmp_path: Path) -> str:
+    import contextlib
+    import io
+
+    from asql.cli import main
+
+    config = tmp_path / "asql.config.yaml"
+    config.write_text(
+        "plugins: ['tests.test_plugin_loading:SCALED']\ncompile:\n  scale: 2\n"
+    )
+    query = tmp_path / "query.asql"
+    query.write_text("from t select scale() as s")
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert main(["compile", str(query), "--config", str(config)]) == 0
+    return out.getvalue().strip()
+
+
+def _through_the_config() -> str:
+    config = ASQLConfig.from_dict(
+        {"plugins": ["tests.test_plugin_loading:SCALED"], "compile": {"scale": 2}}
+    )
+    kwargs = config.compile_kwargs()
+    SCALED_SEEN.clear()  # checked there; the compile applies it
+    return asql.transpile(_Q, plugins=config.load_plugins(), **kwargs)[0]
+
+
+_Q = "from t select scale() as s"
+_SQL_20 = "SELECT 20 AS s FROM t"
+_SQL_1 = "SELECT 1 AS s FROM t"
+
+# Every way a setting's value reaches a compile: (how, the call, the SQL,
+# the values the validator is shown). `scale=2` given once is 20; a default
+# is never shown to the validator.
+SETTING_PATHS: list[tuple[str, t.Callable[..., str], str, list[object]]] = [
+    (
+        "keyword",
+        lambda: asql.transpile(_Q, plugins=[SCALED], scale=2)[0],
+        _SQL_20,
+        [2],
+    ),
+    (
+        "keyword to compile()",
+        lambda: asql.compile(_Q, plugins=[SCALED], scale=2).sql[0],
+        _SQL_20,
+        [2],
+    ),
+    (
+        "SET",
+        lambda: asql.transpile(f"SET scale = 2;\n{_Q}", plugins=[SCALED])[0],
+        _SQL_20,
+        [2],
+    ),
+    ("config file, compile_kwargs", _through_the_config, _SQL_20, [2]),
+    (
+        "dialect instance, asql.transpile",
+        lambda: asql.transpile(_Q, read=_scaled_dialect()(scale=2))[0],
+        _SQL_20,
+        [2],
+    ),
+    (
+        "dialect instance, asql.compile",
+        lambda: asql.compile(_Q, read=_scaled_dialect()(scale=2)).sql[0],
+        _SQL_20,
+        [2],
+    ),
+    (
+        "dialect instance, sqlglot.transpile",
+        lambda: sqlglot.transpile(_Q, read=_scaled_dialect()(scale=2), write="duckdb")[
+            0
+        ],
+        _SQL_20,
+        [2],
+    ),
+    (
+        "dialect instance, written as ASQL and compiled",
+        lambda: asql.transpile(
+            asql.transpile(_Q, read=_scaled_dialect()(scale=2), write="asql")[0],
+            read=_scaled_dialect()(scale=2),
+        )[0],
+        _SQL_20,
+        [2, 2],
+    ),
+    (
+        "dialect instance and more plugins",
+        lambda: asql.transpile(_Q, read=_scaled_dialect()(scale=2), plugins=[FISCAL])[
+            0
+        ],
+        _SQL_20,
+        [2],
+    ),
+    (
+        "dialect instance and another setting",
+        lambda: asql.transpile(_Q, read=_scaled_dialect()(scale=2), auto_spine=False)[
+            0
+        ],
+        _SQL_20,
+        [2],
+    ),
+    (
+        "dialect instance, keyword over it",
+        lambda: asql.transpile(_Q, read=_scaled_dialect()(scale=2), scale=3)[0],
+        "SELECT 30 AS s FROM t",
+        [2, 3],
+    ),
+    (
+        "dialect instance, SET over it",
+        lambda: asql.transpile(
+            f"SET scale = 3;\n{_Q}", read=_scaled_dialect()(scale=2)
+        )[0],
+        "SELECT 30 AS s FROM t",
+        [2, 3],
+    ),
+    (
+        "dialect class",
+        lambda: asql.transpile(_Q, read=_scaled_dialect(), scale=2)[0],
+        _SQL_20,
+        [2],
+    ),
+    (
+        "visual JSON, keyword",
+        lambda: asql.transpile(
+            _visual_json(), read="visual_asql", plugins=[SCALED], scale=2
+        )[0],
+        _SQL_20,
+        [2],
+    ),
+    (
+        "visual JSON, dialect class",
+        lambda: asql.transpile(
+            _visual_json(),
+            read=asql.VisualASQL.with_plugins([SCALED]),
+            scale=2,
+        )[0],
+        _SQL_20,
+        [2],
+    ),
+    # The default is the declaration's own.
+    ("default", lambda: asql.transpile(_Q, plugins=[SCALED])[0], _SQL_1, []),
+    (
+        "default, dialect instance",
+        lambda: asql.transpile(_Q, read=_scaled_dialect()())[0],
+        _SQL_1,
+        [],
+    ),
+    (
+        "default, dialect instance, sqlglot.transpile",
+        lambda: sqlglot.transpile(_Q, read=_scaled_dialect()(), write="duckdb")[0],
+        _SQL_1,
+        [],
+    ),
+    (
+        "default, dialect instance and another setting",
+        lambda: asql.transpile(_Q, read=_scaled_dialect()(), auto_spine=False)[0],
+        _SQL_1,
+        [],
+    ),
+    (
+        "default, visual JSON",
+        lambda: asql.transpile(_visual_json(), read="visual_asql", plugins=[SCALED])[0],
+        _SQL_1,
+        [],
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("call", "sql", "seen"),
+    [path[1:] for path in SETTING_PATHS],
+    ids=[path[0] for path in SETTING_PATHS],
+)
+def test_a_value_is_validated_once_on_every_path(call, sql, seen):
+    SCALED_SEEN.clear()
+    assert call() == sql
+    assert seen == SCALED_SEEN
+
+
+def test_a_value_is_validated_once_through_the_command(tmp_path):
+    SCALED_SEEN.clear()
+    assert _SQL_20 in _through_the_command(tmp_path)
+    # Once when the config is checked, once when the compile applies it;
+    # each time it is the value as written.
+    assert set(SCALED_SEEN) == {2}
+
+
+def test_the_callers_dialect_instance_is_left_as_it_was():
+    given = _scaled_dialect()(scale=2)
+    before = dict(given.settings)
+    asql.transpile(f"SET scale = 3;\n{_Q}", read=given, schema={"t": {"a": "int"}})
+    assert given.settings == before
+
+
+def test_check_plugin_shows_the_validator_the_value_as_given():
+    from asql.testing.plugins import check_plugin
+
+    SCALED_SEEN.clear()
+    check_plugin(SCALED, [_Q], scale=2)
+    assert set(SCALED_SEEN) == {2}

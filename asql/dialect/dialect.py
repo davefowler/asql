@@ -133,6 +133,22 @@ class ASQL(Dialect):
         cls._extended[key] = extended
         return extended
 
+    @classmethod
+    def standing_as(cls, other: Dialect, **given: object) -> ASQL:
+        """A new dialect of this class with the settings `other` has, and
+        `given` on top of them.
+
+        What `other` holds was checked when it was made (or by the `SET`
+        that put it there), or is a default: it is taken as it stands, and
+        only `given` is checked as a value given. `cls(**other.settings)`
+        would show a validator its own result, and the defaults.
+        """
+        dialect = cls(**given)
+        for key, value in other.settings.items():
+            if key not in given:
+                dialect.settings[key] = value
+        return dialect
+
     def __init__(self, **kwargs: object) -> None:
         """Initialize ASQL dialect with settings.
 

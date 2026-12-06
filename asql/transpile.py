@@ -149,7 +149,14 @@ def compile(
         from asql.json_schema import json_to_asql
 
         sql = json_to_asql(json.loads(sql))
-        read = "asql" if not isinstance(read, Dialect) else ASQL(**read.settings)
+        # With the plugins the visual dialect was given. A visual dialect
+        # checks no setting itself: what an instance holds is as given.
+        if isinstance(read, str) or read is None:
+            read = "asql"
+        else:
+            given = read.settings if isinstance(read, Dialect) else {}
+            visual: t.Any = read if isinstance(read, type) else type(read)
+            read = visual.ASQL_DIALECT(**given) if given else visual.ASQL_DIALECT
 
     # Every stage (parser transforms included) expects a Schema, never a dict.
     if isinstance(schema, dict):
@@ -159,17 +166,14 @@ def compile(
     # parser runs with, and the compile stage reads its settings back. A
     # caller's instance is copied so neither SET nor `schema` leaks into it.
     asql_dialect: Dialect
+    if schema:
+        kwargs["schema"] = schema
     if isinstance(read, Dialect):
-        settings = {**read.settings, **kwargs}
-        if schema:
-            settings["schema"] = schema
-        asql_dialect = _with_plugins(type(read), plugins)(**settings)
+        # Its settings are taken as they stand: checked when the instance
+        # was made, or defaults. Only `kwargs` are values given here.
+        asql_dialect = _with_plugins(type(read), plugins).standing_as(read, **kwargs)
     else:
-        if schema:
-            kwargs["schema"] = schema
-        dialect_class = (
-            read if isinstance(read, type) and not _reads_visual(read) else ASQL
-        )
+        dialect_class = read if isinstance(read, type) else ASQL
         asql_dialect = _with_plugins(dialect_class, plugins)(**kwargs)
 
     # Parse with ASQL (runs parser-stage transforms)

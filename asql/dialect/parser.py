@@ -714,7 +714,7 @@ class ASQLParser(Parser):
         if self._chunk_has_definition and not self._curr:
             return Definition()  # nothing but `def` lines up to the `;`
         start = self._curr
-        from_first = self._statement_is_from_first()
+        first = self._index
         with macros.expansion_scope(self.dialect):
             statement = self._parse_statement_unvalidated()
         if isinstance(statement, exp.Set):
@@ -726,7 +726,7 @@ class ASQLParser(Parser):
                 self._settings_written.append((len(self._definitions), written))
             self._reload_shared_definitions()
         elif statement is not None:
-            self._reject_aggregates_in_group_by(statement, from_first=from_first)
+            self._reject_aggregates_in_group_by(statement, first)
             staging.repoint_stage_references(statement, self.setting("schema"))
             if self._definitions:
                 statement.meta[DEFINITIONS_META] = list(self._definitions)
@@ -1132,11 +1132,12 @@ class ASQLParser(Parser):
             entry[2] += size - (last - call)
         self._expansions = [*inside, [name, call, call + size]]
 
-    def _statement_is_from_first(self) -> bool:
-        """The statement the parser stands on starts with `from`, after its
-        `with name as (...)` list if it has one."""
+    def _statement_is_from_first(self, first: int) -> bool:
+        """The statement whose first token is at index `first` starts with
+        `from`, after its `with name as (...)` list if it has one. Asked
+        only when a message has to say which."""
         depth = 0
-        for token in self._tokens[self._index :]:
+        for token in self._tokens[first:]:
             kind = token.token_type
             depth += (kind == TokenType.L_PAREN) - (kind == TokenType.R_PAREN)
             if depth == 0 and kind in (TokenType.FROM, TokenType.SELECT):
@@ -1146,7 +1147,7 @@ class ASQLParser(Parser):
         return False
 
     def _reject_aggregates_in_group_by(
-        self, statement: exp.Expr, from_first: bool = False
+        self, statement: exp.Expr, first: int = 0
     ) -> None:
         """Reject aggregate functions inside GROUP BY expressions.
 
@@ -1154,7 +1155,7 @@ class ASQLParser(Parser):
         query this is the misparse of an ASQL aggregate block: `select * from
         orders group by region ( sum(amount) as rev )` parses as the function
         call REGION(SUM(amount) AS rev) and would silently emit wrong SQL. In
-        a FROM-first query (`from_first`) the aggregate was written as a key,
+        a FROM-first query (it starts at token `first`) the aggregate was a key,
         or the parenthesis after the last key was read as a call
         (`group by left ( sum(x) )`); the message says which.
         """
@@ -1173,7 +1174,10 @@ class ASQLParser(Parser):
                             self.sql,
                             aggregate=aggregate,
                             **self._aggregate_key_reading(
-                                unwrap_spine(key_expr), node, aggregate, from_first
+                                unwrap_spine(key_expr),
+                                node,
+                                aggregate,
+                                self._statement_is_from_first(first),
                             ),
                         )
 
