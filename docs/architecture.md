@@ -153,17 +153,24 @@ is. Those checks are what a hook can see; the guarantee is that a writer
 reads what it wrote (`asql/dialect/reads_back.py`). A statement where a step
 is written by anything but the clause that owns its part of the SELECT (a
 sugar step, a join by its word or operator), or that a plugin's step ran for
-(the parser notes those on the statement), is parsed again and compared with
-the tree being written: equal as parsed, or printing the same, or compiling
-to the same SQL (a `*` over a join counts as the `t.*, u.*` ASQL compiles it
-to). Where it is not, the stages with a spelling of the language are written
-as their clauses. If that does not read back either, the text is not handed
-over: a plugin's step is named (`ERR-STEP-NOT-WRITTEN` without a `print`
-hook, `ERR-STEP-PRINT-HOOK` with one) when the text reads as something else
-once the plugin steps are written as the clauses they built, and otherwise
-the error is `ERR-ASQL-NOT-READ-BACK`, which says what differs and blames no
-step. Only a text that does not parse or compile counts as a mismatch; any
-other exception raised while reading back is a defect and leaves as itself.
+(the parser notes those on the statement), is parsed again. A text that
+reads as the tree being written is right: equal as parsed, or printing the
+same, or compiling to the same SQL (a `*` over a join counts as the
+`t.*, u.*` ASQL compiles it to, an unnamed column as the name ASQL gives
+it). Otherwise a spelling is held to what it owes, the plain clauses of the
+same tree: the text with the spelling has to compile to the same SQL as the
+text with every step written as the clause that owns its part. What the
+plain clauses themselves get wrong (`= NULL`, a `??` under an operator) is
+the plain writer's, the same with and without the spelling, and neither
+refuses the query nor changes the text. A spelling of the language that
+compiles to something else is written as its clauses, with no error. A
+plugin's step that does is refused (`ERR-STEP-NOT-WRITTEN` without a
+`print` hook, `ERR-STEP-PRINT-HOOK` with one); a step that ran and is
+nowhere in the text is refused whenever the text is not the tree. Where
+there are no plain clauses to hold a plugin's step to, the error is
+`ERR-STEP-NOT-VERIFIED`, which does not call the hook wrong. Only a text
+that does not parse or compile counts as a mismatch; any other exception
+raised while reading back is a defect and leaves as itself.
 A statement of plain clauses is not read again. `tests/test_asql_output_keeps_meaning.py` holds every
 writer to the same on every query the repo has, and
 `tests/test_plugin_steps_written_back.py` on steps that make each small
