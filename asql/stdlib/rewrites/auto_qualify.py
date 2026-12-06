@@ -100,7 +100,15 @@ def _expand_select_star_with_qualification(select: exp.Select) -> None:
                 (expr.args.get("except_") or []) if isinstance(expr, exp.Star) else []
             )
             refs = [alias if alias else table_name for table_name, alias in tables]
-            for column in excluded:
+            # `* REPLACE (a + 1 AS a)` and `* RENAME (a AS z)` name a column
+            # with no table: there is no one star to keep them on.
+            modified = [
+                exp.column(entry.alias if kind == "replace" else entry.this.name)
+                for kind in ("replace", "rename")
+                for entry in (expr.args.get(kind) or [])
+                if isinstance(expr, exp.Star)
+            ]
+            for column in [*excluded, *modified]:
                 if not column.table or column.table not in refs:
                     raise ASQLCompilationError.from_code(
                         STAR_COLUMN_NEEDS_TABLE,

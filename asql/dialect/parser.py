@@ -513,9 +513,17 @@ class ASQLParser(Parser):
         if not except_names:
             return
 
+        # Beside the exclusions already written on the star.
+        written = list(star_expr.args.get("except_") or [])
+        excluded = {column.name for column in written}
         star_expr.set(
             "except_",
-            [exp.Column(this=exp.to_identifier(name)) for name in except_names],
+            written
+            + [
+                exp.Column(this=exp.to_identifier(name))
+                for name in except_names
+                if name not in excluded
+            ],
         )
 
     def parse_set_operation(

@@ -173,11 +173,6 @@ class TestDiagnosticsWhenWritingASQL:
 # Each is older than this test (issue 47). Strict: an entry that passes fails
 # the test.
 _WRONG: dict[str, list[tuple[str, str]]] = {
-    "`select * EXCEPT (a, b, c), c + 1 AS c` compiles to `* EXCLUDE (c)`: "
-    "redefining one excluded column drops the other exclusions": [
-        ("sql_exclude_rename_replace", "asql_as_asql"),
-        ("sql_exclude_rename_replace", "sql_as_asql"),
-    ],
     "the SQL of `slugify` (REGEXP_REPLACE with a flags argument) is printed as a call ASQL compiles to SQL DuckDB cannot express": [
         ("call_under_contains", "sql_as_asql"),
         ("call_under_contains", "sql_as_json"),

@@ -242,6 +242,9 @@ def passthrough_cte_name(query: exp.Query) -> str | None:
         return None
     if [type(e) for e in query.expressions] != [exp.Star]:
         return None
+    if any(query.expressions[0].args.values()):
+        # `* EXCLUDE (a)`, `* REPLACE (...)`, `* RENAME (...)` select columns.
+        return None
     clause_keys = (
         "joins",
         "where",
