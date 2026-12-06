@@ -207,7 +207,9 @@ _compile(
 # write a QUALIFY or move one into a CTE.
 _compile(
     "qualify_paging",
-    lambda ast, ctx: qualify.lift_paging_out_of_qualify(ast, ctx.target or ""),
+    lambda ast, ctx: qualify.lift_paging_out_of_qualify(
+        ast, ctx.target or "", ctx.schema
+    ),
     after=["alias_reuse", "column_operators", "arg_max", "spine"],
 )
 

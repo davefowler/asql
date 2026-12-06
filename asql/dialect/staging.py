@@ -182,6 +182,38 @@ STASHED = "asql_stashed"
 # created_at`), so its names are columns of the rows read, never the aliases.
 ORDER_BEFORE_PROJECTION = "asql_order_before_projection"
 
+# Alias.meta key: a projection the compiler added to carry an ORDER BY key
+# out of its SELECT. It is no alias of the query's: no other projection
+# reads it, and the names in it are columns of the rows read.
+CARRIED_KEY = "asql_carried_key"
+
+
+def helper_name(tree: exp.Expr, base: str, schema: t.Any = None) -> str:
+    """A column name for the compiler's own use in `tree`'s statement:
+    `base`, or `base2`, `base3`, ... It is no name written anywhere in the
+    statement (a column read, an alias, a table), nor, with a schema, a
+    column of any table the statement reads."""
+    root = tree.root()
+    taken = {identifier.name.lower() for identifier in root.find_all(exp.Identifier)}
+    if schema is not None:
+        for table in root.find_all(exp.Table):
+            known = schema.get_table(table.name)
+            if known is not None:
+                taken.update(name.lower() for name in known.columns)
+    name, number = base, 1
+    while name.lower() in taken:
+        number += 1
+        name = f"{base}{number}"
+    return name
+
+
+def carried_key(key: exp.Expr, name: str) -> exp.Expr:
+    """`key AS name`, marked as the compiler's own (`CARRIED_KEY`)."""
+    carried = exp.alias_(key.copy(), name)
+    carried.meta[CARRIED_KEY] = True
+    return carried
+
+
 # Names the pipe parser gives the stages it closes itself.
 AUTO_CTE_RE = re.compile(r"__tmp\d+")
 

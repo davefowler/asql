@@ -12,7 +12,6 @@ from __future__ import annotations
 import typing as t
 
 from sqlglot import exp
-from sqlglot.helper import find_new_name
 from sqlglot.tokens import TokenType
 
 from asql.core import Plugin
@@ -67,8 +66,9 @@ def _stage_in_order(p: ASQLParser, query: exp.Query, step: str) -> exp.Query:
       itself, or the alias the key named) is repeated by name;
     - a key of input columns the output does not hold under their names
       (`order by x select -x as x`, `order by x select x * 2 as y`) is
-      computed in the stage as a column of its own, `_o`, and the reading
-      query selects the stage's other columns and sorts by that one;
+      computed in the stage as a column of its own (`_o`, or `_o2`, ...:
+      a name the query does not have), and the reading query selects the
+      stage's other columns and sorts by that one;
     - where neither can be done the query is refused (`ERR-ORDER-NOT-KEPT`).
 
     A random order is not given again: it would be drawn a second time.
@@ -116,18 +116,19 @@ def _stage_in_order(p: ASQLParser, query: exp.Query, step: str) -> exp.Query:
     if not all(projection.alias_or_name for projection in projections):
         refuse(first, "the select leaves it out, and has a column without a name")
 
-    taken = {projection.alias_or_name for projection in projections}
     carried: list[exp.Expr] = []
     for ordered, kept, reading in zip(
         order.expressions, outside.expressions, readings, strict=True
     ):
         if reading == "carry":
-            name = find_new_name(taken, "_o")
-            taken.add(name)
-            carried.append(exp.alias_(ordered.this.copy(), name))
+            # A name nothing in the query reads or outputs, so far or (it
+            # is in the tree once added) for the next key.
+            name = staging.helper_name(query, "_o", p.setting("schema"))
+            carried.append(staging.carried_key(ordered.this, name))
             kept.set("this", exp.column(name))
-    # First in the list: no alias of the select's is in scope before it.
-    query.set("expressions", [*carried, *projections])
+            query.set("expressions", [*carried, *projections])
+    # The carried keys are marked: alias reuse does not offer them to the
+    # projections after them, nor read a name in them as an earlier alias.
     staged = p.close_stage(query)
     staged.set("expressions", [_output_column(each) for each in projections])
     staged.set("order", outside)

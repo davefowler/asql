@@ -14,6 +14,7 @@ import sqlglot
 from sqlglot import exp
 
 import asql
+from asql.schema import Column, Schema, Table
 
 
 @pytest.fixture
@@ -344,3 +345,100 @@ class TestSecondLimitOrdersByWhatTheFirstDid:
             asql.transpile(query, write="duckdb")
         assert error.value.code == "ERR-ORDER-NOT-KEPT"
         assert "after the `select`" in str(error.value)
+
+
+@pytest.fixture
+def helper_named(con) -> duckdb.DuckDBPyConnection:
+    # A table with a column of the name the compiler gives the ordering key
+    # it carries out of a stage. `_o` runs against `x`.
+    con.sql(
+        "create table h as select range as x, range % 2 as k, "
+        "100 - range as _o, 200 - range as _o2 from range(1, 7)"
+    )
+    return con
+
+
+def _h_schema() -> Schema:
+    schema = Schema()
+    columns = {name: Column(name=name) for name in ("x", "k", "_o", "_o2")}
+    schema.add_table(Table(name="h", columns=columns))
+    return schema
+
+
+H = _h_schema()
+
+
+class TestACarriedKeyTakesNoNameTheQueryReads:
+    """The column a stage carries its ordering key out in is the compiler's
+    own. It has a name nothing in the query reads or outputs (nor, with a
+    schema, any column of a table the query reads), and no projection of the
+    select can read it as an earlier alias."""
+
+    @pytest.mark.parametrize("schema", [None, H], ids=["no schema", "schema"])
+    @pytest.mark.parametrize("dialect", ["duckdb", "postgres", "mysql", "bigquery"])
+    @pytest.mark.parametrize(
+        ("steps", "expected"),
+        [
+            # The stage keeps x = 6, 5, 4, whose `_o` is 94, 95, 96.
+            ("order by -x select _o as y limit 3 limit 2", [94, 95]),
+            ("order by -x select _o + 0 as y, y + 1 as z limit 3 limit 2", [94, 95]),
+            ("order by -x select _o as y, _o2 as _o limit 3 limit 2", [94, 95]),
+            ("select _o as y order by -x limit 3 limit 2", [94, 95]),
+            ("order by -x select _o as y offset 1 offset 1 limit 2", [96, 97]),
+            ("order by -x select -x as x, _o as y limit 3 limit 2", [-6, -5]),
+        ],
+    )
+    def test_second_limit(self, helper_named, dialect, steps, expected, schema):
+        kw = {"schema": schema} if schema else {}
+        query = f"from h {steps}"
+        assert _xs(helper_named, query, dialect, **kw) == expected
+        (printed,) = asql.transpile(query, write="asql", **kw)
+        assert _xs(helper_named, printed, dialect, **kw) == expected
+
+    @pytest.mark.parametrize("dialect", ["postgres", "mysql"])
+    def test_second_limit_names(self, dialect):
+        sql = asql.transpile(
+            "from h order by -x select _o as y limit 3 limit 2", write=dialect
+        )[0]
+        # `_o` is read by the query: the helper is `_o2`.
+        assert "x AS _o2" in sql
+        assert "x AS _o," not in sql
+
+    def test_with_a_schema_the_tables_columns_are_avoided(self):
+        # The query names neither `_o` nor `_o2`; the table has both.
+        sql = asql.transpile(
+            "from h order by -x select k as y limit 3 limit 2", write="duckdb", schema=H
+        )[0]
+        assert "x AS _o3" in sql
+
+    @pytest.mark.parametrize("schema", [None, H], ids=["no schema", "schema"])
+    @pytest.mark.parametrize("dialect", ["postgres", "mysql"])
+    @pytest.mark.parametrize(
+        ("select", "expected"),
+        [
+            ("_o as y", [95, 94]),
+            ("_o as y, _o2 as z", [95, 94]),
+        ],
+    )
+    def test_after_keep_one_per_group(
+        self, helper_named, dialect, select, expected, schema
+    ):
+        # One row per `k`: x = 5 (k 1) and x = 6 (k 0), read in the order of x.
+        kw = {"schema": schema} if schema else {}
+        query = (
+            f"from h select {select}, row_number() over "
+            "(partition by k order by -x) as nth qualify nth = 1 "
+            "order by h.x limit 2"
+        )
+        assert _xs(helper_named, query, dialect, **kw) == expected
+
+    def test_after_keep_one_per_group_with_a_schema(self, helper_named):
+        # The query names neither `_o` nor `_o2`; the table has both.
+        query = (
+            "from h select k as y, row_number() over "
+            "(partition by k order by -x) as nth qualify nth = 1 "
+            "order by -h.x limit 2"
+        )
+        sql = asql.transpile(query, write="postgres", schema=H)[0]
+        assert "h.x AS _o3" in sql
+        assert _xs(helper_named, query, "postgres", schema=H) == [0, 1]

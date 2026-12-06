@@ -30,6 +30,7 @@ from dataclasses import dataclass
 
 from sqlglot import exp
 
+from asql.dialect.staging import CARRIED_KEY
 from asql.errors import ASQLCompilationError
 from asql.stdlib.diagnostics.functions import ALIAS_NOT_REUSABLE
 
@@ -167,9 +168,22 @@ def _analyze(select: exp.Select, aggregating: bool) -> _Analysis:
     source_names: set[str] = set()
     projections: list[_Projection] = []
     reuses = shadowed = False
+    # The names in a carried key are source columns wherever it stands, so
+    # an alias of such a name shadows a column the SELECT reads.
+    for node in select.expressions:
+        if node.meta.get(CARRIED_KEY):
+            source_names.update(
+                column.name
+                for column, nested in _columns(node)
+                if not column.table and not nested
+            )
 
     for node in select.expressions:
         used: set[str] = set()
+        if node.meta.get(CARRIED_KEY):
+            # The compiler's own column: no projection after it reads it.
+            projections.append(_Projection(node, node.alias, 0))
+            continue
         for column, nested in _columns(node):
             if column.table:
                 continue
@@ -261,6 +275,9 @@ def _inline_projections(select: exp.Select) -> dict[str, _Definition]:
     definitions: dict[str, _Definition] = {}
     projections: list[exp.Expr] = []
     for node in select.expressions:
+        if node.meta.get(CARRIED_KEY):
+            projections.append(node)
+            continue
         if isinstance(node, exp.Column) and not node.table and node.name in definitions:
             # `sum(amount) as total, total`: the same value, under its name.
             node = exp.Alias(
@@ -437,7 +454,7 @@ def _chain(
         in_first_step = projection.level == 0 and (star or projection.alias)
         if not in_first_step and not _is_star(projection.node):
             carried.collect(projection.node, defined)
-        if projection.alias:
+        if projection.alias and not projection.node.meta.get(CARRIED_KEY):
             defined.add(projection.alias)
     for clause in final_clauses:
         if select.args.get(clause) is not None:
