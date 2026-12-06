@@ -224,28 +224,88 @@ QUERIES = [
 ]
 
 
-@pytest.mark.parametrize("write", ["asql", "visual_asql"])
-@pytest.mark.parametrize("change", list(CHANGES))
-def test_a_query_with_a_plugin_step_is_written_as_itself_or_refused(
-    change: str, write: str
-) -> None:
+# How many of a change's queries the writers refuse, the two writers
+# together: in the sample every `just test` runs, and in all of QUERIES. The
+# counts of the day this was written, as ceilings: a writer that starts to
+# refuse what it wrote before fails here, for the change it does it for.
+REFUSED: dict[str, tuple[int, int]] = {
+    "where_add": (6, 28),
+    "where_in_place": (0, 0),
+    "where_replace": (6, 28),
+    "where_remove": (0, 0),
+    "order_add": (14, 52),
+    "order_in_place": (8, 26),
+    "order_replace": (14, 52),
+    "order_remove": (0, 0),
+    "limit_set": (13, 51),
+    "limit_in_place": (13, 51),
+    "limit_remove": (0, 0),
+    "offset_set": (21, 92),
+    "distinct_set": (8, 31),
+    "distinct_remove": (0, 0),
+    "group_add": (14, 74),
+    "group_in_place": (10, 58),
+    "having_add": (0, 0),
+    "qualify_add": (6, 32),
+    "projection_add": (8, 40),
+    "projection_replace": (8, 40),
+    "projection_in_place": (10, 48),
+    "join_add": (0, 0),
+    "join_in_place": (0, 0),
+    "join_remove": (0, 0),
+    "with_add": (34, 162),
+    "with_add_and_read": (60, 300),
+    "windows_set": (41, 200),
+    "from_replace": (0, 0),
+    "from_sample": (0, 0),
+    "wrapped": (0, 0),
+    "nothing": (0, 0),
+}
+
+# One query in five: every BEFORE, AFTER and place still meets every change.
+SAMPLE = QUERIES[::5]
+
+
+def _written_as_itself_or_refused(change: str, queries: list[str]) -> int:
+    """Checks every query of `queries` with `change` in it, as both writers
+    write it; the number they refused."""
     wrong: list[str] = []
-    written_back = 0
-    for template in QUERIES:
+    refused = 0
+    for template in queries:
         query = template.format(change)
         expected = _compiled(query)
         if expected is None:
             continue  # the query itself is refused
-        written = _written(query, write)
-        if written is None:
-            continue
-        written_back += 1
-        if _compiled(written) != expected:
-            wrong.append(f"{query}\n  written: {written!r}")
+        for write in ("asql", "visual_asql"):
+            written = _written(query, write)
+            if written is None:
+                refused += 1
+            elif _compiled(written) != expected:
+                wrong.append(f"{query}\n  written as {write}: {written!r}")
     assert not wrong, f"{len(wrong)} written as another query:\n" + "\n".join(wrong)
-    if change == "nothing":
-        # The check refuses what it must, not everything.
-        assert written_back > len(QUERIES) // 2
+    return refused
+
+
+def test_every_change_has_its_ceiling() -> None:
+    assert set(REFUSED) == set(CHANGES)
+
+
+@pytest.mark.parametrize("change", list(CHANGES))
+def test_a_query_with_a_plugin_step_is_written_as_itself_or_refused(
+    change: str,
+) -> None:
+    refused = _written_as_itself_or_refused(change, SAMPLE)
+    assert refused <= REFUSED[change][0], "more queries are refused than were"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("change", list(CHANGES))
+def test_every_query_with_a_plugin_step_is_written_as_itself_or_refused(
+    change: str,
+) -> None:
+    # `just test -m slow tests/test_plugin_steps_written_back.py`
+    refused = _written_as_itself_or_refused(change, QUERIES)
+    assert refused <= REFUSED[change][1], "more queries are refused than were"
 
 
 def test_a_step_that_changes_nothing_is_written_as_its_text() -> None:
