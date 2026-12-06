@@ -1815,6 +1815,13 @@ from use_this_later
 
 **Note**: `stash as` is currently the only ASQL syntax that creates CTEs.
 
+**Reserved names.** The compiler names the stages it closes `__tmp1`,
+`__tmp2`, ..., and a column it adds to carry a sort key through a stage
+`_o`, `_o2`, ... or `__o`. It never takes a name the query writes, nor,
+given a `schema=`, a column of a table the query reads. Without a schema it
+cannot see a table column that only a `*` reads: don't give tables columns
+named `__tmpN`, `__o` or `_oN`.
+
 ---
 
 ## 12. Functions
