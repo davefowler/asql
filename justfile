@@ -61,6 +61,18 @@ fix:
 vocabulary:
     uv run --all-extras --locked python -c "from asql.editor import write_editor_files; print(*write_editor_files(), sep='\n')"
 
+# Regenerate the visual editor's metadata (asql/ui-metadata.json) from the
+# registry and the hand-written overlay (asql/ui-overlay.json)
+ui-metadata:
+    uv run --all-extras --locked python -c "from asql.ui_schema import write_ui_metadata; print(write_ui_metadata())"
+
+# Regenerate the typed side of the settings objects (asql/_settings_fields.py)
+settings-fields:
+    uv run --all-extras --locked python -c "from asql.settings_fields import write; print(write())"
+
+# Regenerate every committed file that follows the registry
+generate: vocabulary ui-metadata settings-fields skills
+
 # Regenerate the committed skill pages (asql/skills/asql/) from the registry
 # and the templates in asql/skills/templates/
 skills:
@@ -101,6 +113,15 @@ smoke:
     for name, (filename, _) in skills.PAGES.items():
         assert (skills.GENERATED_DIR / filename).read_text() == skills.render(name), filename
     assert skills.STUB.exists()
+    '
+    # The visual editor's metadata ships too: the generated file and the
+    # overlay it is built from
+    .smoke-venv/bin/python -I -c '
+    from asql import ui_schema
+    from asql.stdlib import REGISTRY
+    assert "site-packages" in str(ui_schema.SCHEMA_PATH), ui_schema.SCHEMA_PATH
+    assert ui_schema.get_schema()["transforms"]["where"]["keywords"] == ["WHERE"]
+    assert "days_since" in ui_schema.build_schema(REGISTRY)["functions"]["date"]
     '
     (cd .smoke-venv && bin/asql skill | grep -q "^# ASQL")
     (cd .smoke-venv && bin/asql init skills --dir skills-check && test -f skills-check/asql/SKILL.md)

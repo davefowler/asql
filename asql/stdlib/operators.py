@@ -33,6 +33,7 @@ def _like(spelling: str, before: str, after: str, insensitive: bool) -> None:
         spelling,
         doc=doc,
         example=f"from users where email {spelling} 'example'",
+        category="string",
     )
     def build(left: exp.Expr, right: exp.Expr) -> exp.Expr:
         pattern: exp.Expr
@@ -60,6 +61,7 @@ _like("iends with", "%", "", insensitive=True)
     "matches",
     doc="The text matches a regular expression (not a LIKE pattern).",
     example="from users where name matches '^J.*'",
+    category="string",
 )
 def _matches(left: exp.Expr, right: exp.Expr) -> exp.Expr:
     """`name matches '^J.*'`: a regular expression, not a LIKE pattern."""
