@@ -881,6 +881,144 @@ def _word_steps() -> asql.Plugin:
 WORD_STEPS = _word_steps()
 
 
+def _udaf() -> asql.Plugin:
+    plugin = asql.Plugin("udaf")
+
+    # A warehouse's own aggregate: nothing sqlglot knows to be one.
+    @plugin.function(aggregate=True)
+    def my_agg(x):
+        return exp.Anonymous(this="MY_AGG", expressions=[x])
+
+    return plugin
+
+
+_ITEMS = "from orders & order_items on orders.order_id = order_items.order_id "
+
+
+class TestADeclaredAggregateIsOneEverywhere:
+    """Every pass that asks "is this an aggregate" gives a function declared
+    `aggregate=True` the answer it gives `stddev`, an aggregate sqlglot
+    knows and no pass has a rule of its own for. The passes used to test
+    the node's class (`exp.AggFunc`), which an `exp.Anonymous` is not."""
+
+    @staticmethod
+    def _outcome(query: str, function: str, write: str, schema: bool) -> str:
+        from tests.execution.test_execution import _fanout_schema
+
+        try:
+            (sql,) = asql.transpile(
+                query.replace("AGG(", f"{function}("),
+                write=write,
+                plugins=[_udaf()],
+                schema=_fanout_schema() if schema else None,
+            )
+        except asql.errors.ASQLError as error:
+            return str(error.code)
+        return sql.replace(function.upper(), "AGG").replace(function, "AGG")
+
+    @pytest.mark.parametrize(
+        ("query", "write", "schema"),
+        [
+            # (a) alias reuse: an alias read by a later item of the block, by
+            # an aggregate, in HAVING; a target without lateral aliases
+            (
+                "from orders group by customer_id (AGG(cost) as c, c * 2 as d)",
+                "postgres",
+                False,
+            ),
+            ("from orders select cost as c, AGG(c) as total", "postgres", False),
+            (
+                "from orders select AGG(cost) as total, total / count(*) as each",
+                "postgres",
+                False,
+            ),
+            (
+                "from orders group by customer_id (AGG(cost) as c) having c > 5",
+                "postgres",
+                False,
+            ),
+            (
+                "from orders select cost * 2 as c, AGG(c) as total, total + 1 as more",
+                "duckdb",
+                False,
+            ),
+            # (b) fan-out: the one side's aggregate over a join that repeats
+            # its rows is protected, or refused where it cannot be
+            (_ITEMS + "select AGG(orders.shipping_cost) as ship", "duckdb", True),
+            (
+                _ITEMS
+                + "group by orders.customer_id (AGG(orders.shipping_cost) as ship)",
+                "duckdb",
+                True,
+            ),
+            (
+                _ITEMS + "group by orders.customer_id (AGG(orders.shipping_cost) as "
+                "ship, AGG(order_items.quantity) as q)",
+                "duckdb",
+                True,
+            ),
+            (
+                _ITEMS + "group by orders.customer_id (AGG(order_items.quantity) as q)",
+                "duckdb",
+                True,
+            ),
+            (
+                _ITEMS
+                + "group by orders.customer_id (count(*) as n) having AGG(orders.shipping_cost) > 1",
+                "duckdb",
+                True,
+            ),
+            # (c) where it may be written, and what it reads
+            ("from orders group by AGG(cost)", "duckdb", False),
+            ("from orders limit 3 select AGG(cost) as total", "duckdb", False),
+            ("from orders order by cost select AGG(cost) as total", "duckdb", False),
+            (
+                "from orders group by customer_id (AGG(cost) as c) where c > 5",
+                "duckdb",
+                False,
+            ),
+            ("from orders select customer_id, AGG(cost)", "duckdb", False),
+            ("from orders where cost > AGG(cost)", "duckdb", False),
+        ],
+    )
+    def test_as_a_built_in_aggregate(self, query: str, write: str, schema: bool):
+        declared = self._outcome(query, "my_agg", write, schema)
+        built_in = self._outcome(query, "stddev", write, schema)
+        assert declared == built_in
+
+    def test_what_those_are(self):
+        # So that the comparison above is not of two wrong answers.
+        outcome = self._outcome
+        assert outcome("from orders group by AGG(cost)", "my_agg", "duckdb", False) == (
+            "ERR-AGGREGATE-IN-GROUP-BY"
+        )
+        assert (
+            outcome(
+                "from orders select cost as c, AGG(c) as total",
+                "my_agg",
+                "postgres",
+                False,
+            )
+            == "SELECT cost AS c, AGG(cost) AS total FROM orders"
+        )
+        assert (
+            outcome(
+                _ITEMS + "group by orders.customer_id (AGG(orders.shipping_cost) as "
+                "ship, AGG(order_items.quantity) as q)",
+                "my_agg",
+                "duckdb",
+                True,
+            )
+            == "ERR-FANOUT-UNPROTECTED"
+        )
+        assert "SELECT DISTINCT order_items.order_id" in outcome(
+            _ITEMS + "select AGG(orders.shipping_cost) as ship",
+            "my_agg",
+            "duckdb",
+            True,
+        )
+
+
 class TestWordStepStarts:
     def _compile(self, query: str) -> str:
         (sql,) = asql.transpile(query, plugins=[WORD_STEPS])

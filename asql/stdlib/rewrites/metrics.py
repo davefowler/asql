@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 from sqlglot import exp
 
+from asql.core.hooks import has_aggregates
 from asql.errors import ASQLResolutionError
 from asql.semantic import GraphRelationship, Model, SemanticGraph, metric_references
 from asql.stdlib.diagnostics.metrics import (
@@ -240,7 +241,7 @@ def _expand_metric(
     references = metric_references(metric, graph)
     unqualified = [c for c in expression.find_all(exp.Column) if not c.table]
     own_columns = [c for c in unqualified if c.name.lower() not in references]
-    if metric.model != model.name and (own_columns or expression.find(exp.AggFunc)):
+    if metric.model != model.name and (own_columns or has_aggregates(expression)):
         raise ASQLResolutionError.from_code(
             METRIC_WRONG_MODEL,
             node=written,

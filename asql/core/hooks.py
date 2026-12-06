@@ -46,6 +46,42 @@ def arguments_checked(node: exp.Expr) -> exp.Expr:
 AGGREGATE_META = "asql_aggregate"
 
 
+def is_aggregate(node: exp.Expr) -> bool:
+    """Whether `node` is an aggregate call: the one answer for every pass.
+
+    It is a sqlglot `AggFunc`, or what a function registered `aggregate=True`
+    built when that has no `AggFunc` in it (`exp.Anonymous("MY_AGG", ...)`, a
+    warehouse's own aggregate). A declared expansion made of sqlglot
+    aggregates (`(sum(r) - sum(c)) / sum(r)`) is not one aggregate: its
+    parts are, and they are found as such.
+    """
+    if isinstance(node, exp.AggFunc):
+        return True
+    meta = node._meta
+    return bool(meta and meta.get(AGGREGATE_META)) and node.find(exp.AggFunc) is None
+
+
+def find_aggregates(node: exp.Expr) -> t.Iterator[exp.Expr]:
+    """The aggregate calls in `node`, itself included (see `is_aggregate`)."""
+    return (found for found in node.walk() if is_aggregate(found))
+
+
+def has_aggregates(node: exp.Expr) -> bool:
+    """Whether there is an aggregate call anywhere in `node`."""
+    return next(find_aggregates(node), None) is not None
+
+
+def aggregate_above(node: exp.Expr, *also: type[exp.Expr]) -> exp.Expr | None:
+    """The nearest ancestor of `node` that is an aggregate call, or one of
+    the classes in `also`."""
+    parent = node.parent
+    while parent is not None:
+        if is_aggregate(parent) or (also and isinstance(parent, also)):
+            return parent
+        parent = parent.parent
+    return None
+
+
 def takes_dialect(build: Builder) -> bool:
     """Whether a builder has a `dialect` parameter."""
     try:

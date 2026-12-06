@@ -48,6 +48,7 @@ from asql.core.hooks import (
     OperatorDef,
     StepDef,
     arguments_checked,
+    is_aggregate,
     takes_dialect,
 )
 from asql.core.passes import run_passes
@@ -1193,7 +1194,7 @@ class ASQLParser(Parser):
                 # expression is checked.
                 key_expr: exp.Expr = group_expr
                 for node in key_expr.walk(prune=lambda n: isinstance(n, exp.Select)):
-                    if isinstance(node, exp.AggFunc):
+                    if is_aggregate(node):
                         aggregate = node.sql(dialect="duckdb")
                         raise ASQLSyntaxError.at_node(
                             dx.AGGREGATE_IN_GROUP_BY,

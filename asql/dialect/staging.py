@@ -13,6 +13,7 @@ from sqlglot import exp
 from sqlglot.tokens import TokenType
 
 from asql.core.diagnostics import Declared
+from asql.core.hooks import find_aggregates
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 
@@ -41,7 +42,7 @@ WINDOW_ONLY = (exp.Lag, exp.Lead, exp.FirstValue, exp.LastValue, exp.NthValue)
 def has_aggregate(node: exp.Expr) -> bool:
     """Whether `node` computes an aggregate of its own query's rows: an
     aggregate function that is not a window's and not inside a subquery."""
-    for found in node.find_all(exp.AggFunc):
+    for found in find_aggregates(node):
         if isinstance(found, WINDOW_ONLY):
             continue
         current: exp.Expr = found

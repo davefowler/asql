@@ -30,6 +30,7 @@ from dataclasses import dataclass
 
 from sqlglot import exp
 
+from asql.core.hooks import is_aggregate
 from asql.dialect.staging import CARRIED_KEY
 from asql.errors import ASQLCompilationError
 from asql.stdlib.diagnostics.functions import ALIAS_NOT_REUSABLE
@@ -101,10 +102,7 @@ def _is_window_function(aggregate: exp.Expr) -> bool:
 
 
 def _has_aggregate(node: exp.Expr) -> bool:
-    return any(
-        isinstance(n, exp.AggFunc) and not _is_window_function(n)
-        for n in _own_nodes(node)
-    )
+    return any(is_aggregate(n) and not _is_window_function(n) for n in _own_nodes(node))
 
 
 def _is_volatile(node: exp.Expr) -> bool:
@@ -133,7 +131,7 @@ def _reference_context(column: exp.Column, root: exp.Expr) -> tuple[bool, bool]:
         parent = current.parent
         if isinstance(parent, exp.Window):
             in_window = True
-        elif isinstance(parent, exp.AggFunc) and not _is_window_function(parent):
+        elif is_aggregate(parent) and not _is_window_function(parent):
             in_aggregate = True
         current = parent
     return in_aggregate, in_window
