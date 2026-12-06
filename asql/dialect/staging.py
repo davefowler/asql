@@ -214,8 +214,9 @@ STAGE_BEFORE: t.Final[t.Mapping[str, frozenset[str]]] = {
     "where": _ROWS,
     # A join, or an UNNEST of a column of the rows so far.
     "joins": _DISTINCT_ROWS,
-    # GROUP BY and its projection.
-    "group": _DISTINCT_ROWS,
+    # GROUP BY and its projection. An ORDER BY already there would sort
+    # the groups, by columns they may not have.
+    "group": _DISTINCT_ROWS | {"order"},
     # A window function over the rows so far, in the projection or QUALIFY.
     "window": _DISTINCT_ROWS,
     # The output columns, each computed from one row. It may follow a limit:
@@ -226,7 +227,9 @@ STAGE_BEFORE: t.Final[t.Mapping[str, frozenset[str]]] = {
     # A filter on the windows this SELECT already computes (`qualify nth = 1`).
     "qualify": _PAGED,
     "distinct": _PAGED,
-    "order": _PAGED,
+    # A second ordering replaces the first; on one SELECT it would be
+    # appended to it.
+    "order": _PAGED | {"order"},
     # Another step's own limit or offset. (`limit` and `offset` themselves
     # are SQL's pair, and stage themselves: see asql/stdlib/pipeline.py.)
     "limit": frozenset(),

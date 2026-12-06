@@ -27,6 +27,7 @@ from dataclasses import dataclass
 
 import duckdb
 import pytest
+import sqlglot
 from sqlglot import exp
 
 import asql
@@ -39,9 +40,11 @@ from asql.errors import ASQLError
 # `id` is unique, so an ordering by it has no ties; `val` is unique where it
 # is not NULL. `grp`, `val`, `w` and `tags` have NULLs. `u.g` is unique: a
 # join on it never repeats a row of `t`.
+# `_o` is the name the compiler gives an ordering key it carries through a
+# stage: the table having one of its own must not confuse it.
 
 _SETUP = """
-create table t as select * from (values
+create table t as select *, (id * 7) % 5 as "_o" from (values
   (1,  NULL, 'a',  10,   date '2024-01-01', 'x', 5,    [1],              1, 2, 3, 4, 5, 6, 0, 0, 0),
   (2,  1,    'a',  30,   date '2024-01-02', 'y', NULL, [2],              2, 3, 4, 5, 6, 7, 0, 0, 0),
   (3,  1,    'b',  20,   date '2024-01-03', 'x', 7,    []::integer[],    3, 4, 5, 6, 7, 8, 0, 0, 0),
@@ -676,11 +679,6 @@ XFAIL: dict[Key, str] = {
     ): "different rows",
     (
         "number by -val, id as rn{n}",
-        "order by -val, id",
-        "group by grp",
-    ): 'the staged form is rejected (Binder Error: column "val" must appear in the GROUP BY clause or must be part of ',
-    (
-        "number by -val, id as rn{n}",
         "pivot sum(w) by kind values ('x', 'y')",
         "right join u as u{n} on grp = u{n}.g",
     ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
@@ -729,7 +727,6 @@ XFAIL: dict[Key, str] = {
         "explode tags as tag{n}",
     ): "different columns",
     ("order by -val, id", "dense rank by -id as dr{n}", "limit 3"): "different rows",
-    ("order by -val, id", "distinct", "order by id"): "different order",
     (
         "order by -val, id",
         "explode tags as tag{n}",
@@ -737,21 +734,9 @@ XFAIL: dict[Key, str] = {
     ): "different columns",
     (
         "order by -val, id",
-        "group by grp",
-    ): 'the folded form is rejected (Binder Error: column "val" must appear in the GROUP BY clause or must be part of ',
-    (
-        "order by -val, id",
         "limit 3",
         "select sum(val) as val, min(id) as id, max(grp) as grp",
     ): 'the folded form is rejected (Binder Error: column "val" must appear in the GROUP BY clause or must be part of ',
-    ("order by -val, id", "order by id"): "different order",
-    ("order by -val, id", "per grp first by -id", "order by id"): "different order",
-    (
-        "order by -val, id",
-        "right join u as u{n} on grp = u{n}.g",
-        "order by id",
-    ): "different order",
-    ("order by -val, id", "select id, grp, val", "order by id"): "different order",
     (
         "order by -val, id",
         "select sum(val) as val, min(id) as id, max(grp) as grp",
@@ -772,19 +757,18 @@ XFAIL: dict[Key, str] = {
         "unpivot p{n}, q{n} into name{n}, value{n}",
         "?&? u as u{n} on grp = u{n}.g",
     ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
-    (
-        "order by id",
-        "group by grp",
-    ): 'the folded form is rejected (Binder Error: column "id" must appear in the GROUP BY clause or must be part of a',
     ("order by id", "number by -val, id as rn{n}", "top 2 by id"): "different rows",
-    ("order by id", "order by -val, id"): "different order",
     ("order by id", "per grp number by id as n{n}", "limit 3"): "different rows",
     (
         "order by id",
         "pivot sum(w) by kind values ('x', 'y')",
         "?&? u as u{n} on grp = u{n}.g",
     ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
-    ("order by id", "select grp", "order by -val, id"): "different order",
+    (
+        "order by id",
+        "select grp",
+        "order by -val, id",
+    ): 'the folded form is rejected (Binder Error: Referenced column "val" not found in FROM clause!)',
     (
         "order by id",
         "select sum(val) as val, min(id) as id, max(grp) as grp",
@@ -794,11 +778,6 @@ XFAIL: dict[Key, str] = {
         "select sum(val) as val, min(id) as id, max(grp) as grp",
         "where val > 25",
     ): 'the folded form is rejected (Binder Error: column "id" must appear in the GROUP BY clause or must be part of a',
-    (
-        "order by id",
-        "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
-        "top 2 by id",
-    ): "different rows",
     ("order by id", "top 2 by id"): "different rows",
     (
         "per grp first by -id",
@@ -1201,11 +1180,6 @@ XFAIL: dict[Key, str] = {
     ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
     (
         "where val > 25",
-        "order by -val, id",
-        "group by grp",
-    ): 'the folded form is rejected (Binder Error: column "val" must appear in the GROUP BY clause or must be part of ',
-    (
-        "where val > 25",
         "pivot sum(w) by kind values ('x', 'y')",
         "?&? u as u{n} on grp = u{n}.g",
     ): 'the folded form is rejected (Binder Error: Referenced table "__tmp1" not found!)',
@@ -1352,6 +1326,33 @@ class TestDistinctRowsAreReadByTheNextStep:
     def test_distinct_still_completes_the_select_before_it(self) -> None:
         assert asql.transpile("from dup select g distinct order by g") == [
             "SELECT DISTINCT g FROM dup ORDER BY g NULLS FIRST"
+        ]
+
+
+class TestOrderByIsNotCarriedIntoALaterStep:
+    def test_a_second_order_by_sorts_again(
+        self, dup: duckdb.DuckDBPyConnection
+    ) -> None:
+        # Was ORDER BY g, x DESC: the second key only broke ties of the first.
+        sql = asql.transpile("from dup select x, g distinct order by g order by -x")[0]
+        assert dup.sql(sql).fetchall() == [(3, "b"), (2, "a"), (1, "a")]
+
+    def test_group_by_after_order_by(self, dup: duckdb.DuckDBPyConnection) -> None:
+        # Was GROUP BY g ORDER BY x, which no database takes.
+        assert _rows(dup, "from dup order by x group by g (count(*) as n)") == [
+            ("a", 3),
+            ("b", 1),
+        ]
+
+    def test_the_groups_are_not_sorted_by_an_alias_of_the_block(
+        self, dup: duckdb.DuckDBPyConnection
+    ) -> None:
+        sql = asql.transpile("from dup order by x group by g (min(x) as x)")[0]
+        grouped = sqlglot.parse_one(sql, read="duckdb")
+        assert grouped.args.get("group") and not grouped.args.get("order")
+        assert _rows(dup, "from dup order by x group by g (min(x) as x)") == [
+            ("a", 1),
+            ("b", 3),
         ]
 
 
