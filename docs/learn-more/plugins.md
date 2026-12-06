@@ -456,6 +456,13 @@ written from:
 asql skill --plugin mine_plugin:mine
 ```
 
+prints the language guide with a section for the plugins loaded: a table of
+their functions, steps and operators, the syntax layers and spellings that
+say something about themselves, every setting with its default, and their
+`def` blocks. An agent, or a person, writing queries against the plugin reads
+that page; a hook with no `doc` is one they cannot know about. A syntax layer
+most of all: `_parse_unary` says nothing about what a query may now write.
+
 A visual editor lists functions by group, with their arguments. A function
 says where it goes with `category=` (`"date"`, `"string"`, `"math"`,
 `"window"`, `"aggregate"`, ...; without one it is listed under "plugin"),
@@ -469,15 +476,9 @@ def pct(num, den):
     return 100 * num / den
 ```
 
-`asql.ui_schema.get_schema(registry)` is what the playground's editor reads:
-these registrations, laid over SQL's own functions and operators.
-
-prints the language guide with a section for the plugins loaded: a table of
-their functions, steps and operators, the syntax layers and spellings that
-say something about themselves, every setting with its default, and their
-`def` blocks. An agent, or a person, writing queries against the plugin reads
-that page; a hook with no `doc` is one they cannot know about. A syntax layer
-most of all: `_parse_unary` says nothing about what a query may now write.
+`asql.ui_schema.get_schema(registry)` is that listing for a registry with
+plugins in it: these registrations, over SQL's own functions and operators.
+The playground loads no plugins; its editor shows the standard language.
 
 ## The context
 
