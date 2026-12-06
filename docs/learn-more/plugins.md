@@ -393,7 +393,28 @@ when it does not:
   written ahead of it (a join).
 
 Where a later step takes a clause over entirely (`newest x` then
-`order by y`), that step writes the clause, both keys in it.
+`order by y`), that step writes the clause, both keys in it. A step that is
+the whole body of a `def` your plugin carries
+(`plugin.define("def fresh() = newest created_at")`) is written as the call,
+`fresh()`: whoever reads the query back with the plugin has the `def`.
+
+**What is written is read again.** A step is a function from a query to a
+query, and no record lists every way it can change one: it may edit a
+clause another step wrote on the node that is there, add a CTE, return
+another `SELECT`. So a query a plugin's step ran for is parsed again after
+it is written, as ASQL or as the JSON, and compared with the query itself.
+When they differ the conversion stops, with `ERR-STEP-NOT-WRITTEN` if a
+step with no `print` hook ran, and with `ERR-STEP-PRINT-HOOK` otherwise:
+the hook wrote text that reads as something else. A `print` hook that
+returns an empty text raises the latter too; `None` is how it leaves a node
+to another step. The query is never written as another query.
+
+In `from_json`, read a transform's fields through the reader: `r.text(x)`
+for ASQL text (a number is its digits), `r.items(x)` for a list, `r.node(x)`
+for an object, beside `r.name`, `r.alias` and `r.expression`. A value of
+another kind is then `ERR-JSON-WRONG-VALUE`, which says what was found,
+where a plain `str(x)` would write Python's rendering of it into the query.
+A transform of a step with a `shape` is checked for you, operand by operand.
 
 ### Operators
 
