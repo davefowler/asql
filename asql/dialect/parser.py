@@ -66,6 +66,7 @@ from asql.dialect import staging
 from asql.dialect.staging import (
     GROUP_STAGE,
     STASHED,
+    folded,
     is_plain_star_projection,
     select_all,
     unwrap_spine,
@@ -492,22 +493,22 @@ class ASQLParser(Parser):
         if not star_expr:
             return
 
-        except_names: list[str] = []
+        except_names: list[exp.Identifier] = []
         for select_expression in select_expressions:
-            alias = select_expression.alias
-            if not alias:
+            alias = select_expression.args.get("alias")
+            if not isinstance(select_expression, exp.Alias) or not alias:
                 continue
             if source_columns is not None:
-                overrides = alias in source_columns
+                overrides = alias.name in source_columns
             else:
                 # Columns unknown: `upper(name) as name` reads the column it
                 # replaces; `1 as flag` adds one (excluding a column that does
                 # not exist is an error on every engine).
                 overrides = any(
-                    column.name == alias and not column.table
+                    folded(column) == folded(alias) and not column.table
                     for column in select_expression.find_all(exp.Column)
                 )
-            if overrides:
+            if overrides and folded(alias) not in {folded(a) for a in except_names}:
                 except_names.append(alias)
 
         if not except_names:
@@ -515,14 +516,14 @@ class ASQLParser(Parser):
 
         # Beside the exclusions already written on the star.
         written = list(star_expr.args.get("except_") or [])
-        excluded = {column.name for column in written}
+        excluded = {folded(column) for column in written}
         star_expr.set(
             "except_",
             written
             + [
-                exp.Column(this=exp.to_identifier(name))
-                for name in except_names
-                if name not in excluded
+                exp.Column(this=alias.copy())
+                for alias in except_names
+                if folded(alias) not in excluded
             ],
         )
 

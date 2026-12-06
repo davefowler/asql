@@ -112,6 +112,69 @@ class TestAStarOverAJoin:
             asql.transpile(f"from x & u on u.id = x.c {written}")
         assert raised.value.code == "ERR-STAR-COLUMN-NEEDS-TABLE"
         assert "`a`" in str(raised.value)
+        # Where it was written.
+        assert "At: line 1" in str(raised.value)
+
+    @pytest.mark.parametrize(
+        ("query", "sql"),
+        [
+            (
+                "from t & u on t.id = u.id select * rename (t.a as z)",
+                "SELECT t.* RENAME (a AS z), u.* FROM t INNER JOIN u ON t.id = u.id",
+            ),
+            (
+                "from t as x & u on x.id = u.id select * rename (x.a as z)",
+                "SELECT x.* RENAME (a AS z), u.* FROM t AS x INNER JOIN u ON x.id = u.id",
+            ),
+            (
+                "from t & u on t.id = u.id select * rename (t.a as z, u.b as y)",
+                "SELECT t.* RENAME (a AS z), u.* RENAME (b AS y) "
+                "FROM t INNER JOIN u ON t.id = u.id",
+            ),
+            (
+                "from t & u on t.id = u.id select * exclude (t.c) rename (t.a as z)",
+                "SELECT t.* EXCLUDE (c) RENAME (a AS z), u.* "
+                "FROM t INNER JOIN u ON t.id = u.id",
+            ),
+        ],
+    )
+    def test_a_rename_goes_to_its_table(self, query: str, sql: str) -> None:
+        assert asql.transpile(query) == [sql]
+
+    @pytest.mark.parametrize(
+        "written",
+        [
+            "select * rename (a as z)",
+            "select * rename (v.a as z)",
+            "rename a as z",
+            "select * replace (a + 1 as a)",
+            "select * replace (x.a + 1 as a)",
+            "replace a with a + 1",
+            "except a",
+        ],
+    )
+    def test_the_fix_can_be_followed(self, written: str) -> None:
+        with pytest.raises(ASQLError) as raised:
+            asql.transpile(f"from x & u on u.id = x.c {written}")
+        assert raised.value.code == "ERR-STAR-COLUMN-NEEDS-TABLE"
+        message = str(raised.value)
+        # Each way the fix names compiles, with the table it asks for.
+        for followed in (
+            "except x.a",
+            "rename x.a as z",
+            "replace x.a with x.a + 1",
+            "select * rename (x.a as z)",
+            "select x.* replace (a + 1 as a), u.*",
+        ):
+            assert asql.transpile(f"from x & u on u.id = x.c {followed}")
+        assert "`except <table>.a`" in message
+        assert "`rename <table>.a as <name>`" in message
+        assert "`replace <table>.a with <expression>`" in message
+        assert "`<table>.* replace (<expression> as a)`" in message
+        if "v.a" in written:
+            assert "is qualified with `v`" in message
+        if "replace (x.a" in written:
+            assert "is the name a REPLACE gives" in message
 
 
 class TestAStarWithAColumnOfAnExcludedName:
@@ -120,6 +183,24 @@ class TestAStarWithAColumnOfAnExcludedName:
         # excluded for it: the exclusions already written stay.
         (sql,) = asql.transpile("from t select * except (a, c), c + 1 as c")
         assert _kept(sql, "except_", {"a", "c"})
+
+    @pytest.mark.parametrize(
+        ("query", "names"),
+        [
+            # An unquoted name is folded by every target: `A` is `a`.
+            ("from t select * except (A, c), a + 1 as a", {"A", "c"}),
+            ("from t select * except (a, c), A + 1 as A", {"a", "c"}),
+            ("from t except A, a", {"A"}),
+            ("from t select *, upper(A) as a", {"a"}),
+            # A quoted one is not.
+            ("from t select * except (`A`, c), a + 1 as a", {"A", "c", "a"}),
+        ],
+    )
+    def test_names_are_compared_as_the_target_folds_them(
+        self, query: str, names: set[str]
+    ) -> None:
+        (sql,) = asql.transpile(query)
+        assert _kept(sql, "except_", names), sql
 
     def test_adds_to_them(self) -> None:
         (sql,) = asql.transpile("from t select * except (a), c + 1 as c")

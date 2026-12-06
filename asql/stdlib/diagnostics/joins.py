@@ -135,18 +135,26 @@ JOIN_OUTER_AFTER_WHERE = plugin.diagnostic(
 
 STAR_COLUMN_NEEDS_TABLE = plugin.diagnostic(
     "ERR-STAR-COLUMN-NEEDS-TABLE",
-    title="`except` names a column without its table in a query with joins",
+    title="`except`, `rename` or `replace` on `*` names no table in a query with joins",
     message=(
         "`{column}` in except/rename/replace {problem}: the joined tables are {tables}"
     ),
     fix=(
-        "With a join, say which table the column belongs to: "
-        "`<table>.{column}`, with one of {tables}."
+        "With a join, say which of {tables} the column belongs to: the steps "
+        "`except <table>.{column}`, `rename <table>.{column} as <name>` and "
+        "`replace <table>.{column} with <expression>`, or "
+        "`* rename (<table>.{column} as <name>)` in a select. A REPLACE on a "
+        "star goes on the star of its table: "
+        "`<table>.* replace (<expression> as {column})`."
     ),
     doc=(
-        "In a query with joins `*` expands to one `table.*` per table, and each "
-        "excluded column has to move to the star of the table that owns it. An "
-        "unqualified name, or one qualified with a table that is not in the "
-        "query, has no star to go to."
+        "In a query with joins `*` expands to one `table.*` per table, and "
+        "each column a star excludes or renames moves to the star of the "
+        "table it is qualified with (`except users.password_hash`, "
+        "`* rename (users.name as user_name)`). An unqualified name, or one "
+        "qualified with a table that is not in the query, has no star to go "
+        "to. A `* replace (... as a)` cannot say a table at all, as its name "
+        "is an alias: write it on the table's star, or as the `replace` step "
+        "with a qualified column."
     ),
 )

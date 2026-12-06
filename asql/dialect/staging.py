@@ -147,9 +147,29 @@ def reads_output_by_name(
     return output_reading(select, key, reads_input) == "name"
 
 
-def except_columns(names: set[tuple[str, str]]) -> list[exp.Column]:
-    """EXCEPT list entries, qualified as written and in a stable order."""
-    return [exp.column(name, table=table or None) for table, name in sorted(names)]
+def folded(name: exp.Expr | str) -> str:
+    """A column name as every target compares it: unquoted, without its
+    case (DuckDB ignores it, PostgreSQL lowers it, Snowflake raises it);
+    quoted, as written."""
+    identifier = name.this if isinstance(name, exp.Column) else name
+    if isinstance(identifier, exp.Identifier):
+        return identifier.this if identifier.quoted else identifier.this.lower()
+    return str(
+        identifier.name if isinstance(identifier, exp.Expr) else identifier
+    ).lower()
+
+
+def except_columns(columns: t.Iterable[exp.Expr]) -> list[exp.Column]:
+    """EXCEPT list entries, qualified as written and in a stable order: one
+    per name (as the target folds it), the column as it was first written
+    (where it was written)."""
+    kept: dict[tuple[str, str], exp.Column] = {}
+    for column in columns:
+        if isinstance(column, exp.Column) and column.name:
+            kept.setdefault(
+                (folded(column.args.get("table") or ""), folded(column)), column
+            )
+    return [kept[key] for key in sorted(kept)]
 
 
 def is_plain_star_projection(query: exp.Query) -> bool:

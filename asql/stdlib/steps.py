@@ -417,13 +417,7 @@ def except_(p: ASQLParser, query: exp.Query) -> exp.Query:
         expressions.insert(0, star)
 
     existing = star.args.get("except_") or star.args.get("except") or []
-    existing_names = {
-        (c.table, c.name) for c in existing if isinstance(c, exp.Column) and c.name
-    }
-    new_names = {
-        (c.table, c.name) for c in columns if isinstance(c, exp.Column) and c.name
-    }
-    star.set("except_", except_columns(existing_names | new_names))
+    star.set("except_", except_columns([*existing, *columns]))
 
     query.set("expressions", expressions)
     return query
@@ -466,13 +460,9 @@ def rename(p: ASQLParser, query: exp.Query) -> exp.Query:
         expressions.insert(0, star)
 
     existing = star.args.get("except_") or star.args.get("except") or []
-    existing_names = {
-        (c.table, c.name) for c in existing if isinstance(c, exp.Column) and c.name
-    }
-
     # Renames must exclude the original columns to avoid duplicates
-    rename_old_names = {(old.table, old.name) for old, _ in rename_pairs}
-    star.set("except_", except_columns(existing_names | rename_old_names))
+    renamed = [old.copy() for old, _ in rename_pairs]
+    star.set("except_", except_columns([*existing, *renamed]))
 
     expressions.extend(
         exp.Alias(this=old.copy(), alias=new) for old, new in rename_pairs
@@ -518,12 +508,8 @@ def replace(p: ASQLParser, query: exp.Query) -> exp.Query:
         expressions.insert(0, star)
 
     existing = star.args.get("except_") or star.args.get("except") or []
-    existing_names = {
-        (c.table, c.name) for c in existing if isinstance(c, exp.Column) and c.name
-    }
-
-    exclude_names = {(col.table, col.name) for col, _ in replace_pairs}
-    star.set("except_", except_columns(existing_names | exclude_names))
+    replaced = [col.copy() for col, _ in replace_pairs]
+    star.set("except_", except_columns([*existing, *replaced]))
 
     expressions.extend(
         exp.Alias(this=expr, alias=exp.to_identifier(col.name))

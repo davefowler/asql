@@ -4071,18 +4071,18 @@
  },
  "quoted_names_column_ops": {
   "duckdb": [
-   "WITH __tmp1 AS (SELECT * EXCLUDE (Foo, \"a+b\") FROM t) SELECT * EXCLUDE (bar), bar AS \"Baz\" FROM __tmp1"
+   "WITH __tmp1 AS (SELECT * EXCLUDE (\"Foo\", \"a+b\") FROM t) SELECT * EXCLUDE (bar), bar AS \"Baz\" FROM __tmp1"
   ],
   "postgres": "ERROR ASQLDialectError",
   "snowflake": [
-   "WITH __tmp1 AS (SELECT * EXCLUDE (Foo, \"a+b\") FROM t) SELECT * EXCLUDE (bar), bar AS \"Baz\" FROM __tmp1"
+   "WITH __tmp1 AS (SELECT * EXCLUDE (\"Foo\", \"a+b\") FROM t) SELECT * EXCLUDE (bar), bar AS \"Baz\" FROM __tmp1"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (SELECT * EXCEPT (Foo, `a+b`) FROM t) SELECT * EXCEPT (bar), bar AS `Baz` FROM __tmp1"
+   "WITH __tmp1 AS (SELECT * EXCEPT (`Foo`, `a+b`) FROM t) SELECT * EXCEPT (bar), bar AS `Baz` FROM __tmp1"
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from t\nexcept Foo, `a+b` stash as __tmp1\n\nfrom __tmp1\nrename bar as `Baz`"
+   "from t\nexcept `Foo`, `a+b` stash as __tmp1\n\nfrom __tmp1\nrename bar as `Baz`"
   ]
  },
  "tablesample_no_method": {
@@ -4628,6 +4628,134 @@
    "SELECT *, COUNT(*) AS n FROM t GROUP BY ALL"
   ],
   "asql<-duckdb": "ERROR ASQLCompilationError"
+ },
+ "sql_exclude_after_cte_null_test": {
+  "duckdb": [
+   "WITH x AS (SELECT * FROM t WHERE c IS NULL) SELECT * EXCLUDE (a), a AS z FROM x ORDER BY b NULLS FIRST"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "WITH x AS (SELECT * FROM t WHERE c IS NULL) SELECT * EXCLUDE (a), a AS z FROM x ORDER BY b NULLS FIRST"
+  ],
+  "bigquery": [
+   "WITH x AS (SELECT * FROM t WHERE c IS NULL) SELECT * EXCEPT (a), a AS z FROM x ORDER BY b"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\nwhere c IS NULL stash as x\n\nfrom x\nrename a as z\norder by b"
+  ]
+ },
+ "sql_exclude_null_test": {
+  "duckdb": [
+   "SELECT * EXCLUDE (b) FROM t WHERE a IS NULL"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT * EXCLUDE (b) FROM t WHERE a IS NULL"
+  ],
+  "bigquery": [
+   "SELECT * EXCEPT (b) FROM t WHERE a IS NULL"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\nwhere a IS NULL\nexcept b"
+  ]
+ },
+ "sql_window_key_minus": {
+  "duckdb": [
+   "SELECT *, RANK() OVER (ORDER BY y DESC) AS n FROM t"
+  ],
+  "postgres": [
+   "SELECT *, RANK() OVER (ORDER BY y DESC NULLS LAST) AS n FROM t"
+  ],
+  "snowflake": [
+   "SELECT *, RANK() OVER (ORDER BY y DESC NULLS LAST) AS n FROM t"
+  ],
+  "bigquery": [
+   "SELECT *, RANK() OVER (ORDER BY y DESC) AS n FROM t"
+  ],
+  "mysql": [
+   "SELECT *, RANK() OVER (ORDER BY y DESC) AS n FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect *, RANK() OVER (ORDER BY -y) AS n"
+  ]
+ },
+ "sql_order_minus_desc": {
+  "duckdb": [
+   "SELECT * FROM t ORDER BY y DESC"
+  ],
+  "postgres": [
+   "SELECT * FROM t ORDER BY y DESC NULLS LAST"
+  ],
+  "snowflake": [
+   "SELECT * FROM t ORDER BY y DESC NULLS LAST"
+  ],
+  "bigquery": [
+   "SELECT * FROM t ORDER BY y DESC"
+  ],
+  "mysql": [
+   "SELECT * FROM t ORDER BY y DESC"
+  ],
+  "asql<-duckdb": [
+   "from t\norder by -y"
+  ]
+ },
+ "sql_order_minus_desc_nulls": {
+  "duckdb": [
+   "SELECT * FROM t ORDER BY y DESC NULLS FIRST"
+  ],
+  "postgres": [
+   "SELECT * FROM t ORDER BY y DESC"
+  ],
+  "snowflake": [
+   "SELECT * FROM t ORDER BY y DESC"
+  ],
+  "bigquery": [
+   "SELECT * FROM t ORDER BY y DESC NULLS FIRST"
+  ],
+  "mysql": [
+   "SELECT * FROM t ORDER BY CASE WHEN y IS NULL THEN 1 ELSE 0 END DESC, y DESC"
+  ],
+  "asql<-duckdb": [
+   "from t\norder by -y nulls first"
+  ]
+ },
+ "sql_order_minus_sum_desc": {
+  "duckdb": [
+   "SELECT * FROM t ORDER BY y + z DESC"
+  ],
+  "postgres": [
+   "SELECT * FROM t ORDER BY y + z DESC NULLS LAST"
+  ],
+  "snowflake": [
+   "SELECT * FROM t ORDER BY y + z DESC NULLS LAST"
+  ],
+  "bigquery": [
+   "SELECT * FROM t ORDER BY y + z DESC"
+  ],
+  "mysql": [
+   "SELECT * FROM t ORDER BY y + z DESC"
+  ],
+  "asql<-duckdb": [
+   "from t\norder by -y + z"
+  ]
+ },
+ "sql_except_and_a_column_of_that_name": {
+  "duckdb": [
+   "SELECT * EXCLUDE (a, c), c + 1 AS c FROM t"
+  ],
+  "postgres": "ERROR ASQLDialectError",
+  "snowflake": [
+   "SELECT * EXCLUDE (a, c), c + 1 AS c FROM t"
+  ],
+  "bigquery": [
+   "SELECT * EXCEPT (a, c), c + 1 AS c FROM t"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\nselect * EXCEPT (a, c), c + 1 AS c"
+  ]
  },
  "day_of_week_call": {
   "duckdb": [

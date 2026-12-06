@@ -94,38 +94,41 @@ def _expand_select_star_with_qualification(select: exp.Select) -> None:
         )
 
         if is_star and not star_replaced:
-            # `except users.password_hash` lives on the Star; each entry moves
-            # to the table.* it names. An unqualified name has no home here.
-            excluded = (
-                (expr.args.get("except_") or []) if isinstance(expr, exp.Star) else []
-            )
+            # `except users.password_hash` and `* RENAME (users.a AS z)` live
+            # on the Star; each entry moves to the table.* it names. An
+            # unqualified name has no home here, nor has a REPLACE, whose
+            # name (`AS a`) cannot say a table.
+            star_args = expr.args if isinstance(expr, exp.Star) else {}
+            excluded = list(star_args.get("except_") or [])
+            renamed = list(star_args.get("rename") or [])
             refs = [alias if alias else table_name for table_name, alias in tables]
-            # `* REPLACE (a + 1 AS a)` and `* RENAME (a AS z)` name a column
-            # with no table: there is no one star to keep them on.
-            modified = [
-                exp.column(entry.alias if kind == "replace" else entry.this.name)
-                for kind in ("replace", "rename")
-                for entry in (expr.args.get(kind) or [])
-                if isinstance(expr, exp.Star)
-            ]
-            for column in [*excluded, *modified]:
+            for column in [*excluded, *(entry.this for entry in renamed)]:
                 if not column.table or column.table not in refs:
-                    raise ASQLCompilationError.from_code(
-                        STAR_COLUMN_NEEDS_TABLE,
-                        node=column,
-                        column=column.name,
-                        problem=(
-                            f"is qualified with `{column.table}`, which is not "
-                            "a table of this query"
-                            if column.table
-                            else "does not say which table it belongs to"
-                        ),
-                        tables=", ".join(refs),
+                    raise _needs_table(
+                        column,
+                        column.name,
+                        f"is qualified with `{column.table}`, which is not "
+                        "a table of this query"
+                        if column.table
+                        else "does not say which table it belongs to",
+                        refs,
                     )
+            for entry in star_args.get("replace") or []:
+                raise _needs_table(
+                    entry,
+                    entry.alias,
+                    "is the name a REPLACE gives, which cannot say a table",
+                    refs,
+                )
             # Replace first * with table.* for each table
             for table_ref in refs:
                 own = [exp.column(c.name) for c in excluded if c.table == table_ref]
-                star = exp.Star(except_=own) if own else exp.Star()
+                renames = [
+                    exp.alias_(exp.column(entry.this.name), entry.alias)
+                    for entry in renamed
+                    if entry.this.table == table_ref
+                ]
+                star = exp.Star(except_=own or None, rename=renames or None)
                 new_expressions.append(
                     # The same node a written `t.*` parses to; a Column whose
                     # name is the identifier "*" gets aliased as a column later.
@@ -137,6 +140,18 @@ def _expand_select_star_with_qualification(select: exp.Select) -> None:
 
     if star_replaced:
         select.set("expressions", new_expressions)
+
+
+def _needs_table(
+    node: exp.Expr, column: str, problem: str, refs: list[str]
+) -> ASQLCompilationError:
+    return ASQLCompilationError.from_code(
+        STAR_COLUMN_NEEDS_TABLE,
+        node=node,
+        column=column,
+        problem=problem,
+        tables=", ".join(refs),
+    )
 
 
 def auto_qualify_columns(expression: exp.Expr) -> exp.Expr:
