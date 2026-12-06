@@ -5,7 +5,8 @@ default from the registered settings at run time. So that a type checker and
 an editor know the same names, `asql/_settings_fields.py` declares one
 annotated attribute per setting of the standard library: `settings.week_strat`
 is then a type error, and `settings.week_start` a `Literal["monday",
-"sunday"]`. That file is written by `just settings-fields` from the
+"sunday"]`; so is `CompileSettings(week_strat=1)`, by the `__init__`
+signature declared there for type checkers. That file is written by `just settings-fields` from the
 registry, and a test fails when it is stale; nothing in it is used at run
 time. A plugin's setting is not in it: read one with `ctx.get(name)`.
 """
@@ -50,11 +51,22 @@ def render(registry: Registry | None = None) -> str:
         lines += ["", "if TYPE_CHECKING:", *(f"    import {m}" for m in modules)]
     for group, name in CLASSES.items():
         lines += ["", "", f"class {name}:"]
+        fields = [setting for setting in settings if setting.group == group]
+        lines += [f"    {setting.name}: {setting.annotation}" for setting in fields]
+        # The constructor takes the same names, each optional.
         lines += [
-            f"    {setting.name}: {setting.annotation}"
-            for setting in settings
-            if setting.group == group
+            "",
+            "    if TYPE_CHECKING:",
+            "",
+            "        def __init__(",
+            "            self,",
+            "            *,",
         ]
+        lines += [
+            f"            {setting.name}: {setting.annotation} = ...,"
+            for setting in fields
+        ]
+        lines += ["        ) -> None: ..."]
     return "\n".join(lines) + "\n"
 
 

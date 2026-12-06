@@ -29,6 +29,27 @@ class CompileFields:
     include_transpilation_comments: bool
     passthrough_comments: bool
 
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            extend_dialect: str | None = ...,
+            schema: asql.schema.Schema | None = ...,
+            max_def_expansion: int = ...,
+            auto_spine: bool = ...,
+            week_start: Literal["monday", "sunday"] = ...,
+            relative_date_type: Literal["timestamp", "date"] = ...,
+            alias_template: str | None = ...,
+            alias_prefixes: dict[str, str] = ...,
+            alias_templates: dict[str, str] = ...,
+            infer_join_keys: bool = ...,
+            fanout_protection: bool = ...,
+            ignore_diagnostics: str = ...,
+            include_transpilation_comments: bool = ...,
+            passthrough_comments: bool = ...,
+        ) -> None: ...
+
 
 class StyleFields:
     equality: Literal["single", "double"]
@@ -41,3 +62,20 @@ class StyleFields:
     squash_empty_ctes: bool
     keep_final_empty_cte: bool
     ignore_aliases: bool
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            equality: Literal["single", "double"] = ...,
+            count: Literal["hash", "function"] = ...,
+            coalesce: Literal["operator", "function"] = ...,
+            descending: Literal["prefix", "suffix"] = ...,
+            cast: Literal["double_colon", "function"] = ...,
+            quotes: Literal["double", "single"] = ...,
+            function_shorthand: Literal["underscore", "space", "parens"] = ...,
+            squash_empty_ctes: bool = ...,
+            keep_final_empty_cte: bool = ...,
+            ignore_aliases: bool = ...,
+        ) -> None: ...

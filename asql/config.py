@@ -56,8 +56,9 @@ def _registry(registry: Registry | None) -> Registry:
 
 
 def _restore(
-    cls: type[SettingsView], registry: Registry | None, values: dict[str, Any]
+    cls: type[SettingsView], plugins: tuple[Any, ...], values: dict[str, Any]
 ) -> SettingsView:
+    registry = _registry(None).extended(plugins) if plugins else None
     return cls._over(registry, values)
 
 
@@ -92,16 +93,20 @@ class SettingsView:
     _registry: Registry | None
     _values: dict[str, Any]
 
-    def __init__(self, **values: Any) -> None:
-        object.__setattr__(self, "_registry", None)
-        object.__setattr__(self, "_values", {})
-        for name, value in values.items():
-            if self._declared(name) is None:
-                raise TypeError(
-                    f"{type(self).__name__}() got {name!r}, which is no "
-                    f"{self.GROUP} setting; they are {', '.join(self.names())}"
-                )
-            self._values[name] = value
+    if not TYPE_CHECKING:
+        # A type checker reads the generated signature instead, which names
+        # each setting: `CompileSettings(week_strat=1)` is an error there.
+
+        def __init__(self, **values: Any) -> None:
+            object.__setattr__(self, "_registry", None)
+            object.__setattr__(self, "_values", {})
+            for name, value in values.items():
+                if self._declared(name) is None:
+                    raise TypeError(
+                        f"{type(self).__name__}() got {name!r}, which is no "
+                        f"{self.GROUP} setting; they are {', '.join(self.names())}"
+                    )
+                self._values[name] = value
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], registry: Registry | None = None) -> Self:
@@ -214,9 +219,15 @@ class SettingsView:
         return f"{type(self).__name__}({given})"
 
     def __reduce__(self) -> tuple[Any, ...]:
-        # The standard registry is found again by name; one with plugins is
-        # pickled with the view, if its plugins can be.
-        return _restore, (type(self), self._registry, self._values)
+        # A registry is not pickled (the standard library's builders are
+        # local functions): the standard one is found again by name, and the
+        # plugins added to it go with the view. One that registers a local
+        # function or a lambda cannot, and pickle says so.
+        plugins: tuple[Any, ...] = ()
+        if self._registry is not None:
+            standard = _registry(None).plugins
+            plugins = tuple(p for p in self._registry.plugins if p not in standard)
+        return _restore, (type(self), plugins, self._values)
 
     def __copy__(self) -> Self:
         return self._over(
@@ -446,6 +457,7 @@ class ASQLConfig:
         declared by ASQL and by the plugins the config names: an unknown
         setting or a refused value is a `ValueError` that names the key."""
         from asql.core.settings import SettingError
+        from asql.stdlib.settings import per_function_setting
 
         registry: Registry | None = None
         where = f"{self.path}: " if self.path else "config: "
@@ -455,6 +467,12 @@ class ASQLConfig:
                 if registry is None:
                     registry = _registry(None).extended(self.load_plugins())
                 declared = registry.settings.get(name)
+                form = per_function_setting(name) if declared is None else None
+                if form is not None and form[0] in registry.settings:
+                    # A text value was filed under the setting when read.
+                    raise ValueError(
+                        f"{where}{section}.{name}: expected text, got {value!r}"
+                    )
                 if declared is None:
                     known = sorted(
                         setting.name

@@ -201,6 +201,38 @@ class TestCopies:
         settings = Context.from_dialect(asql.ASQL(week_start="sunday")).compile
         assert pickle.loads(pickle.dumps(settings)).week_start == "sunday"
 
+    def test_a_view_over_plugins_pickles_with_them(self):
+        import pickle
+
+        plugin = asql.Plugin("regions")
+        plugin.setting("region", "eu")
+        plugin.define("def twice(a) = a * 2")
+        registry = REGISTRY.extended([plugin])
+        settings = CompileSettings.from_dict(
+            {"region": "us", "week_start": "sunday"}, registry=registry
+        )
+        duplicate = pickle.loads(pickle.dumps(settings))
+        assert duplicate == settings
+        assert (duplicate.region, duplicate.week_start) == ("us", "sunday")
+        # The plugin's declaration came along: its default, and no other name.
+        assert CompileSettings.from_dict({}, registry=registry).region == "eu"
+        del duplicate._values["region"]
+        assert duplicate.region == "eu"
+        with pytest.raises(AttributeError):
+            duplicate.regoin  # noqa: B018
+
+    def test_a_plugin_with_a_local_function_does_not_pickle(self):
+        import pickle
+
+        plugin = asql.Plugin("local")
+        plugin.setting("region", "eu")
+        plugin.function("same")(lambda x: x)
+        settings = CompileSettings.from_dict(
+            {"region": "us"}, registry=REGISTRY.extended([plugin])
+        )
+        with pytest.raises(pickle.PicklingError):
+            pickle.dumps(settings)
+
     def test_a_schema_is_shared_not_copied(self):
         import copy
 
@@ -286,6 +318,19 @@ class TestTheTypedFields:
         ):
             assert f"    {line}" in written, line
 
+    def test_the_constructor_is_typed_too(self):
+        """`CompileSettings(week_strat=1)` is a type error: the generated
+        classes declare `__init__`, for type checkers only."""
+        from asql import _settings_fields as fields, settings_fields
+
+        written = settings_fields.FIELDS_PATH.read_text()
+        assert written.count("def __init__(") == 2
+        assert '        week_start: Literal["monday", "sunday"] = ...,' in written
+        assert "        *,\n" in written
+        # Nothing of it at run time: the view's own `__init__` is the one.
+        assert "__init__" not in vars(fields.CompileFields)
+        assert "__init__" not in vars(fields.StyleFields)
+
     def test_a_plugin_says_the_type_of_its_setting(self):
         plugin = asql.Plugin("p")
         assert plugin.setting("region", "eu").annotation == "str"
@@ -296,3 +341,17 @@ class TestTheTypedFields:
         )
         assert plugin.setting("anything").annotation == "Any"
         assert plugin.setting("tags", annotation="list[str]").annotation == "list[str]"
+
+
+class TestAPerFunctionValueInAConfigFile:
+    def test_a_value_that_is_not_text_is_a_bad_value(self):
+        with pytest.raises(ValueError, match="expected text") as error:
+            ASQLConfig.from_dict({"compile": {"count_alias_prefix": 5}})
+        message = str(error.value)
+        assert "compile.count_alias_prefix" in message
+        assert "5" in message
+        assert "unknown setting" not in message
+
+    def test_a_name_no_setting_has_is_still_unknown(self):
+        with pytest.raises(ValueError, match="unknown setting `compile.nope_prefix`"):
+            ASQLConfig.from_dict({"compile": {"nope_prefix": 5}})
