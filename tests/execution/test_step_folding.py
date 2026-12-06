@@ -875,31 +875,10 @@ XFAIL: dict[Key, str] = {
         "group by grp (sum(val) as val, min(id) as id)",
         "order by -abs(val), id",
     ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
-    (
-        "join (from u pivot count(*) by label values ('A', 'B') group by g) as u{n} on grp = u{n}.g",
-        "group by grp",
-    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
     ("limit 50%", "offset 2"): "different rows",
     ("offset 2", "limit 50%"): "different rows",
     ("order by -val, id", "offset 2", "limit 50%"): "different rows",
     ("order by val desc nulls last, id", "offset 2", "limit 50%"): "different rows",
-    (
-        "pivot (sum(w) for kind in ('x', 'y'))",
-        "group by grp",
-    ): "the BY_DESIGN entry does not hold",
-    (
-        "pivot (sum(w) for kind in ('x', 'y'))",
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "group by grp",
-    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
-    (
-        "pivot sum(w) by kind values ('x', 'y')",
-        "group by grp",
-    ): "the BY_DESIGN entry does not hold",
-    (
-        "pivot sum(w) by kind values ('x', 'y') group by grp",
-        "group by grp",
-    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
     (
         "qualify row_number() over (partition by grp order by -val, id) = 1",
         "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
@@ -982,28 +961,6 @@ XFAIL: dict[Key, str] = {
         "spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",
         "limit 50%",
     ): "different rows",
-    (
-        "unpivot (value{n} for name{n} in (p{n}, q{n}))",
-        "group by grp",
-    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
-    (
-        "unpivot (value{n} for name{n} in (p{n}, q{n}))",
-        "group by grp",
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "group by grp",
-    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "pivot sum(w) by kind values ('x', 'y') group by grp",
-    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
-    (
-        "unpivot p{n}, q{n} into name{n}, value{n}",
-        "select id, grp, val, sum(val) over (partition by grp) as tot{n}",
-        "group by grp",
-    ): "folded form: the database rejects the SQL, and the column it names is one the step is given",
     # </known>
 }
 
@@ -1404,6 +1361,44 @@ class TestReplaceWithAWindowFunction:
         assert asql.transpile("from a order by x limit 2 replace x with x * 2") == [
             "SELECT * EXCLUDE (x), x * 2 AS x FROM a ORDER BY a.x NULLS FIRST LIMIT 2"
         ]
+
+
+class TestAGroupByWithNoBlockNearAPivot:
+    """`pivot ... group by keys` is the pivot's own construct. A `group by`
+    with no block that is not that one is the distinct keys, as anywhere."""
+
+    @pytest.mark.parametrize(
+        "steps",
+        [
+            # Was SELECT * FROM t UNPIVOT(...) GROUP BY grp: an unpivot was
+            # taken for a pivot, and the `*` left for a pass that skips it.
+            "unpivot p1, q1 into name, value group by grp",
+            # The pivot is in the stage the second `group by` reads.
+            "pivot sum(w) by kind values ('x', 'y') group by grp group by grp",
+            "pivot sum(w) by kind values ('x', 'y') stash as s group by grp",
+            "join (from u pivot count(*) by label values ('A') group by g) as uu "
+            "on grp = uu.g group by grp",
+        ],
+    )
+    def test_is_the_distinct_keys(
+        self, con: duckdb.DuckDBPyConnection, steps: str
+    ) -> None:
+        relation = con.sql(asql.transpile(f"from t {steps}")[0])
+        assert relation.columns == ["grp"]
+        assert len(relation.fetchall()) in (2, 5)  # 2 after the inner join
+
+    def test_a_pivot_after_an_unpivot_reads_its_rows(
+        self, con: duckdb.DuckDBPyConnection
+    ) -> None:
+        # Both were read with the table, FROM t UNPIVOT(...) PIVOT(...), and
+        # the `group by` of the pivot was left as GROUP BY id over a `*`.
+        query = (
+            "from t unpivot p1, q1 into name, value "
+            "pivot sum(value) by name values ('p1', 'q1') group by id order by id"
+        )
+        rows = con.sql(asql.transpile(query)[0]).fetchall()
+        assert rows[:2] == [(1, 1, 2), (2, 2, 3)]
+        assert len(rows) == 12
 
 
 class TestHavingBelongsToItsGroupBy:

@@ -291,10 +291,19 @@ def undeclared_stage_before(
     return present & blocking
 
 
+def reads_a_pivot(query: exp.Query) -> bool:
+    """Whether the FROM of `query` itself is pivoted (not unpivoted, and not
+    a pivot inside a stage or a subquery it reads): then a `group by` with no
+    block names the columns the pivot keeps as rows."""
+    source = query.args.get("from_")
+    pivots = (source.this.args.get("pivots") if source is not None else None) or []
+    return bool(pivots) and not any(pivot.args.get("unpivot") for pivot in pivots)
+
+
 def complete_bare_group(query: exp.Query) -> None:
     """`group by a` with nothing reading it: the distinct keys. (After a
     pivot the keys are the pivot's own, set by its pass.)"""
-    if query.meta.get(GROUP_STAGE) != "bare" or query.find(exp.Pivot):
+    if query.meta.get(GROUP_STAGE) != "bare" or reads_a_pivot(query):
         return
     group = query.args["group"]
     query.select(

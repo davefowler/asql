@@ -240,15 +240,24 @@ class ASQLParser(Parser):
         """A query inside another starts with none of what the parser holds
         about the place the outer one was at: `join (from b pivot ...) as b`
         is inside `pivots_as_steps`, and the pivot is the inner query's."""
-        before, self._pivots_are_steps = self._pivots_are_steps, False
+        before = (self._pivots_are_steps, self._one_pivot)
+        self._pivots_are_steps = self._one_pivot = False
         try:
             yield
         finally:
-            self._pivots_are_steps = before
+            self._pivots_are_steps, self._one_pivot = before
+
+    # While the FROM of a pipeline is parsed: `from t unpivot ... pivot ...`
+    # is the table with its first pivot, and the second is the next step,
+    # over the rows of the first (SQL reads both with the table).
+    _one_pivot = False
 
     def _parse_pivots(self) -> list[exp.Pivot] | None:
         if self._pivots_are_steps:
             return None
+        if self._one_pivot:
+            pivot = self._parse_pivot()
+            return [pivot] if pivot else None
         return super()._parse_pivots()
 
     @contextlib.contextmanager
@@ -442,6 +451,10 @@ class ASQLParser(Parser):
 
         # Check if current token is a transform keyword
         if self._curr and self._curr.text.upper() in self.RESERVED_STEP_WORDS:
+            return None
+        # `from t unpivot ... pivot ...`: the second pivot is the next step,
+        # not the name of the first.
+        if self._curr and self._curr.token_type in (TokenType.PIVOT, TokenType.UNPIVOT):
             return None
         return super()._parse_table_alias(alias_tokens)
 
@@ -1460,7 +1473,9 @@ class ASQLParser(Parser):
         # A `group by k` without a block awaits its `select`. (Not after a
         # pivot: the pivot makes the columns, so the grouped rows are
         # complete as they are.)
-        bare = query.meta.get(GROUP_STAGE) == "bare" and not _reads_a_pivot(query)
+        bare = query.meta.get(GROUP_STAGE) == "bare" and not staging.reads_a_pivot(
+            query
+        )
         if bare and "group" in blocking and transform_name == "SELECT":
             query.meta[GROUP_STAGE] = "selected"
         elif bare and "group" in blocking:
@@ -1617,7 +1632,11 @@ class ASQLParser(Parser):
         with_ = self._parse_with()
 
         # Parse FROM clause
-        from_ = self._parse_from()
+        self._one_pivot = True
+        try:
+            from_ = self._parse_from()
+        finally:
+            self._one_pivot = False
         if not from_:
             # Not a FROM-first ASQL query; let the base parser handle it via _parse_statement fallback.
             self._retreat(start_index)
@@ -2301,11 +2320,6 @@ class ASQLParser(Parser):
         )
         built.meta.pop(ARGUMENTS_CHECKED_META, None)
         return built
-
-
-def _reads_a_pivot(query: exp.Query) -> bool:
-    source = query.args.get("from_")
-    return source is not None and bool(source.this.args.get("pivots"))
 
 
 def _layer(fn: t.Callable[..., t.Any], inner: t.Callable[..., t.Any]) -> t.Any:
