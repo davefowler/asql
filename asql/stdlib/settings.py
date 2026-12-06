@@ -34,11 +34,13 @@ def per_function_setting(key: str) -> tuple[str, str] | None:
 plugin.setting(
     "extend_dialect",
     inline=False,
+    annotation="str | None",
     description="The SQL dialect whose syntax is accepted inside ASQL queries",
 )
 plugin.setting(
     "schema",
     inline=False,
+    annotation="asql.schema.Schema | None",
     description="Tables, columns and relationships, for join inference and column operators",
 )
 # Not settable inline: it is the host's guard against a query whose
@@ -72,16 +74,19 @@ plugin.setting(
 )
 plugin.setting(
     "alias_template",
+    annotation="str | None",
     description="Template for the names of unaliased function calls, e.g. {prefix}_{col}",
 )
 plugin.setting(
     "alias_prefixes",
     {},
+    annotation="dict[str, str]",
     description="Per-function prefixes for auto-aliases, e.g. count: num",
 )
 plugin.setting(
     "alias_templates",
     {},
+    annotation="dict[str, str]",
     description="Per-function alias templates, overriding alias_template",
 )
 # Join on the `<table>_id` convention when there is no schema.

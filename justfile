@@ -62,8 +62,12 @@ vocabulary:
 ui-metadata:
     uv run --all-extras --locked python -c "from asql.ui_schema import write_ui_metadata; print(write_ui_metadata())"
 
+# Regenerate the typed side of the settings objects (asql/_settings_fields.py)
+settings-fields:
+    uv run --all-extras --locked python -c "from asql.settings_fields import write; print(write())"
+
 # Regenerate every committed file that follows the registry
-generate: vocabulary ui-metadata skills
+generate: vocabulary ui-metadata settings-fields skills
 
 # Regenerate the committed skill pages (asql/skills/asql/) from the registry
 # and the templates in asql/skills/templates/

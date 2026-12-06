@@ -157,3 +157,142 @@ class TestThePlaygroundForm:
         assert set(form._GROUPS) == {s.group for s in REGISTRY.settings.values()}
         for name, labels in form._CHOICE_LABELS.items():
             assert set(labels) <= set(REGISTRY.settings[name].choices), name
+
+
+class TestCopies:
+    """The settings objects and the config copy and pickle like the
+    dataclasses they were."""
+
+    OBJECTS = [
+        CompileSettings(week_start="sunday", alias_prefixes={"count": "num"}),
+        StyleConfig(quotes="single"),
+        ASQLConfig.from_dict(
+            {"preset": "sql-compat", "compile": {"count_alias_prefix": "num"}}
+        ),
+    ]
+
+    @pytest.mark.parametrize("original", OBJECTS, ids=lambda o: type(o).__name__)
+    def test_pickle_copy_and_deepcopy(self, original):
+        import copy
+        import pickle
+
+        for duplicate in (
+            pickle.loads(pickle.dumps(original)),
+            copy.copy(original),
+            copy.deepcopy(original),
+        ):
+            assert duplicate == original
+            assert duplicate is not original
+            assert duplicate.to_dict() == original.to_dict()
+
+    def test_a_copy_does_not_share_its_values(self):
+        import copy
+
+        original = CompileSettings(alias_prefixes={"count": "num"})
+        shallow, deep = copy.copy(original), copy.deepcopy(original)
+        shallow.week_start = "sunday"
+        deep.alias_prefixes["sum"] = "total"
+        assert original == CompileSettings(alias_prefixes={"count": "num"})
+
+    def test_a_view_from_a_compile_pickles(self):
+        import pickle
+
+        # Bound to the standard registry by the dialect, not by default.
+        settings = Context.from_dialect(asql.ASQL(week_start="sunday")).compile
+        assert pickle.loads(pickle.dumps(settings)).week_start == "sunday"
+
+    def test_a_schema_is_shared_not_copied(self):
+        import copy
+
+        schema = object()
+        settings = CompileSettings(schema=schema)
+        assert copy.copy(settings).schema is schema
+        assert settings.merge_with(CompileSettings()).schema is schema
+        assert CompileSettings().merge_with(settings).schema is schema
+
+
+class TestMerge:
+    def test_mappings_are_merged_and_not_shared(self):
+        base = CompileSettings(alias_prefixes={"count": "num"})
+        override = CompileSettings(alias_prefixes={"sum": "total"})
+        merged = base.merge_with(override)
+        assert merged.alias_prefixes == {"count": "num", "sum": "total"}
+        merged.alias_prefixes["avg"] = "mean"
+        assert base.alias_prefixes == {"count": "num"}
+        assert override.alias_prefixes == {"sum": "total"}
+
+    def test_the_registry_of_either_side_is_kept(self):
+        registry = REGISTRY.extended([REGION])
+        plain = CompileSettings(week_start="sunday")
+        with_plugin = CompileSettings.from_dict({}, registry=registry)
+        # An unset plugin setting reads as its default on the merged object.
+        assert plain.merge_with(with_plugin).region == "eu"
+        assert with_plugin.merge_with(plain).region == "eu"
+        assert plain.merge_with(with_plugin).week_start == "sunday"
+
+
+class TestInlineSet:
+    def test_the_per_function_form_needs_a_function(self):
+        from asql.errors import ASQLSyntaxError
+
+        (sql,) = asql.transpile(
+            "SET count_alias_prefix = 'n';\nfrom t group by a (count(b))"
+        )
+        assert "n_b" in sql
+        for key in ("_alias_prefix", "_alias_template"):
+            with pytest.raises(ASQLSyntaxError, match="ERR-UNKNOWN-SETTING"):
+                asql.transpile(f"SET {key} = 'n';\nfrom t")
+        with pytest.raises(
+            ValueError, match=r"unknown setting `compile\._alias_prefix`"
+        ):
+            ASQLConfig.from_dict({"compile": {"_alias_prefix": "n"}})
+
+
+class TestTheTypedFields:
+    """`asql/_settings_fields.py` gives the views their attribute types, so a
+    misspelt setting is a type error. It is generated from the registry."""
+
+    def test_the_committed_file_is_what_the_registry_gives(self):
+        from asql import settings_fields
+
+        assert settings_fields.FIELDS_PATH.read_text() == settings_fields.render(), (
+            "asql/_settings_fields.py is out of date: run `just settings-fields`"
+        )
+
+    def test_every_setting_is_annotated_and_none_has_a_value(self):
+        from asql import _settings_fields as fields
+
+        for view, typed, group in (
+            (CompileSettings, fields.CompileFields, "compile"),
+            (StyleConfig, fields.StyleFields, "style"),
+        ):
+            assert issubclass(view, typed)
+            assert set(typed.__annotations__) == _names(group)
+            # Annotations only: a value here would hide the view's lookup.
+            assert not [name for name in _names(group) if name in vars(typed)]
+
+    def test_annotations(self):
+        from asql import settings_fields
+
+        written = settings_fields.FIELDS_PATH.read_text().splitlines()
+        for line in (
+            'week_start: Literal["monday", "sunday"]',
+            "fanout_protection: bool",
+            "max_def_expansion: int",
+            "alias_prefixes: dict[str, str]",
+            "alias_template: str | None",
+            "schema: asql.schema.Schema | None",
+            'quotes: Literal["double", "single"]',
+        ):
+            assert f"    {line}" in written, line
+
+    def test_a_plugin_says_the_type_of_its_setting(self):
+        plugin = asql.Plugin("p")
+        assert plugin.setting("region", "eu").annotation == "str"
+        assert plugin.setting("depth", 3).annotation == "int"
+        assert plugin.setting("strict", False).annotation == "bool"
+        assert plugin.setting("side", "l", choices=("l", "r")).annotation == (
+            'Literal["l", "r"]'
+        )
+        assert plugin.setting("anything").annotation == "Any"
+        assert plugin.setting("tags", annotation="list[str]").annotation == "list[str]"

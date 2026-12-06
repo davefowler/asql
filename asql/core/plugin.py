@@ -130,6 +130,7 @@ class Plugin:
         doc: str | None = None,
         example: str = "",
         validate: t.Callable[[t.Any], t.Any] | None = None,
+        annotation: str = "",
     ) -> Setting:
         """Declare an option, readable as `ctx.get(name)` and settable with
         `SET name = value`, as a dialect keyword argument, or under
@@ -147,6 +148,9 @@ class Plugin:
                     raise ValueError("must be a month number, 1 to 12")
 
             plugin.setting("fiscal_year_start", 1, validate=month_number)
+
+        `annotation` is the Python type of the value as source text, when
+        the choices and the default do not say it (`"str | None"`).
         """
         declared = Setting(
             name=name,
@@ -158,6 +162,7 @@ class Plugin:
             description=doc if doc is not None else description,
             example=example,
             validate=validate,
+            annotation=annotation,
         )
         self.settings.append(declared)
         return declared
@@ -954,6 +959,7 @@ class Registry:
                 ),
                 "natural": function.natural,
                 "spoken": function.spoken,
+                "call": function.call,
                 "aggregate": function.aggregate,
                 "doc": function.doc,
                 "example": function.example,

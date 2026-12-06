@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from asql._settings_fields import CompileFields, StyleFields
+
 if TYPE_CHECKING:
     from typing import Self
 
@@ -53,6 +55,17 @@ def _registry(registry: Registry | None) -> Registry:
     return REGISTRY
 
 
+def _restore(
+    cls: type[SettingsView], registry: Registry | None, values: dict[str, Any]
+) -> SettingsView:
+    return cls._over(registry, values)
+
+
+def _own(value: Any) -> Any:
+    """A mapping or list of settings is copied; an object (`schema`) is shared."""
+    return copy.copy(value) if isinstance(value, (dict, list)) else value
+
+
 _PLAIN = (str, int, float, bool, dict, list, tuple)
 
 
@@ -69,10 +82,13 @@ class SettingsView:
     `CompileSettings(week_start="sunday")` is over ASQL's own settings;
     `CompileSettings.from_dict(values, registry=...)` over a registry with
     plugins in it.
+
+    The attributes a type checker sees are the annotations generated from
+    the registry (`asql/_settings_fields.py`), which is why the lookups
+    below are hidden from it: with them in sight, any name would do.
     """
 
     GROUP: ClassVar[Group]
-    __slots__ = ("_registry", "_values")
     _registry: Registry | None
     _values: dict[str, Any]
 
@@ -103,6 +119,8 @@ class SettingsView:
         """A view holding `values` as they are, names unchecked: a config
         file is read before the plugins that declare some of its keys."""
         view = cls.__new__(cls)
+        if registry is not None and registry is _registry(None):
+            registry = None  # the standard one is the default, by name
         object.__setattr__(view, "_registry", registry)
         object.__setattr__(view, "_values", values)
         return view
@@ -126,25 +144,27 @@ class SettingsView:
             f"a {self.GROUP} setting of that name"
         )
 
-    def __getattr__(self, name: str) -> Any:
-        if name.startswith("_"):
-            raise AttributeError(name)
-        values = self._values
-        if name in values:
-            return values[name]
-        setting = self._declared(name)
-        if setting is None:
-            raise self._missing(name)
-        default = setting.default
-        if isinstance(default, (dict, list)):
-            # The declaration's own mapping is not handed out to be changed.
-            default = values[name] = copy.copy(default)
-        return default
+    if not TYPE_CHECKING:
 
-    def __setattr__(self, name: str, value: Any) -> None:
-        if name not in self._values and self._declared(name) is None:
-            raise self._missing(name)
-        self._values[name] = value
+        def __getattr__(self, name: str) -> Any:
+            if name.startswith("_"):
+                raise AttributeError(name)
+            values = self._values
+            if name in values:
+                return values[name]
+            setting = self._declared(name)
+            if setting is None:
+                raise self._missing(name)
+            default = setting.default
+            if isinstance(default, (dict, list)):
+                # The declaration's own mapping is not handed out to be changed.
+                default = values[name] = copy.copy(default)
+            return default
+
+        def __setattr__(self, name: str, value: Any) -> None:
+            if name not in self._values and self._declared(name) is None:
+                raise self._missing(name)
+            self._values[name] = value
 
     def given(self) -> dict[str, Any]:
         """What differs from the declared defaults, as it was given."""
@@ -169,13 +189,18 @@ class SettingsView:
     def merge_with(self, overrides: Self) -> Self:
         """New settings with `overrides` applied: its values that differ from
         the defaults take precedence, and mappings are merged."""
-        merged = self.given()
+        merged = {name: _own(value) for name, value in self.given().items()}
         for name, value in overrides.given().items():
             base = merged.get(name)
             if isinstance(base, dict) and isinstance(value, dict):
                 value = {**base, **value}
-            merged[name] = value
-        return self._over(self._registry, copy.deepcopy(merged))
+            merged[name] = _own(value)
+        # Over the registry that knows a plugin's settings, whichever side
+        # has it; the override's when both do.
+        registry = (
+            self._registry if overrides._registry is None else overrides._registry
+        )
+        return self._over(registry, merged)
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, SettingsView) or type(other) is not type(self):
@@ -188,14 +213,21 @@ class SettingsView:
         given = ", ".join(f"{name}={value!r}" for name, value in self.given().items())
         return f"{type(self).__name__}({given})"
 
+    def __reduce__(self) -> tuple[Any, ...]:
+        # The standard registry is found again by name; one with plugins is
+        # pickled with the view, if its plugins can be.
+        return _restore, (type(self), self._registry, self._values)
+
     def __copy__(self) -> Self:
-        return self._over(self._registry, dict(self._values))
+        return self._over(
+            self._registry, {name: _own(v) for name, v in self._values.items()}
+        )
 
     def __deepcopy__(self, memo: dict[int, Any]) -> Self:
         return self._over(self._registry, copy.deepcopy(self._values, memo))
 
 
-class CompileSettings(SettingsView):
+class CompileSettings(SettingsView, CompileFields):
     """The settings that change the generated SQL. `asql/stdlib/settings.py`
     declares ASQL's; `asql skill` and the playground's settings form list
     them with what they do.
@@ -210,16 +242,14 @@ class CompileSettings(SettingsView):
     """
 
     GROUP = "compile"
-    __slots__ = ()
 
 
-class StyleConfig(SettingsView):
+class StyleConfig(SettingsView, StyleFields):
     """The settings that change how SQL is written as ASQL by
     `sqlglot.transpile(..., write='asql')`. Parsing accepts every spelling,
     whatever these say."""
 
     GROUP = "style"
-    __slots__ = ()
 
 
 # A preset is style settings to start from; the file's `style:` goes on top.

@@ -7,6 +7,7 @@ validation, and the defaults are all read from these declarations.
 
 from __future__ import annotations
 
+import json
 import typing as t
 from dataclasses import dataclass
 
@@ -30,6 +31,9 @@ class Setting:
     ("must be a month number, 1 to 12"); it may return the value to keep in
     its place (None keeps the one given). It runs wherever the setting is
     given a value: as an argument, in `SET`, from the config file.
+    `annotation` is the Python type of its value, as source text
+    (`"dict[str, str]"`), for the typed settings objects generated from the
+    registry; left out, it is read off `choices` and the default.
     """
 
     name: str
@@ -42,12 +46,25 @@ class Setting:
     # How it is set, for generated documentation: `SET week_start = 'sunday'`.
     example: str = ""
     validate: t.Callable[[t.Any], t.Any] | None = None
+    annotation: str = ""
 
     def __post_init__(self) -> None:
         # Choices are compared lowercase, so they are kept that way.
         object.__setattr__(
             self, "choices", tuple(choice.lower() for choice in self.choices)
         )
+        if not self.annotation:
+            object.__setattr__(self, "annotation", self._inferred_annotation())
+
+    def _inferred_annotation(self) -> str:
+        if self.choices:
+            return f"Literal[{', '.join(json.dumps(c) for c in self.choices)}]"
+        if self.boolean:
+            return "bool"
+        for kind, annotation in _ANNOTATIONS.items():
+            if isinstance(self.default, kind):
+                return annotation
+        return "Any"
 
     def normalize(self, value: t.Any) -> t.Any:
         """Validate `value`; constrained choices come back lowercased, and a
@@ -92,6 +109,17 @@ class Setting:
                 f"Invalid value for {self.name}: '{value}' - must be true or false"
             )
         return value
+
+
+# The type a default implies. A None default implies nothing.
+_ANNOTATIONS: dict[type, str] = {
+    bool: "bool",
+    int: "int",
+    float: "float",
+    str: "str",
+    dict: "dict[str, Any]",
+    list: "list[Any]",
+}
 
 
 def _one_of(choices: tuple[str, ...]) -> str:
