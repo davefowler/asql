@@ -570,6 +570,39 @@ CASES += [
     ),
     # A position sorted by descending is `2 desc`, never `-2`.
     ("positional_descending", "from t order by 2 desc, 1"),
+    # A `with recursive` whose stage is read in the order of a key it does
+    # not have: the column the compiler gives it, written out.
+    (
+        "carried_helper_recursive",
+        "from t recurse(parent_id) order by x select -x as x, y limit 3 where y > 0",
+    ),
+    # A stage read in order inside a subquery, which the JSON carries as
+    # SQL text: the ORDER BY written there too.
+    (
+        "carried_order_in_a_scalar_subquery",
+        "from t select y, (from t as t2 order by x limit 9 where y > 0 select y "
+        "limit 1) as first_y limit 1",
+    ),
+    (
+        "carried_order_in_a_from_subquery",
+        "from (from t order by x limit 9 where y > 0) s limit 3",
+    ),
+    # `stash as s` of rows sorted by a key they do not have, read by name.
+    (
+        "carried_stash_helper_qualified",
+        "from t order by x select -x as x, y limit 3 stash as s where s.y > 0",
+    ),
+    (
+        "carried_stash_helper_joined",
+        "from t order by x select -x as x, y limit 3 stash as s & u on s.y = u.y",
+    ),
+    # A `distinct on` that keeps the first row of a stage read in order.
+    (
+        "carried_order_distinct_on",
+        "from t order by x limit 4 where y > 1 distinct on (z) group by z (# as n)",
+    ),
+    # A position on a column auto-alias names.
+    ("carried_position_unnamed", "from t select upper(y), x order by 1 desc select x"),
 ]
 
 CASES += [
