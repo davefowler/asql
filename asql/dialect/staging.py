@@ -111,8 +111,12 @@ def _column_reading(select: exp.Select, column: exp.Column, reads_input: bool) -
         if same:
             return "name"
         return "alias" if of_output else "input"
+    if _stars_of_every_relation(select, stars):
+        # `orders.*, customers.*` as auto-qualify writes a `*` over a join:
+        # the columns of the `*`, under the names the relations give them.
+        return "input" if column.table else "name"
     if len(stars) != 1 or not isinstance(stars[0], exp.Star):
-        return "input"  # no `*`, or `orders.*, customers.*`
+        return "input"  # no `*`, or some relations' columns only
     gone, given = _star_changes(stars[0])
     if column.name in gone:
         return "input"
@@ -121,6 +125,31 @@ def _column_reading(select: exp.Select, column: exp.Column, reads_input: bool) -
     if column.table and (joined or column.table != source_name):
         return "input"  # under `*`, another table may have the name
     return "name"
+
+
+def _stars_of_every_relation(select: exp.Select, stars: list[exp.Expr]) -> bool:
+    """Whether `stars` are one plain `name.*` for each relation `select`
+    reads, and no more: what a `*` over them returns."""
+    from_ = select.args.get("from_")
+    relations = [
+        each.alias_or_name
+        for each in [
+            *([from_.this] if from_ is not None else []),
+            *(join.this for join in select.args.get("joins") or []),
+        ]
+    ]
+    qualified = [
+        star.table
+        for star in stars
+        if isinstance(star, exp.Column)
+        and isinstance(star.this, exp.Star)
+        and not any(star.this.args.values())
+    ]
+    return (
+        len(relations) > 1
+        and len(qualified) == len(stars)
+        and sorted(qualified) == sorted(relations)
+    )
 
 
 def output_reading(
@@ -428,6 +457,18 @@ class StageKey:
     positional: bool = False
 
 
+def reads_as(select: exp.Select, name: str) -> str:
+    """The name `select` reads the stage `name` by: the alias of the table
+    that reads it (`FROM __tmp1 AS s`, after `stash as s`), else `name`."""
+    from_ = select.args.get("from_")
+    relations = [from_.this] if from_ is not None else []
+    relations += [join.this for join in select.args.get("joins") or []]
+    for relation in relations:
+        if isinstance(relation, exp.Table) and relation.name == name:
+            return relation.alias_or_name
+    return name
+
+
 def find_stage(select: exp.Select, name: str) -> exp.Select | None:
     """The SELECT of the stage `name` that `select` reads: a subquery of
     that name in its FROM or joins, or a CTE in its scope."""
@@ -540,16 +581,25 @@ def stage_keys(stage: exp.Select, schema: t.Any = None) -> list[StageKey] | None
             # only a query that starts with that `*` can read it
             # (`positions_kept`).
             index = int(key.name) - 1
-            before = projections[: index + 1]
-            if (
-                len(before) == index + 1
-                and not any(each.is_star for each in before)
-                and before[index].alias_or_name
-            ):
-                named = before[index]
-                keys.append(StageKey(ordered, output_column(named), named.unalias()))
-                continue
             names = output_names(stage, schema)
+            _within(key, index, projections, names)
+            before = projections[: index + 1]
+            if len(before) == index + 1 and not any(each.is_star for each in before):
+                named = before[index]
+                if named.alias_or_name:
+                    keys.append(
+                        StageKey(ordered, output_column(named), named.unalias())
+                    )
+                elif (predicted := _auto_alias(projections, index)) is not None:
+                    # `select upper(name), x order by 1`: a column auto-alias
+                    # names when the query is compiled (`upper_name`), when
+                    # the keys are read again.
+                    keys.append(StageKey(ordered, exp.column(predicted), named.copy()))
+                else:
+                    # A column with no name SQL's would be the same on every
+                    # target: carried in one of its own.
+                    keys.append(StageKey(ordered, None, named.copy()))
+                continue
             if (
                 names is not None
                 and 0 <= index < len(names)
@@ -710,6 +760,59 @@ def positions_kept(select: exp.Select, schema: t.Any = None) -> None:
             )
 
 
+def _auto_alias(projections: list[exp.Expr], index: int) -> str | None:
+    """The name auto-alias gives the projection at `index`, which has none
+    while the steps are read; None when it gives it none."""
+    from asql.config import CompileSettings
+    from asql.stdlib.rewrites.auto_alias import auto_alias_names
+
+    return auto_alias_names(projections, CompileSettings())[index]
+
+
+def _within(
+    key: exp.Expr, index: int, projections: list[exp.Expr], names: list[str] | None
+) -> None:
+    """Raise `OrderNotKept` when the position `index + 1` is past the
+    columns there are, where their number is known."""
+    count = (
+        len(names)
+        if names is not None
+        else None
+        if any(each.is_star for each in projections)
+        else len(projections)
+    )
+    if index < 0 or (count is not None and index >= count):
+        raise OrderNotKept(
+            key,
+            "positions count from 1"
+            if index < 0
+            else f"there is no column {index + 1}, the rows have {count} "
+            + ("column" if count == 1 else "columns"),
+            "Sort by a position from 1 to the number of columns, or by the "
+            "column's name.",
+        )
+
+
+def _as_bare_stars(select: exp.Select, projections: list[exp.Expr]) -> list[exp.Expr]:
+    """`projections` with `t.*` written `*` when `t` is the only relation
+    `select` reads: the same columns (`order by 2 select t.*`)."""
+    from_ = select.args.get("from_")
+    only = (
+        from_.this.alias_or_name
+        if from_ is not None and not select.args.get("joins")
+        else None
+    )
+    return [
+        exp.Star()
+        if isinstance(each, exp.Column)
+        and isinstance(each.this, exp.Star)
+        and not each.this.args.get("except_")
+        and each.table == only
+        else each
+        for each in projections
+    ]
+
+
 def name_positions(
     order: exp.Order, select: exp.Select, before: list[exp.Expr], schema: t.Any = None
 ) -> None:
@@ -717,7 +820,9 @@ def name_positions(
     columns `before` that a step replaced with those of `select`, as the
     column it names, so it does not count `select`'s columns instead.
     Raise `OrderNotKept` when the column has no name to write it by."""
-    if select.expressions[: len(before)] == before:
+    if _as_bare_stars(select, select.expressions[: len(before)]) == _as_bare_stars(
+        select, before
+    ):
         return  # the columns before are still the first ones
     written = select.copy()
     written.set("expressions", [each.copy() for each in before])
@@ -732,6 +837,7 @@ def name_positions(
             continue
         if names is None:
             names = output_names(written, schema)
+        _within(key, index, before, names)
         if (
             names is not None
             and 0 <= index < len(names)
@@ -758,7 +864,7 @@ def output_names(select: exp.Select, schema: t.Any = None) -> list[str] | None:
     projections say them: a `*` of a stage, a subquery or (with `schema`)
     a table is expanded; None when any is not known."""
     names: list[str] = []
-    for projection in select.expressions:
+    for index, projection in enumerate(select.expressions):
         star = (
             projection
             if isinstance(projection, exp.Star)
@@ -768,9 +874,11 @@ def output_names(select: exp.Select, schema: t.Any = None) -> list[str] | None:
             else None
         )
         if star is None:
-            if not projection.alias_or_name:
+            # A call auto-alias names when the query is compiled.
+            name = projection.alias_or_name or _auto_alias(select.expressions, index)
+            if not name:
                 return None
-            names.append(projection.alias_or_name)
+            names.append(name)
             continue
         table = projection.table if isinstance(projection, exp.Column) else None
         relation = relation_of(select, table)
@@ -813,7 +921,9 @@ def relation_names(
         stage = find_stage(select, relation.name) if not relation.db else None
         if stage is not None:
             return output_names(stage, schema)
-        known = schema.get_table(relation.name) if schema is not None else None
+        # `s.t` is the table the schema has by that name, not `t`.
+        name = ".".join(part.name for part in relation.parts)
+        known = schema.get_table(name) if schema is not None else None
         if known is not None:
             return list(known.columns)
     return None

@@ -121,6 +121,8 @@ def _give(reader: exp.Select, ctx: Context, done: set[int]) -> None:
         if stage_order is not None
         else []
     )
+    # `FROM __tmp1 AS s` after `stash as s`: the keys read `s`.
+    qualifier = staging.reads_as(reader, t.cast(str, name))
     exposed: list[str] = stage.meta.setdefault(_EXPOSED, [])
     hidden: list[str] = []
     helper_keys: list[str] = []
@@ -138,11 +140,11 @@ def _give(reader: exp.Select, ctx: Context, done: set[int]) -> None:
             exposed.append(helper)
             hidden.append(helper)
             helper_keys.append(key.of_rows.sql(dialect="asql"))
-            term.set("this", exp.column(helper, table=name))
+            term.set("this", exp.column(helper, table=qualifier))
         elif key.positional:
             term.set("this", key.by_name.copy())
         else:
-            outer = staging.qualified(key.by_name, t.cast(str, name))
+            outer = staging.qualified(key.by_name, qualifier)
             for column in outer.find_all(exp.Column):
                 if column.name in stage_hides:
                     # The stage's own helper, read through its `*`.
@@ -153,12 +155,13 @@ def _give(reader: exp.Select, ctx: Context, done: set[int]) -> None:
         terms.append(term)
     if any(each.is_star for each in reader.expressions):
         reader.meta[_EXPOSED] = list(hidden)
+    _qualify_carried_keys(stage)
     order = exp.Order(expressions=terms)
     order.meta[staging.CARRIED_ORDER] = True
     # The keys read the stage's rows, never an alias of this SELECT.
     order.meta[staging.ORDER_BEFORE_PROJECTION] = True
     order.meta[staging.CARRIED_HELPERS] = hidden
-    order.meta[staging.CARRIED_FROM] = name
+    order.meta[staging.CARRIED_FROM] = qualifier
     order.meta[_KEYS] = ", ".join(helper_keys)
     reader.set("order", order)
 
@@ -254,3 +257,69 @@ def _listed(
     if names is None or len(set(names)) != len(names):
         return None
     return [exp.column(name, table=table) for name in names if name not in hidden]
+
+
+def written_out(
+    tree: exp.Expr, schema: t.Any = None
+) -> tuple[exp.Expr, dict[int, exp.Expr]]:
+    """A copy of `tree` with every carried order written as the compiler
+    writes it (the ORDER BY, and the columns it needs, left out of what the
+    SELECTs return), for a writer that prints a query in SQL's shape, where
+    no pipeline goes on from a stage and the record would be lost (a `with
+    recursive`, the SQL text of the visual JSON). With it, what each node of
+    `tree` is in the copy (by `id`). The tree itself when nothing in it is
+    read in order, or the order cannot be written (a refusal the compiler
+    would make)."""
+    from asql.core import Context
+
+    if not any(staging.stage_order(s) for s in tree.find_all(exp.Select)):
+        return tree, {}
+    copy = tree.copy()
+    nodes = {
+        id(original): copied
+        for original, copied in zip(tree.walk(), copy.walk(), strict=True)
+    }
+    # `duckdb`: a `* EXCLUDE`, which ASQL text has as `* except`.
+    ctx = Context(
+        settings={"schema": schema} if schema is not None else {}, target="duckdb"
+    )
+    try:
+        give_carried_orders(copy, ctx)
+        hide_carried_helpers(copy, ctx)
+    except ASQLCompilationError:
+        return tree, {}
+    return copy, nodes
+
+
+def _qualify_carried_keys(select: exp.Select) -> None:
+    """`__tmp1.id AS __o` beside `100 - id AS id`: a helper column reads
+    the rows the stage reads. SQL reads an unqualified `id` so too, but the
+    same SQL read back as ASQL text (the writers) reads the alias."""
+    aliases = {
+        each.alias
+        for each in select.expressions
+        if isinstance(each, exp.Alias) and not each.meta.get(staging.CARRIED_KEY)
+    }
+    from_ = select.args.get("from_")
+    if not aliases or from_ is None or select.args.get("joins"):
+        return
+    source = from_.this
+    pivots = source.args.get("pivots")
+    # `FROM t PIVOT (...) AS _ordered`: the rows are the pivot's.
+    alias = (pivots[-1] if pivots else source).args.get("alias")
+    name = (
+        alias.this
+        if isinstance(alias, exp.TableAlias) and alias.this
+        else None
+        if pivots
+        else source.this
+        if isinstance(source, exp.Table)
+        else None
+    )
+    if not isinstance(name, exp.Identifier):
+        return
+    for projection in select.expressions:
+        if projection.meta.get(staging.CARRIED_KEY):
+            for column in projection.find_all(exp.Column):
+                if not column.table and column.name in aliases:
+                    column.set("table", name.copy())

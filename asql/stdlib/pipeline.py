@@ -270,6 +270,11 @@ def _name_the_rows(stashed: exp.Query, name: str) -> None:
     named = exp.CTE(this=rows, alias=exp.TableAlias(this=exp.to_identifier(name)))
     named.meta[staging.STAGE] = True
     stashed.args["with_"].append("expressions", named)
+    # The pipeline goes on reading the stage as `name`: `s.id` after
+    # `stash as s` is a column of these rows.
+    stashed.args["from_"].this.set(
+        "alias", exp.TableAlias(this=exp.to_identifier(name))
+    )
     stashed.meta[staging.STASHED_AS_IS] = stashed.sql()
 
 

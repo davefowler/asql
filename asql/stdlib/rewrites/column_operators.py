@@ -13,6 +13,7 @@ from sqlglot import exp
 from sqlglot.optimizer.qualify_columns import qualify_columns
 
 from asql.config import CompileSettings
+from asql.dialect import staging
 from asql.dialect.staging import CARRIED_HELPERS
 from asql.dialect_features import supports_column_exclude
 from asql.errors import ASQLDialectError
@@ -44,6 +45,8 @@ def transform_column_operators_for_dialect(
         return stmt
 
     schema = settings.schema
+    if not schema and _list_known_columns(stmt):
+        return stmt
     if not schema:
         # A `*` the compiler wrote, less the column a stage is sorted by.
         keys = next(
@@ -79,3 +82,45 @@ def transform_column_operators_for_dialect(
         allow_partial_qualification=True,
         dialect=dialect,
     )
+
+
+def _list_known_columns(stmt: exp.Expr) -> bool:
+    """Write each `* EXCLUDE (...)` of `stmt` as the columns it returns,
+    when it reads a stage or a subquery whose columns the statement names
+    (`WITH s AS (SELECT x, y, _o ...) SELECT * EXCLUDE (_o) FROM s`). All
+    or nothing: False, and `stmt` as it was, when one cannot be."""
+    listed: list[tuple[exp.Select, exp.Expr, list[exp.Expr]]] = []
+    for star in stmt.find_all(exp.Star):
+        if not any(star.args.get(each) for each in ("except_", "rename", "replace")):
+            continue
+        if star.args.get("rename") or star.args.get("replace"):
+            return False
+        projection = star.parent if isinstance(star.parent, exp.Column) else star
+        select = projection.parent
+        if not isinstance(select, exp.Select) or projection not in select.expressions:
+            return False
+        table = projection.table if isinstance(projection, exp.Column) else None
+        relation = staging.relation_of(select, table or None)
+        names = (
+            staging.relation_names(select, relation) if relation is not None else None
+        )
+        if names is None or len(set(names)) != len(names):
+            return False
+        left_out = {each.name for each in star.args["except_"]}
+        listed.append(
+            (
+                select,
+                projection,
+                [
+                    exp.column(name, table=table)
+                    for name in names
+                    if name not in left_out
+                ],
+            )
+        )
+    for select, star_projection, columns in listed:
+        expressions: list[exp.Expr] = []
+        for each in select.expressions:
+            expressions.extend(columns if each is star_projection else [each])
+        select.set("expressions", expressions)
+    return bool(listed)

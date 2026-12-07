@@ -46,7 +46,7 @@ from asql.stdlib.rewrites.underscore_shorthands import (
     apply_implicit_function_aliases,
     apply_since_until_underscore_shorthands,
 )
-from asql.stdlib.targets import date_parts, qualify, unnest
+from asql.stdlib.targets import date_parts, distinct_on, qualify, unnest
 from asql.stdlib.targets.arg_max import transform_arg_max_min
 
 plugin = Plugin("asql.passes")
@@ -240,6 +240,17 @@ _compile(
         ast, ctx.target or "", ctx.schema
     ),
     after=["alias_reuse", "column_operators", "arg_max", "spine"],
+)
+
+
+# PostgreSQL wants the DISTINCT ON expressions first in the ORDER BY. After
+# every pass that writes an ORDER BY (the carried ones included) or lists
+# the columns of a `*`.
+_compile(
+    "distinct_on_order",
+    lambda ast, ctx: distinct_on.order_distinct_on(ast),
+    targets=["postgres"],
+    after=["carried_order_helpers", "column_operators", "qualify_paging"],
 )
 
 
