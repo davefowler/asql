@@ -620,9 +620,20 @@ class ASQLParser(Parser):
         if not except_names:
             return
 
+        # Added to the columns the `*` already leaves out (`* except (x),
+        # y * 2 as y`): those stay out.
+        written = list(star_expr.args.get("except_") or [])
+        known = {each.name for each in written}
         star_expr.set(
             "except_",
-            [exp.Column(this=exp.to_identifier(name)) for name in except_names],
+            [
+                *written,
+                *(
+                    exp.Column(this=exp.to_identifier(name))
+                    for name in except_names
+                    if name not in known
+                ),
+            ],
         )
 
     def parse_set_operation(
@@ -1524,6 +1535,11 @@ class ASQLParser(Parser):
         """
         step = self.STEPS[transform_name]
         self._step_word = (self._prev.text if self._prev else transform_name).lower()
+        if not isinstance(query, exp.Select):
+            # A set operation a plugin step returned: the steps after it
+            # read its rows as a stage (SQL takes no WHERE or QUALIFY on a
+            # UNION, nor an ORDER BY of an expression).
+            query = self.close_stage(query, ordered=False)
         # A step that sorts, or whose rows are groups, takes the place of an
         # ordering the query only carries for the stage it reads.
         ends_order = step.writes is not None and bool(
@@ -1622,6 +1638,20 @@ class ASQLParser(Parser):
         whose order cannot be said, and the `order by` the user wrote
         would be lost: that is refused.
         """
+        if not isinstance(result, exp.Select):
+            # A UNION (or any query but a SELECT) of the rows: they are in no
+            # order, and an ORDER BY on a branch would not even parse. A
+            # branch may be a copy of `query` the step changed, so every
+            # SELECT in it that reads the same stage in order stops doing so.
+            stage = query.meta.get(staging.ORDER_OF_STAGE)
+            for select in result.find_all(exp.Select):
+                if select is query or (
+                    stage is not None
+                    and select.meta.get(staging.ORDER_OF_STAGE) == stage
+                ):
+                    staging.end_stage_order(select)
+            staging.end_stage_order(query)
+            return
         if result is query or staging.ends_carried_order(result):
             # A new SELECT that sorts or groups the rows reads `query` as a
             # stage, which keeps its own order (it may keep the first rows).
@@ -2217,6 +2247,15 @@ class ASQLParser(Parser):
         # `group by k stash as s`: the stage holds the keys, as the query
         # would if it ended there.
         staging.complete_bare_group(query)
+        first = query
+        while isinstance(first, exp.SetOperation):
+            first = first.this
+        if first is not query and query.args.get("with_") is None:
+            # `WITH ... SELECT ... UNION ALL SELECT ...` (a plugin's union of
+            # a staged query): the WITH is the whole statement's, as SQL
+            # reads it, and is hoisted with it.
+            query.set("with_", first.args.get("with_"))
+            first.set("with_", None)
         with_ = query.args.get("with_")
         recursive = bool(with_ and with_.args.get("recursive"))
         if alias_cte is None:
