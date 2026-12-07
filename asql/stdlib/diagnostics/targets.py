@@ -115,6 +115,31 @@ TARGET_ORDER_KEY_NEEDS_SCHEMA = plugin.diagnostic(
     ),
 )
 
+TARGET_DISTINCT_ON_ORDER = plugin.diagnostic(
+    "ERR-TARGET-DISTINCT-ON-ORDER",
+    title="A `distinct on` sorted by a key PostgreSQL cannot sort by again",
+    message=(
+        "The rows of `distinct on` are sorted by `{key}`, and PostgreSQL sorts "
+        "them by the `on` keys first: the rows are sorted again after, by "
+        "`{key}` read from the rows, where its name could be another column "
+        "of theirs"
+    ),
+    fix=(
+        "Select the key under a name of its own and sort by that (`select "
+        "..., t.id as tid order by tid desc distinct on (g)`), or pass "
+        "`schema=`."
+    ),
+    doc=(
+        "PostgreSQL wants the `DISTINCT ON` expressions to lead the `ORDER "
+        "BY`: `order by x distinct on (g)` is sorted by `g, x` there, which "
+        "keeps the same row for each `g`, and a `SELECT` around it sorts the "
+        "rows by `x`. That `SELECT` reads `x` from the rows by its name. Under "
+        "a `*` whose columns are not known, a name that a named column of the "
+        "rows has too (an alias that shadows the key), or a column of one "
+        "table of a join, could be another column, and ASQL stops."
+    ),
+)
+
 TARGET_CALENDAR_INTERVAL_TYPE_UNKNOWN = plugin.diagnostic(
     "ERR-TARGET-CALENDAR-INTERVAL-TYPE-UNKNOWN",
     title="Month or year arithmetic on a value of unknown type on BigQuery",

@@ -650,6 +650,13 @@ Month or year arithmetic on a value of unknown type on BigQuery. BigQuery adds a
 - Message: Can't compile month/year arithmetic on BigQuery for `{operand}`: its type is unknown, and BigQuery handles TIMESTAMP and DATE differently
 - Fix: Declare the column's type in the schema, or cast it (`{operand}::DATE`, `{operand}::TIMESTAMP`).
 
+### ERR-TARGET-DISTINCT-ON-ORDER
+
+A `distinct on` sorted by a key PostgreSQL cannot sort by again. PostgreSQL wants the `DISTINCT ON` expressions to lead the `ORDER BY`: `order by x distinct on (g)` is sorted by `g, x` there, which keeps the same row for each `g`, and a `SELECT` around it sorts the rows by `x`. That `SELECT` reads `x` from the rows by its name. Under a `*` whose columns are not known, a name that a named column of the rows has too (an alias that shadows the key), or a column of one table of a join, could be another column, and ASQL stops.
+
+- Message: The rows of `distinct on` are sorted by `{key}`, and PostgreSQL sorts them by the `on` keys first: the rows are sorted again after, by `{key}` read from the rows, where its name could be another column of theirs
+- Fix: Select the key under a name of its own and sort by that (`select ..., t.id as tid order by tid desc distinct on (g)`), or pass `schema=`.
+
 ### ERR-TARGET-NO-ARG-MAX
 
 The target dialect has no arg_max / arg_min. `first(x order by k)` and `last(...)` in an aggregate block are `ARG_MIN` / `ARG_MAX`: the value of one column on the row where another is smallest or largest. Dialects without the function and without an ordered `ARRAY_AGG` to take the first element of have no aggregate that does this.

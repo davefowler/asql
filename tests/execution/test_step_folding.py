@@ -658,7 +658,9 @@ def ordered_by(steps: Steps) -> tuple[bool, ...] | None:
 # `__o`), and the relations of the pipeline itself: the table, the stages
 # of the compiler's and of the steps (`stash as stage1`, `s1`), a walk, and
 # the name given to a pivot or a query in parentheses.
-_HELPER = re.compile(r"_{1,2}o\d*")
+# `_o`, `__o` carry a key through a stage; `_dk` out of a PostgreSQL
+# DISTINCT ON (`distinct_on_order`).
+_HELPER = re.compile(r"_{1,2}o\d*|_dk\d*")
 _OF_THE_PIPELINE = re.compile(r"t|w|__tmp\d+|stage\d+|s\d+|_recurse_t|_ordered")
 
 
@@ -2443,7 +2445,20 @@ KNOWN_WRITER_BUGS: dict[str, KnownWriterBug] = {
         "visual",
         "a window `extend` closes a stage the JSON names `__tmpN`, and the "
         "`stash as __tmpN` printed after it names another",
-        lambda _, trip: _names_a_stage_twice(trip),
+        _has_step(
+            "rank by id as rk{n}",
+            "dense rank by -id as dr{n}",
+            "number by -val, id as rn{n}",
+            "per grp number by id as n{n}",
+            "per grp rank by -id as pr{n}",
+            "per grp dense rank by -id as pd{n}",
+            "sample 1000 per grp",
+            "extend sum(val) over (partition by grp) as tot{n}",
+            "extend running_sum(val) over (order by id) as rs{n}",
+            "extend row_number() over (order by -val, id) as rw{n}",
+            "replace val with running_sum(val) over (order by id)",
+            symptom=_names_a_stage_twice,
+        ),
     ),
 }
 
@@ -2517,8 +2532,11 @@ def pg(con: duckdb.DuckDBPyConnection) -> t.Iterator[t.Any]:
     executor.teardown()
 
 
-def _comparable(rows: t.Iterable[t.Sequence[t.Any]]) -> list[tuple[t.Any, ...]]:
-    """Rows as a sorted list, values as both databases give them alike."""
+def _comparable(
+    rows: t.Iterable[t.Sequence[t.Any]], keep_order: bool = False
+) -> list[tuple[t.Any, ...]]:
+    """Rows as a sorted list (in their order with `keep_order`), values as
+    both databases give them alike."""
     import decimal
 
     def value(each: t.Any) -> t.Any:
@@ -2528,30 +2546,75 @@ def _comparable(rows: t.Iterable[t.Sequence[t.Any]]) -> list[tuple[t.Any, ...]]:
             return float(each)
         return each
 
-    return sorted((tuple(value(each) for each in row) for row in rows), key=repr)
+    alike = [tuple(value(each) for each in row) for row in rows]
+    return alike if keep_order else sorted(alike, key=repr)
 
 
 # PostgreSQL rejects SQL the compiler writes for it, before the folding
 # contract as after (the base compiles these the same, or refuses them): the
-# error → why. Strict over every case: each has to still be seen.
-KNOWN_POSTGRES_BUGS: dict[str, str] = {
-    "TABLESAMPLE clause can only be applied to tables": (
-        "`sample N%` of a stage is TABLESAMPLE on a CTE"
+# error → why, and the steps that give it. A case is excused only when the
+# message and its steps match. Strict over every case: each has to still be
+# seen.
+@dataclass(frozen=True)
+class KnownPostgresBug:
+    reason: str
+    seen_in: t.Callable[[Steps], bool]
+
+
+def _with(*spellings: str) -> t.Callable[[Step], bool]:
+    return lambda step: step.known_as in spellings
+
+
+def _count(steps: Steps, which: t.Callable[[Step], bool]) -> int:
+    return sum(1 for step in steps if which(step))
+
+
+_JOINS = lambda step: step.known_as.startswith(  # noqa: E731
+    ("&", "?&", "* ", "join", "left ", "right ", "full ", "cross ")
+)
+_QUALIFY_EMULATED = _with(
+    "deduplicate by grp order by -val, -id",
+    "deduplicate by grp, kind order by -val, -id",
+    "per grp first by -id",
+    "per grp, kind first by -val, -id",
+    "per grp last by id",
+    "qualify row_number() over (partition by grp order by -val, id) = 1",
+    "sample 1000 per grp",
+)
+_DISTINCT = _with("distinct", "dwrap", "select distinct grp")
+_SORTS = lambda step: step.keyword == "ORDER BY" or step.known_as == "best 2 by id"  # noqa: E731
+_READS_O = lambda step: step.known_as.endswith(", _o limit 3")  # noqa: E731
+
+KNOWN_POSTGRES_BUGS: dict[str, KnownPostgresBug] = {
+    "TABLESAMPLE clause can only be applied to tables": KnownPostgresBug(
+        "`sample N%` of a stage is TABLESAMPLE on a CTE",
+        lambda steps: _count(steps, _with("sample 100%", "sample 100 %")) > 0,
     ),
-    'syntax error at or near "PERCENT"': "`limit 50%` is LIMIT ... PERCENT",
-    'column reference "_w" is ambiguous': (
-        "a QUALIFY emulated twice names both row numbers `_w`"
+    'syntax error at or near "PERCENT"': KnownPostgresBug(
+        "`limit 50%` is LIMIT ... PERCENT",
+        lambda steps: _count(steps, _with("limit 50%")) > 0,
+    ),
+    'column reference "_w" is ambiguous': KnownPostgresBug(
+        "a QUALIFY emulated twice names both row numbers `_w`",
+        lambda steps: _count(steps, _QUALIFY_EMULATED) > 1,
     ),
     "for SELECT DISTINCT, ORDER BY expressions must appear in select list": (
-        "an `order by` written on a `distinct` (or a plugin's DISTINCT) by a "
-        "key it does not return"
+        KnownPostgresBug(
+            "an `order by` written on a `distinct` (or a plugin's DISTINCT) by a "
+            "key it does not return",
+            lambda steps: _count(steps, _DISTINCT) > 0 and _count(steps, _SORTS) > 0,
+        )
     ),
-    'column reference "_o" is ambiguous': (
-        "the query reads `_o` from a join of two tables that both have one"
+    'column reference "_o" is ambiguous': KnownPostgresBug(
+        "the query reads `_o` from a join of two tables that both have one",
+        lambda steps: _count(steps, _READS_O) > 0 and _count(steps, _JOINS) > 0,
     ),
-    'ORDER BY "_o" is ambiguous': (
+    'ORDER BY "_o" is ambiguous': KnownPostgresBug(
         "without a schema, a helper column the QUALIFY emulation adds is "
-        "named `_o` beside the tables' own `_o`"
+        "named `_o` beside the tables' own `_o`",
+        lambda steps: (
+            _count(steps, _JOINS) > 0 and _count(steps, _QUALIFY_EMULATED) > 0
+        ),
     ),
 }
 
@@ -2592,7 +2655,11 @@ def _run_on_postgres(
             got = pg.execute(sql)
         except psycopg.Error as error:
             message = str(error).splitlines()[0]
-            known = [each for each in KNOWN_POSTGRES_BUGS if each in message]
+            known = [
+                each
+                for each, bug in KNOWN_POSTGRES_BUGS.items()
+                if each in message and bug.seen_in(steps)
+            ]
             seen.update(known)
             if not known:
                 problems.append(f"{query}\n    {sql}\n    {message}")
@@ -3400,9 +3467,8 @@ class TestDistinctOnOnPostgres:
             for cte in sqlglot.parse_one(sql, read="postgres").find_all(exp.CTE)
             if cte.this.args.get("distinct")
         ]
-        keys = [each.this.sql("postgres") for each in stage.args["order"].expressions]
-        assert keys[0] == "grp"
-        assert keys[1:] == ["__tmp1.val"]
+        keys = [each.sql("postgres") for each in stage.args["order"].expressions]
+        assert keys == ["grp", "__tmp1.val DESC NULLS LAST"]
 
     def test_the_statement_sorts_its_rows_as_written(self) -> None:
         sql = asql.transpile(
@@ -3417,20 +3483,76 @@ class TestDistinctOnOnPostgres:
         ]
         assert [e.this.sql() for e in tree.args["order"].expressions] == ["val"]
 
-    def test_the_rows_are_duckdb_s(self, con: duckdb.DuckDBPyConnection) -> None:
+    # Each sorted without ties; DuckDB keeps the first row of each key in the
+    # order written, and returns the rows in that order.
+    ORDERED = (
+        f"{STAGE} select grp, id, val",
+        "from t order by -val, id distinct on (grp)",
+        # Keys the rows do not return: sorted by a column of their own.
+        "from t order by -abs(val), id select id, grp distinct on (grp)",
+        "from t order by val, id select -val as val, grp, id limit 6 distinct on (grp)",
+        # A key an alias of the rows shadows: the input column, not the alias.
+        "from t order by val, id select grp, -val as val, id distinct on (grp)",
+        "from t order by val, id limit 8 where id > 0 "
+        "select grp, -val as val, id distinct on (grp)",
+        # A position counts the columns of the rows.
+        "from t select grp, id order by -val, 2 distinct on (grp)",
+        "from t select grp, id order by kind, 2 desc distinct on (grp)",
+        "from t order by 4 desc, 1 distinct on (grp)",
+        # Expressions, directions and NULLs.
+        "from t order by val % 7 desc, id distinct on (grp)",
+        "from t order by w nulls last, id select grp, id, w distinct on (grp)",
+        "from t select grp, id, w order by w desc nulls first, id distinct on (grp)",
+        # A join, by a key only one side has, and by one qualified.
+        "from t & u as u1 on grp = u1.g order by -id distinct on (grp)",
+        "from t & u as u1 on grp = u1.g order by t.id desc "
+        "select grp, id, label distinct on (grp)",
+        # A limit after it keeps the first rows in the order written, in a
+        # stage too.
+        "from t order by -val, id distinct on (grp) limit 2",
+        "from t order by -val, id distinct on (grp) limit 2 where id > 0",
+        "from t order by -val, id distinct on (grp) limit 2 offset 1 stash as s "
+        "where s.id > 0",
+        # Inside another query.
+        "from t select id, (from t as t2 order by -val, id distinct on (grp) "
+        "select id limit 1) as top order by id limit 2",
+        "from (from t order by -val, id distinct on (grp) limit 3) as s order by id",
+    )
+
+    @pytest.mark.parametrize("query", ORDERED)
+    def test_the_rows_are_duckdb_s(
+        self, con: duckdb.DuckDBPyConnection, query: str
+    ) -> None:
         # PostgreSQL's SQL, run by DuckDB: the same rows in the same order.
-        for query in (
-            f"{self.STAGE} group by grp (min(id) as id)",
-            "from t order by -val, id distinct on (grp)",
-            # Keys the rows do not return: sorted by a column of their own.
-            "from t order by -abs(val), id select id, grp distinct on (grp)",
-            "from t order by val, id select -val as val, grp, id limit 6 "
-            "distinct on (grp)",
-        ):
-            pg = asql.transpile(query, write="postgres")[0]
-            ours = con.sql(asql.transpile(query)[0]).fetchall()
-            theirs = con.sql(sqlglot.transpile(pg, read="postgres", write="duckdb")[0])
-            assert theirs.fetchall() == ours
+        pg = asql.transpile(query, write="postgres")[0]
+        ours = con.sql(asql.transpile(query)[0]).fetchall()
+        theirs = con.sql(sqlglot.transpile(pg, read="postgres", write="duckdb")[0])
+        assert theirs.fetchall() == ours, pg
+
+    @pytest.mark.parametrize("query", ORDERED)
+    def test_postgres_returns_duckdb_s_rows_in_order(
+        self, con: duckdb.DuckDBPyConnection, pg: t.Any, query: str
+    ) -> None:
+        sql = asql.transpile(query, write="postgres")[0]
+        ours = con.sql(asql.transpile(query)[0]).fetchall()
+        assert _comparable(pg.execute(sql), keep_order=True) == _comparable(
+            ours, keep_order=True
+        ), sql
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            # Both sides of the join have an `_o`: under the `*` the rows
+            # have two, and the SELECT around the DISTINCT ON could not say
+            # which.
+            "from t & u as u1 on grp = u1.g order by t._o desc, id distinct on (grp)",
+        ],
+    )
+    def test_a_key_the_rows_cannot_name_is_refused(self, query: str) -> None:
+        assert asql.transpile(query)  # DuckDB takes it as it is
+        with pytest.raises(ASQLError) as caught:
+            asql.transpile(query, write="postgres")
+        assert caught.value.code == "ERR-TARGET-DISTINCT-ON-ORDER"
 
 
 # The order a stage is read in, written back by each writer: shapes the

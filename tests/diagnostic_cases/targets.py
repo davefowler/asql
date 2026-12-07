@@ -31,6 +31,13 @@ CASES: dict[str, dict[str, object]] = {
         ),
         "write": "postgres",
     },
+    "ERR-TARGET-DISTINCT-ON-ORDER": {
+        "sql": (
+            "from orders & customers on orders.customer_id = customers.id "
+            "order by orders.id desc distinct on (customer_id)"
+        ),
+        "write": "postgres",
+    },
     "ERR-TARGET-CALENDAR-INTERVAL-TYPE-UNKNOWN": {
         "sql": "from orders select created_at + 1 month as due",
         "write": "bigquery",
