@@ -131,6 +131,15 @@ def _one(p: t.Any, query: exp.Select) -> exp.Select:
     return exp.select(exp.alias_(exp.Literal.number(1), "one"))
 
 
+# A step that returns no SELECT: the rows it is given, as a UNION ALL with
+# none (a set operation has no ORDER BY of its branches').
+@top.step("uall")
+def _uall(p: t.Any, query: exp.Select) -> exp.Expr:
+    none = query.copy()
+    none.set("with_", None)
+    return exp.union(query, none.where("1 = 0", copy=False), distinct=False)
+
+
 PLUGINS = (top,)
 REGISTRY = ASQL.with_plugins(PLUGINS).REGISTRY
 
@@ -197,14 +206,18 @@ INSTANCES: dict[str, tuple[str, ...]] = {
     "BEST": ("best 2 by id",),
     "DWRAP": ("dwrap",),
     "ONE": ("one",),
+    "UALL": ("uall",),
 }
 
 # The other forms the steps are written in. A variant is paired with every
 # spelling of INSTANCES, in both orders, and with itself; not with the other
 # variants (triples mix them all).
+_UNNAMED = "select abs(val), id, grp, val order by 1 desc, 2"
 _SUB = "(from u where label != 'Z' order by g limit 2) as u{n} on grp = u{n}.g"
 VARIANTS: dict[str, tuple[str, ...]] = {
     "DISTINCT": ("distinct on (grp)",),
+    # A stash read by its name: `s1.id` is a column of the FROM.
+    "STASH": ("stash as s{n} where s{n}.id > 0",),  # _STASH_READ
     "SELECT": (
         "select distinct grp",
         "select distinct on (grp) grp, id, val",
@@ -220,6 +233,8 @@ VARIANTS: dict[str, tuple[str, ...]] = {
         # By position: the second column of the rows it sorts (`parent_id`
         # of `t`'s), then the first.
         "order by 2 desc, 1",
+        # By position, on a column auto-alias names (`abs_val`).
+        _UNNAMED,
     ),
     "LIMIT": ("limit 50%",),
     "LEFT": (f"left outer join {_JOIN}", f"left join {_SUB}"),
@@ -354,6 +369,7 @@ ORDERING: dict[str, tuple[str, ...]] = {
     "highest 2 by id": ("id",),
     "best 2 by id": ("id",),
     "order by 2 desc, 1": ("parent_id", "id"),
+    _UNNAMED: ("abs_val", "id"),
     DEFS["sorted3()"][1]: ("id",),
     DEFS["shadowed3()"][1]: ("id",),
     DEFS["renamed3()"][1]: ("id0",),
@@ -371,6 +387,7 @@ DIRECTIONS: dict[str, tuple[bool, ...]] = {
     "highest 2 by id": (True,),
     "best 2 by id": (True,),
     "order by 2 desc, 1": (True, False),
+    _UNNAMED: (True, False),
     **{
         DEFS[call][1]: (False,)
         for call in ("sorted3()", "shadowed3()", "renamed3()", "reselected3()")
@@ -381,7 +398,8 @@ DIRECTIONS: dict[str, tuple[bool, ...]] = {
 # a walk), and the one spelling of another step that is a grouping.
 ENDS_ORDER = frozenset(
     # `one` returns rows it did not read: they have no order to keep.
-    {"GROUP BY", "SPINE", "PIVOT", "UNPIVOT", "SAMPLE", "RECURSE", "ONE"}
+    # `uall` returns a UNION, whose rows have no order either.
+    {"GROUP BY", "SPINE", "PIVOT", "UNPIVOT", "SAMPLE", "RECURSE", "ONE", "UALL"}
 )
 ENDS_ORDER_SPELLINGS = frozenset(
     {"select sum(val) as val, min(id) as id, max(grp) as grp"}
@@ -678,8 +696,14 @@ def _plain_key(key: exp.Expr, helpers: dict[str, exp.Expr]) -> str | None:
 
 @functools.cache
 def _wanted_keys(body: str, dialect: str) -> tuple[tuple[str | None, bool], ...]:
-    """The keys `from t <body>` sorts by, alone."""
-    sql = asql.transpile(f"from t {body}", write=dialect, plugins=PLUGINS)[-1]
+    """The keys `from t <body>` sorts by, alone (as DuckDB has them where
+    the body alone needs a schema on `dialect`, and the case gives its
+    columns: `rename` after `select id, ...`)."""
+    try:
+        sql = asql.transpile(f"from t {body}", write=dialect, plugins=PLUGINS)[-1]
+    except ASQLError:
+        dialect = "duckdb"
+        sql = asql.transpile(f"from t {body}", write=dialect, plugins=PLUGINS)[-1]
     # A position (`order by 2`) is the column of `t` there.
     return tuple(
         (T_COLUMNS[int(key) - 1] if key is not None and key.isdigit() else key, desc)
@@ -1147,7 +1171,12 @@ GROUPS = Kind(frozenset({"GROUP BY", "SPINE"}))
 HAVING = Kind(frozenset({"HAVING"}))
 NOT_A_GROUPING = Kind(frozenset({"GROUP BY", "SPINE"}), but=True)
 BARE_GROUP = Kind(spellings=frozenset({"group by grp"}))
-POSITIONAL = Kind(spellings=frozenset({"order by 2 desc, 1"}))
+POSITIONAL = Kind(spellings=frozenset({"order by 2 desc, 1", _UNNAMED}))
+# A position on a column auto-alias names when the query is compiled: while
+# the steps are read it has no name yet.
+UNNAMED = Kind(spellings=frozenset({_UNNAMED}))
+_STASH_READ = "stash as s{n} where s{n}.id > 0"
+FILTERS = Kind(frozenset({"WHERE"}), frozenset({_STASH_READ}))
 DWRAP = Kind(frozenset({"DWRAP"}))
 DISTINCT_GRP = Kind(spellings=frozenset({"select distinct grp"}))
 # Sorts by a key `select distinct grp` does not have.
@@ -1236,6 +1265,8 @@ DECLINES: dict[str, tuple[str, tuple[Shape, ...]]] = {
             Shape((POSITIONAL, OTHER_COLUMNS)),
             # Distinct rows of a plugin's step, sorted by a key they lack.
             Shape((SHADOWING_SORTS, DWRAP)),
+            # ... or by one that has no name yet.
+            Shape((UNNAMED, DWRAP)),
             # Distinct rows sorted by a key they lack, read back in order.
             Shape((DISTINCT_GRP, SORTS_BY_OTHER)),
         ),
@@ -1263,7 +1294,12 @@ DECLINES: dict[str, tuple[str, tuple[Shape, ...]]] = {
     "ERR-JOIN-OUTER-AFTER-WHERE": (
         "a right or full join after a join and a `where`: the filter cannot "
         "be kept on the left side alone",
-        (Shape((JOINS, Kind(frozenset({"WHERE"})), JOINS)),),
+        (
+            Shape((JOINS, Kind(frozenset({"WHERE"})), JOINS)),
+            # A `where` and then two joins, the second outer: refused too,
+            # with the same message (which says the joins came first).
+            Shape((FILTERS, JOINS, JOINS)),
+        ),
     ),
 }
 
@@ -2309,8 +2345,24 @@ class KnownWriterBug:
     seen_in: t.Callable[[Steps, ReadBack], bool]
 
 
-def _has_step(*spellings: str) -> t.Callable[[Steps, ReadBack], bool]:
-    return lambda steps, _: any(step.known_as in spellings for step in steps)
+def _has_step(
+    *spellings: str, symptom: t.Callable[[ReadBack], bool]
+) -> t.Callable[[Steps, ReadBack], bool]:
+    """A case with one of the steps, whose read-back shows the symptom: not
+    any failure of a case that happens to have the step."""
+    return lambda steps, trip: (
+        any(step.known_as in spellings for step in steps) and symptom(trip)
+    )
+
+
+def _window_nulls(trip: ReadBack) -> bool:
+    """A window's `ORDER BY k ASC` (NULLS LAST on DuckDB) comes back as
+    `ORDER BY k NULLS FIRST`."""
+    over = r"OVER \((?:PARTITION BY [^)]*?)?ORDER BY [^)]*"
+    return (
+        re.search(over + r" ASC\)", trip.want) is not None
+        and re.search(over + r" NULLS FIRST\)", trip.got) is not None
+    )
 
 
 KNOWN_WRITER_BUGS: dict[str, KnownWriterBug] = {
@@ -2318,7 +2370,10 @@ KNOWN_WRITER_BUGS: dict[str, KnownWriterBug] = {
         "text",
         "`explode` is printed as `CROSS JOIN UNNEST(...)`, read back as a join "
         "to a subquery that needs an ON",
-        _has_step("explode tags as tag{n}"),
+        _has_step(
+            "explode tags as tag{n}",
+            symptom=lambda trip: "ERR-JOIN-SUBQUERY-NEEDS-ON" in trip.error,
+        ),
     ),
     "window nulls": KnownWriterBug(
         "text",
@@ -2327,17 +2382,28 @@ KNOWN_WRITER_BUGS: dict[str, KnownWriterBug] = {
             "number by -val, id as rn{n}",
             "per grp number by id as n{n}",
             "rank by id as rk{n}",
+            symptom=_window_nulls,
         ),
     ),
     "sample": KnownWriterBug(
         "text",
         "`sample` is printed as `order by RAND()`, which reads back with NULLS FIRST",
-        _has_step("sample 1000 |", "sample 1000 per grp"),
+        _has_step(
+            "sample 1000 |",
+            "sample 1000 per grp",
+            symptom=lambda trip: "RANDOM() NULLS FIRST" in trip.got,
+        ),
     ),
     "distinct on": KnownWriterBug(
         "text",
         "DISTINCT ON is printed as `per ... first by`, a QUALIFY",
-        _has_step("distinct on (grp)", "select distinct on (grp) grp, id, val"),
+        _has_step(
+            "distinct on (grp)",
+            "select distinct on (grp) grp, id, val",
+            symptom=lambda trip: (
+                "first by" in trip.back or "ERR-SQL-DISTINCT-ON" in trip.error
+            ),
+        ),
     ),
     "running_sum": KnownWriterBug(
         "text",
@@ -2345,13 +2411,15 @@ KNOWN_WRITER_BUGS: dict[str, KnownWriterBug] = {
         _has_step(
             "extend running_sum(val) over (order by id) as rs{n}",
             "replace val with running_sum(val) over (order by id)",
+            symptom=lambda trip: ") ?? 0 OVER (" in trip.back,
         ),
     ),
     "first()": KnownWriterBug(
         "text",
         "`first(x order by k)` is printed as ARG_MAX, read back as a window",
         _has_step(
-            "group by month(d) as m{n} (sum val, first(id order by -id) as id, ##grp)"
+            "group by month(d) as m{n} (sum val, first(id order by -id) as id, ##grp)",
+            symptom=lambda trip: "ARG_MAX(" in trip.back and "FIRST_VALUE(" in trip.got,
         ),
     ),
     "pivot in a join": KnownWriterBug(
@@ -2359,28 +2427,17 @@ KNOWN_WRITER_BUGS: dict[str, KnownWriterBug] = {
         "a pivot in a joined subquery is printed as SQL's PIVOT with `#`",
         _has_step(
             "join (from u pivot count(*) by label values ('A', 'B') group by g) "
-            "as u{n} on grp = u{n}.g"
+            "as u{n} on grp = u{n}.g",
+            symptom=lambda trip: "PIVOT(# AS" in trip.back,
         ),
     ),
     "limit percent": KnownWriterBug(
         "text",
         "`limit 50%` has no ASQL spelling in the writer (ERR-SQL-LIMIT-VARIANT)",
-        _has_step("limit 50%"),
-    ),
-    "raw statement after a stage": KnownWriterBug(
-        "visual",
-        "a pipeline the JSON cannot model is SQL text (`SELECT ... FROM "
-        "__tmp1 JOIN ...`); after `stash as`, ASQL reads its SELECT as a step",
-        lambda _, trip: (
-            "Invalid expression" in trip.error
-            and re.search(r"stash as \w+\n\n\s*(SELECT|WITH) ", trip.back) is not None
+        _has_step(
+            "limit 50%",
+            symptom=lambda trip: "ERR-SQL-LIMIT-VARIANT" in trip.error,
         ),
-    ),
-    "EXCEPT in raw SQL": KnownWriterBug(
-        "visual",
-        "the JSON's raw SQL text spells `* EXCLUDE (x)` as `* EXCEPT (x)`, "
-        "which ASQL does not read in SQL's SELECT",
-        lambda _, trip: "ERR-SYNTAX" in trip.error and "* EXCEPT (" in trip.back,
     ),
     "a stage named twice": KnownWriterBug(
         "visual",
@@ -2431,6 +2488,221 @@ def test_the_quick_cases_read_back_as_the_same_sql(
     assert not unknown, f"{len(unknown)}:\n" + "\n".join(unknown[:20])
     gone = sorted(set(KNOWN_WRITER_BUGS) - seen)
     assert not gone, f"KNOWN_WRITER_BUGS lists {gone}, no longer seen: remove them"
+
+
+# =============================================================================
+# On PostgreSQL, where a server is reachable (ASQL_TEST_POSTGRES_URL)
+# =============================================================================
+
+
+@pytest.fixture(scope="module")
+def pg(con: duckdb.DuckDBPyConnection) -> t.Iterator[t.Any]:
+    """The tables of `_SETUP` in a PostgreSQL schema of their own."""
+    import os
+
+    from asql.testing.executors.postgres_executor import ENV_VAR, PostgresExecutor
+
+    if not os.environ.get(ENV_VAR):
+        pytest.skip(f"{ENV_VAR} is not set")
+    executor = PostgresExecutor()
+    executor.setup()
+    for table in ("t", "u", "one"):
+        relation = con.table(table)
+        columns = {
+            f'"{name}"': str(kind)
+            for name, kind in zip(relation.columns, relation.types, strict=True)
+        }
+        executor.create_table(table, columns, relation.fetchall())
+    yield executor
+    executor.teardown()
+
+
+def _comparable(rows: t.Iterable[t.Sequence[t.Any]]) -> list[tuple[t.Any, ...]]:
+    """Rows as a sorted list, values as both databases give them alike."""
+    import decimal
+
+    def value(each: t.Any) -> t.Any:
+        if isinstance(each, (list, tuple)):
+            return tuple(value(item) for item in each)
+        if isinstance(each, decimal.Decimal):
+            return float(each)
+        return each
+
+    return sorted((tuple(value(each) for each in row) for row in rows), key=repr)
+
+
+# PostgreSQL rejects SQL the compiler writes for it, before the folding
+# contract as after (the base compiles these the same, or refuses them): the
+# error → why. Strict over every case: each has to still be seen.
+KNOWN_POSTGRES_BUGS: dict[str, str] = {
+    "TABLESAMPLE clause can only be applied to tables": (
+        "`sample N%` of a stage is TABLESAMPLE on a CTE"
+    ),
+    'syntax error at or near "PERCENT"': "`limit 50%` is LIMIT ... PERCENT",
+    'column reference "_w" is ambiguous': (
+        "a QUALIFY emulated twice names both row numbers `_w`"
+    ),
+    "for SELECT DISTINCT, ORDER BY expressions must appear in select list": (
+        "an `order by` written on a `distinct` (or a plugin's DISTINCT) by a "
+        "key it does not return"
+    ),
+    'column reference "_o" is ambiguous': (
+        "the query reads `_o` from a join of two tables that both have one"
+    ),
+    'ORDER BY "_o" is ambiguous': (
+        "without a schema, a helper column the QUALIFY emulation adds is "
+        "named `_o` beside the tables' own `_o`"
+    ),
+}
+
+
+def test_the_quick_cases_run_on_postgres(
+    con: duckdb.DuckDBPyConnection, pg: t.Any
+) -> None:
+    _run_on_postgres(con, pg, filter(_quick, [*PAIRS, *TRIPLES]), every=False)
+
+
+@pytest.mark.slow
+def test_every_case_runs_on_postgres(con: duckdb.DuckDBPyConnection, pg: t.Any) -> None:
+    _run_on_postgres(con, pg, [*PAIRS, *TRIPLES])
+
+
+def _run_on_postgres(
+    con: duckdb.DuckDBPyConnection,
+    pg: t.Any,
+    cases: t.Iterable[Steps],
+    every: bool = True,
+) -> None:
+    """The folded form of each case, compiled for PostgreSQL, runs there;
+    where no step depends on an order of rows no one chose, it returns
+    DuckDB's rows. Run on `every` case, each known bug has to be seen."""
+    import psycopg
+
+    problems: list[str] = []
+    seen: set[str] = set()
+    for steps in cases:
+        query = spell(steps)
+        if query is None:
+            continue
+        duck = run(con, query)
+        kind, sql, _ = compile_(query, "postgres")
+        if not duck.ran or kind != "sql":
+            continue
+        try:
+            got = pg.execute(sql)
+        except psycopg.Error as error:
+            message = str(error).splitlines()[0]
+            known = [each for each in KNOWN_POSTGRES_BUGS if each in message]
+            seen.update(known)
+            if not known:
+                problems.append(f"{query}\n    {sql}\n    {message}")
+            continue
+        if any(order_sensitive(step) or step.keyword == "SAMPLE" for step in steps):
+            continue
+        if _comparable(got) != _comparable(duck.rows):
+            problems.append(f"{query}\n    {sql}\n    rows differ")
+    assert not problems, f"{len(problems)}:\n" + "\n".join(problems[:20])
+    if not every:
+        return
+    gone = sorted(set(KNOWN_POSTGRES_BUGS) - seen)
+    assert not gone, f"KNOWN_POSTGRES_BUGS lists {gone}, no longer seen: remove them"
+
+
+# Seen only with the query inside another, where the visual JSON carries it
+# as SQL text. Strict too.
+KNOWN_WRAPPED_BUGS: dict[str, KnownWriterBug] = {
+    "first() in SQL text": KnownWriterBug(
+        "visual",
+        "the same, in the SQL text the JSON carries for a subquery",
+        _has_step(
+            "group by month(d) as m{n} (sum val, first(id order by -id) as id, ##grp)",
+            symptom=lambda trip: "ARG_MAX(" in trip.back and "FIRST_VALUE(" in trip.got,
+        ),
+    ),
+}
+
+
+def wrapped(query: str) -> tuple[str, str]:
+    """`query` inside another: as a scalar subquery, and as a FROM
+    subquery. The writers print a query there as SQL text, not as a
+    pipeline that goes on from a stage."""
+    return (
+        f"from t as t0 select id, ({query} limit 1) as v",
+        f"from ({query}) as w",
+    )
+
+
+def test_the_quick_cases_read_back_inside_another_query(
+    con: duckdb.DuckDBPyConnection,
+) -> None:
+    unknown: list[str] = []
+    seen: set[str] = set()
+    for steps in filter(_quick, [*PAIRS, *TRIPLES]):
+        query = spell(_inlined(steps))
+        if query is None or not run(con, query).ran:
+            continue
+        for outer in wrapped(query):
+            for dialect in ("duckdb", "postgres"):
+                kind, _, detail = compile_(outer, dialect)
+                if kind == "crashed":
+                    unknown.append(f"{dialect}: {outer}\n    {detail}")
+            for writer in ("text", "visual"):
+                trip = read_back(outer, writer)
+                if trip is None:
+                    continue
+                known = [
+                    name
+                    for name, bug in {**KNOWN_WRITER_BUGS, **KNOWN_WRAPPED_BUGS}.items()
+                    if bug.kind == writer and bug.seen_in(steps, trip)
+                ]
+                seen.update(known)
+                if known:
+                    continue
+                unknown.append(
+                    f"{writer}: {outer}\n    back: {trip.back!r}\n    "
+                    f"{trip.error or 'got:  ' + trip.got}\n    want: {trip.want}"
+                )
+    assert not unknown, f"{len(unknown)}:\n" + "\n".join(unknown[:20])
+    gone = sorted(set(KNOWN_WRAPPED_BUGS) - seen)
+    assert not gone, f"KNOWN_WRAPPED_BUGS lists {gone}, no longer seen: remove them"
+
+
+# `recurse` followed by every ordering and every step: the stage the walk
+# is sorted in is printed by the writers in SQL's shape (`with recursive`),
+# where the order has to be written out, with any column the key needs.
+RECURSE_THEN = [
+    (ordering, step)
+    for ordering in ORDERING
+    for step in all_steps(variants=False)
+    if step.keyword not in ("RECURSE", "HAVING")
+]
+
+
+@pytest.mark.parametrize(
+    ("ordering", "step"),
+    [
+        pytest.param(
+            ordering,
+            step,
+            id=f"{ordering} | {step.text}",
+            marks=[] if _quick((step,)) else [pytest.mark.slow],
+        )
+        for ordering, step in RECURSE_THEN
+    ],
+)
+def test_a_walk_read_in_order_reads_back(ordering: str, step: Step) -> None:
+    query = f"from t recurse(parent_id) {ordering} {step.text.format(n=2)}"
+    if compile_(query)[0] != "sql":
+        return  # refused (`recurse` takes the table), or the step's own error
+    steps = (Step("RECURSE", "recurse(parent_id)"), Step("ORDER BY", ordering), step)
+    for writer in ("text", "visual"):
+        trip = read_back(query, writer)
+        assert trip is None or any(
+            bug.kind == writer and bug.seen_in(steps, trip)
+            for bug in KNOWN_WRITER_BUGS.values()
+        ), (
+            f"{writer}: {query}\n  back: {trip.back}\n  {trip.error or trip.got}\n  want: {trip.want}"
+        )
 
 
 class TestRecurseOverARecurse:
@@ -2646,8 +2918,8 @@ class TestAStashOfRowsSortedByAKeyTheyDoNotHave:
     QUERY = "from dup order by x select -x as x, g stash as s"
 
     def test_the_pipeline_goes_on_in_order(self) -> None:
-        assert _outer_order(self.QUERY) == "__tmp1._o NULLS FIRST"
-        assert _outer_order(self.QUERY + " where g = 'a'") == "__tmp1._o NULLS FIRST"
+        assert _outer_order(self.QUERY) == "s._o NULLS FIRST"
+        assert _outer_order(self.QUERY + " where g = 'a'") == "s._o NULLS FIRST"
 
     def test_the_stage_has_the_user_s_columns(
         self, dup: duckdb.DuckDBPyConnection
@@ -3020,3 +3292,164 @@ class TestAHavingAfterAnAggregateSelect:
     ) -> None:
         sql = asql.transpile("from dup group by g (count(*) as n) having n > 1")[0]
         assert dup.sql(sql).fetchall() == [("a", 3)]
+
+
+# =============================================================================
+# What the fifth review found: each a query that compiled before the folding
+# contract, and the writers' read-back of a carried order
+# =============================================================================
+
+
+def _ids(con: duckdb.DuckDBPyConnection, query: str, **kw: t.Any) -> list[t.Any]:
+    sql = asql.transpile(query, plugins=PLUGINS, **kw)[-1]
+    relation = con.sql(sql)
+    index = relation.columns.index("id")
+    return [row[index] for row in relation.fetchall()]
+
+
+class TestAStashReadByItsName:
+    """After `stash as s` of rows sorted by a key they do not have, the steps
+    read `s` (the compiler's stage under that name): `s.id` names a table
+    of the FROM, and the rows keep their order."""
+
+    QUERY = "from t order by id select 100 - id as id, grp limit 4 stash as s"
+
+    @pytest.mark.parametrize(
+        ("rest", "expected"),
+        [
+            ("where s.id > 97", [99, 98]),
+            ("& u on s.grp = u.g", [99, 98, 97, 96]),
+            ("select s.id, s.grp", [99, 98, 97, 96]),
+        ],
+    )
+    def test_s_names_the_rows(
+        self, con: duckdb.DuckDBPyConnection, rest: str, expected: list[int]
+    ) -> None:
+        assert _ids(con, f"{self.QUERY} {rest}") == expected
+
+
+class TestAPositionOnAnUnnamedColumn:
+    """`select abs(val), id order by 1 desc` sorts by a column auto-alias
+    names later: carried in a column of its own."""
+
+    def test_the_steps_after_keep_its_order(
+        self, con: duckdb.DuckDBPyConnection
+    ) -> None:
+        assert _ids(con, "from t select abs(val), id order by 1 desc select id") == (
+            _ids(con, "from t select abs(val), id order by 1 desc")
+        )
+
+    @pytest.mark.parametrize(
+        ("query", "why"),
+        [
+            ("from t select id, val order by 3 select id", "there is no column 3"),
+            ("from t select id order by 2 select id", "the rows have 1 column\n"),
+            ("from t select id, val order by 0 select id", "positions count from 1"),
+        ],
+    )
+    def test_a_position_past_the_columns_is_refused(self, query: str, why: str) -> None:
+        with pytest.raises(ASQLError) as refused:
+            asql.transpile(query)
+        assert refused.value.code == "ERR-ORDER-NOT-KEPT"
+        assert why.strip() in str(refused.value)
+
+    def test_a_star_of_the_only_table_counts_its_columns(
+        self, con: duckdb.DuckDBPyConnection
+    ) -> None:
+        # Was refused: "this step gives the rows other columns".
+        assert _ids(con, "from t order by 2 desc, 1 select t.*") == _ids(
+            con, "from t order by 2 desc, 1"
+        )
+
+
+class TestAPluginStepThatReturnsASetOperation:
+    """A plugin step that returns a UNION ends the order: its first branch
+    is not given the ORDER BY (which no database takes there)."""
+
+    def test_compiles_and_runs(self, con: duckdb.DuckDBPyConnection) -> None:
+        query = "from t order by id limit 3 where id > 1 uall"
+        sql = asql.transpile(query, plugins=PLUGINS)[-1]
+        assert "ORDER BY __tmp1" not in sql
+        assert sorted(_ids(con, query)) == [2, 3]
+
+    def test_a_copy_of_the_rows_in_a_branch_has_no_order(
+        self, con: duckdb.DuckDBPyConnection
+    ) -> None:
+        # The step's second branch is a copy of the SELECT it was given: no
+        # ORDER BY reaches it, or the union, from the stage before.
+        query = "from t order by id limit 4 uall where id > 1"
+        sql = asql.transpile(query, plugins=PLUGINS)[-1]
+        for union in sqlglot.parse_one(sql).find_all(exp.Union):
+            assert union.find(exp.Order) is None, sql
+        assert sorted(_ids(con, query)) == [2, 3, 4]
+
+
+class TestDistinctOnOnPostgres:
+    """PostgreSQL wants the DISTINCT ON expressions to lead the ORDER BY: the
+    row kept for each key is still the first in the order written, and the
+    statement's rows come in that order."""
+
+    STAGE = "from t order by -val limit 8 where id > 1 distinct on (grp)"
+
+    def test_a_stage_leads_with_the_on_keys(self) -> None:
+        sql = asql.transpile(
+            f"{self.STAGE} group by grp (min(id) as id)", write="postgres"
+        )[0]
+        (stage,) = [
+            cte.this
+            for cte in sqlglot.parse_one(sql, read="postgres").find_all(exp.CTE)
+            if cte.this.args.get("distinct")
+        ]
+        keys = [each.this.sql("postgres") for each in stage.args["order"].expressions]
+        assert keys[0] == "grp"
+        assert keys[1:] == ["__tmp1.val"]
+
+    def test_the_statement_sorts_its_rows_as_written(self) -> None:
+        sql = asql.transpile(
+            "from t order by -val distinct on (grp)", write="postgres"
+        )[0]
+        tree = sqlglot.parse_one(sql, read="postgres")
+        inner = tree.find(exp.Subquery)
+        assert inner is not None
+        assert [e.this.sql() for e in inner.this.args["order"].expressions] == [
+            "grp",
+            "val",
+        ]
+        assert [e.this.sql() for e in tree.args["order"].expressions] == ["val"]
+
+    def test_the_rows_are_duckdb_s(self, con: duckdb.DuckDBPyConnection) -> None:
+        # PostgreSQL's SQL, run by DuckDB: the same rows in the same order.
+        for query in (
+            f"{self.STAGE} group by grp (min(id) as id)",
+            "from t order by -val, id distinct on (grp)",
+            # Keys the rows do not return: sorted by a column of their own.
+            "from t order by -abs(val), id select id, grp distinct on (grp)",
+            "from t order by val, id select -val as val, grp, id limit 6 "
+            "distinct on (grp)",
+        ):
+            pg = asql.transpile(query, write="postgres")[0]
+            ours = con.sql(asql.transpile(query)[0]).fetchall()
+            theirs = con.sql(sqlglot.transpile(pg, read="postgres", write="duckdb")[0])
+            assert theirs.fetchall() == ours
+
+
+# The order a stage is read in, written back by each writer: shapes the
+# writers print as SQL text (a `with recursive`, a subquery) or name.
+WRITTEN_BACK = [
+    "from t recurse(parent_id) order by id select 100 - id as id, grp, val limit 3 "
+    "where val > 0",
+    "from t select id, (from t as t2 order by val limit 1000 where id > 2 "
+    "select id limit 1) as first_id limit 1",
+    "from (from t order by val limit 1000 where id > 2) as w limit 3",
+    "from t order by id select 100 - id as id, grp limit 4 stash as s where s.id > 97",
+    "from t order by id select 100 - id as id, grp limit 4 stash as s & u on s.grp = u.g",
+    "from t order by -val limit 8 where id > 1 distinct on (grp) group by grp (min(id) as id)",
+    "from t select abs(val), id order by 1 desc select id",
+    "from t order by id limit 3 where id > 1 uall",
+]
+
+
+@pytest.mark.parametrize("kind", ["text", "visual"])
+@pytest.mark.parametrize("query", WRITTEN_BACK)
+def test_the_writers_keep_the_order(query: str, kind: str) -> None:
+    assert read_back(query, kind) is None
