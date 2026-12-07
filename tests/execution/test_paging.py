@@ -222,6 +222,27 @@ class TestPagingAfterKeepOnePerGroupOverAJoin:
         sql = asql.transpile(self.JOIN + steps, write=dialect)[0]
         assert "ORDER BY" in sql[sql.rindex("_w = 1") :]
 
+    @pytest.mark.parametrize(
+        "query",
+        [
+            JOIN,
+            JOIN + "order by orders.id limit 2",
+            "from orders select id + 0 as n, * "
+            "qualify row_number() over (partition by customer order by -seq) = 1",
+        ],
+    )
+    def test_each_star_is_read_once_outside(self, joined, query):
+        # `orders.*, customers.*` (or `n, *`) are all in the subquery's `*`:
+        # outside it, one `*` reads them, or columns come twice (and a name
+        # that orders the rows is ambiguous on PostgreSQL).
+        sql = asql.transpile(query, write="postgres")[0]
+        outer = sqlglot.parse_one(sql, read="postgres")
+        assert [each.sql() for each in outer.expressions] == ["*"], sql
+        want = joined.sql(asql.transpile(query)[0])
+        got = joined.sql(sqlglot.transpile(sql, read="postgres", write="duckdb")[0])
+        width = len(want.columns)
+        assert sorted(row[:width] for row in got.fetchall()) == sorted(want.fetchall())
+
     def test_a_dropped_key_keeps_order_and_limit_together(self, con):
         # Ordered by a column the projection drops: order and limit are both
         # outside, the key carried out under a name the projection lacks.
