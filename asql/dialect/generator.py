@@ -362,7 +362,7 @@ class ASQLGenerator(Generator):
 
     # Set while a statement whose carried orders are written out is printed.
     _written_out = False
-    _copy_of: t.ClassVar[dict[int, int]] = {}
+    _copy_of: t.Mapping[int, int] = {}
 
     def generate(self, expression: exp.Expr, copy: bool = True) -> str:
         """`expression` as ASQL. A statement written with a step's spelling

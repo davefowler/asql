@@ -12,13 +12,12 @@ from asql.schema import Column, Relationship, Schema, Table
 
 
 def _a_step_without_a_print_hook() -> Plugin:
-    """`newest <column>` sorts, and does not say how it is written back."""
-    plugin = Plugin("newest")
+    """`paid` filters, and does not say how it is written back."""
+    plugin = Plugin("paid")
 
-    @plugin.step("newest", reads_output=False)
-    def newest(p: t.Any, query: exp.Query) -> exp.Query:
-        key = p.expect(p._parse_column(), "a column", after="newest")
-        return query.order_by(exp.Ordered(this=key, desc=True), copy=False)
+    @plugin.step("paid", reads_output=False)
+    def paid(p: t.Any, query: exp.Query) -> exp.Query:
+        return query.where("paid", copy=False)
 
     return plugin
 
@@ -82,10 +81,11 @@ def _two_user_keys() -> Schema:
 
 
 CASES: dict[str, dict[str, object]] = {
-    # `newest` adds a key to the ORDER BY `order by` wrote: its text alone
-    # would not say the same.
+    # `paid` adds to the WHERE `where` wrote: its text alone would not say
+    # the same. (After an `order by` a step with no `writes` has a stage of
+    # its own, and its text is all it did.)
     "ERR-STEP-NOT-WRITTEN": {
-        "sql": "from orders order by region newest created_at",
+        "sql": "from orders where region = 'x' paid",
         "plugins": [_a_step_without_a_print_hook()],
         "write": "asql",
     },

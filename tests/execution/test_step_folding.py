@@ -2320,8 +2320,11 @@ def read_back(query: str, kind: str) -> ReadBack | None:
             back = "\n".join(asql.transpile(query, write="asql", plugins=PLUGINS))
         else:
             dialect = ASQL.with_plugins(PLUGINS)
-            documents = sqlglot.transpile(query, read=dialect, write="visual_asql")
-            back = "\n".join(json_to_asql(json.loads(each)) for each in documents)
+            visual = asql.VisualASQL.with_plugins(PLUGINS)
+            documents = sqlglot.transpile(query, read=dialect, write=visual)
+            back = "\n".join(
+                json_to_asql(json.loads(each), REGISTRY) for each in documents
+            )
         got = asql.transpile(back, write="duckdb", plugins=PLUGINS)[-1]
     except (ASQLError, sqlglot.errors.SqlglotError) as error:
         return ReadBack(kind, back, want, error=str(error).splitlines()[0])
@@ -2367,15 +2370,31 @@ def _window_nulls(trip: ReadBack) -> bool:
     )
 
 
+def _refuses_a_plugin_step(steps: Steps, trip: ReadBack) -> bool:
+    """The writer says it cannot write one of the case's plugin steps
+    back (`ERR-STEP-NOT-WRITTEN`): a refusal by name, not another query."""
+    return "ERR-STEP-NOT-WRITTEN" in trip.error and any(
+        f"the step `{step.keyword.lower()}` back" in trip.error
+        for step in steps
+        if step.keyword in _NO_HOOK
+    )
+
+
+# The plugin's steps (`top` above). None has a `print` or a `to_json`: the
+# writers write one by the text it was written with where that reads back
+# as the query, and refuse where it does not (`asql.dialect.reads_back`).
+_NO_HOOK = frozenset({"TOP", "HIGHEST", "BEST", "DWRAP", "ONE", "UALL"})
+
 KNOWN_WRITER_BUGS: dict[str, KnownWriterBug] = {
-    "explode": KnownWriterBug(
+    "a plugin step, as text": KnownWriterBug(
         "text",
-        "`explode` is printed as `CROSS JOIN UNNEST(...)`, read back as a join "
-        "to a subquery that needs an ON",
-        _has_step(
-            "explode tags as tag{n}",
-            symptom=lambda trip: "ERR-JOIN-SUBQUERY-NEEDS-ON" in trip.error,
-        ),
+        "a plugin's step with no hook, whose text alone does not say what it "
+        "did where it stands (it returned another query, or a later step "
+        "read what it wrote), is refused by name",
+        _refuses_a_plugin_step,
+    ),
+    "a plugin step, as JSON": KnownWriterBug(
+        "visual", "the same, in the JSON", _refuses_a_plugin_step
     ),
     "window nulls": KnownWriterBug(
         "text",
@@ -2413,7 +2432,15 @@ KNOWN_WRITER_BUGS: dict[str, KnownWriterBug] = {
         _has_step(
             "extend running_sum(val) over (order by id) as rs{n}",
             "replace val with running_sum(val) over (order by id)",
-            symptom=lambda trip: ") ?? 0 OVER (" in trip.back,
+            # Beside a plugin's step with no hook, the writer checks the
+            # plain clauses first and says they do not parse.
+            symptom=lambda trip: (
+                ") ?? 0 OVER (" in trip.back
+                or (
+                    "ERR-STEP-NOT-VERIFIED" in trip.error
+                    and "does not parse" in trip.error
+                )
+            ),
         ),
     ),
     "first()": KnownWriterBug(
@@ -2424,40 +2451,12 @@ KNOWN_WRITER_BUGS: dict[str, KnownWriterBug] = {
             symptom=lambda trip: "ARG_MAX(" in trip.back and "FIRST_VALUE(" in trip.got,
         ),
     ),
-    "pivot in a join": KnownWriterBug(
-        "text",
-        "a pivot in a joined subquery is printed as SQL's PIVOT with `#`",
-        _has_step(
-            "join (from u pivot count(*) by label values ('A', 'B') group by g) "
-            "as u{n} on grp = u{n}.g",
-            symptom=lambda trip: "PIVOT(# AS" in trip.back,
-        ),
-    ),
     "limit percent": KnownWriterBug(
         "text",
         "`limit 50%` has no ASQL spelling in the writer (ERR-SQL-LIMIT-VARIANT)",
         _has_step(
             "limit 50%",
             symptom=lambda trip: "ERR-SQL-LIMIT-VARIANT" in trip.error,
-        ),
-    ),
-    "a stage named twice": KnownWriterBug(
-        "visual",
-        "a window `extend` closes a stage the JSON names `__tmpN`, and the "
-        "`stash as __tmpN` printed after it names another",
-        _has_step(
-            "rank by id as rk{n}",
-            "dense rank by -id as dr{n}",
-            "number by -val, id as rn{n}",
-            "per grp number by id as n{n}",
-            "per grp rank by -id as pr{n}",
-            "per grp dense rank by -id as pd{n}",
-            "sample 1000 per grp",
-            "extend sum(val) over (partition by grp) as tot{n}",
-            "extend running_sum(val) over (order by id) as rs{n}",
-            "extend row_number() over (order by -val, id) as rw{n}",
-            "replace val with running_sum(val) over (order by id)",
-            symptom=_names_a_stage_twice,
         ),
     ),
 }

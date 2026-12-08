@@ -37,6 +37,19 @@ def _newest() -> Plugin:
     return plugin
 
 
+def _paid() -> Plugin:
+    """`paid`: a filter with no hook. It folds into the WHERE of the SELECT
+    it follows, as a step that declares no `writes` does after a `where`
+    or a join (and after nothing else: `staging.undeclared_stage_before`)."""
+    plugin = Plugin("paid")
+
+    @plugin.step("paid", reads_output=False)
+    def paid(p: t.Any, query: exp.Query) -> exp.Query:
+        return query.where("paid", copy=False)
+
+    return plugin
+
+
 def _top(shape: str = "<n:number> by <key:ordering> [as <name:name>]") -> Plugin:
     plugin = Plugin("top")
 
@@ -146,29 +159,38 @@ class TestAStepWithNoHook:
 
     @pytest.mark.parametrize("write", ["asql", "visual_asql"])
     @pytest.mark.parametrize(
-        ("query", "why"),
+        ("query", "step", "why"),
         [
-            ("from orders order by region newest created_at", "another step wrote"),
+            # The WHERE is `where`'s and `paid`'s: neither text says it all.
+            ("from orders where region = 'x' paid", "paid", "another step wrote"),
             (
                 "def fresh() = newest created_at\nfrom orders fresh()",
+                "newest",
                 "written with a `def`",
             ),
         ],
     )
     def test_is_refused_when_its_text_is_not_all_it_did(
-        self, query: str, why: str, write: str
+        self, query: str, step: str, why: str, write: str
     ) -> None:
         with pytest.raises(ASQLCompilationError) as raised:
-            asql.transpile(query, write=write, plugins=[self.plugin])
+            asql.transpile(query, write=write, plugins=[self.plugin, _paid()])
         assert raised.value.code == "ERR-STEP-NOT-WRITTEN"
-        assert "`newest`" in str(raised.value) and why in str(raised.value)
+        assert f"`{step}`" in str(raised.value) and why in str(raised.value)
 
-    def test_a_later_step_that_rewrites_the_clause_writes_it(self) -> None:
-        # `order by` takes the ORDER BY over: it is that step's to print.
-        query = "from orders newest created_at order by region"
-        (text,) = asql.transpile(query, write="asql", plugins=[self.plugin])
-        assert text == "from orders\norder by -created_at, region"
-        assert asql.transpile(text) == asql.transpile(query, plugins=[self.plugin])
+    @pytest.mark.parametrize(
+        "query",
+        [
+            # PR 53 x PR 54. A step that declares no `writes` is staged
+            # after an ORDER BY, and a second ordering replaces the first:
+            # each step has a SELECT of its own, and its text is all it did.
+            "from orders order by region newest created_at",
+            "from orders newest created_at order by region",
+        ],
+    )
+    def test_beside_an_ordering_it_has_a_stage_of_its_own(self, query: str) -> None:
+        text, _ = _both_ways(query, self.plugin)  # each compiles to the query
+        assert "newest created_at" in text and "stash as __tmp1" in text
 
 
 class TestAShape:
@@ -563,16 +585,20 @@ class TestALaterStepChangedWhatAHooklessStepBuilt:
         assert text == "from orders\nbw\nlimit 3"
 
     @pytest.mark.parametrize("write", ["asql", "visual_asql"])
-    @pytest.mark.parametrize(
-        "query", ["from orders bw where b > 1", "from orders bw order by b"]
-    )
-    def test_its_text_is_refused(self, query: str, write: str) -> None:
+    def test_its_text_is_refused(self, write: str) -> None:
         # Half of what `bw` built is now part of another step's clause:
         # `bw` and that clause, both written, would say it twice.
+        query = "from orders bw where b > 1"
         with pytest.raises(ASQLCompilationError) as raised:
             asql.transpile(query, write=write, plugins=[self._plugin()])
         assert raised.value.code == "ERR-STEP-NOT-WRITTEN"
         assert "a later step changed" in str(raised.value)
+
+    def test_an_ordering_after_it_is_another_stage(self) -> None:
+        # PR 53 x PR 54. A second ordering replaces the first, in a stage of
+        # its own: what `bw` built stays `bw`'s, and its text is written.
+        text, _ = _both_ways("from orders bw order by b", self._plugin())
+        assert text == "from orders\nbw stash as __tmp1\n\nfrom __tmp1\norder by b"
 
 
 def _in_place() -> Plugin:
@@ -580,13 +606,15 @@ def _in_place() -> Plugin:
     nothing the parser compares before and after says they ran."""
     plugin = _newest()
 
-    @plugin.step("flip", reads_output=False)
+    # `writes=()`: neither is given a stage of its own, which a step that
+    # declares nothing is after an ORDER BY.
+    @plugin.step("flip", writes=())
     def flip(p: t.Any, query: exp.Query) -> exp.Query:
         for ordered in query.args["order"].expressions:
             ordered.set("desc", not ordered.args.get("desc"))
         return query
 
-    @plugin.step("also", reads_output=False)
+    @plugin.step("also", writes=())
     def also(p: t.Any, query: exp.Query) -> exp.Query:
         where = query.args["where"]
         where.set("this", exp.and_(where.this, "z = 9"))
@@ -1122,9 +1150,9 @@ def test_core_shapes_know_no_alias_grammar() -> None:
 def test_the_refusal_tells_the_query_author_what_to_do() -> None:
     with pytest.raises(ASQLCompilationError) as raised:
         asql.transpile(
-            "from orders order by region newest created_at",
+            "from orders where region = 'x' paid",
             write="asql",
-            plugins=[_newest()],
+            plugins=[_paid()],
         )
     fix = raised.value.diagnostic.fix  # type: ignore[union-attr]
     assert "print" in fix  # the plugin's author
