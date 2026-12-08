@@ -401,6 +401,8 @@ _clause("SELECT", TokenType.SELECT, select, writes=("projection",))
 # -- grouping -----------------------------------------------------------------
 
 _clause("GROUP BY", TokenType.GROUP_BY, grouping.group_by, writes=("group",))
+# `|> GROUP BY` of sqlglot's pipe syntax reads the same keys.
+plugin.table("PIPE_SYNTAX_TRANSFORM_PARSERS", "GROUP BY", grouping.pipe_group_by)
 # HAVING and QUALIFY complete the SELECT they follow.
 _clause(
     "HAVING",

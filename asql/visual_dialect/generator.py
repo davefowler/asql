@@ -72,6 +72,7 @@ from asql.functions import (
 from asql.json_schema import name_sql, quote_identifier
 from asql.stdlib import REGISTRY, operators as stdlib_operators
 from asql.stdlib.diagnostics.visual import STAR_MODIFIER
+from asql.stdlib.rewrites.carried_order import written_out
 
 # Spellings for the ASQL text carried in the JSON. Function style keeps every
 # spelling a call the ASQL parser reads back to the same node (`COALESCE(a, b)`
@@ -425,8 +426,6 @@ class VisualASQLGenerator(Generator):
 
         # Build JSON structure (always an array)
         self._commented = set()
-        from asql.stdlib.rewrites.carried_order import written_out
-
         # What each node is with the carried orders written out: the SQL
         # text the JSON carries has no stage to go on from (`_written_out`).
         self._written_out = written_out(expression, self._schema)[1]

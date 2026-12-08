@@ -12,6 +12,19 @@ from sqlglot import exp
 
 from asql.core.provenance import origin_of
 from asql.dialect.staging import ORDER_BEFORE_PROJECTION
+from asql.errors import ASQLCompilationError
+from asql.stdlib.diagnostics.steps import (
+    ORDER_KEY_NEEDS_TABLE,
+    ORDER_NAMES_OUTPUT,
+    ORDER_READS_INPUT_COLUMN,
+)
+from asql.stdlib.diagnostics.windows import (
+    ORDER_POSITION_AFTER_STAR,
+    ORDER_POSITION_OUT_OF_RANGE,
+    WINDOW_NEEDS_ORDER,
+    WINDOW_ORDER_COLUMN_DROPPED,
+    WINDOW_ORDERED_BY_ITSELF,
+)
 
 if t.TYPE_CHECKING:
     from asql.core import Context
@@ -260,12 +273,6 @@ def _bind_to_input(
     `of_a_stage`: the ordering comes from the stage the select reads, so its
     names are known to be columns of that stage.
     """
-    from asql.errors import ASQLCompilationError
-    from asql.stdlib.diagnostics.steps import (
-        ORDER_KEY_NEEDS_TABLE,
-        ORDER_NAMES_OUTPUT,
-        ORDER_READS_INPUT_COLUMN,
-    )
 
     target = ctx.target if ctx is not None else None
     relations = _relations(select)
@@ -323,11 +330,6 @@ def _query_order(
     column. The select is ordered the same way, so the rows come back in the
     order the window ran in.
     """
-    from asql.errors import ASQLCompilationError
-    from asql.stdlib.diagnostics.windows import (
-        WINDOW_NEEDS_ORDER,
-        WINDOW_ORDER_COLUMN_DROPPED,
-    )
 
     if select is None:
         raise ASQLCompilationError.from_code(
@@ -511,12 +513,6 @@ def _order_without_aliases(
 ) -> exp.Order:
     """A copy of the query ORDER BY with projection aliases replaced by their
     expressions: inside OVER (...) an output alias is not yet defined."""
-    from asql.errors import ASQLCompilationError
-    from asql.stdlib.diagnostics.windows import (
-        ORDER_POSITION_AFTER_STAR,
-        ORDER_POSITION_OUT_OF_RANGE,
-        WINDOW_ORDERED_BY_ITSELF,
-    )
 
     aliases = {e.alias: e.this for e in select.expressions if isinstance(e, exp.Alias)}
     own = window.find_ancestor(exp.Alias)

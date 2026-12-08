@@ -10,6 +10,7 @@ from sqlglot.errors import OptimizeError
 from sqlglot.optimizer.annotate_types import annotate_types
 from sqlglot.optimizer.qualify_columns import qualify_columns
 
+from asql.dialect import ASQL
 from asql.errors import ASQLDialectError
 from asql.functions import ALIAS_FUNC_META, week_trunc
 from asql.stdlib.diagnostics.dates import RELATIVE_DATE_TYPE_UNKNOWN
@@ -147,8 +148,6 @@ def transform_bigquery_relative_date_comparisons(
         if dtype is None:
             if ctx is not None and other.find(exp.Column) is not None:
                 # What to cast is the whole operand: `a + b`, not `a`.
-                from asql.dialect import ASQL
-
                 written = other.sql(dialect=ASQL)
                 # ASQL may spell a call as an operator (`a ?? b`), so
                 # anything but a plain column is wrapped.

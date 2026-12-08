@@ -14,11 +14,9 @@ import importlib
 import pkgutil
 
 from asql.core import Plugin
+from asql.dialect.diagnostics import DOCS_URL
 
-plugin = Plugin(
-    "asql.diagnostics",
-    docs_url="https://analyticsql.com/reference/{level}s.html#{code}",
-)
+plugin = Plugin("asql.diagnostics", docs_url=DOCS_URL)
 
 for _module in pkgutil.iter_modules(__path__):
     importlib.import_module(f"{__name__}.{_module.name}")

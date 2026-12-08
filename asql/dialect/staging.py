@@ -13,17 +13,11 @@ from dataclasses import dataclass
 from sqlglot import exp
 from sqlglot.tokens import TokenType
 
-from asql.core.diagnostics import Declared
 from asql.core.hooks import find_aggregates
 from asql.core.steps import ORDER_BEFORE_PROJECTION as _ORDER_BEFORE_PROJECTION
+from asql.dialect import diagnostics as dx, language
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
-
-if t.TYPE_CHECKING:
-    from asql.stdlib.diagnostics import syntax as dx
-else:
-    # The standard library's modules import this one.
-    dx = Declared("asql.stdlib.diagnostics.syntax")
 
 
 def unwrap_spine(key: exp.Expr) -> exp.Expr:
@@ -804,10 +798,7 @@ def positions_kept(select: exp.Select, schema: t.Any = None) -> None:
 def _auto_alias(projections: list[exp.Expr], index: int) -> str | None:
     """The name auto-alias gives the projection at `index`, which has none
     while the steps are read; None when it gives it none."""
-    from asql.config import CompileSettings
-    from asql.stdlib.rewrites.auto_alias import auto_alias_names
-
-    return auto_alias_names(projections, CompileSettings())[index]
+    return language.installed().column_names(projections)[index]
 
 
 def _within(

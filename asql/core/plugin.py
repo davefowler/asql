@@ -133,6 +133,7 @@ class Plugin:
         example: str = "",
         validate: t.Callable[[t.Any], t.Any] | None = None,
         annotation: str = "",
+        entry_suffix: str = "",
     ) -> Setting:
         """Declare an option, readable as `ctx.get(name)` and settable with
         `SET name = value`, as a dialect keyword argument, or under
@@ -153,6 +154,11 @@ class Plugin:
 
         `annotation` is the Python type of the value as source text, when
         the choices and the default do not say it (`"str | None"`).
+
+        `entry_suffix` on a setting whose value is a mapping lets one entry
+        be set by a name of its own: `entry_suffix="_alias_prefix"` on
+        `alias_prefixes` reads `SET count_alias_prefix = 'num'` as its entry
+        `count`.
         """
         declared = Setting(
             name=name,
@@ -165,6 +171,7 @@ class Plugin:
             example=example,
             validate=validate,
             annotation=annotation,
+            entry_suffix=entry_suffix,
         )
         self.settings.append(declared)
         return declared
@@ -1152,6 +1159,16 @@ class Registry:
     def normalize_setting(self, key: str, value: t.Any) -> t.Any:
         setting = self.settings.get(key)
         return setting.normalize(value) if setting else value
+
+    def entry_setting(self, key: str) -> tuple[str, str] | None:
+        """`count_alias_prefix` → `("alias_prefixes", "count")`: the mapping
+        setting `key` is the flat spelling of one entry of, and the entry
+        (`Setting.entry_suffix`). None for any other key."""
+        for name, setting in self.settings.items():
+            suffix = setting.entry_suffix
+            if suffix and key.endswith(suffix) and len(key) > len(suffix):
+                return name, key[: -len(suffix)]
+        return None
 
 
 def _check_operator_words(operator: OperatorDef, plugin: str) -> None:
