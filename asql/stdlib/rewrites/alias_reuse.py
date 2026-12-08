@@ -183,6 +183,19 @@ def _analyze(select: exp.Select, aggregating: bool) -> _Analysis:
                 for column, nested in _columns(node)
                 if not column.table and not nested
             )
+        # So are the names a `*` leaves out or renames (`* EXCLUDE (c)`):
+        # no expression reads them, and the source has them.
+        star = node.this if isinstance(node, exp.Column) else node
+        if isinstance(star, exp.Star):
+            source_names.update(
+                column.name
+                for entry in (
+                    *(star.args.get("except_") or ()),
+                    *(star.args.get("rename") or ()),
+                )
+                for column in [entry.this if isinstance(entry, exp.Alias) else entry]
+                if isinstance(column, exp.Column) and not column.table
+            )
 
     for node in select.expressions:
         used: set[str] = set()

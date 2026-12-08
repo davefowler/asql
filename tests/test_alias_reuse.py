@@ -276,3 +276,32 @@ def test_a_star_after_an_alias_is_no_reference_to_it(query: str) -> None:
     result = con.sql(sql)
     assert result.columns == ["x", "y"]
     assert result.fetchall() == [(-1, "a"), (-2, "b")]
+
+
+@pytest.mark.parametrize("target", ["duckdb", "snowflake"])
+@pytest.mark.parametrize(
+    ("sql", "z"),
+    [
+        # After the star, and before it: where the list stands says nothing.
+        ("SELECT * EXCLUDE (a, c), a + 1 AS c, c AS z FROM t", 2),
+        ("SELECT a + 1 AS c, c AS z, * EXCLUDE (a, c) FROM t", 2),
+    ],
+)
+def test_a_name_a_star_leaves_out_is_a_column_of_the_source(
+    sql: str, z: int, target: str
+) -> None:
+    # PR 52 x PR 54. `* EXCLUDE (c)` is no reference to an alias `c` (the
+    # test above), and it says the source has a column `c`: an alias of
+    # that name shadows it, so `c AS z` after it reads the alias on every
+    # target. Left as one SELECT, DuckDB reads the table's `c` there.
+    import duckdb
+
+    import asql as asql_module
+
+    (compiled,) = asql_module.transpile(sql, write=target)
+    runnable = sqlglot.transpile(compiled, read=target, write="duckdb")[0]
+    con = duckdb.connect()
+    con.sql("create table t as select 1 as a, 5 as b, 10 as c")
+    result = con.sql(runnable)
+    row = dict(zip(result.columns, result.fetchone(), strict=True))
+    assert row["z"] == z, compiled
