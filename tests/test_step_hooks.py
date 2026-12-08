@@ -567,6 +567,37 @@ class TestAStepWithNoHookThatClosesItsStage:
         assert raised.value.code == "ERR-STEP-NOT-WRITTEN"
         assert "closed the stage before it" in str(raised.value)
 
+    # The step's text has to be the first thing written of its SELECT, in
+    # the order the writers walk it (`PipelineStage`), which is not the
+    # order of SQL's clauses in the two cases below.
+
+    @staticmethod
+    def _closing(keyword: str, clause: str) -> Plugin:
+        plugin = Plugin(keyword)
+
+        @plugin.step(keyword, reads_output=False)
+        def step(p: t.Any, query: exp.Query) -> exp.Query:
+            operand = p.expect(p.parse_step_expression(), "an operand", after=keyword)
+            closed = p.close_stage(query)
+            return t.cast(exp.Query, getattr(closed, clause)(operand, copy=False))
+
+        return plugin
+
+    def test_a_distinct_after_its_qualify_is_written_after_it(self) -> None:
+        # SQL lists DISTINCT before QUALIFY; a pipeline reads it after.
+        plugin = self._closing("keepq", "qualify")
+        text, back = _both_ways("from t keepq a > 0 distinct", plugin)
+        assert text == "from t\nkeepq a > 0\ndistinct"
+        assert "keepq a > 0" in back
+
+    def test_a_projection_after_its_ordering_is_written_after_it(self) -> None:
+        # SQL lists the projection before ORDER BY; this ordering was
+        # written before it, and is the first thing written of the SELECT.
+        plugin = self._closing("sorted", "order_by")
+        text, back = _both_ways("from t sorted a select b as a", plugin)
+        assert text == "from t\nsorted a\nselect b AS a"
+        assert "sorted a" in back
+
 
 class TestALaterStepChangedWhatAHooklessStepBuilt:
     @staticmethod

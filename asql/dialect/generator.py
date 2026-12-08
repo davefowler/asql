@@ -992,7 +992,7 @@ def continued_stage(select: exp.Expr | None, registry: Registry) -> exp.CTE | No
     parser gave it. See `asql.core.steps.stage_continued`."""
     if not isinstance(select, exp.Select):
         return None
-    cte = stage_continued(select, registry)
+    cte = stage_continued(PipelineStage(select, registry))
     if cte is None or not AUTO_CTE_RE.fullmatch(cte.alias):
         return None
     return cte

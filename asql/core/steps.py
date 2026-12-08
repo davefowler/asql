@@ -456,9 +456,14 @@ def _reads_stage_of(result: exp.Expr | None, query: exp.Expr) -> bool:
     )
 
 
-def stage_continued(select: exp.Select, registry: Registry) -> exp.CTE | None:
-    """The CTE `select` reads, when the step that wrote `select` closed that
-    stage itself and is written as its text (`StepOrigin.closed`).
+def stage_continued(stage: Stage) -> exp.CTE | None:
+    """The CTE the SELECT of `stage` reads, when the step that wrote that
+    SELECT closed the CTE's stage itself and is written as its text
+    (`StepOrigin.closed`).
+
+    `stage` is one the writer made for the question, of the class it
+    walks its stages as: what is written first is that class's to say
+    (`slot_order`).
 
     Written apart, as `... stash as __tmp1` and `from __tmp1 <the step>`,
     the step would close the second pipeline as well. The two are one
@@ -466,9 +471,9 @@ def stage_continued(select: exp.Select, registry: Registry) -> exp.CTE | None:
 
     None unless that reads back the same: the CTE is the one just before,
     nothing else reads it, and the step's text is the first thing written
-    of `select`.
+    of the SELECT.
     """
-    stage = Stage(select, registry)
+    select = stage.select
     pieces = stage.pieces()
     if not pieces:
         return None
