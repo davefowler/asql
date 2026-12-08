@@ -900,11 +900,27 @@ def contains_query(result: exp.Expr, query: exp.Select) -> bool:
     return any(node is query or node == query for node in result.find_all(exp.Select))
 
 
+def _by_name(name: exp.Identifier) -> str:
+    return name.name
+
+
 def output_names(select: exp.Select, schema: t.Any = None) -> list[str] | None:
     """The names of the columns `select` returns, in order, when its
     projections say them: a `*` of a stage, a subquery or (with `schema`)
     a table is expanded; None when any is not known."""
-    names: list[str] = []
+    names = output_identifiers(select, schema)
+    return None if names is None else [each.name for each in names]
+
+
+def output_identifiers(
+    select: exp.Select,
+    schema: t.Any = None,
+    key: t.Callable[[exp.Identifier], str] = _by_name,
+) -> list[exp.Identifier] | None:
+    """`output_names` as the identifiers the query wrote, quoted where it
+    quoted them. `key` says which names are one column to a star's
+    `except` and `rename` (by default the ones spelled alike)."""
+    names: list[exp.Identifier] = []
     for index, projection in enumerate(select.expressions):
         star = (
             projection
@@ -915,25 +931,47 @@ def output_names(select: exp.Select, schema: t.Any = None) -> list[str] | None:
             else None
         )
         if star is None:
+            written = (
+                projection.args.get("alias")
+                if isinstance(projection, exp.Alias)
+                else projection.this
+                if isinstance(projection, exp.Column)
+                else None
+            )
+            if isinstance(written, exp.Identifier) and written.name:
+                names.append(written.copy())
+                continue
             # A call auto-alias names when the query is compiled.
             name = projection.alias_or_name or _auto_alias(select.expressions, index)
             if not name:
                 return None
-            names.append(name)
+            names.append(exp.to_identifier(name))
             continue
         table = projection.table if isinstance(projection, exp.Column) else None
         relation = relation_of(select, table)
         inner = (
-            relation_names(select, relation, schema) if relation is not None else None
+            relation_identifiers(select, relation, schema, key)
+            if relation is not None
+            else None
         )
         if inner is None:
             return None
         gone = {
-            each.name
+            key(each.this)
             for each in star.args.get("except_") or star.args.get("except") or []
+            if isinstance(each.this, exp.Identifier)
         }
-        renamed = {each.this.name: each.alias for each in star.args.get("rename") or []}
-        names.extend(renamed.get(name, name) for name in inner if name not in gone)
+        renamed = {
+            key(each.this.this): each.args["alias"]
+            for each in star.args.get("rename") or []
+            if isinstance(each.this.this, exp.Identifier)
+            and isinstance(each.args.get("alias"), exp.Identifier)
+        }
+        names.extend(
+            renamed[key(name)].copy() if key(name) in renamed else name
+            for name in inner
+            if key(name) not in gone
+        )
     return names
 
 
@@ -956,17 +994,28 @@ def relation_names(
     """The names of the columns `relation`, a source of `select`, has: a
     subquery's or a stage's, as far as their projections say, or a
     table's, as far as `schema` says."""
+    names = relation_identifiers(select, relation, schema)
+    return None if names is None else [each.name for each in names]
+
+
+def relation_identifiers(
+    select: exp.Select,
+    relation: exp.Expr,
+    schema: t.Any = None,
+    key: t.Callable[[exp.Identifier], str] = _by_name,
+) -> list[exp.Identifier] | None:
+    """`relation_names` as the identifiers the query wrote."""
     if isinstance(relation, exp.Subquery) and isinstance(relation.this, exp.Select):
-        return output_names(relation.this, schema)
+        return output_identifiers(relation.this, schema, key)
     if isinstance(relation, exp.Table) and not relation.args.get("pivots"):
         stage = find_stage(select, relation.name) if not relation.db else None
         if stage is not None:
-            return output_names(stage, schema)
+            return output_identifiers(stage, schema, key)
         # `s.t` is the table the schema has by that name, not `t`.
         name = ".".join(part.name for part in relation.parts)
         known = schema.get_table(name) if schema is not None else None
         if known is not None:
-            return list(known.columns)
+            return [exp.to_identifier(column) for column in known.columns]
     return None
 
 

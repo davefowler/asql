@@ -82,7 +82,7 @@ def transform_column_operators_for_dialect(
         return stmt
 
     schema = settings.schema
-    if not schema and _list_known_columns(stmt):
+    if not schema and _list_known_columns(stmt, dialect):
         return stmt
     if not schema:
         # A `*` the compiler wrote, less the column a stage is sorted by.
@@ -149,11 +149,23 @@ def _quote_tables_as_written(stmt: exp.Expr) -> None:
                     part.set("table", quoted[table.name].copy())
 
 
-def _list_known_columns(stmt: exp.Expr) -> bool:
+def _list_known_columns(stmt: exp.Expr, dialect: str) -> bool:
     """Write each `* EXCLUDE (...)` of `stmt` as the columns it returns,
     when it reads a stage or a subquery whose columns the statement names
     (`WITH s AS (SELECT x, y, _o ...) SELECT * EXCLUDE (_o) FROM s`). All
-    or nothing: False, and `stmt` as it was, when one cannot be."""
+    or nothing: False, and `stmt` as it was, when one cannot be.
+
+    The columns are named as the stage wrote them, quoted where it quoted
+    them, and the ones left out are the ones `dialect` reads the
+    exclusion as naming (`foo` is `Foo` there, and not `"Foo"`)."""
+    try:
+        normalize = Dialect.get_or_raise(dialect).normalize_identifier
+    except ValueError:
+        return False
+
+    def key(name: exp.Identifier) -> str:
+        return str(normalize(name.copy()).name)
+
     listed: list[tuple[exp.Select, exp.Expr, list[exp.Expr]]] = []
     for star in stmt.find_all(exp.Star):
         if not any(star.args.get(each) for each in ("except_", "rename", "replace")):
@@ -164,22 +176,28 @@ def _list_known_columns(stmt: exp.Expr) -> bool:
         select = projection.parent
         if not isinstance(select, exp.Select) or projection not in select.expressions:
             return False
-        table = projection.table if isinstance(projection, exp.Column) else None
-        relation = staging.relation_of(select, table or None)
+        table = projection.args.get("table")
+        relation = staging.relation_of(select, table.name if table else None)
         names = (
-            staging.relation_names(select, relation) if relation is not None else None
+            staging.relation_identifiers(select, relation, key=key)
+            if relation is not None
+            else None
         )
-        if names is None or len(set(names)) != len(names):
+        if names is None or len({key(name) for name in names}) != len(names):
             return False
-        left_out = {each.name for each in star.args["except_"]}
+        left_out = {
+            key(each.this)
+            for each in star.args["except_"]
+            if isinstance(each.this, exp.Identifier)
+        }
         listed.append(
             (
                 select,
                 projection,
                 [
-                    exp.column(name, table=table)
+                    exp.Column(this=name, table=table.copy() if table else None)
                     for name in names
-                    if name not in left_out
+                    if key(name) not in left_out
                 ],
             )
         )
