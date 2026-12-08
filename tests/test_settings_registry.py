@@ -29,6 +29,16 @@ def _region() -> asql.Plugin:
 REGION = _region()
 
 
+def _labels() -> asql.Plugin:
+    plugin = asql.Plugin("labels")
+    # One entry of the mapping has a name of its own: `tax_label`.
+    plugin.setting("labels", {}, entry_suffix="_label")
+    return plugin
+
+
+LABELS = _labels()
+
+
 class TestTheViewsFollowTheRegistry:
     @pytest.mark.parametrize(
         ("view", "group"), [(CompileSettings, "compile"), (StyleConfig, "style")]
@@ -358,3 +368,65 @@ class TestAPerFunctionValueInAConfigFile:
     def test_a_name_no_setting_has_is_still_unknown(self):
         with pytest.raises(ValueError, match="unknown setting `compile.nope_prefix`"):
             ASQLConfig.from_dict({"compile": {"nope_prefix": 5}})
+
+
+class TestAPluginSettingWithAnEntrySuffix:
+    """`entry_suffix` on a plugin's mapping setting: one entry is set by a
+    name of its own, wherever a setting can be given."""
+
+    def test_inline(self):
+        dialect = asql.ASQL.with_plugins([LABELS])()
+        dialect.parse("SET tax_label = 'VAT'; from orders")
+        assert dialect.settings["labels"] == {"tax": "VAT"}
+
+    def test_the_registry_names_the_setting_and_the_entry(self):
+        registry = REGISTRY.extended([LABELS])
+        assert registry.entry_setting("tax_label") == ("labels", "tax")
+        assert registry.entry_setting("count_alias_prefix") == (
+            "alias_prefixes",
+            "count",
+        )
+        assert registry.entry_setting("_label") is None
+        assert REGISTRY.entry_setting("tax_label") is None
+
+    def test_in_a_config_file(self):
+        config = ASQLConfig.from_dict(
+            {
+                "plugins": ["tests.test_settings_registry:LABELS"],
+                "compile": {
+                    "tax_label": "VAT",
+                    "net_label": "Net",
+                    "count_alias_prefix": "num",
+                },
+            }
+        )
+        assert config.compile_kwargs() == {
+            "labels": {"tax": "VAT", "net": "Net"},
+            "alias_prefixes": {"count": "num"},
+        }
+        # Asked twice, filed once.
+        assert config.compile_kwargs()["labels"] == {"tax": "VAT", "net": "Net"}
+        assert LABELS.settings[0].default == {}
+
+    def test_in_a_config_file_beside_the_mapping(self):
+        config = ASQLConfig.from_dict(
+            {
+                "plugins": ["tests.test_settings_registry:LABELS"],
+                "compile": {"labels": {"gross": "Gross"}, "tax_label": "VAT"},
+            }
+        )
+        assert config.compile_kwargs() == {"labels": {"gross": "Gross", "tax": "VAT"}}
+
+    def test_a_value_that_is_not_text_is_a_bad_value(self):
+        config = ASQLConfig.from_dict(
+            {
+                "plugins": ["tests.test_settings_registry:LABELS"],
+                "compile": {"tax_label": 5},
+            }
+        )
+        with pytest.raises(ValueError, match=r"compile\.tax_label: expected text"):
+            config.validate()
+
+    def test_without_the_plugin_the_name_is_unknown(self):
+        with pytest.raises(ValueError, match="unknown setting `compile.tax_label`"):
+            ASQLConfig.from_dict({"compile": {"tax_label": "VAT"}})

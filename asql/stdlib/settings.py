@@ -11,17 +11,6 @@ from asql.core.macros import DEFAULT_EXPANSION_LIMIT, EXPANSION_LIMIT_SETTING
 plugin = Plugin("asql.settings")
 
 
-def per_function_setting(key: str) -> tuple[str, str] | None:
-    """`count_alias_prefix` → `("alias_prefixes", "count")`; None for a key
-    that is not the flat spelling of a per-function setting. (`SET` and the
-    config file: one entry of a mapping declared with an `entry_suffix`.)"""
-    for declared in plugin.settings:
-        suffix = declared.entry_suffix
-        if suffix and key.endswith(suffix) and len(key) > len(suffix):
-            return declared.name, key[: -len(suffix)]
-    return None
-
-
 # -- compile settings: change the SQL that is generated ----------------------
 
 # The SQL dialect ASQL extends for *parsing* (what SQL syntax is accepted
