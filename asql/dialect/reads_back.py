@@ -85,6 +85,7 @@ from sqlglot.errors import ErrorLevel, SqlglotError
 
 from asql.core.passes import run_passes
 from asql.core.provenance import SETTINGS_META, STATEMENT_META
+from asql.dialect.staging import HIDES_HELPERS_OF, ORDER_OF_STAGE
 from asql.errors import ASQLCompilationError, ASQLError
 from asql.expressions import Definition
 
@@ -215,12 +216,16 @@ class _Reading:
         read = self.read(text)
         if read.tree is None:
             return False
-        if read.tree == self.tree:
-            return True
-        if self._printed is None:
-            self._printed = _printed(self.tree)
-        if _printed(read.tree) == self._printed:
-            return True
+        # Two trees that are equal, or print the same, are one query when
+        # they also read the same stages in their order: that is recorded
+        # beside the tree, and written as an ORDER BY when it is compiled.
+        if _orders_read(read.tree) == _orders_read(self.tree):
+            if read.tree == self.tree:
+                return True
+            if self._printed is None:
+                self._printed = _printed(self.tree)
+            if _printed(read.tree) == self._printed:
+                return True
         if self._expected is None:
             self._expected = _Read(
                 self.tree,
@@ -269,6 +274,16 @@ class _Read:
 
     def same_sql(self, other: _Read) -> bool:
         return self.sql is not None and self.sql == other.sql
+
+
+def _orders_read(tree: exp.Expr) -> list[tuple[t.Any, t.Any]]:
+    """For each SELECT of `tree`, the stage whose order it reads its rows
+    in and the stage whose helper columns it leaves out (`staging`): what
+    the parser records of a query that is not in the tree's nodes."""
+    return [
+        (select.meta.get(ORDER_OF_STAGE), select.meta.get(HIDES_HELPERS_OF))
+        for select in tree.find_all(exp.Select)
+    ]
 
 
 def _first_line(error: Exception) -> str:

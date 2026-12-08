@@ -240,16 +240,16 @@ REFUSED: dict[str, dict[str, dict[str, tuple[int, int]]]] = {
         "visual_asql": {"ERR-STEP-NOT-WRITTEN": (3, 14)},
     },
     "order_add": {
-        "asql": {"ERR-STEP-NOT-WRITTEN": (7, 28)},
-        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (7, 24)},
+        "asql": {"ERR-STEP-NOT-WRITTEN": (2, 5)},
+        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (2, 5)},
     },
     "order_in_place": {
-        "asql": {"ERR-STEP-NOT-WRITTEN": (4, 14)},
-        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (4, 12)},
+        "asql": {"ERR-STEP-NOT-WRITTEN": (2, 5)},
+        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (2, 5)},
     },
     "order_replace": {
-        "asql": {"ERR-STEP-NOT-WRITTEN": (7, 28)},
-        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (7, 24)},
+        "asql": {"ERR-STEP-NOT-WRITTEN": (2, 5)},
+        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (2, 5)},
     },
     "limit_set": {
         "asql": {"ERR-STEP-NOT-WRITTEN": (7, 27)},
@@ -260,12 +260,10 @@ REFUSED: dict[str, dict[str, dict[str, tuple[int, int]]]] = {
         "visual_asql": {"ERR-STEP-NOT-WRITTEN": (7, 27)},
     },
     "offset_set": {
-        "asql": {"ERR-STEP-NOT-WRITTEN": (11, 48)},
-        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (11, 48)},
+        "asql": {"ERR-STEP-NOT-WRITTEN": (7, 27)},
+        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (7, 27)},
     },
-    "distinct_set": {
-        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (9, 34)},
-    },
+    "distinct_set": {"visual_asql": {"ERR-STEP-NOT-WRITTEN": (2, 8)}},
     "group_add": {
         "asql": {"ERR-STEP-NOT-WRITTEN": (8, 40)},
         "visual_asql": {"ERR-STEP-NOT-WRITTEN": (8, 40)},
@@ -273,6 +271,10 @@ REFUSED: dict[str, dict[str, dict[str, tuple[int, int]]]] = {
     "group_in_place": {
         "asql": {"ERR-STEP-NOT-WRITTEN": (6, 32)},
         "visual_asql": {"ERR-STEP-NOT-WRITTEN": (6, 32)},
+    },
+    "having_add": {
+        "asql": {"ERR-STEP-NOT-VERIFIED": (6, 32)},
+        "visual_asql": {"ERR-STEP-NOT-VERIFIED": (6, 32)},
     },
     "qualify_add": {
         "asql": {"ERR-STEP-NOT-WRITTEN": (3, 16)},
@@ -290,20 +292,22 @@ REFUSED: dict[str, dict[str, dict[str, tuple[int, int]]]] = {
         "asql": {"ERR-STEP-NOT-WRITTEN": (5, 24)},
         "visual_asql": {"ERR-STEP-NOT-WRITTEN": (5, 24)},
     },
-    "with_add": {
-        "asql": {"ERR-STEP-NOT-WRITTEN": (17, 80)},
-        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (17, 82)},
-    },
+    "with_add": {"asql": {"ERR-STEP-NOT-WRITTEN": (20, 96)}},
     "with_add_and_read": {
-        "asql": {"ERR-STEP-NOT-VERIFIED": (15, 70), "ERR-STEP-NOT-WRITTEN": (15, 80)},
-        "visual_asql": {
-            "ERR-STEP-NOT-VERIFIED": (15, 70),
-            "ERR-STEP-NOT-WRITTEN": (15, 80),
-        },
+        "asql": {"ERR-STEP-NOT-VERIFIED": (18, 84), "ERR-STEP-NOT-WRITTEN": (12, 66)},
+        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (12, 66)},
     },
     "windows_set": {
         "asql": {"ERR-STEP-NOT-WRITTEN": (5, 24)},
         "visual_asql": {"ERR-STEP-NOT-WRITTEN": (36, 176)},
+    },
+    "from_replace": {
+        "asql": {"ERR-STEP-NOT-WRITTEN": (4, 24)},
+        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (4, 20)},
+    },
+    "from_sample": {
+        "asql": {"ERR-STEP-NOT-VERIFIED": (2, 12)},
+        "visual_asql": {"ERR-STEP-NOT-VERIFIED": (2, 12)},
     },
 }
 
@@ -328,10 +332,31 @@ def _written_as_itself_or_refused(
         if written is None:
             assert code is not None
             refused[code] = refused.get(code, 0) + 1
-        elif _compiled(written) != expected:
+        elif (_compiled(written) != expected) != (query in SAME_ROWS):
             wrong.append(f"{query}\n  written: {written!r}")
-    assert not wrong, f"{len(wrong)} written as another query:\n" + "\n".join(wrong)
+    assert not wrong, (
+        f"{len(wrong)} written as another query (or, of SAME_ROWS, no longer):\n"
+        + "\n".join(wrong)
+    )
     return refused
+
+
+# Written as a query that returns the same rows and is not the same SQL.
+# Strict: one that is written as itself again fails.
+#
+# PR 53 x PR 54. The step samples the table of a FROM that already has a
+# join. The plain clauses for that (`from t TABLESAMPLE ... & u on ...`) read
+# the sampled table as a stage the join reads (the step-folding contract: a
+# sample is read before what follows it), and the step's text is held to the
+# plain clauses, not to the SQL the step built: `FROM t TABLESAMPLE ... JOIN
+# u` there, `WITH __tmp1 AS (SELECT * FROM t TABLESAMPLE ...) SELECT ... FROM
+# __tmp1 JOIN u` read back. The sample is of `t` alone in both.
+SAME_ROWS = frozenset(
+    {
+        "from t & u on u.id = t.a on_from_sample select m",
+        "from t & u on u.id = t.a after_from_sample select m",
+    }
+)
 
 
 def _within(refused: dict[str, int], change: str, write: str, whole: bool) -> None:
