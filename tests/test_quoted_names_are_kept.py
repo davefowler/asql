@@ -143,3 +143,86 @@ def test_a_group_key_through_fanout_protection_stays_quoted(target: str) -> None
         if identifier.this == "Region" and not identifier.quoted
     ]
     assert not unquoted, sql
+
+
+class TestAQuotedNameWhereAStageIsReadInOrder:
+    """PR 52 x PR 54: the functions both changed. PR 52 builds each node
+    from the identifier as written; PR 54 has the same functions keep the
+    order of a stage's rows (a helper column the stage is sorted by, left
+    out of what it returns, and the ORDER BY written where it is read)."""
+
+    @staticmethod
+    def _rows(query: str) -> tuple[list[str], list[tuple[t.Any, ...]]]:
+        import duckdb
+
+        con = duckdb.connect()
+        con.sql(
+            "create table t as select * from (values (3, 30), (1, 10), (2, 20)) v(x, y)"
+        )
+        con.sql('create table "My T" as select * from t')
+        con.sql(
+            "create table u as select * from (values (1, 'a'), (2, 'b')) v(x, label)"
+        )
+        (sql,) = asql.transpile(query, write="duckdb")
+        result = con.sql(sql)
+        return result.columns, result.fetchall()
+
+    def test_stash_as_a_quoted_name_of_rows_sorted_by_a_column_they_lose(self) -> None:
+        # `stash` (asql/stdlib/pipeline.py): the name is PR 52's, the stage
+        # the name hides the helper of is PR 54's.
+        query = "from t order by x select -x as x, y stash as `My S` where y > 10"
+        assert self._rows(query) == (["x", "y"], [(-2, 20), (-3, 30)])
+        (sql,) = asql.transpile(query, write="postgres")
+        tree = sqlglot.parse_one(sql, read="postgres")
+        names = [
+            identifier
+            for identifier in tree.find_all(exp.Identifier)
+            if identifier.this == "My S"
+        ]
+        assert names and all(name.quoted for name in names), sql
+        # No EXCLUDE on PostgreSQL: the stage's columns are listed, less
+        # the helper, with no schema.
+        assert "EXCLUDE" not in sql and "SELECT x, y FROM __tmp1" in sql
+
+    def test_a_quoted_stash_is_read_by_name_after_it(self) -> None:
+        query = (
+            "from t order by x select -x as x, y stash as `My S`\n"
+            "from `My S` where `My S`.y > 10"
+        )
+        assert self._rows(query)[1] == [(-2, 20), (-3, 30)]
+
+    def test_a_star_less_a_quoted_column_under_a_limit(self) -> None:
+        # The star override of the parser: PR 52 compares names as the
+        # target folds them and keeps the exclusions written; PR 54 reads
+        # the SELECT in the order of the rows before it.
+        query = (
+            "from t order by x limit 2 select * except (`Y`), x + 1 as x where x > 2"
+        )
+        (sql,) = asql.transpile(query, write="duckdb")
+        lists = [
+            {(c.name, c.this.quoted) for c in star.args["except_"]}
+            for star in sqlglot.parse_one(sql, read="duckdb").find_all(exp.Star)
+            if star.args.get("except_")
+        ]
+        assert {("Y", True), ("x", False)} in lists, sql
+        assert self._rows(query) == (["x"], [(3,)])
+
+    def test_a_quoted_table_on_both_sides_of_a_set_operation(self) -> None:
+        # `parse_set_operation`: each side's order ends there (PR 54), and
+        # the sides keep the names they wrote (PR 52).
+        query = "from `My T` order by x limit 2 union all from `My T` where x > 2"
+        columns, rows = self._rows(query)
+        assert columns == ["x", "y"] and sorted(rows) == [(1, 10), (2, 20), (3, 30)]
+        (sql,) = asql.transpile(query, write="postgres")
+        assert sql.count('FROM "My T"') == 2 and sql.count("ORDER BY") == 1
+
+    def test_a_where_before_a_join_to_a_quoted_subquery_in_order(self) -> None:
+        # `auto_qualify._collect_joined_tables`: the source's name as the
+        # query reads it (PR 52), for a source that is a subquery (PR 54).
+        query = (
+            "from (from t order by x limit 2) as `My S` where y > 10 "
+            "& u on `My S`.x = u.x select `My S`.x, label"
+        )
+        assert self._rows(query) == (["x", "label"], [(2, "b")])
+        (sql,) = asql.transpile(query, write="postgres")
+        assert 'WHERE "My S".y > 10' in sql
