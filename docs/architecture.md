@@ -22,7 +22,23 @@ the visual editor see the parse-stage passes too.
 
 ## Core and standard library
 
-The code is in two layers.
+The code is in three layers, and each imports only the ones before it:
+
+```
+asql/core/      the plugin framework
+   ↑
+asql/dialect/   the skeleton: tokenizer, pipeline parser, staging, writers
+   ↑
+asql/stdlib/    the language, registered through the framework's hooks
+```
+
+`asql/dialect/` imports nothing from `asql/stdlib/`. The standard library
+builds its registry and installs it in the skeleton, where
+`asql/stdlib/__init__.py` ends (`asql.dialect.dialect.install`); `import asql`
+imports both, so the dialect always has its language.
+`tests/test_layering.py` reads every import of `asql/core/` and
+`asql/dialect/` (at the top of a module, inside a function or under
+`TYPE_CHECKING`) and fails on one that points up.
 
 **`asql/core/`** is the framework. It knows no ASQL syntax.
 
@@ -35,7 +51,7 @@ The code is in two layers.
 | `passes.py` | Ordering passes by their `after` / `before` constraints, and running them |
 | `macros.py` | Template functions: `def` and `plugin.macro` |
 | `provenance.py` | `Origin`: what the user wrote, recorded on the node it expanded to; `StepOrigin`: the step that filled a part of a `SELECT` |
-| `steps.py` | `Stage`: one `SELECT` as the slots its steps filled, for the writers. Records a `StepOrigin` after each step runs, and finds the step that writes a slot |
+| `steps.py` | `Stage`: one `SELECT` as the slots its steps filled, in the order of SQL's clauses, for the writers. Records a `StepOrigin` after each step runs, and finds the step that writes a slot |
 | `shapes.py` | `Shape`: a step described once (`"<n:number> by <key:ordering>"`), read, printed and kept in the JSON from that |
 
 **`asql/stdlib/`** is the language, registered through those hooks.
@@ -59,6 +75,18 @@ The code is in two layers.
 user's plugins extend it: `ASQL.with_plugins([...])` builds a dialect subclass
 whose parser tables come from the extended registry.
 
+What is installed is a `Language` (`asql/dialect/language.py`): the registry,
+and three functions of the standard library that the skeleton's own code
+calls and that are no hook of a registration (the names auto-aliasing gives
+a stage's columns, for the staging rules; the same written on a tree, and a
+tree with its carried orders written out, for the writers). The skeleton asks
+for them through `language.installed()`.
+
+The diagnostics the parser, the staging rules and the writers raise are
+declared beside them, in `asql/dialect/diagnostics.py`; the standard library
+registers them with its own (`asql/stdlib/diagnostics/skeleton.py`), so the
+registry lists every code.
+
 ## The parser
 
 `ASQLParser` subclasses sqlglot's parser. What it keeps for itself is the
@@ -75,6 +103,9 @@ pipeline skeleton:
 
 `asql/dialect/staging.py` holds what the parser and the steps share: the
 stage markers on a query, the CTE helpers and the list and condition readers.
+It also has `PipelineStage`, the `Stage` the writers walk: the slots in the
+order a pipeline reads them where that is not SQL's (an `order by` written
+before the projection).
 A stage closes over the tables it read: when a statement is parsed,
 `repoint_stage_references` points a later `orders.amount` at the stage's
 column `amount`, and raises when the stage does not output it.
@@ -206,6 +237,7 @@ that needs its own ASQL spelling gets one through the `spelling` hook.
 | `tests/test_visual_roundtrip.py` | ASQL → JSON → ASQL keeps a query's meaning, on three dialects |
 | `tests/test_asql_output_keeps_meaning.py` | Every query of that corpus printed as ASQL, and its SQL read back as ASQL and through the JSON, compiles to the same query; what does not is listed with its reason |
 | `tests/test_baseline.py` | Compiler output for the round-trip corpus against a recorded baseline. A difference is to be assessed, not assumed wrong |
+| `tests/test_layering.py` | `asql/core/` imports nothing of the dialect or the language, and `asql/dialect/` nothing of `asql/stdlib/` |
 | `tests/test_docs_examples.py`, `tests/test_docs_execute.py` | Every runnable docs example compiles and executes |
 | `tests/test_schema_sync.py`, `tests/test_ui_metadata_generated.py` | The editor metadata covers what the registry registers, and the committed file is what the registry gives |
 | `tests/test_settings_registry.py` | The settings objects and the config file read names, defaults and validation from the registered settings |

@@ -51,6 +51,9 @@ recipes pin the locked environment (`uv run --all-extras --locked`).
 
 ## Where things live
 
+- The three packages below import one way, `asql/core/` ← `asql/dialect/` ←
+  `asql/stdlib/`; `tests/test_layering.py` fails on an import that points up
+  (also one inside a function or under `TYPE_CHECKING`).
 - `asql/core/` is the plugin framework: `Plugin`, `Registry`, the hook records
   (`FunctionDef`, `StepDef`, `OperatorDef`, `PassDef`, `Setting`), `Context`
   and the pass runner. It knows no ASQL syntax.
@@ -75,7 +78,11 @@ recipes pin the locked environment (`uv run --all-extras --locked`).
 - `asql/dialect/` is the sqlglot dialect: `tokenizer.py`, `parser.py` (the
   FROM-first pipeline skeleton and the dispatchers that consult the
   registry), `staging.py` (what the parser and the steps share),
-  `generator.py` (SQL → ASQL).
+  `generator.py` (SQL → ASQL), `diagnostics.py` (the codes those raise) and
+  `language.py` (the language installed in it: `asql/stdlib/__init__.py`
+  builds the registry and calls `asql.dialect.dialect.install`; the skeleton
+  never imports `asql.stdlib`). What the skeleton needs of the language is a
+  registration it looks up or a field of `Language`, not an import.
 - `asql/visual_dialect/generator.py` turns the AST into the Visual ASQL JSON;
   `asql/json_schema.py` turns that JSON back into ASQL text. The pair must be
   lossless: `tests/test_visual_roundtrip.py` is the contract.
@@ -120,7 +127,8 @@ summary and add a scenario.
 ## How to make a change
 
 1. **Write the test first and watch it fail.** Parser and compiler changes get
-   a case in the matching `tests/test_*.py`; anything that affects
+   a case in the matching `tests/test_*.py` (a test file is named after the
+   feature it tests, never after the audit, review or PR that found the bug); anything that affects
    ASQL → JSON → ASQL gets a case in `tests/test_visual_roundtrip.py`
    (it checks all three dialects). Playground examples are also corpora, so a
    new syntax usually deserves an example.
