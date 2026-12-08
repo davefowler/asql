@@ -13,8 +13,13 @@ from sqlglot.optimizer.scope import find_all_in_scope
 from sqlglot.transforms import eliminate_window_clause
 
 from asql.core.diagnostics import Declared, DiagnosticDef
+from asql.core.hooks import has_aggregates
 from asql.core.macros import nested_too_deeply
-from asql.dialect.staging import ORDER_BEFORE_PROJECTION
+from asql.dialect.staging import (
+    HIDES_HELPERS_OF,
+    ORDER_BEFORE_PROJECTION,
+    stage_order,
+)
 from asql.errors import ASQLCompilationError
 from asql.functions import ALIAS_FUNC_META, unit_function_arg
 
@@ -288,6 +293,9 @@ class ASQLGenerator(Generator):
     - Pipeline-style formatting with newlines between stages
     """
 
+    # Set while a statement whose carried orders are written out is printed.
+    _written_out = False
+
     def generate(self, expression: exp.Expr, copy: bool = True) -> str:
         try:
             return super().generate(expression, copy=copy)
@@ -431,7 +439,11 @@ class ASQLGenerator(Generator):
         nulls = _null_ordering(expression)
 
         if expression.args.get("desc"):
-            if descending_style == "prefix":
+            # A position is written `2 desc`, as SQL has it.
+            position = (
+                isinstance(expression.this, exp.Literal) and expression.this.is_int
+            )
+            if descending_style == "prefix" and not position:
                 return f"-{col}{nulls}"
             return f"{col} DESC{nulls}"
         return f"{col}{nulls}"
@@ -491,7 +503,8 @@ class ASQLGenerator(Generator):
         from cte
 
         `stash as` has nowhere to put RECURSIVE, a column list or
-        [NOT] MATERIALIZED, so a WITH clause that uses one keeps SQL's shape,
+        [NOT] MATERIALIZED, and after a set operation it names the last
+        branch: a WITH clause that has one keeps SQL's shape,
         which ASQL also reads:
 
         with recursive cte(n) as (
@@ -507,31 +520,99 @@ class ASQLGenerator(Generator):
                     "Track the path in a column of the CTE.",
                 )
         ctes = [cte for cte in expression.expressions if isinstance(cte, exp.CTE)]
-        if expression.args.get("recursive") or any(
-            cte.args["alias"].columns or cte.args.get("materialized") is not None
-            for cte in ctes
-        ):
+        if _kept_in_sql_shape(expression):
             return self.maybe_comment(
                 self._with_clause_sql(expression, ctes), expression, separated=True
             )
 
         cte_parts: list[str] = []
-
+        previous: exp.CTE | None = None
+        named: str | None = None  # the stash that names `previous`'s rows
         for cte in ctes:
-            cte_alias = cte.alias
-            cte_query = cte.this
-
-            # Generate the inner query
-            inner_sql = self.sql(cte_query)
-
-            # Format as: inner_query stash as cte_name
-            cte_name = self.sql(cte.args["alias"], "this") if cte_alias else ""
-            cte_parts.append(f"{inner_sql} stash as {cte_name}")
-
+            name = self.sql(cte.args["alias"], "this")
+            if previous is not None and self._names_the_rows_of(cte, previous):
+                # `stash as s` of rows sorted by a key they do not have: the
+                # pipeline goes on from the compiler's stage, `s` is its rows.
+                # Printed as the user wrote it, `... stash as s` and the steps
+                # after it, which read back the same (see `stash`).
+                stage = self.sql(previous.args["alias"], "this")
+                cte_parts[-1] = cte_parts[-1].removesuffix(f" stash as {stage}")
+                cte_parts[-1] += f" stash as {name}"
+                named = cte.alias
+                continue  # the steps after it go on from `previous`
+            if self._goes_on_from(cte.this, previous, named):
+                steps = self._steps_after(cte.this)
+                cte_parts[-1] += f"\n{steps} stash as {name}"
+            else:
+                cte_parts.append(self._stash_sql(cte))
+            previous = cte
+            named = None
         result = "\n\n".join(cte_parts)
 
         # Preserve comments from the WITH clause (e.g., header comments before CTEs)
         return self.maybe_comment(result, expression, separated=True)
+
+    def _stash_sql(self, cte: exp.CTE) -> str:
+        """`inner query stash as name`."""
+        name = self.sql(cte.args["alias"], "this") if cte.alias else ""
+        return f"{self.sql(cte.this)} stash as {name}"
+
+    @staticmethod
+    def _names_the_rows_of(cte: exp.CTE, previous: exp.CTE) -> bool:
+        """`cte` is what `stash as s` names when the rows were sorted by a
+        key they do not have (`staging.HIDES_HELPERS_OF`): the rows of the
+        stage `previous`, which the pipeline goes on reading."""
+        return (
+            isinstance(cte.this, exp.Select)
+            and cte.this.meta.get(HIDES_HELPERS_OF) == previous.alias
+        )
+
+    @classmethod
+    def _stage_continued(cls, ctes: list[exp.CTE]) -> exp.CTE | None:
+        """The CTE a SELECT after `ctes` goes on from: the last, or the one
+        before it when the last names its rows (`_names_the_rows_of`)."""
+        if len(ctes) > 1 and cls._names_the_rows_of(ctes[-1], ctes[-2]):
+            return ctes[-2]
+        return ctes[-1] if ctes else None
+
+    @staticmethod
+    def _goes_on_from(
+        select: exp.Expr, cte: exp.CTE | None, named: str | None = None
+    ) -> bool:
+        """Whether `select` is printed as the steps after `cte`, in one
+        pipeline with it: `select` reads the rows of the stage `cte` (one
+        the compiler closed, or a `stash as` of the user's) in their order
+        (`staging.ORDER_OF_STAGE`). Printed as `stash as name` and the
+        steps after it, the order is recorded again when the text is read;
+        `from name` would start a pipeline over a table, whose rows have
+        no order. `named`: the `stash as` that names `cte`'s rows, which
+        `select` reads `cte` as (`FROM __tmp1 AS s`)."""
+        if not isinstance(select, exp.Select) or not isinstance(cte, exp.CTE):
+            return False
+        from_ = select.args.get("from_")
+        name = stage_order(select)
+        return (
+            name is not None
+            and cte.alias == name
+            and not cte.args["alias"].columns
+            and cte.args.get("materialized") is None
+            and from_ is not None
+            and isinstance(from_.this, exp.Table)
+            and from_.this.name == name
+            and (not from_.this.alias or from_.this.alias == named)
+            and not from_.this.db
+        )
+
+    def _steps_after(self, select: exp.Select) -> str:
+        """`select` without its `from` line: the steps that go on from it."""
+        before, self._no_from = self._no_from, select
+        try:
+            return self.sql(select)
+        finally:
+            self._no_from = before
+
+    # The SELECT `select_sql` prints without its `from` line.
+    _no_from: exp.Select | None = None
 
     def _with_clause_sql(self, expression: exp.With, ctes: list[exp.CTE]) -> str:
         """`with [recursive] name(columns) as [materialized] ( query ), ...`."""
@@ -584,6 +665,24 @@ class ASQLGenerator(Generator):
                 )
                 raise no_spelling(name, "Keep this query in SQL.")
 
+        with_ = expression.args.get("with_")
+        if not self._written_out and (
+            (with_ is not None and _kept_in_sql_shape(with_))
+            or reads_a_subquery_in_order(expression)
+        ):
+            # No pipeline goes on from a stage there (nor from a subquery a
+            # plugin's step read), so the order a SELECT reads one in is
+            # written out, as the compiler writes it.
+            from asql.stdlib.rewrites.carried_order import written_out
+
+            written, _ = written_out(expression, self._get_setting("schema"))
+            if written is not expression:
+                self._written_out = True
+                try:
+                    return self.select_sql(t.cast(exp.Select, written))
+                finally:
+                    self._written_out = False
+
         joins = expression.args.get("joins") or []
         if expression.args.get("windows") or any(j.args.get("using") for j in joins):
             # Rewritten on a copy: `generate(copy=False)` prints the caller's tree.
@@ -606,15 +705,29 @@ class ASQLGenerator(Generator):
         # Build FROM clause first
         parts: list[str] = []
 
+        ctes = (
+            [cte for cte in with_.expressions if isinstance(cte, exp.CTE)]
+            if with_
+            else []
+        )
+        last = self._stage_continued(ctes)
+        named = ctes[-1].alias if last is not None and last is not ctes[-1] else None
+        explicit = with_ is not None and _kept_in_sql_shape(with_)
+        continued = (
+            not explicit and self._goes_on_from(expression, last, named)
+            if with_
+            else False
+        )
         # Handle CTEs first if present (separated by blank lines)
         if with_:
             cte_sql = self.with_sql(with_)
             parts.append(cte_sql)
-            # Add blank line separator before main query
-            parts.append("")
+            if not continued:
+                # Add blank line separator before main query
+                parts.append("")
 
         # FROM clause - output "from table"
-        if from_:
+        if from_ and not continued and expression is not self._no_from:
             table_sql = self.sql(from_.this)  # Get just the table expression
             parts.append(f"from {table_sql}")
 
@@ -629,7 +742,15 @@ class ASQLGenerator(Generator):
 
         # DISTINCT ON keeps one row per key: a dedupe step, before or after
         # the projection depending on which columns it reads.
-        dedupe = self._distinct_on_step(expression) if distinct else None
+        # The row kept is the first in the order of the stage it reads,
+        # which the compiler writes (`carried_order`): `distinct on` as it
+        # was written.
+        carried_on = self._carried_distinct_on(expression)
+        dedupe = (
+            self._distinct_on_step(expression)
+            if distinct and carried_on is None
+            else None
+        )
         if dedupe and dedupe[1]:
             parts.append(dedupe[0])
 
@@ -654,8 +775,16 @@ class ASQLGenerator(Generator):
         )
 
         distinct_keyword = ""
-        if distinct and not distinct.args.get("on"):
+        # A QUALIFY runs before the DISTINCT; in a pipeline a `qualify`
+        # after `select distinct` would read the distinct rows instead.
+        distinct_after = bool(distinct and not distinct.args.get("on") and qualify)
+        if distinct and not distinct.args.get("on") and not distinct_after:
             distinct_keyword = "distinct "
+        if carried_on is not None:
+            if is_select_star:
+                parts.append(carried_on)
+            else:
+                distinct_keyword = f"{carried_on} "
 
         # An `order by` written before the select reads the input columns,
         # and is printed where it was written: after the select its keys
@@ -682,6 +811,8 @@ class ASQLGenerator(Generator):
         # QUALIFY filters on window functions, after the projection's aliases exist
         if qualify:
             parts.append(f"qualify {self.sql(qualify.this)}")
+        if distinct_after:
+            parts.append("distinct")
         if dedupe and not dedupe[1]:
             parts.append(dedupe[0])
 
@@ -737,7 +868,7 @@ class ASQLGenerator(Generator):
                     dx.SQL_ALL_SHORTHAND,
                     value,
                 )
-            if not value.find(exp.AggFunc):
+            if not has_aggregates(value):
                 keys.append(self.sql(value))
         return keys
 
@@ -791,6 +922,16 @@ class ASQLGenerator(Generator):
             )
         return self.sql(limit, "expression")
 
+    def _carried_distinct_on(self, select: exp.Select) -> str | None:
+        """`distinct on (keys)` of a SELECT that reads its stage in order and
+        has no ORDER BY of its own; None for any other."""
+        distinct = select.args.get("distinct")
+        on = distinct.args.get("on") if isinstance(distinct, exp.Distinct) else None
+        if on is None or select.args.get("order") or not stage_order(select):
+            return None
+        keys = list(on.expressions) if isinstance(on, exp.Tuple) else [on]
+        return f"distinct on ({', '.join(self.sql(key) for key in keys)})"
+
     def _distinct_on_step(self, select: exp.Select) -> tuple[str, bool] | None:
         """`SELECT DISTINCT ON (keys) ... ORDER BY keys, tie_breaks` as a step.
 
@@ -838,7 +979,7 @@ class ASQLGenerator(Generator):
         plain = not (
             select.args.get("group")
             or select.args.get("having")
-            or any(p.find(exp.Window, exp.AggFunc) for p in select.expressions)
+            or any(p.find(exp.Window) or has_aggregates(p) for p in select.expressions)
         )
         if plain and not any(
             not column.table and column.name.lower() in computed for column in read
@@ -962,3 +1103,24 @@ def bind(cls: type[ASQLGenerator], registry: Registry) -> None:
         **Generator.TRANSFORMS,
         **{node: _spelling(fn) for node, fn in registry.spellings().items()},
     }
+
+
+def reads_a_subquery_in_order(select: exp.Select) -> bool:
+    """Whether `select` reads, in its order, the rows of a subquery of its
+    FROM (a plugin's step that wrapped the query it was given)."""
+    from asql.dialect import staging
+
+    name = stage_order(select)
+    stage = staging.find_stage(select, name) if name else None
+    return stage is not None and not isinstance(stage.parent, exp.CTE)
+
+
+def _kept_in_sql_shape(with_: exp.With) -> bool:
+    """A WITH clause ASQL prints in SQL's shape (see `with_sql`)."""
+    return bool(with_.args.get("recursive")) or any(
+        cte.args["alias"].columns
+        or cte.args.get("materialized") is not None
+        # `stash as` after a set operation would name its last branch only
+        or isinstance(cte.this, exp.SetOperation)
+        for cte in with_.expressions
+    )

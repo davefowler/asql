@@ -31,6 +31,7 @@ pasted verbatim.
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import typing as t
 from typing import TypeGuard
@@ -45,8 +46,19 @@ from asql.core import Registry
 from asql.core.macros import nested_too_deeply
 from asql.core.provenance import DEFINITIONS_META, SETTINGS_META, origin_of
 from asql.dialect import ASQL
-from asql.dialect.generator import ASQLGenerator, trunc_sql
-from asql.dialect.staging import AUTO_CTE_RE, ORDER_BEFORE_PROJECTION
+from asql.dialect.generator import (
+    ASQLGenerator,
+    reads_a_subquery_in_order,
+    trunc_sql,
+)
+from asql.dialect.staging import (
+    AUTO_CTE_RE,
+    CARRIED_HELPERS,
+    CARRIED_KEY,
+    HIDES_HELPERS_OF,
+    ORDER_BEFORE_PROJECTION,
+    stage_order,
+)
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 from asql.functions import (
@@ -134,8 +146,29 @@ class _TextGenerator(ASQLGenerator):
     which nests inside parentheses where the pipeline form does not.
     """
 
-    select_sql = Generator.select_sql
     with_sql = Generator.with_sql
+    # `* EXCLUDE (...)`, which the ASQL parser reads (not BigQuery's EXCEPT)
+    STAR_EXCEPT = "EXCLUDE"
+
+    def select_sql(self, expression: exp.Select) -> str:
+        # An `order by` written before the projection reads the input
+        # columns; after SQL's SELECT a name reads the alias first
+        # (`SELECT -x AS x ... ORDER BY x`), so it is qualified.
+        order = expression.args.get("order")
+        if order is not None and order.meta.get(ORDER_BEFORE_PROJECTION):
+            expression = _order_reads_input(expression)
+        return Generator.select_sql(self, expression)
+
+    def group_sql(self, expression: exp.Group) -> str:
+        # `group by month(d) as m` holds its alias until a pass resolves it
+        # (to `GROUP BY m`, the SELECT's column): SQL's GROUP BY has no AS.
+        if any(isinstance(each, exp.Alias) for each in expression.expressions):
+            expression = expression.copy()
+            for each in list(expression.expressions):
+                if isinstance(each, exp.Alias):
+                    each.replace(exp.column(each.args["alias"].copy()))
+        return Generator.group_sql(self, expression)
+
     from_sql = Generator.from_sql
     join_sql = Generator.join_sql
     ordered_sql = Generator.ordered_sql
@@ -204,6 +237,63 @@ class _TextGenerator(ASQLGenerator):
         return super().sql(expression, key, comment)
 
     TRANSFORMS: t.ClassVar[dict[type[exp.Expr], t.Callable[..., str]]] = {}
+
+
+def _inside_a_query(node: exp.Expr, top: exp.Expr) -> bool:
+    """Whether a query below `top` holds `node`."""
+    parent = node.parent
+    while parent is not None and parent is not top:
+        if isinstance(parent, exp.Query):
+            return True
+        parent = parent.parent
+    return False
+
+
+class _WholeStatement(Exception):
+    """The statement is carried as one piece of text (see `_raw_pipeline`)."""
+
+
+def _reads_a_column_added(tree: exp.Expr) -> bool:
+    """Whether a SELECT in `tree` sorts by a column the compiler added to the
+    stage it reads (`carried_order`)."""
+    return any(
+        isinstance(order := select.args.get("order"), exp.Order)
+        and bool(order.meta.get(CARRIED_HELPERS))
+        for select in tree.find_all(exp.Select)
+    )
+
+
+def _adds_a_column(tree: exp.Expr) -> bool:
+    """Whether a SELECT in `tree` returns a column the compiler added for a
+    stage that reads it in order (`staging.carried_key`)."""
+    return any(
+        projection.meta.get(CARRIED_KEY)
+        for select in tree.find_all(exp.Select)
+        for projection in select.expressions
+    )
+
+
+def _order_reads_input(select: exp.Select) -> exp.Select:
+    """A copy of `select` whose ORDER BY keys that name one of its aliases
+    (other than the column itself) read the FROM relation's column."""
+    source = select.args.get("from_")
+    relation = source.this.alias_or_name if source is not None else ""
+    shadowed = {
+        projection.alias
+        for projection in select.expressions
+        if isinstance(projection, exp.Alias)
+        and not (
+            isinstance(projection.this, exp.Column)
+            and projection.this.name == projection.alias
+        )
+    }
+    if not relation or not shadowed:
+        return select
+    select = select.copy()
+    for column in select.args["order"].find_all(exp.Column):
+        if not column.table and column.name in shadowed:
+            column.set("table", exp.to_identifier(relation))
+    return select
 
 
 def _visual_trunc_sql(generator: Generator, expression: exp.DateTrunc) -> str:
@@ -284,6 +374,8 @@ class VisualASQLGenerator(Generator):
         self._schema = schema
         # ids of the nodes whose comments a transform already carries
         self._commented: set[int] = set()
+        # each node as the compiler writes it out (`carried_order.written_out`)
+        self._written: dict[int, exp.Expr] = {}
         self._text_generator = self.TEXT_GENERATOR(
             dialect=_TEXT_DIALECT, comments=False
         )
@@ -304,7 +396,15 @@ class VisualASQLGenerator(Generator):
 
         # Build JSON structure (always an array)
         self._commented = set()
-        result = self._build_pipelines(expression)
+        from asql.stdlib.rewrites.carried_order import written_out
+
+        # What each node is with the carried orders written out: the SQL
+        # text the JSON carries has no stage to go on from (`_written`).
+        self._written = written_out(expression, self._schema)[1]
+        try:
+            result = self._build_pipelines(expression)
+        except _WholeStatement:
+            result = [self._raw_pipeline(expression, with_emitted=False)]
         if result and (leftover := self._take_comments(expression)):
             # On a node no transform stands for (the set operation itself).
             result[-1].setdefault("comments", []).extend(leftover)
@@ -328,8 +428,28 @@ class VisualASQLGenerator(Generator):
     # Text helpers
     # ------------------------------------------------------------------
 
+    def _queries_written(self, expr: exp.Expr) -> exp.Expr:
+        """`expr` with each query in it as the compiler writes it out; the
+        rest (a modelled pipeline's own `s.*`) as it is."""
+        if isinstance(expr, exp.Query):
+            return self._written.get(id(expr), expr)
+        copy = expr.copy()
+        outermost = [
+            (copied, written)
+            for original, copied in zip(expr.walk(), copy.walk(), strict=True)
+            if isinstance(original, exp.Query)
+            and (written := self._written.get(id(original))) is not None
+            and not _inside_a_query(original, expr)
+        ]
+        for copied, written in outermost:
+            copied.replace(written.copy())
+        return copy
+
     def _text(self, expr: exp.Expr) -> str:
-        """ASQL text for a node, as pasted verbatim by json_to_asql."""
+        """ASQL text for a node, as pasted verbatim by json_to_asql: with
+        the carried orders in it written out (`_written`)."""
+        if self._written and expr.find(exp.Query) is not None:
+            expr = self._queries_written(expr)
         return self._text_generator.generate(expr, copy=False).strip()
 
     def _raw(self, expr: exp.Expr) -> dict[str, t.Any]:
@@ -394,10 +514,25 @@ class VisualASQLGenerator(Generator):
             # `recurse` / WITH RECURSIVE has no pipeline form.
             return [self._raw_pipeline(expression, with_emitted=False)]
         known_ctes: set[str] = set()
+        # A stage read on under the name a `stash as` gave its rows
+        # (`_names_the_rows`): stage name → that name.
+        renamed: dict[str, str] = {}
+        selects: list[exp.Expr | None] = []
         if with_clause:
             for cte in with_clause.expressions:
                 cte_name = cte.alias
                 cte_query = cte.this
+                previous = pipelines[-1] if pipelines else None
+                if previous is not None and self._names_the_rows(cte, previous):
+                    # `... stash as s` of rows sorted by a key they do not
+                    # have: one pipeline, `s`, which the steps after it go on
+                    # from (the compiler's stage is made again when the
+                    # text is read).
+                    stage = str(previous.get("_cte"))
+                    previous["name"] = self._alias_name(cte)
+                    renamed[stage] = str(previous["name"])
+                    known_ctes.add(cte_name)
+                    continue
                 if isinstance(cte_query, exp.Select):
                     pipeline = self._build_single_pipeline(
                         cte_query, cte_name, frozenset(known_ctes)
@@ -405,7 +540,9 @@ class VisualASQLGenerator(Generator):
                 else:
                     pipeline = self._raw_pipeline(cte_query)
                 pipeline["name"] = self._alias_name(cte)
+                pipeline["_cte"] = cte_name
                 pipelines.append(pipeline)
+                selects.append(cte_query)
                 known_ctes.add(cte_name)
 
         # Handle set operations (UNION, INTERSECT, EXCEPT)
@@ -426,10 +563,71 @@ class VisualASQLGenerator(Generator):
             )
             pipeline["name"] = None  # Final output pipeline
             pipelines.append(pipeline)
+            selects.append(expression)
         else:
             pipelines.append(self._raw_pipeline(expression))
+            selects.append(None)
 
+        self._mark_continuations(pipelines, selects, renamed)
+        if any(
+            pipeline.get("raw") and not previous.get("set_operation")
+            for previous, pipeline in itertools.pairwise(pipelines)
+        ):
+            # SQL text after a pipeline is read as its steps (`select ...`):
+            # the whole statement is the text then.
+            raise _WholeStatement
+        for pipeline in pipelines:
+            pipeline.pop("_cte", None)
         return pipelines
+
+    @staticmethod
+    def _names_the_rows(cte: exp.CTE, previous: dict[str, t.Any]) -> bool:
+        """`cte` is what `stash as s` names when the rows were sorted by a
+        key they do not have (`staging.HIDES_HELPERS_OF`): the rows of the
+        stage `previous` is the pipeline of."""
+        return (
+            isinstance(cte.this, exp.Select)
+            and previous.get("_cte") is not None
+            and cte.this.meta.get(HIDES_HELPERS_OF) == previous.get("_cte")
+        )
+
+    @staticmethod
+    def _mark_continuations(
+        pipelines: list[dict[str, t.Any]],
+        selects: list[exp.Expr | None],
+        renamed: dict[str, str],
+    ) -> None:
+        """Say which pipelines are the steps after the one before them.
+
+        A pipeline that reads the stage just before it is printed as more
+        steps of that pipeline (`json_to_asql`), which reads its rows in the
+        order they were sorted in. One that reads them as a table, in no
+        order (`stash as s`, then `from s ...`), is marked `"continues":
+        false`: printed as the steps after `stash as s`, it would be sorted.
+        """
+        for index in range(1, min(len(pipelines), len(selects))):
+            select = selects[index]
+            pipeline = pipelines[index]
+            from_ = pipeline.get("from")
+            if not isinstance(select, exp.Select) or not isinstance(from_, dict):
+                continue
+            table = from_.get("table")
+            if table in renamed:
+                from_["table"] = table = renamed[table]
+                if from_.get("alias") == table:
+                    # `FROM __tmp1 AS s`: the stage read as the name the
+                    # stash gave its rows, which `s` now is.
+                    from_["alias"] = None
+            previous = pipelines[index - 1]
+            if not previous.get("name") or table != previous.get("name"):
+                continue
+            stage = selects[index - 1]
+            sorted_stage = isinstance(stage, exp.Select) and (
+                stage.args.get("order") is not None or stage_order(stage) is not None
+            )
+            order = stage_order(select)
+            if sorted_stage and (order is None or renamed.get(order, order) != table):
+                pipeline["continues"] = False
 
     def _raw_pipeline(
         self, expression: exp.Expr, with_emitted: bool = True
@@ -439,7 +637,10 @@ class VisualASQLGenerator(Generator):
         ``with_emitted`` is False when the statement's CTEs were not turned
         into pipelines of their own, so the text has to keep its WITH.
         """
-        body = expression
+        # A SELECT that reads a stage in its order says so in the text, which
+        # is read on its own: as the compiler writes it (`... ORDER BY
+        # __tmp1.x`, with any column the key needs).
+        body = self._written.get(id(expression), expression)
         with_ = None
         if (
             with_emitted
@@ -448,8 +649,16 @@ class VisualASQLGenerator(Generator):
         ):
             # The CTEs were already emitted as their own pipelines.
             with_ = expression.args["with_"]
-            body = expression.copy()
+            body = body.copy()
             body.set("with_", None)
+        if (
+            with_emitted
+            and body is not expression
+            and (_reads_a_column_added(body) or _adds_a_column(body))
+        ):
+            # A column added to a stage, or read from one, that another
+            # pipeline of the JSON stands for without it.
+            raise _WholeStatement
         text = self._text(body)
         pipeline: dict[str, t.Any] = {
             "name": None,
@@ -544,6 +753,10 @@ class VisualASQLGenerator(Generator):
         generated name (`__tmpN`) marks a stage the pipeline closed itself.
         ``known_ctes`` are the CTEs defined before it in the statement.
         """
+        if reads_a_subquery_in_order(expression):
+            # The rows of a subquery (a plugin's step), read in its order:
+            # the text, with the ORDER BY the compiler writes.
+            return self._raw_pipeline(expression)
         unsupported_args = [
             key
             for key, value in expression.args.items()
@@ -699,12 +912,6 @@ class VisualASQLGenerator(Generator):
             ):
                 select_transforms[0]["comments"] = comments
 
-        if distinct:
-            transform = {"type": "distinct", "output_columns": current_columns.copy()}
-            if comments := self._take_comments(distinct):
-                transform["comments"] = comments
-            transforms.append(transform)
-
         # HAVING / QUALIFY - columns unchanged
         for key in ("having", "qualify"):
             if key == "qualify" and sample_stage and sample_stage.get("per"):
@@ -718,6 +925,14 @@ class VisualASQLGenerator(Generator):
                 if comments := self._take_comments(clause):
                     transform["comments"] = comments
                 transforms.append(transform)
+
+        # After HAVING and QUALIFY, which SQL runs first: a `distinct` before
+        # them would have them read the distinct rows.
+        if distinct:
+            transform = {"type": "distinct", "output_columns": current_columns.copy()}
+            if comments := self._take_comments(distinct):
+                transform["comments"] = comments
+            transforms.append(transform)
 
         if sample_stage and not sample_stage.get("per"):
             # ORDER BY RANDOM() LIMIT N belong to the sample stage

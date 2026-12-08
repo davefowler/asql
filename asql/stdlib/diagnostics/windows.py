@@ -36,26 +36,25 @@ WINDOW_NEEDS_ORDER = plugin.diagnostic(
 
 WINDOW_ORDER_COLUMN_DROPPED = plugin.diagnostic(
     "ERR-WINDOW-ORDER-COLUMN-DROPPED",
-    title="The ordering a window needs is by a column a later step dropped",
+    title="The ordering a window needs is by a column its rows do not have",
     message=(
-        "{function} needs an ordering, and the `order by {order}` before it "
-        "is by a column that is not in the rows the function reads: a step "
-        "since then left it out or gave its name to another column"
+        "{function} needs an ordering, and the `order by {order}` of the query "
+        "its rows are read from is by a column those rows do not have"
     ),
     fix=(
-        "Keep `{order}` up to the step before the one that holds the "
-        "function, move the `order by` to just before that step, or write an "
+        "Keep `{order}` in the `select` of that query, write its steps in the "
+        "same pipeline as the function instead of in parentheses, or write an "
         "explicit `over (order by ...)` on the function."
     ),
     doc=(
         "A running or rolling window and `prior()` / `next()` take the "
-        "ordering of the rows they read. When an `order by` is followed by a "
-        "`select`, `except` or `group by` that leaves the ordering column out, "
-        "or by a step that puts another column under its name (`replace "
-        "created_at with amount`), and the window comes a step after that, "
-        "the column is gone from the rows it reads. The step that holds the "
-        "window may itself drop or rename over the column: the ordering was "
-        "written for the rows before it."
+        "ordering of the rows they read. In one pipeline the rows of each "
+        "step stay in the order of the `order by` before it, even past a "
+        "`select` or `except` that drops the column or a `replace` that "
+        "gives its name to another: the compiler carries the key along. The "
+        "rows of a query in parentheses (`from (from t order by d select "
+        "a) ...`) or of a stage read by its name are a table, and their "
+        "query's ordering can be taken only by a column they still have."
     ),
 )
 

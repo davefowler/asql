@@ -44,97 +44,6 @@ def _number(p: ASQLParser, after: str) -> exp.Expr:
     return t.cast(exp.Expr, number)
 
 
-def _output_column(projection: exp.Expr) -> exp.Column:
-    """The column a query that reads `projection`'s select names it by."""
-    name = projection.args.get("alias") if isinstance(projection, exp.Alias) else None
-    if name is None and isinstance(projection, exp.Column):
-        name = projection.this
-    if not isinstance(name, exp.Identifier):
-        name = exp.to_identifier(projection.alias_or_name)
-    return exp.Column(this=name.copy())
-
-
-def _stage_in_order(p: ASQLParser, query: exp.Query, step: str) -> exp.Query:
-    """Close `query` into a stage for a second `limit` or `offset`, which
-    cuts its rows in the order it had.
-
-    A stage has no order of its own, so the ordering is given again on the
-    query that reads it: `order by x limit 3 limit 2` is the first two of
-    the three by `x`. It has to be the ordering the stage sorted by:
-
-    - a key that is the same read against the stage's output (the column
-      itself, or the alias the key named) is repeated by name;
-    - a key of input columns the output does not hold under their names
-      (`order by x select -x as x`, `order by x select x * 2 as y`) is
-      computed in the stage as a column of its own (`_o`, or `_o2`, ...:
-      a name the query does not have), and the reading query selects the
-      stage's other columns and sorts by that one;
-    - where neither can be done the query is refused (`ERR-ORDER-NOT-KEPT`).
-
-    A random order is not given again: it would be drawn a second time.
-    """
-    order = query.args.get("order")
-    if order is None or not isinstance(query, exp.Select) or order.find(exp.Rand):
-        return p.close_stage(query)
-    reads_input = bool(order.meta.get(staging.ORDER_BEFORE_PROJECTION))
-    readings = [
-        staging.output_reading(query, ordered.this, reads_input)
-        for ordered in order.expressions
-    ]
-    outside = exp.Order(expressions=[ordered.copy() for ordered in order.expressions])
-    for column in outside.find_all(exp.Column):
-        column.set("table", None)
-    if all(reading == "name" for reading in readings):
-        staged = p.close_stage(query)
-        staged.set("order", outside)
-        return staged
-
-    def refuse(key: exp.Expr, why: str) -> t.NoReturn:
-        p.raise_coded(
-            dx.ORDER_NOT_KEPT,
-            error=ASQLCompilationError,
-            step=step,
-            key=key.sql(dialect=p.dialect),
-            why=why,
-        )
-
-    first = next(
-        ordered.this
-        for ordered, reading in zip(order.expressions, readings, strict=True)
-        if reading != "name"
-    )
-    if None in readings:
-        key = order.expressions[readings.index(None)].this
-        refuse(key, "it reads a column of the select and one the select leaves out")
-    if query.args.get("distinct"):
-        refuse(first, "the `distinct` rows do not have it")
-    if query.args.get("group"):
-        refuse(first, "the grouped rows do not have it")
-    projections = list(query.expressions)
-    if any(projection.is_star for projection in projections):
-        refuse(first, "the rows of a `*` do not have it under one name")
-    if not all(projection.alias_or_name for projection in projections):
-        refuse(first, "the select leaves it out, and has a column without a name")
-
-    carried: list[exp.Expr] = []
-    for ordered, kept, reading in zip(
-        order.expressions, outside.expressions, readings, strict=True
-    ):
-        if reading == "carry":
-            # A name nothing in the query reads or outputs, so far or (it
-            # is in the tree once added) for the next key.
-            name = staging.helper_name(query, "_o", p.setting("schema"))
-            carried.append(staging.carried_key(ordered.this, name))
-            kept.set("this", exp.column(name))
-            query.set("expressions", [*carried, *projections])
-    # The carried keys are marked: alias reuse does not offer them to the
-    # projections after them, nor read a name in them as an earlier alias.
-    staged = p.close_stage(query)
-    staged.set("expressions", [_output_column(each) for each in projections])
-    staged.set("order", outside)
-    return staged
-
-
 def limit(p: ASQLParser, query: exp.Query) -> exp.Query:
     """`limit N`. On a query that has a limit already it reads the rows that
     one kept, as any other step after a limit does: `limit 2 limit 10` is two
@@ -145,17 +54,32 @@ def limit(p: ASQLParser, query: exp.Query) -> exp.Query:
     limit_ = p._parse_limit(skip_limit_token=True)
     if limit_ is None:
         p.raise_coded(dx.MISSING_NUMBER, after="limit")
-    if query.args.get("limit"):
-        query = _stage_in_order(p, query, "limit")
+    if (
+        query.args.get("limit")
+        or query.meta.get(staging.PAGED_BY_STEP)
+        or (query.args.get("offset") and _is_a_share(limit_))
+    ):
+        query = p.close_stage(query)
     return query.limit(limit_, copy=False)
+
+
+def _is_a_share(limit_: exp.Expr | None) -> bool:
+    """`limit 50%`: a share of the rows it is given, not a count. Beside an
+    OFFSET, SQL takes the share of all the rows and skips after."""
+    options = limit_.args.get("limit_options") if limit_ is not None else None
+    return options is not None and bool(options.args.get("percent"))
 
 
 def offset(p: ASQLParser, query: exp.Query) -> exp.Query:
     """`offset N`. With the `limit` before or after it, it is SQL's pair
     (skip N, then keep); a second offset skips rows of what the first left."""
     number = _number(p, "offset")
-    if query.args.get("offset"):
-        query = _stage_in_order(p, query, "offset")
+    if (
+        query.args.get("offset")
+        or query.meta.get(staging.PAGED_BY_STEP)
+        or _is_a_share(query.args.get("limit"))
+    ):
+        query = p.close_stage(query)
     return query.offset(number, copy=False)
 
 
@@ -174,15 +98,31 @@ def order_by(p: ASQLParser, query: exp.Query) -> exp.Query:
 
 
 def select(p: ASQLParser, query: exp.Query) -> exp.Query:
-    """Parse SELECT clause."""
-    # Support `select distinct ...` inside ASQL SELECT stage
-    if p._match(TokenType.DISTINCT):
-        query = distinct(p, query)
+    """`select expression, ...`, or `select distinct ...`.
+
+    A projection of one row at a time may follow a `limit` or an `order by`.
+    One with an aggregate folds the rows so far as a `group by` does, and one
+    with a window function reads them all: `limit 3 select count(*)` counts
+    three rows. (Not the `select` of a `group by k`, which is that
+    grouping's projection.)
+    """
+    distinct_ = _parse_distinct(p) if p._match(TokenType.DISTINCT) else None
     expressions = p.parse_step_projections()
     if not expressions:
         p.raise_coded(
             dx.MISSING_EXPRESSION, what="at least one expression", after="select"
         )
+    if not query.args.get("group"):
+        if any(staging.has_aggregate(each) for each in expressions):
+            query = p.stage_for(query, "group")
+        elif any(each.find(exp.Window, *staging.WINDOW_ONLY) for each in expressions):
+            query = p.stage_for(query, "window")
+    if distinct_ is not None:
+        # `limit 2 select distinct a`: the distinct `a` of the two rows.
+        query = _past_a_distinct_on(p, p.stage_for(query, "distinct"))
+        if not distinct_.args.get("on"):
+            query = _without_an_order_it_loses(p, query, expressions)
+        query.set("distinct", distinct_)
 
     p.apply_star_column_override(expressions, staging.pipe_cte_output_columns(query))
 
@@ -191,17 +131,74 @@ def select(p: ASQLParser, query: exp.Query) -> exp.Query:
 
 def distinct(p: ASQLParser, query: exp.Query) -> exp.Query:
     """Parse DISTINCT / DISTINCT ON (...) for ASQL pipelines."""
-    if p._match(TokenType.ON):
-        on_columns = p._parse_wrapped_csv(p._parse_column)
-        if not on_columns:
-            p.raise_coded(
-                dx.MISSING_EXPRESSION, what="a column list", after="distinct on"
-            )
-        query.set("distinct", exp.Distinct(on=exp.Tuple(expressions=on_columns)))
-        return query
-
-    query.set("distinct", exp.Distinct())
+    distinct_ = _parse_distinct(p)
+    query = _past_a_distinct_on(p, query)
+    if not distinct_.args.get("on"):
+        query = _without_an_order_it_loses(p, query, query.expressions)
+    query.set("distinct", distinct_)
     return query
+
+
+def _without_an_order_it_loses(
+    p: ASQLParser, query: exp.Query, projections: t.Sequence[exp.Expr]
+) -> exp.Query:
+    """`query`, about to be made DISTINCT on `projections`, without an
+    ordering those rows cannot keep (`staging.distinct_keeps_order`): one
+    carried for a stage ends, and one written on the query stays in the
+    stage it is closed into."""
+    if query.args.get("order") is None and staging.stage_order(query) is not None:
+        # The ordering of the stage the rows are read from.
+        try:
+            carried = staging.ordering_of(t.cast(exp.Select, query))
+        except staging.OrderNotKept:
+            carried = None
+        if carried is None or not staging.distinct_keeps_order(carried, projections):
+            staging.end_stage_order(query)
+        return query
+    order = query.args.get("order")
+    if order is None or staging.distinct_keeps_order(order, projections):
+        return query
+    return p.close_stage(query, ordered=False)
+
+
+def _past_a_distinct_on(p: ASQLParser, query: exp.Query) -> exp.Query:
+    """`distinct on (k) distinct`: the second reads the row kept for each
+    `k`, so the first is closed into a stage. (A plain `distinct` before
+    another changes nothing the second would not, and stays.)"""
+    earlier = query.args.get("distinct")
+    if earlier is not None and earlier.args.get("on"):
+        return p.close_stage(query)
+    return query
+
+
+def _parse_distinct(p: ASQLParser) -> exp.Distinct:
+    """What follows the word `distinct`: nothing, or `on (column, ...)`."""
+    if not p._match(TokenType.ON):
+        return exp.Distinct()
+    on_columns = p._parse_wrapped_csv(p._parse_column)
+    if not on_columns:
+        p.raise_coded(dx.MISSING_EXPRESSION, what="a column list", after="distinct on")
+    return exp.Distinct(on=exp.Tuple(expressions=on_columns))
+
+
+def having(p: ASQLParser, query: exp.Query) -> exp.Query:
+    """`having condition`: a filter on the groups of the `group by` this
+    SELECT has. With none there are no groups, and a HAVING printed anyway
+    would be applied to a `group by` written after it."""
+    keyword = p._prev
+    condition = staging.condition(p, "having")
+    if not query.args.get("group"):
+        raise p.coded_error(
+            dx.HAVING_WITHOUT_GROUP,
+            token=keyword,
+            error=ASQLCompilationError,
+            found=(
+                "the rows it reads are those of a stage"
+                if staging.passthrough_cte_name(query)
+                else "there is none before it"
+            ),
+        )
+    return t.cast(exp.Select, query).having(condition, copy=False)
 
 
 def stash(p: ASQLParser, query: exp.Query) -> exp.Query:
@@ -219,7 +216,29 @@ def stash(p: ASQLParser, query: exp.Query) -> exp.Query:
     # eliminate_ctes to correctly handle the CTE reference.
     alias_name = alias.name
     passthrough = staging.passthrough_cte_name(query)
-    if passthrough is not None and AUTO_CTE_RE.fullmatch(passthrough):
+    # The pipeline closed that stage itself and no `stash as` named it, so
+    # nothing else reads it by its name. (`from __tmp1 stash as s`, a
+    # pipeline of its own, and `stash as __tmp1 stash as s` keep `__tmp1`
+    # for whatever reads it.)
+    own_stage = (
+        passthrough is not None
+        and AUTO_CTE_RE.fullmatch(passthrough) is not None
+        and bool(query.meta.get(staging.READS_ITS_STAGE))
+        and not query.meta.get(STASHED)
+    )
+    # `order by x select -x as x stash as s`: the rows are sorted by a key
+    # they do not have. The stage that carries it is the compiler's
+    # (`__tmp1`), `s` is those rows without the key's column, and the
+    # pipeline goes on reading `__tmp1`, in order. Not for a stage named as
+    # the compiler names its own: that is a compiled query printed back,
+    # and is the compiler's stage.
+    hides = not AUTO_CTE_RE.fullmatch(alias_name) and staging.needs_a_helper(query)
+    stashed: exp.Query
+    if own_stage and hides:
+        # The stage that carries the key is closed already.
+        stashed = query
+        _name_the_rows(stashed, alias_name)
+    elif own_stage:
         # `extend x as y stash as foo`: the extend already closed its stage
         # into __tmpN, so name that CTE instead of chaining `foo AS (SELECT *
         # FROM __tmpN)` behind it.
@@ -228,11 +247,35 @@ def stash(p: ASQLParser, query: exp.Query) -> exp.Query:
             "alias", exp.TableAlias(this=exp.to_identifier(alias_name))
         )
         query.args["from_"].this.set("this", exp.to_identifier(alias_name))
-        stashed: exp.Query = query
+        if staging.stage_order(query) == passthrough:
+            query.meta[staging.ORDER_OF_STAGE] = alias_name
+        stashed = query
+    elif hides:
+        stashed = p.close_stage(query)
+        _name_the_rows(stashed, alias_name)
     else:
         stashed = p.close_stage(query, alias_name)
     stashed.meta[STASHED] = True
     return stashed
+
+
+def _name_the_rows(stashed: exp.Query, name: str) -> None:
+    """Add `name AS (SELECT * FROM stage)` for the stage `stashed` reads in
+    order, as the rows of that stage without the columns the compiler gave
+    it to be sorted by (`staging.HIDES_HELPERS_OF`)."""
+    rows = stashed.copy()
+    rows.set("with_", None)
+    rows.meta.pop(staging.ORDER_OF_STAGE, None)
+    rows.meta[staging.HIDES_HELPERS_OF] = rows.args["from_"].this.name
+    named = exp.CTE(this=rows, alias=exp.TableAlias(this=exp.to_identifier(name)))
+    named.meta[staging.STAGE] = True
+    stashed.args["with_"].append("expressions", named)
+    # The pipeline goes on reading the stage as `name`: `s.id` after
+    # `stash as s` is a column of these rows.
+    stashed.args["from_"].this.set(
+        "alias", exp.TableAlias(this=exp.to_identifier(name))
+    )
+    stashed.meta[staging.STASHED_AS_IS] = stashed.sql()
 
 
 _JOIN = "orders.customer_id = customers.id"
@@ -314,34 +357,34 @@ def _clause(keyword: str, token: TokenType, parse: Step, **staging: t.Any) -> No
 
 # -- rows ---------------------------------------------------------------------
 
-_clause("WHERE", TokenType.WHERE, where)
+_clause("WHERE", TokenType.WHERE, where, writes=("where",))
 _clause(
     "DISTINCT",
     TokenType.DISTINCT,
     distinct,
-    reads_output=False,
+    writes=("distinct",),
 )
 
 # -- columns ------------------------------------------------------------------
 
 # A projection may follow a limit: it changes the columns, not the rows kept.
-_clause("SELECT", TokenType.SELECT, select, after_limit=True)
+_clause("SELECT", TokenType.SELECT, select, writes=("projection",))
 
 # -- grouping -----------------------------------------------------------------
 
-_clause("GROUP BY", TokenType.GROUP_BY, grouping.group_by)
+_clause("GROUP BY", TokenType.GROUP_BY, grouping.group_by, writes=("group",))
 # HAVING and QUALIFY complete the SELECT they follow.
 _clause(
     "HAVING",
     TokenType.HAVING,
-    lambda p, q: q.having(staging.condition(p, "having"), copy=False),
-    reads_output=False,
+    having,
+    writes=("having",),
 )
 _clause(
     "QUALIFY",
     TokenType.QUALIFY,
     lambda p, q: q.qualify(staging.condition(p, "qualify"), copy=False),
-    reads_output=False,
+    writes=("qualify",),
 )
 
 # -- ordering and paging ------------------------------------------------------
@@ -350,52 +393,64 @@ _clause(
     "ORDER BY",
     TokenType.ORDER_BY,
     order_by,
-    reads_output=False,
+    writes=("order",),
 )
 _clause(
     "LIMIT",
     TokenType.LIMIT,
     limit,
-    reads_output=False,
-    after_limit=True,
+    writes=(),
 )
 _clause(
     "OFFSET",
     TokenType.OFFSET,
     offset,
-    reads_output=False,
-    after_limit=True,
+    writes=(),
 )
 
 # -- joins --------------------------------------------------------------------
 
-_clause("JOIN", TokenType.JOIN, lambda p, q: joins.join(p, q, kind="INNER"))
+_JOINS: dict[str, t.Any] = {"writes": ("joins",)}
+
+_clause("JOIN", TokenType.JOIN, lambda p, q: joins.join(p, q, kind="INNER"), **_JOINS)
 _clause(
     "LEFT",
     TokenType.LEFT,
     lambda p, q: joins.join_kind(p, q, "LEFT", ("JOIN", "OUTER JOIN")),
+    **_JOINS,
 )
 _clause(
     "RIGHT",
     TokenType.RIGHT,
     lambda p, q: joins.join_kind(p, q, "RIGHT", ("JOIN", "OUTER JOIN")),
+    **_JOINS,
 )
 _clause(
     "FULL",
     TokenType.FULL,
     lambda p, q: joins.join_kind(p, q, "FULL OUTER", ("OUTER", "JOIN")),
+    **_JOINS,
 )
 _clause(
-    "CROSS", TokenType.CROSS, lambda p, q: joins.join_kind(p, q, "CROSS", ("JOIN",))
+    "CROSS",
+    TokenType.CROSS,
+    lambda p, q: joins.join_kind(p, q, "CROSS", ("JOIN",)),
+    **_JOINS,
 )
 
 # Symbolic joins: `&` inner, `&?` left, `?&` right, `?&?` full, `*` cross.
-_clause("ASQL_INNER_JOIN", TokenType.AMP, lambda p, q: joins.join(p, q, kind="INNER"))
-_clause("ASQL_QMARK_JOIN", TokenType.QMARK_AMP, joins.qmark_join)
+_clause(
+    "ASQL_INNER_JOIN",
+    TokenType.AMP,
+    lambda p, q: joins.join(p, q, kind="INNER"),
+    **_JOINS,
+)
+_clause("ASQL_QMARK_JOIN", TokenType.QMARK_AMP, joins.qmark_join, **_JOINS)
 _clause(
     "ASQL_FULL_JOIN",
     TokenType.PLACEHOLDER,
     lambda p, q: joins.join(p, q, kind="FULL OUTER"),
+    **_JOINS,
     # `?` alone is a placeholder or the ternary operator.
     guard=lambda p: p._curr.text == "?&?",
 )
@@ -403,6 +458,7 @@ _clause(
     "ASQL_CROSS_JOIN",
     TokenType.STAR,
     lambda p, q: joins.join(p, q, kind="CROSS"),
+    **_JOINS,
     # `*` starts a cross join only before a table name; else it is `select *`
     # or multiplication.
     guard=lambda p: bool(p._next and p._next.token_type == TokenType.VAR),
@@ -414,9 +470,8 @@ _clause(
 # a SELECT-first query.
 plugin.step(
     "STASH",
-    reads_output=False,
+    writes=(),
     starts_with=("AS",),
-    after_limit=True,
     trailing=True,
     doc="`stash as name`: name the query so far as a CTE, to read it again later.",
     example="from users where is_active stash as active_users "

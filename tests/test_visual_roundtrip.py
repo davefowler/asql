@@ -506,6 +506,105 @@ CASES += [
     ("day_of_week_group", "from t group by day_of_week(d) (# as n)"),
 ]
 
+# A stage closed over an ORDER BY carries its order to the steps after it:
+# by name where its rows have the key, through a column of the compiler's
+# where they do not (`-x as x`). The steps print as the stage and what reads
+# it, and read back they carry it again; the column is never printed.
+CARRIED_ORDER = [
+    ("carried_order_where", "from t order by x limit 2 where y > 1"),
+    ("carried_order_extend", "from t order by x limit 2 extend y * 2 as z"),
+    ("carried_order_select", "from t order by x limit 2 select x, y"),
+    (
+        "carried_order_chain",
+        "from t order by -x limit 3 where y > 1 limit 2 where y < 9",
+    ),
+    ("carried_helper_where", "from t order by x select -x as x, y limit 2 where y > 1"),
+    (
+        "carried_helper_extend",
+        "from t order by x select -x as x, y limit 2 extend y * 2 as z",
+    ),
+    ("carried_helper_select", "from t order by x select -x as x, y limit 2 select y"),
+    (
+        "carried_helper_chain",
+        "from t order by x select -x as x, y limit 3 extend y * 2 as z where z > 1 limit 2",
+    ),
+    # A stage the user names, read on in the order of its rows: by the key
+    # it has, and by one only a stage of the compiler's holds.
+    ("carried_stash", "from t order by x limit 3 stash as s where y > 1"),
+    (
+        "carried_stash_helper",
+        "from t order by x select -x as x, y limit 3 stash as s where y > 1",
+    ),
+    (
+        "carried_stash_after_steps",
+        "from t order by x select -x as x, y limit 3 extend y * 2 as z "
+        "stash as s where z > 1 limit 2",
+    ),
+    (
+        "carried_stash_read_again",
+        "from t order by x limit 3 stash as s\n\nfrom s where y > 1",
+    ),
+]
+CASES += CARRIED_ORDER
+
+# Where the writers have to say an order in so many words.
+CASES += [
+    # A WITH RECURSIVE is printed in SQL's shape, where no pipeline goes on
+    # from a stage: the order a stage is read in is written out.
+    (
+        "carried_order_recursive",
+        "from t recurse(parent_id) order by x limit 3 extend y * 2 as z",
+    ),
+    # Raw SQL whose ORDER BY was written before the projection that shadows
+    # its key reads the input column, not the alias.
+    (
+        "order_before_a_shadowing_alias_in_a_subquery",
+        "from (from t order by x select -x as x, y limit 3) s select y",
+    ),
+    # An `order by` written before an `extend` is printed before it.
+    ("order_before_extend", "from t order by -y, x extend x + 100 as z"),
+    # SQL runs QUALIFY before DISTINCT: printed `qualify ... distinct`.
+    (
+        "qualify_then_distinct",
+        "from t qualify row_number() over (partition by y order by x) = 1 distinct",
+    ),
+    # A position sorted by descending is `2 desc`, never `-2`.
+    ("positional_descending", "from t order by 2 desc, 1"),
+    # A `with recursive` whose stage is read in the order of a key it does
+    # not have: the column the compiler gives it, written out.
+    (
+        "carried_helper_recursive",
+        "from t recurse(parent_id) order by x select -x as x, y limit 3 where y > 0",
+    ),
+    # A stage read in order inside a subquery, which the JSON carries as
+    # SQL text: the ORDER BY written there too.
+    (
+        "carried_order_in_a_scalar_subquery",
+        "from t select y, (from t as t2 order by x limit 9 where y > 0 select y "
+        "limit 1) as first_y limit 1",
+    ),
+    (
+        "carried_order_in_a_from_subquery",
+        "from (from t order by x limit 9 where y > 0) s limit 3",
+    ),
+    # `stash as s` of rows sorted by a key they do not have, read by name.
+    (
+        "carried_stash_helper_qualified",
+        "from t order by x select -x as x, y limit 3 stash as s where s.y > 0",
+    ),
+    (
+        "carried_stash_helper_joined",
+        "from t order by x select -x as x, y limit 3 stash as s & u on s.y = u.y",
+    ),
+    # A `distinct on` that keeps the first row of a stage read in order.
+    (
+        "carried_order_distinct_on",
+        "from t order by x limit 4 where y > 1 distinct on (z) group by z (# as n)",
+    ),
+    # A position on a column auto-alias names.
+    ("carried_position_unnamed", "from t select upper(y), x order by 1 desc select x"),
+]
+
 CASES += [
     (f"playground:{category}:{title}", query)
     for category, title, query in get_all_examples_flat()

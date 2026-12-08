@@ -13,6 +13,7 @@ from __future__ import annotations
 from sqlglot import exp
 
 from asql.config import CompileSettings
+from asql.core.hooks import aggregate_above
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 from asql.functions import week_trunc
@@ -126,7 +127,9 @@ def transform_spine_expressions(
     """
     # A pipeline step after the aggregate block moves the block into a CTE, so the
     # Spine can sit in a nested SELECT rather than the root.
-    for select in list(stmt.find_all(exp.Select)):
+    # Innermost first: the spine of an outer SELECT is built around a copy
+    # of the query it reads (`from (from t spine by ...) spine by ...`).
+    for select in reversed(list(stmt.find_all(exp.Select))):
         group = select.args.get("group")
         if group is None or not any(_spine_of(g) for g in group.expressions):
             continue
@@ -432,7 +435,7 @@ def _rewire_to_spines(stmt: exp.Select, spine_keys: list[_SpineKey]) -> None:
             # `spine(x) as m` keeps its Spine wrapper in the projection
             key_sql = node.this.sql() if isinstance(node, Spine) else node.sql()
             ref = ref_by_sql.get(key_sql)
-            if ref is not None and node.find_ancestor(exp.AggFunc) is None:
+            if ref is not None and aggregate_above(node) is None:
                 node.replace(ref.copy())
     stmt.set("expressions", projections)
     for clause in ("order", "having", "qualify"):
@@ -443,7 +446,7 @@ def _rewire_to_spines(stmt: exp.Select, spine_keys: list[_SpineKey]) -> None:
                 # would drop the direction and NULLS FIRST/LAST with it.
                 continue
             ref = ref_by_sql.get(node.sql())
-            if ref is not None and node.find_ancestor(exp.AggFunc) is None:
+            if ref is not None and aggregate_above(node) is None:
                 node.replace(ref.copy())
     source = stmt.args["from_"].this
     joins = stmt.args.get("joins") or []

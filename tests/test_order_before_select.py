@@ -118,6 +118,27 @@ def test_the_qualifier_keeps_the_quotes_of_the_relation(
     assert _tree(compiled, target) == _tree(expected, target), compiled
 
 
+@pytest.mark.parametrize(
+    "reshape",
+    ["pivot sum(w) by kind values ('x', 'y')", "unpivot p, q into name, value"],
+)
+def test_the_qualifier_of_a_pivoted_table_is_the_pivot_s(reshape: str) -> None:
+    """The rows of `t PIVOT(...)` are no longer `t`'s: DuckDB knows no `t`
+    there (`Referenced table "t" not found`). The pivot is given a name and
+    the key reads it."""
+    import duckdb
+
+    con = duckdb.connect()
+    con.sql(
+        "create table t as select * from (values (1, 'x', 5, 1, 2), "
+        "(2, 'y', 6, 3, 4), (3, 'x', 7, 5, 6)) v(id, kind, w, p, q)"
+    )
+    query = f"from t {reshape} order by id replace id with 100 - id"
+    sql = asql.transpile(query, write="duckdb")[0]
+    ids = [row[0] for row in con.sql(f"select id from ({sql})").fetchall()]
+    assert ids == sorted(ids, reverse=True), sql
+
+
 # No output can capture the key: nothing changes -------------------------------
 UNCHANGED = [
     (
@@ -170,9 +191,12 @@ UNCHANGED = [
         "extend running_sum(revenue) as total",
         "WITH __tmp1 AS (SELECT region, SUM(amount) AS revenue FROM orders "
         "GROUP BY region ORDER BY region NULLS FIRST), __tmp2 AS (SELECT *, "
-        "COALESCE(SUM(revenue) OVER (ORDER BY region NULLS FIRST ROWS BETWEEN "
-        "UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS total FROM __tmp1 "
-        "ORDER BY region NULLS FIRST) SELECT * FROM __tmp2",
+        "COALESCE(SUM(revenue) OVER (ORDER BY __tmp1.region NULLS FIRST ROWS "
+        "BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS total FROM __tmp1 "
+        "ORDER BY __tmp1.region NULLS FIRST) SELECT * FROM __tmp2 "
+        # a stage has no order: the query that reads one is given it again,
+        # read from the stage by name
+        "ORDER BY __tmp2.region NULLS FIRST",
     ),
 ]
 

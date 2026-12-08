@@ -134,25 +134,30 @@ MISSING_NUMBER = plugin.diagnostic(
 
 ORDER_NOT_KEPT = plugin.diagnostic(
     "ERR-ORDER-NOT-KEPT",
-    title="A second limit or offset cannot keep the order of the first",
+    title="The rows cannot be read back in the order they were sorted in",
     message=(
-        "This `{step}` cuts the rows the one before it kept, in their order, "
-        "and they cannot be read in the order of `{key}`: {why}"
+        "This `{step}` reads the rows so far, in their order, and they "
+        "cannot be read in the order of `{key}`: {why}"
     ),
-    fix=(
-        "Put the `order by` after the `select` and order by a column the "
-        "select outputs, or add `{key}` to the select under a name."
-    ),
+    # What to write differs with the reason: the refusal says which.
+    fix="{remedy}",
     doc=(
-        "A `limit` or `offset` after another reads the rows the first kept "
-        "as a table, and a table has no order: the ordering is given again "
-        "on the query that reads it. A key the first query's output holds "
-        "is read there by name, and a key the select leaves out is carried "
-        "along in a column that is not selected. That cannot be done for a "
-        "left-out key when the query is a `*`, has `distinct` or a "
-        "`group by`, or has a column without a name, nor for a key that "
-        "mixes a select's alias with a column the select leaves out "
-        "(`order by created_at select distinct status limit 5 limit 2`)."
+        "A step that cannot be merged into the query so far (a `where` or a "
+        "second `limit` after a `limit`, a window step after a `select`) "
+        "reads its rows as a table, and a table has no order: the ordering "
+        "is given again on the query that reads it. A key the rows hold is "
+        "read there by name, and a key they do not hold is carried along in "
+        "a column that is not returned. That cannot be done for a left-out "
+        "key when the rows are `distinct` (`select distinct status order by "
+        "created_at limit 5 where ...`: another column would change which "
+        "rows are equal), for a key that reads a column the select leaves "
+        "out together with an alias of a window function, an aggregate or "
+        "another alias, for a position (`order by 2`) under a `*` whose "
+        "columns are not known when a step gives the rows other columns "
+        "(name the column, or pass a `schema=`), nor after a plugin's step "
+        "that reads the rows it was given in a way that loses their order "
+        "(beside other rows, or `distinct` rows without the key). A plugin "
+        "step that returns rows it did not read at all has no order to keep."
     ),
 )
 
@@ -528,6 +533,22 @@ STEP_AFTER_BARE_GROUP = plugin.diagnostic(
         "`group by region` without an aggregate block does not yet say which "
         "columns the grouped query has. A step that works on those columns "
         "has to come after something that names them."
+    ),
+)
+
+HAVING_WITHOUT_GROUP = plugin.diagnostic(
+    "ERR-HAVING-WITHOUT-GROUP",
+    title="A `having` with no `group by` to filter",
+    message="`having` filters the groups of the `group by` it follows, and {found}",
+    fix="Write `where`: it filters the rows of the step before it, grouped or not.",
+    doc=(
+        "`having` belongs to the `group by` (or `spine by`) before it and "
+        "is applied to that query's groups. Written before the `group by`, "
+        "after a step that closes the grouped query (`limit`, another "
+        "`select`), or with no grouping at all, it has no groups to filter; "
+        "it used to be printed as a HAVING all the same, which the database "
+        "refused or applied to a `group by` written after it. `where` after "
+        "a `group by` does what `having` does."
     ),
 )
 

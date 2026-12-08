@@ -24,6 +24,7 @@ from dataclasses import dataclass
 
 from sqlglot import exp
 
+from asql.core.hooks import find_aggregates, is_aggregate
 from asql.errors import ASQLCompilationError
 from asql.stdlib.diagnostics.fanout import FANOUT_COUNT_STAR, FANOUT_UNPROTECTED
 from asql.stdlib.diagnostics.fanout_columns import FANOUT_COLUMN_UNDECIDED
@@ -62,7 +63,7 @@ class _Edge:
 
 @dataclass
 class _AggregatePlan:
-    aggregate: exp.AggFunc
+    aggregate: exp.Expr
     outer_expr: exp.Expr
     inner_selects: list[exp.Expr]
 
@@ -385,25 +386,25 @@ def _fk_declared_unique(schema: t.Any, table_name: str, fk_column: str) -> bool:
 def _is_own_aggregate(node: exp.Expr, query: exp.Select) -> bool:
     """An aggregate `query` itself computes: not a window function's, not a
     nested select's, not an argument of another aggregate."""
-    if not isinstance(node, exp.AggFunc):
+    if not is_aggregate(node):
         return False
     parent = node.parent
     while parent is not None and parent is not query:
-        if isinstance(parent, (exp.Window, exp.Select, exp.AggFunc)):
+        if isinstance(parent, (exp.Window, exp.Select)) or is_aggregate(parent):
             return False
         parent = parent.parent
     return parent is query
 
 
-def _own_aggregates(query: exp.Select) -> list[exp.AggFunc]:
+def _own_aggregates(query: exp.Select) -> list[exp.Expr]:
     return [
         aggregate
-        for aggregate in query.find_all(exp.AggFunc)
+        for aggregate in find_aggregates(query)
         if _is_own_aggregate(aggregate, query)
     ]
 
 
-def _extent(aggregate: exp.AggFunc) -> exp.Expr:
+def _extent(aggregate: exp.Expr) -> exp.Expr:
     """The aggregate with its `FILTER (WHERE ...)`, whose columns it reads
     row by row like its argument's."""
     parent = aggregate.parent
@@ -421,7 +422,7 @@ def _inside_own_aggregate(node: exp.Expr, query: exp.Select) -> bool:
     return False
 
 
-def _duplicate_sensitive(aggregate: exp.AggFunc) -> bool:
+def _duplicate_sensitive(aggregate: exp.Expr) -> bool:
     """Whether repeating an input row changes the aggregate's result."""
     return not isinstance(aggregate, _DUPLICATE_SAFE) and not isinstance(
         aggregate.this, exp.Distinct
@@ -608,7 +609,7 @@ def _preaggregate_join(edge: _Edge, plans: list[_AggregatePlan]) -> None:
 
 
 def _decompose_aggregate(
-    aggregate: exp.AggFunc,
+    aggregate: exp.Expr,
     index: int,
     outer_column: t.Callable[[str], exp.Column],
 ) -> tuple[list[exp.Expr], exp.Expr, str] | None:
@@ -725,7 +726,7 @@ def _collect_aggregate_plans(
     return plans
 
 
-def _aggregate_alias(prefix: str, index: int, aggregate: exp.AggFunc) -> str:
+def _aggregate_alias(prefix: str, index: int, aggregate: exp.Expr) -> str:
     column = aggregate.find(exp.Column)
     suffix = column.name.lower() if column else str(index + 1)
     return f"__fanout_{prefix}_{suffix}_{index + 1}"
@@ -745,7 +746,7 @@ def _build_preagg_subquery(edge: _Edge, plans: list[_AggregatePlan]) -> exp.Sele
     return select
 
 
-def _build_inner_aggregate(aggregate: exp.AggFunc) -> exp.Expr:
+def _build_inner_aggregate(aggregate: exp.Expr) -> exp.Expr:
     if isinstance(aggregate, exp.Count) and isinstance(aggregate.this, exp.Star):
         return exp.Count(this=exp.Star())
     return aggregate
@@ -768,7 +769,7 @@ def _collapse_join_to_distinct_keys(edge: _Edge) -> None:
 
 @dataclass
 class _Stage2Plan:
-    aggregate: exp.AggFunc
+    aggregate: exp.Expr
     outer_expr: exp.Expr
     inner_selects: list[exp.Expr]
     protects_one_side: bool

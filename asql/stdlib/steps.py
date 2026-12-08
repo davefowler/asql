@@ -16,17 +16,24 @@ from sqlglot.tokens import TokenType
 
 from asql.core import Plugin, followed_by
 from asql.dialect.staging import (
+    clauses,
+    end_stage_order,
     except_columns,
     expression_list,
     is_plain_star_projection,
     passthrough_cte_name,
+    reads_all_rows,
 )
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 from asql.functions import SAMPLE_META
 from asql.stdlib import grouping
 from asql.stdlib.diagnostics import syntax as dx
-from asql.stdlib.diagnostics.steps import RECURSE_AFTER_STEP, RECURSE_NEEDS_TABLE
+from asql.stdlib.diagnostics.steps import (
+    RECURSE_AFTER_STEP,
+    RECURSE_NEEDS_TABLE,
+    RECURSE_OVER_RECURSE,
+)
 
 if t.TYPE_CHECKING:
     from asql.dialect.parser import ASQLParser
@@ -510,6 +517,10 @@ def replace(p: ASQLParser, query: exp.Query) -> exp.Query:
         if not p._match(TokenType.COMMA):
             break
 
+    if any(reads_all_rows(value) for _, value in replace_pairs):
+        # `limit 2 replace a with sum(a) over ()`: the sum of the two rows.
+        query = p.stage_for(query, "window")
+
     expressions: list[exp.Expr] = list(query.expressions)
     star = next((e for e in expressions if isinstance(e, exp.Star)), None)
     if not star:
@@ -557,8 +568,11 @@ def sample(p: ASQLParser, query: exp.Select) -> exp.Query:
         any(query.args.get(clause) for clause in _SAMPLE_READS)
         or not is_plain_star_projection(query)
         or (percent and query.args.get("joins"))
+        # a FROM that is pivoted, or sampled already, takes no TABLESAMPLE
+        or (percent and "source" in clauses(query))
     ):
-        query = p.close_stage(query)
+        query = p.close_stage(query, ordered=False)
+    end_stage_order(query)  # a sample is drawn in no order
 
     if percent:
         # A filter and a per-row sample commute, so the table is sampled in
@@ -645,6 +659,33 @@ def _recursion_source(query: exp.Query) -> exp.Table:
     return source
 
 
+# CTE.meta key: the CTE is the walk of a `recurse`; its rows have `_level`.
+_WALKED = "asql_recursed"
+
+
+def _walked_already(name: str, stages: exp.With | None) -> bool:
+    """Whether the stage called `name` is the walk of a `recurse`, or hands
+    one on as it is (`recurse(k) stash as s`)."""
+    by_name = {cte.alias: cte for cte in stages.expressions} if stages else {}
+    seen: set[str] = set()
+    while name in by_name and name not in seen:
+        seen.add(name)
+        cte = by_name[name]
+        if cte.meta.get(_WALKED):
+            return True
+        body = cte.this
+        source = body.args.get("from_")
+        if not (
+            isinstance(body, exp.Select)
+            and is_plain_star_projection(body)
+            and source is not None
+            and isinstance(source.this, exp.Table)
+        ):
+            return False
+        name = source.this.name
+    return False
+
+
 def _recurse_starts(p: ASQLParser) -> bool:
     """`recurse(parent_id)`; `group by month recurse (sum(x) as s)`, with a
     space, is a key named `recurse` and its aggregate block."""
@@ -693,9 +734,15 @@ def recurse(p: ASQLParser, query: exp.Query) -> exp.Query:
     if not p._match(TokenType.R_PAREN):
         p.raise_coded(dx.UNCLOSED, closer=")", opened="`recurse(`")
 
+    if query.args.get("limit") or query.args.get("offset"):
+        # the walk is over the rows kept (in their order: the stage keeps it)
+        query = p.close_stage(query, ordered=False)
+    end_stage_order(query)  # the rows of a walk come in no order
     source = _recursion_source(query)
     where = query.args.get("where")
     earlier = query.args.get("with_")
+    if _walked_already(source.name, earlier):
+        raise ASQLCompilationError.from_code(RECURSE_OVER_RECURSE)
 
     taken = {cte.alias for cte in earlier.expressions} if earlier else set()
     cte_name = f"_recurse_{source.name}"
@@ -718,7 +765,7 @@ def recurse(p: ASQLParser, query: exp.Query) -> exp.Query:
         exp.select(
             exp.Column(this=exp.Star(), table=exp.to_identifier(row)),
             exp.Add(
-                this=exp.Column(this=exp.to_identifier("_level"), table=cte_name),
+                this=exp.column("_level", table=cte_name),
                 expression=exp.Literal.number(1),
             ),
         )
@@ -726,14 +773,14 @@ def recurse(p: ASQLParser, query: exp.Query) -> exp.Query:
         .join(
             cte_name,
             on=exp.EQ(
-                this=exp.Column(this=exp.to_identifier(fk_col_name), table=row),
-                expression=exp.Column(this=exp.to_identifier("id"), table=cte_name),
+                this=exp.column(fk_col_name, table=row),
+                expression=exp.column("id", table=cte_name),
             ),
             copy=False,
         )
         .where(
             exp.LT(
-                this=exp.Column(this=exp.to_identifier("_level"), table=cte_name),
+                this=exp.column("_level", table=cte_name),
                 expression=exp.Literal.number(max_depth),
             ),
             copy=False,
@@ -745,6 +792,7 @@ def recurse(p: ASQLParser, query: exp.Query) -> exp.Query:
     cte_expr = exp.CTE(
         this=cte_body, alias=exp.TableAlias(this=exp.to_identifier(cte_name))
     )
+    cte_expr.meta[_WALKED] = True
 
     # Final query: SELECT * FROM cte_name, after the stages already there
     new_query = exp.select("*").from_(cte_name, copy=False)
@@ -758,19 +806,41 @@ def recurse(p: ASQLParser, query: exp.Query) -> exp.Query:
 # Registrations
 # =============================================================================
 
+
+def _ends_the_order(
+    parse: t.Callable[[ASQLParser, t.Any], exp.Query | None],
+) -> t.Callable[[ASQLParser, t.Any], exp.Query | None]:
+    """A step whose rows are in no order (a sample is drawn in none, a walk
+    returns its rows in none), though it declares no part that ends one:
+    the SELECT it returns is marked so (`staging.ORDER_ENDED`), and the
+    parser does not look for an order to keep there."""
+
+    def parsed(p: ASQLParser, query: t.Any) -> exp.Query | None:
+        result = parse(p, query)
+        if result is not None:
+            end_stage_order(result)
+        return result
+
+    parsed.__doc__ = parse.__doc__
+    return parsed
+
+
 plugin.step(
     "EXTEND",
+    writes=("window",),
     doc="Add computed columns and keep the existing ones: `extend expr as name, ...`.",
     example="from orders extend amount * 1.1 as amount_with_tax",
 )(extend)
 plugin.step(
     "EXPLODE",
+    writes=("joins",),
     doc="One row per element of an array column: `explode tags as tag`.",
     example="from posts explode tags as tag",
 )(explode)
 
 plugin.step(
     "PIVOT",
+    writes=("source",),
     token=TokenType.PIVOT,
     doc="Rows to columns, one per listed value: `pivot aggregate by col values "
     "('a', 'b')`, then `group by` the columns that stay as rows.",
@@ -781,6 +851,7 @@ plugin.step(
 )(pivot)
 plugin.step(
     "UNPIVOT",
+    writes=("source",),
     token=TokenType.UNPIVOT,
     doc="Columns to rows: `unpivot jan, feb into month, amount`.",
     example="from quarterly_metrics unpivot q1, q2, q3, q4 into quarter, value",
@@ -790,23 +861,23 @@ plugin.step(
 # and may trail a SELECT-first query.
 plugin.step(
     "EXCEPT",
+    writes=("projection",),
     token=TokenType.EXCEPT,
     guard=lambda p: not _except_is_set_operation(p),
-    after_limit=True,
     trailing=True,
     doc="Drop the named columns and keep the rest.",
     example="from users except password_hash, internal_notes",
 )(except_)
 plugin.step(
     "RENAME",
-    after_limit=True,
+    writes=("projection",),
     trailing=True,
     doc="Rename columns and keep the rest: `rename old as new, ...`.",
     example="from users rename id as user_id, name as full_name",
 )(rename)
 plugin.step(
     "REPLACE",
-    after_limit=True,
+    writes=("projection",),
     trailing=True,
     doc="Recompute a column in place and keep the rest: `replace col with expr, ...`.",
     example="from users replace email with lower(email)",
@@ -814,14 +885,15 @@ plugin.step(
 
 plugin.step(
     "SAMPLE",
-    reads_output=False,
+    writes=(),
     starts_with=lambda p: bool(p._next and p._next.token_type == TokenType.NUMBER),
     doc="Random rows: `sample 100` for a count, `sample 10%` for a share.",
     example="from events sample 100",
-)(sample)
+)(_ends_the_order(sample))
 
 plugin.step(
     "PER",
+    writes=("window",),
     doc="Within each group of rows: `per keys first by -col, -id` keeps one row "
     "per group (the second column breaks ties); `per keys number by col` (or "
     "`rank by`) numbers them.",
@@ -831,24 +903,28 @@ plugin.step(
 # (`rank()`, `spine(x)`, a column `number`).
 plugin.step(
     "NUMBER",
+    writes=("window",),
     guard=followed_by("BY"),
     doc="Add a row number in the given order: `number by -col [as name]`.",
     example="from orders number by -amount as position",
 )(lambda p, query: _rank_step(p, query, exp.RowNumber, "row_num"))
 plugin.step(
     "RANK",
+    writes=("window",),
     guard=followed_by("BY"),
     doc="Add a rank, ties sharing a rank and leaving gaps: `rank by -col [as name]`.",
     example="from orders rank by -amount as amount_rank",
 )(lambda p, query: _rank_step(p, query, exp.Rank, "rank"))
 plugin.step(
     "DENSE",
+    writes=("window",),
     guard=followed_by("RANK", "BY"),
     doc="Add a rank with no gaps after ties: `dense rank by -col [as name]`.",
     example="from orders dense rank by -amount as amount_rank",
 )(dense_rank)
 plugin.step(
     "DEDUPLICATE",
+    writes=("window",),
     starts_with=("BY",),
     doc="Keep one row per key, the first by the ordering: `deduplicate by keys "
     "order by -col`.",
@@ -857,15 +933,16 @@ plugin.step(
 
 plugin.step(
     "RECURSE",
-    reads_output=False,
+    writes=(),
     starts_with=_recurse_starts,
     doc="Walk a hierarchy down from the rows so far: "
     "`recurse(parent_key [, max_depth])`; adds a `_level` column.",
     example="from employees where id = 1 recurse(manager_id)",
-)(recurse)
+)(_ends_the_order(recurse))
 # spine by month(date) ( aggregates ): group by, with gaps filled
 plugin.step(
     "SPINE",
+    writes=("group",),
     guard=followed_by("BY"),
     doc="`spine by key ( aggregate, ... )`: a `group by` that fills gaps, so "
     "every period in the range gets a row.",

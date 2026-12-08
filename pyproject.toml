@@ -71,6 +71,9 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+markers = [
+    "slow: the whole of a matrix `just test` runs a sample of (`just slow`)",
+]
 
 [tool.mypy]
 python_version = "3.11"

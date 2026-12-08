@@ -18,6 +18,7 @@ from asql.playground.examples import get_all_examples_flat
 from asql.playground.schema import PLAYGROUND_SCHEMA
 
 from .test_order_before_select import SHOP
+from .test_visual_roundtrip import CARRIED_ORDER
 
 # From the review of #50: an `order by` written before a `select` reads the
 # input columns; printed after the select it read the select's aliases.
@@ -82,14 +83,14 @@ def _same(left: list[str], right: list[str]) -> bool:
     return trees(left) == trees(right)
 
 
-def _check(query: str, **settings: object) -> None:
-    expected = asql.transpile(query, write="duckdb", **settings)
+def _check(query: str, write: str = "duckdb", **settings: object) -> None:
+    expected = asql.transpile(query, write=write, **settings)
     printed = asql.transpile(query, write="asql", **settings)
     again = [
         sql
         for text in printed
         if not _only_a_comment(text)
-        for sql in asql.transpile(text, write="duckdb", **settings)
+        for sql in asql.transpile(text, write=write, **settings)
     ]
     assert _same(again, expected), "\n".join(["printed:", *printed, *again, *expected])
 
@@ -109,6 +110,19 @@ def test_an_order_written_after_the_select_stays_there():
     (printed,) = asql.transpile(query, write="asql")
     assert printed.index("select") < printed.index("order by")
     _check(query)
+
+
+@pytest.mark.parametrize(
+    ("name", "query"), CARRIED_ORDER, ids=[n for n, _ in CARRIED_ORDER]
+)
+def test_an_order_a_stage_carries_is_read_back(name, query):
+    # Printed as the stage and the steps that read it, it is carried again;
+    # the compiler's column and ORDER BY are not printed.
+    (printed,) = asql.transpile(query, write="asql")
+    assert "_o" not in printed
+    assert printed.count("order by") == query.count("order by")
+    _check(query)
+    _check(query, write="postgres")
 
 
 @pytest.mark.parametrize(

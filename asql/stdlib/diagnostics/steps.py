@@ -41,6 +41,27 @@ RECURSE_NEEDS_TABLE = plugin.diagnostic(
     ),
 )
 
+RECURSE_OVER_RECURSE = plugin.diagnostic(
+    "ERR-RECURSE-OVER-RECURSE",
+    title="`recurse` over the rows of another `recurse`",
+    message=(
+        "recurse adds a `_level` column, and the rows it would walk are those "
+        "of a `recurse` already: they have one"
+    ),
+    fix=(
+        "Give the first level another name, and the rows one, before walking "
+        "again (`... recurse(parent_id) rename _level as depth stash as walked "
+        "recurse(parent_id)`), or drop it the same way with `except _level`."
+    ),
+    doc=(
+        "Each row a `recurse` returns says how many steps below a starting row "
+        "it was found, in `_level`. A second `recurse` over those rows would "
+        "write a second `_level` beside the first, which no database accepts "
+        "in one table, and which of the two a later step means could not be "
+        "told."
+    ),
+)
+
 COUNT_ENTITY_UNKNOWN = plugin.diagnostic(
     "ERR-COUNT-ENTITY-UNKNOWN",
     title="`# name` names neither a column nor a table",

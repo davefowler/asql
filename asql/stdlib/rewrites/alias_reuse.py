@@ -30,6 +30,7 @@ from dataclasses import dataclass
 
 from sqlglot import exp
 
+from asql.core.hooks import is_aggregate
 from asql.dialect.staging import CARRIED_KEY
 from asql.errors import ASQLCompilationError
 from asql.stdlib.diagnostics.functions import ALIAS_NOT_REUSABLE
@@ -77,6 +78,14 @@ def _columns(
     if isinstance(node, exp.Column):
         if not isinstance(node.this, exp.Star):
             yield node, nested
+        else:
+            yield from _columns(node.this, nested)
+        return
+    if isinstance(node, exp.Star):
+        # `* EXCLUDE (x)` names columns of the source, read by no expression:
+        # `select -x as x, *` is not a reference to the alias.
+        for replaced in node.args.get("replace") or ():
+            yield from _columns(replaced, nested)
         return
     inner = nested or isinstance(node, exp.Query)
     for child in node.iter_expressions():
@@ -101,10 +110,7 @@ def _is_window_function(aggregate: exp.Expr) -> bool:
 
 
 def _has_aggregate(node: exp.Expr) -> bool:
-    return any(
-        isinstance(n, exp.AggFunc) and not _is_window_function(n)
-        for n in _own_nodes(node)
-    )
+    return any(is_aggregate(n) and not _is_window_function(n) for n in _own_nodes(node))
 
 
 def _is_volatile(node: exp.Expr) -> bool:
@@ -133,7 +139,7 @@ def _reference_context(column: exp.Column, root: exp.Expr) -> tuple[bool, bool]:
         parent = current.parent
         if isinstance(parent, exp.Window):
             in_window = True
-        elif isinstance(parent, exp.AggFunc) and not _is_window_function(parent):
+        elif is_aggregate(parent) and not _is_window_function(parent):
             in_aggregate = True
         current = parent
     return in_aggregate, in_window
@@ -557,6 +563,27 @@ def _cte_prefixes(statement: exp.Expr) -> t.Iterator[str]:
             yield prefix
 
 
+def _inline_order_keys(select: exp.Select) -> None:
+    """On DuckDB, which reads aliases itself: all but a name inside an ORDER
+    BY expression, which is the table's column there when it has one of that
+    name (`select 100 - val as val order by -abs(val)`). The step sorts the
+    rows of the select, so such a key is given the expression."""
+    order = select.args.get("order")
+    aliases = {node.alias for node in select.expressions if isinstance(node, exp.Alias)}
+    if order is None or not any(
+        not column.table and not nested and column.name in aliases
+        for ordered in order.expressions
+        if not isinstance(ordered.this, exp.Column)
+        for column, nested in _columns(ordered)
+    ):
+        return
+    # The definitions with the aliases in them replaced, the SELECT as it is.
+    definitions = _inline_projections(select.copy())
+    for ordered in order.expressions:
+        if not isinstance(ordered.this, exp.Column):
+            _inline(ordered, definitions, strict=False)
+
+
 def _is_duckdb_dialect(dialect: str | None) -> bool:
     return bool(dialect) and str(dialect).lower() == "duckdb"
 
@@ -567,6 +594,7 @@ def _rewrite_select(
     aggregating = _is_aggregating(select)
     analysis = _analyze(select, aggregating)
     if native and not analysis.shadowed:
+        _inline_order_keys(select)
         return select
     if analysis.reuses and not aggregating:
         try:

@@ -256,3 +256,23 @@ class TestACarriedKeyIsNoAliasOfTheQuery:
     def test_in_an_aggregating_select(self, target):
         sql = "SELECT x AS o, SUM(o) AS s, s + 1 AS z FROM t GROUP BY x"
         assert self._rows(self._select(sql, 0), target) == [(1, 50, 51)]
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["from t select -x as x, *", "from t order by x select -x as x, * limit 3"],
+)
+def test_a_star_after_an_alias_is_no_reference_to_it(query: str) -> None:
+    # `select -x as x, *` is `* EXCLUDE (x)` after the alias. Was a chain
+    # whose first step held `x` alone, so the `*` had none of `t`'s other
+    # columns (and the `order by x` read the alias).
+    import duckdb
+
+    import asql as asql_module
+
+    sql = asql_module.transpile(query, write="duckdb")[0]
+    con = duckdb.connect()
+    con.sql("create table t as select * from (values (1, 'a'), (2, 'b')) v(x, y)")
+    result = con.sql(sql)
+    assert result.columns == ["x", "y"]
+    assert result.fetchall() == [(-1, "a"), (-2, "b")]

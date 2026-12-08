@@ -155,6 +155,13 @@ def _qualifier(relation: exp.Expr) -> exp.Identifier | None:
     included. A parenthesized query without a name is given one."""
     if isinstance(relation, exp.Subquery) and not relation.alias:
         relation.set("alias", exp.TableAlias(this=exp.to_identifier(ORDERED)))
+    pivots = relation.args.get("pivots") if isinstance(relation, exp.Table) else None
+    if pivots:
+        # `t PIVOT(...)` has rows of its own, which `t` does not name.
+        pivot = pivots[-1]
+        if pivot.args.get("alias") is None:
+            pivot.set("alias", exp.TableAlias(this=exp.to_identifier(ORDERED)))
+        return t.cast(exp.Identifier, pivot.args["alias"].this).copy()
     alias = relation.args.get("alias")
     named = alias.this if alias is not None and alias.this is not None else None
     if named is None and isinstance(relation, exp.Table):

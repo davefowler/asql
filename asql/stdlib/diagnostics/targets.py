@@ -89,6 +89,57 @@ TARGET_STAR_NEEDS_SCHEMA = plugin.diagnostic(
     ),
 )
 
+TARGET_ORDER_KEY_NEEDS_SCHEMA = plugin.diagnostic(
+    "ERR-TARGET-ORDER-KEY-NEEDS-SCHEMA",
+    title="An ordering carried through a stage on a dialect without `* EXCLUDE`",
+    message=(
+        "The rows are sorted by `{key}`, which the rows of the next step do "
+        "not have under that name, so it is carried in a column of its own; "
+        "{target} cannot leave that column out of `*` without a schema"
+    ),
+    fix=(
+        "Pass `schema=`, or list the columns in a `select` before the step, "
+        "or sort by a column the rows keep (`select ..., customers.name as "
+        "customer order by customer`)."
+    ),
+    doc=(
+        "A step that reads the rows so far as a table (a `where` after a "
+        "`limit`, a window step after a `select`) reads them from a stage, "
+        "and a stage has no order: the ordering is given again on the query "
+        "that reads it. A key that is not a column of those rows (`order by "
+        "customers.name` over a join's `*`, `order by x select -x as x`) is "
+        "carried in a column added for it and left out of the result. With "
+        "a `*` that takes `* EXCLUDE (...)` on DuckDB, BigQuery and "
+        "Snowflake; for the other dialects ASQL has to list the remaining "
+        "columns, and can only do that when the schema names them."
+    ),
+)
+
+TARGET_DISTINCT_ON_ORDER = plugin.diagnostic(
+    "ERR-TARGET-DISTINCT-ON-ORDER",
+    title="A `distinct on` sorted by a key PostgreSQL cannot sort by again",
+    message=(
+        "The rows of `distinct on` are sorted by `{key}`, and PostgreSQL sorts "
+        "them by the `on` keys first: the rows are sorted again after, by "
+        "`{key}` read from the rows, where its name could be another column "
+        "of theirs"
+    ),
+    fix=(
+        "Select the key under a name of its own and sort by that (`select "
+        "..., t.id as tid order by tid desc distinct on (g)`), or pass "
+        "`schema=`."
+    ),
+    doc=(
+        "PostgreSQL wants the `DISTINCT ON` expressions to lead the `ORDER "
+        "BY`: `order by x distinct on (g)` is sorted by `g, x` there, which "
+        "keeps the same row for each `g`, and a `SELECT` around it sorts the "
+        "rows by `x`. That `SELECT` reads `x` from the rows by its name. Under "
+        "a `*` whose columns are not known, a name that a named column of the "
+        "rows has too (an alias that shadows the key), or a column of one "
+        "table of a join, could be another column, and ASQL stops."
+    ),
+)
+
 TARGET_CALENDAR_INTERVAL_TYPE_UNKNOWN = plugin.diagnostic(
     "ERR-TARGET-CALENDAR-INTERVAL-TYPE-UNKNOWN",
     title="Month or year arithmetic on a value of unknown type on BigQuery",
