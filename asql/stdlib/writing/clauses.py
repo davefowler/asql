@@ -7,9 +7,10 @@ import typing as t
 
 from sqlglot import exp
 
+from asql.core.hooks import has_aggregates
 from asql.core.steps import NAME_SLOT, Stage
 from asql.dialect.generator import no_spelling, null_ordering
-from asql.dialect.staging import is_plain_star_projection
+from asql.dialect.staging import is_plain_star_projection, stage_order
 from asql.stdlib.diagnostics import reverse as dx
 
 Hooks = dict[str, t.Any]
@@ -126,12 +127,19 @@ def _select_json(stage: Stage, select: exp.Select, g: t.Any) -> dict[str, t.Any]
 
 
 def _select_print(stage: Stage, select: exp.Select, w: t.Any) -> list[str]:
-    distinct = stage.take("distinct")
+    distinct = stage.get("distinct")
     dedupe = None
     keyword = ""
     if distinct is not None and distinct.args.get("on") is not None:
-        dedupe = distinct_on_step(select, w)
-    elif distinct is not None:
+        stage.take("distinct")
+        carried = carried_distinct_on(select, w)
+        if carried is not None:
+            keyword = f"{carried} "
+        else:
+            dedupe = distinct_on_step(select, w)
+    elif distinct is not None and not stage.filled("qualify"):
+        # (After a `qualify` it is a step of its own: see `Stage.pieces`.)
+        stage.take("distinct")
         keyword = "distinct "
     columns = [w.sql(e) for e in select.expressions]
     # Many columns: one per line.
@@ -195,9 +203,12 @@ SELECT: Hooks = {
 def _distinct_print(stage: Stage, distinct: exp.Distinct, w: t.Any) -> str:
     # With a projection the `select` step wrote it; here every column is kept.
     if distinct.args.get("on") is not None:
-        return distinct_on_step(stage.select, w)[0]
+        carried = carried_distinct_on(stage.select, w)
+        return carried if carried is not None else distinct_on_step(stage.select, w)[0]
     plain = is_plain_star_projection(stage.select)
-    return "select distinct *" if plain else "distinct"
+    # After a `qualify` (see `Stage.pieces`) a `select` would be a stage.
+    after_qualify = stage.filled("qualify")
+    return "select distinct *" if plain and not after_qualify else "distinct"
 
 
 def _distinct_json(
@@ -214,6 +225,19 @@ DISTINCT: Hooks = {
     "to_json": _distinct_json,
     "from_json": lambda transform, r: "distinct",
 }
+
+
+def carried_distinct_on(select: exp.Select, w: t.Any) -> str | None:
+    """`distinct on (keys)` of a SELECT that reads its stage in order and
+    has no ORDER BY of its own; None for any other. The row kept is the
+    first in the order of the stage it reads, which the compiler writes
+    (`carried_order`): `distinct on` as it was written."""
+    distinct = select.args.get("distinct")
+    on = distinct.args.get("on") if isinstance(distinct, exp.Distinct) else None
+    if on is None or select.args.get("order") or not stage_order(select):
+        return None
+    keys = list(on.expressions) if isinstance(on, exp.Tuple) else [on]
+    return f"distinct on ({', '.join(w.sql(key) for key in keys)})"
 
 
 def distinct_on_step(select: exp.Select, w: t.Any) -> tuple[str, bool]:
@@ -255,7 +279,7 @@ def distinct_on_step(select: exp.Select, w: t.Any) -> tuple[str, bool]:
     plain = not (
         select.args.get("group")
         or select.args.get("having")
-        or any(p.find(exp.Window, exp.AggFunc) for p in select.expressions)
+        or any(p.find(exp.Window) or has_aggregates(p) for p in select.expressions)
     )
     if plain and not any(
         not column.table and column.name.lower() in computed for column in read

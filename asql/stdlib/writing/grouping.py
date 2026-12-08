@@ -6,6 +6,7 @@ import typing as t
 
 from sqlglot import exp
 
+from asql.core.hooks import has_aggregates
 from asql.core.steps import Stage
 from asql.dialect.generator import no_spelling
 from asql.dialect.staging import unwrap_spine
@@ -56,7 +57,7 @@ def _keys(select: exp.Select, group: exp.Group, w: t.Any) -> list[str]:
                 dx.SQL_ALL_SHORTHAND,
                 value,
             )
-        if not value.find(exp.AggFunc):
+        if not has_aggregates(value):
             keys.append(w.sql(value))
     return keys
 

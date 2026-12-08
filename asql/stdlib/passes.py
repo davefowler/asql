@@ -17,7 +17,12 @@ from sqlglot import exp
 
 from asql.core import Context, Plugin, macros
 from asql.core.targets import expand_for_target
-from asql.stdlib.rewrites import comprehension, group_aliases, window_order
+from asql.stdlib.rewrites import (
+    carried_order,
+    comprehension,
+    group_aliases,
+    window_order,
+)
 from asql.stdlib.rewrites.alias_reuse import apply_alias_reuse
 from asql.stdlib.rewrites.auto_alias import apply_auto_aliasing
 from asql.stdlib.rewrites.auto_qualify import auto_qualify_columns
@@ -41,7 +46,14 @@ from asql.stdlib.rewrites.underscore_shorthands import (
     apply_implicit_function_aliases,
     apply_since_until_underscore_shorthands,
 )
-from asql.stdlib.targets import casts, date_diff, date_parts, qualify, unnest
+from asql.stdlib.targets import (
+    casts,
+    date_diff,
+    date_parts,
+    distinct_on,
+    qualify,
+    unnest,
+)
 from asql.stdlib.targets.arg_max import transform_arg_max_min
 from asql.stdlib.targets.snowflake_try_cast import transform_snowflake_try_cast
 
@@ -114,6 +126,19 @@ _parse("comprehensions", lambda ast, ctx: comprehension.expand_comprehensions(as
 # (`targets=`), in place of the one it built in the parser. First, so every
 # other pass sees the query as it will be.
 _compile("function_targets", expand_for_target)
+# The ordering of a stage's rows, written on the SELECT that reads them (the
+# parser only marks it: `close_stage`). On the finished tree, after every
+# parse pass (join inference, `*` per table, the names of calls), so the
+# keys are read against the projections the stages end up with. Before
+# `window_order`, whose running windows inherit the ordering of the SELECT
+# they are in, and before any pass that rewrites a SELECT into a chain of
+# CTEs (`alias_reuse`, `spine`), after which it no longer reads the stage.
+_compile(
+    "carried_order",
+    lambda ast, ctx: carried_order.give_carried_orders(ast, ctx),
+    after=["function_targets"],
+    before=["window_order", "spine", "alias_reuse", "fanout"],
+)
 # Reads the query's own ORDER BY and projection aliases, so it runs before
 # any pass that wraps the query in CTEs.
 _compile(
@@ -219,6 +244,17 @@ _compile(
     lambda ast, ctx: apply_alias_reuse(ast, dialect=ctx.target),
     after=["spine", "group_by_aliases"],
 )
+# The columns a stage was given only to be sorted by, left out of what each
+# SELECT returns: after alias reuse, whose chain of CTEs passes them through
+# its `*`s to the SELECT the statement returns; before `column_operators`,
+# which lists the columns of a `* EXCLUDE` for a target without one, and
+# before the target rewrites that wrap a SELECT (`qualify_paging`).
+_compile(
+    "carried_order_helpers",
+    lambda ast, ctx: carried_order.hide_carried_helpers(ast, ctx),
+    after=["carried_order", "alias_reuse", "arg_max", "spine"],
+    before=["column_operators", "qualify_paging"],
+)
 _compile(
     "column_operators",
     lambda ast, ctx: transform_column_operators_for_dialect(
@@ -242,6 +278,17 @@ _compile(
         ast, ctx.target or "", ctx.schema
     ),
     after=["alias_reuse", "column_operators", "arg_max", "spine"],
+)
+
+
+# PostgreSQL wants the DISTINCT ON expressions first in the ORDER BY. After
+# every pass that writes an ORDER BY (the carried ones included) or lists
+# the columns of a `*`.
+_compile(
+    "distinct_on_order",
+    lambda ast, ctx: distinct_on.order_distinct_on(ast, ctx.schema),
+    targets=["postgres"],
+    after=["carried_order_helpers", "column_operators", "qualify_paging"],
 )
 
 

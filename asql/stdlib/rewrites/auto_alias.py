@@ -17,7 +17,7 @@ from jinja2 import Environment
 from sqlglot import exp
 
 from asql.config import CompileSettings
-from asql.core.hooks import AGGREGATE_META
+from asql.core.hooks import is_declared_aggregate
 from asql.core.provenance import origin_of
 from asql.dialect.staging import has_aggregate
 from asql.functions import ALIAS_FUNC_META, unit_function_arg
@@ -357,7 +357,7 @@ def _written_aggregate(expr: exp.Expr, named: bool = True) -> exp.Anonymous | No
     origin = origin_of(expr, "call")
     if origin is None:
         return None
-    if not (expr.meta.get(AGGREGATE_META) or (not named and has_aggregate(expr))):
+    if not (is_declared_aggregate(expr) or (not named and has_aggregate(expr))):
         return None
     return exp.Anonymous(
         this=origin.name.lower(), expressions=[arg.copy() for arg in origin.args]

@@ -75,7 +75,7 @@ python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
 markers = [
-    "slow: the whole of a test that `just test` runs a sample of (`just test -m slow`)",
+    "slow: the whole of a matrix `just test` runs a sample of (`just slow`)",
 ]
 
 [tool.mypy]

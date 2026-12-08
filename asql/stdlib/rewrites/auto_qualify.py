@@ -11,7 +11,10 @@ from asql.stdlib.diagnostics.joins import STAR_COLUMN_NEEDS_TABLE
 
 def _collect_joined_tables(expression: exp.Expr) -> list[exp.Identifier]:
     """The name each table of a query with joins is read by, as written
-    (its alias, else its name), quoted as it was."""
+    (its alias, else its name), quoted as it was.
+
+    Empty when a source is not a table (a subquery, an UNNEST). A `*`
+    expanded to the tables alone would leave that source's columns out."""
     refs: list[exp.Identifier] = []
     if not isinstance(expression, exp.Select):
         return refs
@@ -22,9 +25,13 @@ def _collect_joined_tables(expression: exp.Expr) -> list[exp.Identifier]:
     sources += [join.this for join in expression.args.get("joins") or []]
     for source in sources:
         table = source.this if isinstance(source, exp.Alias) else source
-        name = read_by(source) if isinstance(table, exp.Table) else None
-        if name is not None:
-            refs.append(name)
+        # (`from t explode xs as x` hangs the UNNEST on the table.)
+        if not isinstance(table, exp.Table) or table.args.get("joins"):
+            return []
+        name = read_by(source)
+        if name is None:
+            return []
+        refs.append(name)
     return refs
 
 

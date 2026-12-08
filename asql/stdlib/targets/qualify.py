@@ -10,6 +10,10 @@ and leaves the SELECT's ORDER BY, LIMIT and OFFSET inside the subquery. A
 limit there keeps N rows before the filter drops most of them, so
 `per customer first by -created_at limit 10` returned fewer rows than ten,
 and not the right ones. Here they are moved to the outer query.
+
+It also writes one `*` outside for a star beside other projections: sqlglot
+lists each projection there by its name, `o.*, c.*` as `*, *`, which returns
+every column twice (a name read after it is ambiguous on PostgreSQL).
 """
 
 from __future__ import annotations
@@ -51,7 +55,8 @@ def lift_paging_out_of_qualify(
     one the statement and, with a schema, its tables do not have) and ordered by
     outside, so order and limit stay together. Like `_w`, that column shows
     in a `select *`; a query with named projections does not select it.
-    Without a limit or an offset such an ordering is left where it is.
+    It is carried without a limit or an offset too: an ORDER BY left in
+    the subquery is no ordering of the result.
     """
     if has_qualify(target):
         return ast
@@ -71,9 +76,9 @@ def lift_paging_out_of_qualify(
                     bool(order.meta.get(ORDER_BEFORE_PROJECTION)),
                 )
             ]
-            if carried and (not pages or select.args.get("distinct")):
-                # Nothing to cut, or a key that DISTINCT could not carry:
-                # the ordering stays with the columns it names.
+            if carried and select.args.get("distinct"):
+                # A key that DISTINCT could not carry: the ordering stays
+                # with the columns it names.
                 if pages:
                     continue
                 order = None
@@ -83,7 +88,12 @@ def lift_paging_out_of_qualify(
             if select.args.get(key) is not None
             and (key != "order" or order is not None)
         }
-        if not moved:
+        # A star beside other projections: outside, sqlglot would list it
+        # and them, each column of theirs twice.
+        doubled = len(select.expressions) > 1 and any(
+            each.is_star for each in select.expressions
+        )
+        if not moved and not doubled:
             continue
         keys: list[exp.Expr] = []
         for ordered in carried:
@@ -111,7 +121,11 @@ def lift_paging_out_of_qualify(
         # Added again after the rewrite, which would list them outside.
         for helper in keys:
             helper.pop()
-        outer = transforms.eliminate_qualify(select)
+        outer = t.cast(exp.Select, transforms.eliminate_qualify(select))
+        if doubled:
+            # The subquery's `*` has each relation's columns, and the named
+            # projections after them, once.
+            outer.set("expressions", [exp.Star()])
         if keys:
             select.select(*keys, copy=False)
         for key, node in moved.items():

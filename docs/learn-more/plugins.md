@@ -205,7 +205,7 @@ ASQL's own aggregates are registered the same way, and
 ### Steps
 
 ```python
-@mine.step("top", reads_output=False)
+@mine.step("top", writes=("order", "limit"))
 def top(p, query):                      # top 5 by revenue
     n = p.expect(p._parse_number(), "a number", after="top")
     p.expect_word("by", after=f"top {n.name}")
@@ -216,14 +216,63 @@ def top(p, query):                      # top 5 by revenue
 ```
 
 A step receives the parser, positioned after its keyword, and the `SELECT`
-built so far. Two flags say how it is staged:
+built so far. A step reads the rows of the step before it, and ASQL folds the
+steps into one `SELECT` for as long as SQL's order of evaluation gives those
+rows. `writes` says which parts of the `SELECT` the step writes, and ASQL
+closes the query so far into a stage (`WITH __tmp1 AS (...)`) first when one
+of them cannot be merged past what the `SELECT` already has:
 
-- `reads_output` (the default) means the step reads the previous step's rows
-  as a table, the way `where` does. After a `group by` block the grouped query
-  is closed into a CTE first. Set it to `False` for a step that completes the
-  current `SELECT`, the way `order by` and `limit` do.
-- `after_limit=True` lets the step attach to a `SELECT` that already has a
-  `limit`.
+| `writes` | the step | is staged first when the `SELECT` has |
+|---|---|---|
+| `"where"` | filters the rows so far | `group`, `having`, `qualify`, `projection`, `distinct_on`, `limit`, `offset` |
+| `"joins"` | joins a table, or unnests a column | `source`, `group`, `having`, `qualify`, `projection`, `distinct`, `limit`, `offset` |
+| `"group"` | groups the rows so far | `group`, `having`, `qualify`, `projection`, `distinct`, `order`, `limit`, `offset` |
+| `"window"` | computes a window function over the rows so far | `group`, `having`, `qualify`, `projection`, `distinct`, `limit`, `offset` |
+| `"projection"` | sets the output columns, each from one row | `group`, `having`, `qualify`, `projection`, `distinct` |
+| `"having"` | filters the groups of the `group by` it follows | `qualify`, `limit`, `offset` |
+| `"qualify"` | filters on windows the `SELECT` already computes | `qualify`, `distinct`, `limit`, `offset` |
+| `"distinct"` | drops duplicate rows | `limit`, `offset` |
+| `"order"` | sorts | `order`, `limit`, `offset` |
+| `"limit"` | keeps rows | `limit`, `offset` |
+| `"offset"` | skips rows | `limit`, `offset` |
+| `"source"` | pivots or samples the `FROM` in place | `source`, `joins`, `where`, `group`, `having`, `qualify`, `projection`, `distinct`, `order`, `limit`, `offset` |
+
+The names in the last column are the clauses of the `SELECT` so far (`joins`,
+`where`, `group`, `having`, `qualify`, `distinct`, `order`, `limit`,
+`offset`), with `projection` for any column list but a bare `*`, `distinct_on`
+for a `DISTINCT ON (...)` and `source` for a `FROM` that is pivoted, unpivoted
+or sampled in place. A keep-one-per-group
+step (`per ... first by`, `deduplicate`) is a `qualify`.
+
+A stage has no order, so when the query so far was sorted, the query that
+reads the stage is given the ordering again (`order by x limit 3 where y > 1`
+is still in the order of `x`). It stays through the steps after it until one
+that writes `"group"`, `"order"` or `"source"` (`staging.ENDS_ORDER`), which
+takes its place. A step never sees that ordering: the parser only notes on
+the `SELECT` which stage it reads in order, and the `ORDER BY` (with a column
+added to the stage when the rows no longer have a key by its name) is written
+once the whole query is parsed. A step that returns another `SELECT` keeps
+the order when that `SELECT` reads the query it was given as its `FROM`
+(`select * from (query) as w`), unless it is a `SELECT DISTINCT` whose
+columns do not hold the key. One that reads the query some other way
+(joined beside another table, or `distinct` without the key) is refused
+with `ERR-ORDER-NOT-KEPT`, since the `order by` before it would be lost.
+One that does not read the query at all (`select 1 as one`) returns rows
+that have no order to keep.
+
+The table is `asql.dialect.staging.STAGE_BEFORE`; ASQL's own steps are
+registered with it. `writes=()` is for a step that writes none of these or
+closes the stage itself (`p.close_stage`, `p.stage_for`).
+
+A step that declares no `writes` is given a stage of its own after any
+step but a join or a `where`: whatever it adds to the `SELECT`, it reads the
+rows so far, and after a join it can still name a column by its table
+(`top 5 by orders.amount`), which a stage has no name for. The one thing
+such a step must not do undeclared is rewrite the `FROM` in place: that is
+`writes=("source",)`. Two older flags narrow the rule. `reads_output=False` says the step completes the `SELECT` it
+follows (it is still staged after an `order by` or a `distinct`), and
+`after_limit=True` that it may follow a `limit` or `offset`. Prefer
+`writes`.
 
 A step's keyword is reserved where a step can start, and a table may still
 have a column of that name. Two more arguments say where the word is the
@@ -272,6 +321,8 @@ are ASQL's own, and are what the built-in steps are written with:
 | `p.coded_error(diagnostic, token=None, **fields)` | the same error, returned and not raised |
 | `p.setting(name, default=None)` | a setting as it stands at this point of the query |
 | `p.close_stage(query, name=None)` | close the query so far into a CTE (`__tmpN`, or `name`) and return `select * from` it |
+| `p.pivots_as_steps()` | a context manager: a table parsed inside it leaves a following `pivot` / `unpivot` to start a step |
+| `p.stage_for(query, *writes)` | the query, closed into a stage first if a step that writes those parts cannot be merged into it; for a step that learns what it writes while parsing |
 | `p.step_end(stop_at_join=False)` | the token index where this step's text ends: the next step, a closing parenthesis, or the end |
 | `p.parse_step_expression()` | one expression, up to the end of the step; anything left over is an error |
 | `p.parse_step_projections()` | a comma-separated list of expressions with aliases, up to the end of the step |

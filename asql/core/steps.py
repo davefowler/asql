@@ -166,6 +166,12 @@ class Stage:
         if self.ordered_before_projection():
             order.remove("order")
             order.insert(order.index("group"), "order")
+        distinct = self._nodes["distinct"]
+        if distinct and self._nodes["qualify"] and distinct[0].args.get("on") is None:
+            # SQL filters by QUALIFY before it drops equal rows: a `distinct`
+            # written before it would have it read the distinct rows.
+            order.remove("distinct")
+            order.insert(order.index("qualify") + 1, "distinct")
         return [(slot, node) for slot in order for node in self._nodes[slot]]
 
     def get(self, slot: str) -> t.Any:

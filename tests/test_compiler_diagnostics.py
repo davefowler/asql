@@ -312,9 +312,11 @@ def _fields(template: str) -> set[str]:
 # SQL -> ASQL codes that cover several clauses, each with its own replacement,
 # and the try_cast refusal (the cast and the test to write, from the argument).
 # An aggregate in GROUP BY is fixed one way after SELECT and another after
-# `from`.
+# `from`. What lets the rows be read in their order again depends on why
+# they cannot be.
 _FIX_HAS_ITS_OWN_FIELDS = {
     "ERR-TARGET-NO-TRY-CAST",
+    "ERR-ORDER-NOT-KEPT",
     "ERR-AGGREGATE-IN-GROUP-BY",
     "ERR-FANOUT-UNPROTECTED",
     "ERR-CLOSED-STAGE-REFERENCE",

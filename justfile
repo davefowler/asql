@@ -16,6 +16,10 @@ install:
 test *ARGS="tests":
     uv run --all-extras --locked pytest -q --tb=short -m "not slow and not e2e" {{ARGS}}
 
+# The tests `just test` leaves out as slow: the whole step-folding matrix
+slow *ARGS="tests":
+    uv run --all-extras --locked pytest -q --tb=short -m "slow" {{ARGS}}
+
 # Browser tests of the playground (needs `uv run --all-extras --locked playwright install chromium` once)
 e2e *ARGS:
     uv run --all-extras --locked pytest -q --tb=short tests/e2e {{ARGS}}

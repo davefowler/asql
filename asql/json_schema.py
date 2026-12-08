@@ -447,6 +447,8 @@ def _json_to_asql(
             and from_table == previous.get("name")
             and not pipeline.get("raw")
             and not (isinstance(from_clause, dict) and from_clause.get("alias"))
+            # `false`: it reads the stage as a table, in no order.
+            and pipeline.get("continues", True)
         )
 
         if is_continuation:

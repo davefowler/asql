@@ -111,6 +111,33 @@ class TestExceptOperatorWithoutSchema:
             or "MySQL" in error_msg
         )
 
+    @pytest.mark.parametrize("dialect", NO_EXCLUDE_DIALECTS)
+    @pytest.mark.parametrize(
+        ("query", "columns"),
+        [
+            (
+                "from users select id, name, password_hash stash as s\n"
+                "from s except password_hash",
+                "SELECT id, name FROM s",
+            ),
+            (
+                "from (from users select id, name, password_hash) as s "
+                "except password_hash",
+                "SELECT id, name FROM (",
+            ),
+            (
+                "from users select id, name, password_hash stash as s\n"
+                "from s join t on s.id = t.id select s.* except (name), t.k",
+                "SELECT s.id, s.password_hash, t.k FROM s",
+            ),
+        ],
+    )
+    def test_except_over_rows_the_query_names_needs_no_schema(
+        self, dialect: str, query: str, columns: str
+    ) -> None:
+        """A stage or a subquery of the statement says its columns."""
+        assert columns in transpile(query, dialect=dialect)
+
     @pytest.mark.parametrize("dialect", EXCLUDE_DIALECTS)
     def test_except_without_schema_works_for_supported_dialects(
         self, dialect: str

@@ -124,6 +124,9 @@ CASES: dict[str, dict[str, object]] = {
     "ERR-RECURSE-NEEDS-TABLE": {
         "sql": "from (from employees) as e where id = 1 recurse(manager_id)",
     },
+    "ERR-RECURSE-OVER-RECURSE": {
+        "sql": "from employees recurse(manager_id) stash as e recurse(manager_id)",
+    },
     "ERR-COUNT-ENTITY-UNKNOWN": {
         "sql": "from orders group by id (# typo)",
         "schema": _tables({"orders": ("id", "user_id")}),

@@ -11,7 +11,7 @@ CASES: dict[str, dict[str, object]] = {
     },
     "ERR-WINDOW-ORDER-COLUMN-DROPPED": {
         "sql": (
-            "from sales order by day select region, amount "
+            "from (from sales order by day select region, amount) "
             "select region, running_sum(amount) as total"
         ),
     },

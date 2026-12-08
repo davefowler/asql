@@ -209,6 +209,13 @@ A join would inflate an aggregate. The schema says one row of a table matches ma
 - Message: Fanout: {aggregate} would count each {tables} row once per matching {many} row ({many}.{fk_column} references {one}), and the query cannot be rewritten to prevent it: {reason}
 - Fix: {advice} Write `SET fanout_protection = false;` before the query to keep the joined-row result.
 
+### ERR-HAVING-WITHOUT-GROUP
+
+A `having` with no `group by` to filter. `having` belongs to the `group by` (or `spine by`) before it and is applied to that query's groups. Written before the `group by`, after a step that closes the grouped query (`limit`, another `select`), or with no grouping at all, it has no groups to filter; it used to be printed as a HAVING all the same, which the database refused or applied to a `group by` written after it. `where` after a `group by` does what `having` does.
+
+- Message: `having` filters the groups of the `group by` it follows, and {found}
+- Fix: Write `where`: it filters the rows of the step before it, grouped or not.
+
 ### ERR-HIVE-ORDERING
 
 A Hive ordering clause. `sort by`, `cluster by` and `distribute by` are Hive clauses. Every other database's SQL has no place for them, so they would vanish from the compiled query; ASQL refuses them instead.
@@ -421,10 +428,10 @@ An `order by` before a `select` names a column of one of several tables. An `ord
 
 ### ERR-ORDER-NOT-KEPT
 
-A second limit or offset cannot keep the order of the first. A `limit` or `offset` after another reads the rows the first kept as a table, and a table has no order: the ordering is given again on the query that reads it. A key the first query's output holds is read there by name, and a key the select leaves out is carried along in a column that is not selected. That cannot be done for a left-out key when the query is a `*`, has `distinct` or a `group by`, or has a column without a name, nor for a key that mixes a select's alias with a column the select leaves out (`order by created_at select distinct status limit 5 limit 2`).
+The rows cannot be read back in the order they were sorted in. A step that cannot be merged into the query so far (a `where` or a second `limit` after a `limit`, a window step after a `select`) reads its rows as a table, and a table has no order: the ordering is given again on the query that reads it. A key the rows hold is read there by name, and a key they do not hold is carried along in a column that is not returned. That cannot be done for a left-out key when the rows are `distinct` (`select distinct status order by created_at limit 5 where ...`: another column would change which rows are equal), for a key that reads a column the select leaves out together with an alias of a window function, an aggregate or another alias, for a position (`order by 2`) under a `*` whose columns are not known when a step gives the rows other columns (name the column, or pass a `schema=`), nor after a plugin's step that reads the rows it was given in a way that loses their order (beside other rows, or `distinct` rows without the key). A plugin step that returns rows it did not read at all has no order to keep.
 
-- Message: This `{step}` cuts the rows the one before it kept, in their order, and they cannot be read in the order of `{key}`: {why}
-- Fix: Put the `order by` after the `select` and order by a column the select outputs, or add `{key}` to the select under a name.
+- Message: This `{step}` reads the rows so far, in their order, and they cannot be read in the order of `{key}`: {why}
+- Fix: {remedy}
 
 ### ERR-ORDER-POSITION-AFTER-STAR
 
@@ -481,6 +488,13 @@ first/last in an aggregate block with several ordering keys. Inside an aggregate
 
 - Message: recurse needs a table to walk, not a subquery, a sampled or a pivoted table
 - Fix: Name it first with `stash as` (`from (...) stash as nodes from nodes where id = 1 recurse(parent_id)`).
+
+### ERR-RECURSE-OVER-RECURSE
+
+`recurse` over the rows of another `recurse`. Each row a `recurse` returns says how many steps below a starting row it was found, in `_level`. A second `recurse` over those rows would write a second `_level` beside the first, which no database accepts in one table, and which of the two a later step means could not be told.
+
+- Message: recurse adds a `_level` column, and the rows it would walk are those of a `recurse` already: they have one
+- Fix: Give the first level another name, and the rows one, before walking again (`... recurse(parent_id) rename _level as depth stash as walked recurse(parent_id)`), or drop it the same way with `except _level`.
 
 ### ERR-RELATIONSHIP-ALIAS-CLASH
 
@@ -671,6 +685,13 @@ Month or year arithmetic on a value of unknown type on BigQuery. BigQuery adds a
 - Message: Can't compile month/year arithmetic on BigQuery for `{operand}`: its type is unknown, and BigQuery handles TIMESTAMP and DATE differently
 - Fix: Declare the column's type in the schema, or cast it (`{operand}::DATE`, `{operand}::TIMESTAMP`).
 
+### ERR-TARGET-DISTINCT-ON-ORDER
+
+A `distinct on` sorted by a key PostgreSQL cannot sort by again. PostgreSQL wants the `DISTINCT ON` expressions to lead the `ORDER BY`: `order by x distinct on (g)` is sorted by `g, x` there, which keeps the same row for each `g`, and a `SELECT` around it sorts the rows by `x`. That `SELECT` reads `x` from the rows by its name. Under a `*` whose columns are not known, a name that a named column of the rows has too (an alias that shadows the key), or a column of one table of a join, could be another column, and ASQL stops.
+
+- Message: The rows of `distinct on` are sorted by `{key}`, and PostgreSQL sorts them by the `on` keys first: the rows are sorted again after, by `{key}` read from the rows, where its name could be another column of theirs
+- Fix: Select the key under a name of its own and sort by that (`select ..., t.id as tid order by tid desc distinct on (g)`), or pass `schema=`.
+
 ### ERR-TARGET-NO-ARG-MAX
 
 The target dialect has no arg_max / arg_min. `first(x order by k)` and `last(...)` in an aggregate block are `ARG_MIN` / `ARG_MAX`: the value of one column on the row where another is smallest or largest. Dialects without the function and without an ordered `ARRAY_AGG` to take the first element of have no aggregate that does this.
@@ -698,6 +719,13 @@ The target dialect has no cast that returns NULL on failure. `try_cast(x as type
 
 - Message: {target} has no try_cast{why}
 - Fix: Write a plain cast (`{cast}`) where the input is clean, or test the value first (`{test} ? {cast} : null`{kept}).
+
+### ERR-TARGET-ORDER-KEY-NEEDS-SCHEMA
+
+An ordering carried through a stage on a dialect without `* EXCLUDE`. A step that reads the rows so far as a table (a `where` after a `limit`, a window step after a `select`) reads them from a stage, and a stage has no order: the ordering is given again on the query that reads it. A key that is not a column of those rows (`order by customers.name` over a join's `*`, `order by x select -x as x`) is carried in a column added for it and left out of the result. With a `*` that takes `* EXCLUDE (...)` on DuckDB, BigQuery and Snowflake; for the other dialects ASQL has to list the remaining columns, and can only do that when the schema names them.
+
+- Message: The rows are sorted by `{key}`, which the rows of the next step do not have under that name, so it is carried in a column of its own; {target} cannot leave that column out of `*` without a schema
+- Fix: Pass `schema=`, or list the columns in a `select` before the step, or sort by a column the rows keep (`select ..., customers.name as customer order by customer`).
 
 ### ERR-TARGET-STAR-NEEDS-SCHEMA
 
@@ -757,10 +785,10 @@ A running, rolling or prior/next window has no ordering. A running total, a roll
 
 ### ERR-WINDOW-ORDER-COLUMN-DROPPED
 
-The ordering a window needs is by a column a later step dropped. A running or rolling window and `prior()` / `next()` take the ordering of the rows they read. When an `order by` is followed by a `select`, `except` or `group by` that leaves the ordering column out, or by a step that puts another column under its name (`replace created_at with amount`), and the window comes a step after that, the column is gone from the rows it reads. The step that holds the window may itself drop or rename over the column: the ordering was written for the rows before it.
+The ordering a window needs is by a column its rows do not have. A running or rolling window and `prior()` / `next()` take the ordering of the rows they read. In one pipeline the rows of each step stay in the order of the `order by` before it, even past a `select` or `except` that drops the column or a `replace` that gives its name to another: the compiler carries the key along. The rows of a query in parentheses (`from (from t order by d select a) ...`) or of a stage read by its name are a table, and their query's ordering can be taken only by a column they still have.
 
-- Message: {function} needs an ordering, and the `order by {order}` before it is by a column that is not in the rows the function reads: a step since then left it out or gave its name to another column
-- Fix: Keep `{order}` up to the step before the one that holds the function, move the `order by` to just before that step, or write an explicit `over (order by ...)` on the function.
+- Message: {function} needs an ordering, and the `order by {order}` of the query its rows are read from is by a column those rows do not have
+- Fix: Keep `{order}` in the `select` of that query, write its steps in the same pipeline as the function instead of in parentheses, or write an explicit `over (order by ...)` on the function.
 
 ### ERR-WINDOW-ORDERED-BY-ITSELF
 
