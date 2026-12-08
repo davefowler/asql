@@ -320,6 +320,9 @@ class StepDef:
     doc: str = ""
     # One runnable ASQL query that uses it, for the same readers.
     example: str = ""
+    # False: another spelling of a step that is listed (a symbol for a word),
+    # left out of what the registry describes to those readers.
+    listed: bool = True
     # Writing the step back (see above).
     slot: str | tuple[str, ...] | None = None
     recognise: t.Callable[[t.Any, t.Any], bool] | None = None

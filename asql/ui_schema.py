@@ -111,9 +111,7 @@ def build_schema(registry: Registry) -> dict[str, Any]:
     layouts = schema["transforms"]
     transforms: dict[str, Any] = {}
     for step in registry.steps.values():
-        if step.keyword.startswith("ASQL_") or (
-            step.token is not None and not step.doc
-        ):
+        if not step.listed or (step.token is not None and not step.doc):
             continue  # a symbol spelling of a listed step (`&`, `*`)
         name = step.keyword.lower().replace(" ", "_")
         transforms[name] = {

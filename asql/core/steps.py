@@ -34,13 +34,8 @@ if t.TYPE_CHECKING:
     from asql.core.hooks import StepDef
     from asql.core.plugin import Registry
 
-# Order.meta key: the `order by` was written before a step that set the
-# projection of the same SELECT (`order by created_at select amount as
-# created_at`), so its names are columns of the rows read, never the aliases.
-# Such an ordering is written back before the projection.
-ORDER_BEFORE_PROJECTION = "asql_order_before_projection"
-
-# The parts of a stage, in the order they are written back. `sample` and
+# The parts of a stage, in the order they are written back (a writer may
+# give a stage another order: `Stage.slot_order`). `sample` and
 # `pivots` sit on the FROM source and `joins` holds the source's joins and the
 # SELECT's; `expressions` is the projection when it is more than a plain `*`;
 # the rest are the SELECT's clauses under sqlglot's names.
@@ -162,17 +157,16 @@ class Stage:
 
     def pieces(self) -> list[tuple[str, exp.Expr]]:
         """Every filled slot with its node, in the order they are written."""
-        order = list(SLOTS)
-        if self.ordered_before_projection():
-            order.remove("order")
-            order.insert(order.index("group"), "order")
-        distinct = self._nodes["distinct"]
-        if distinct and self._nodes["qualify"] and distinct[0].args.get("on") is None:
-            # SQL filters by QUALIFY before it drops equal rows: a `distinct`
-            # written before it would have it read the distinct rows.
-            order.remove("distinct")
-            order.insert(order.index("qualify") + 1, "distinct")
-        return [(slot, node) for slot in order for node in self._nodes[slot]]
+        return [
+            (slot, node) for slot in self.slot_order() for node in self._nodes[slot]
+        ]
+
+    def slot_order(self) -> list[str]:
+        """The slots in the order this stage's are written: `SLOTS`. Where
+        the steps of a language fill a SELECT in another order, its writers
+        make their stages of a subclass that says so
+        (`asql.dialect.staging.PipelineStage`)."""
+        return list(SLOTS)
 
     def get(self, slot: str) -> t.Any:
         """The node in `slot` if no step has written it yet, else None. (The
@@ -185,12 +179,6 @@ class Stage:
     def filled(self, slot: str) -> bool:
         """Whether `slot` holds anything, written already or not."""
         return bool(self._nodes[slot])
-
-    def ordered_before_projection(self) -> bool:
-        """The ORDER BY was written before the step that set the projection,
-        and is written back before it."""
-        ordering = self._nodes["order"]
-        return bool(ordering and ordering[0].meta.get(ORDER_BEFORE_PROJECTION))
 
     def take(self, slot: str) -> t.Any:
         """`get(slot)`, now written by the step that asks."""

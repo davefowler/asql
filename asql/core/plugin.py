@@ -443,6 +443,7 @@ class Plugin:
         token: t.Any = None,
         guard: t.Callable[[t.Any], bool] | None = None,
         starts_with: t.Sequence[str] | t.Callable[[t.Any], bool] | None = None,
+        listed: bool = True,
         doc: str | None = None,
         example: str = "",
         slot: str | t.Sequence[str] | None = None,
@@ -531,6 +532,7 @@ class Plugin:
                     token=token,
                     doc=summary(func, doc),
                     example=example,
+                    listed=listed,
                     guard=guard,
                     starts_with=starts,
                     slot=slot if slot is None or isinstance(slot, str) else tuple(slot),
@@ -1085,7 +1087,7 @@ class Registry:
         return {
             "plugins": [plugin.name for plugin in self.plugins],
             "functions": sorted(functions, key=lambda f: f["name"]),
-            # Steps named ASQL_... are symbol spellings (`&`) of a listed step.
+            # Less the other spellings (`&`) of a step that is listed.
             "steps": sorted(
                 (
                     {
@@ -1094,7 +1096,7 @@ class Registry:
                         "example": step.example,
                     }
                     for step in self.steps.values()
-                    if not step.keyword.startswith("ASQL_")
+                    if step.listed
                 ),
                 key=lambda step: step["keyword"],
             ),

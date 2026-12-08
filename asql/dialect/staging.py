@@ -14,7 +14,7 @@ from sqlglot import exp
 from sqlglot.tokens import TokenType
 
 from asql.core.hooks import find_aggregates
-from asql.core.steps import ORDER_BEFORE_PROJECTION as _ORDER_BEFORE_PROJECTION
+from asql.core.steps import Stage
 from asql.dialect import diagnostics as dx, language
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
@@ -1122,9 +1122,41 @@ STASHED = "asql_stashed"
 STASHED_AS_IS = "asql_stashed_as_is"
 
 # Order.meta key: the `order by` was written before a step that set the
-# projection of the same SELECT (see `asql.core.steps`, which writes such
-# an ordering back where it was).
-ORDER_BEFORE_PROJECTION = _ORDER_BEFORE_PROJECTION
+# projection of the same SELECT (`order by created_at select amount as
+# created_at`), so its names are columns of the rows read, never the aliases.
+# Such an ordering is written back before the projection (`PipelineStage`).
+ORDER_BEFORE_PROJECTION = "asql_order_before_projection"
+
+
+def ordered_before_projection(select: exp.Expr) -> bool:
+    """The ORDER BY of `select` was written before the step that set its
+    projection, and is written back before it."""
+    order = select.args.get("order")
+    return bool(order is not None and order.meta.get(ORDER_BEFORE_PROJECTION))
+
+
+class PipelineStage(Stage):
+    """A stage as ASQL's writers walk it: the slots in the order the steps
+    that filled them are read in a pipeline, where that is not the order of
+    SQL's clauses."""
+
+    def slot_order(self) -> list[str]:
+        order = super().slot_order()
+        if ordered_before_projection(self.select):
+            order.remove("order")
+            order.insert(order.index("group"), "order")
+        distinct = self.select.args.get("distinct")
+        if (
+            distinct is not None
+            and self.filled("qualify")
+            and distinct.args.get("on") is None
+        ):
+            # SQL filters by QUALIFY before it drops equal rows: a `distinct`
+            # written before it would have it read the distinct rows.
+            order.remove("distinct")
+            order.insert(order.index("qualify") + 1, "distinct")
+        return order
+
 
 # Alias.meta key: a projection the compiler added to carry an ORDER BY key
 # out of its SELECT. It is no alias of the query's: no other projection

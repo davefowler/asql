@@ -469,18 +469,20 @@ _clause(
 )
 
 # Symbolic joins: `&` inner, `&?` left, `?&` right, `?&?` full, `*` cross.
+# Spellings of the joins above: no entry of their own where steps are listed.
+_SYMBOL: dict[str, t.Any] = {**_JOINS, "listed": False}
 _clause(
     "ASQL_INNER_JOIN",
     TokenType.AMP,
     lambda p, q: joins.join(p, q, kind="INNER"),
-    **_JOINS,
+    **_SYMBOL,
 )
-_clause("ASQL_QMARK_JOIN", TokenType.QMARK_AMP, joins.qmark_join, **_JOINS)
+_clause("ASQL_QMARK_JOIN", TokenType.QMARK_AMP, joins.qmark_join, **_SYMBOL)
 _clause(
     "ASQL_FULL_JOIN",
     TokenType.PLACEHOLDER,
     lambda p, q: joins.join(p, q, kind="FULL OUTER"),
-    **_JOINS,
+    **_SYMBOL,
     # `?` alone is a placeholder or the ternary operator.
     guard=lambda p: p._curr.text == "?&?",
 )
@@ -488,7 +490,7 @@ _clause(
     "ASQL_CROSS_JOIN",
     TokenType.STAR,
     lambda p, q: joins.join(p, q, kind="CROSS"),
-    **_JOINS,
+    **_SYMBOL,
     # `*` starts a cross join only before a table name; else it is `select *`
     # or multiplication.
     guard=lambda p: bool(p._next and p._next.token_type == TokenType.VAR),

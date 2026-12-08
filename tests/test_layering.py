@@ -69,6 +69,60 @@ def test_a_layer_imports_nothing_from_the_ones_above_it(layer):
     assert _breaches(layer) == []
 
 
+# What `asql.core` may import of the package it is in. The last two are
+# what a `Context` hands a pass (its settings object, the schema): data the
+# framework carries and does not read.
+CORE_MAY_IMPORT = ("asql.core", "asql.errors", "asql.config", "asql.schema")
+
+
+def test_the_framework_imports_the_framework():
+    folder = PACKAGE / "core"
+    others = sorted(
+        f"{path.relative_to(ROOT)}:{line} imports {name}"
+        for path in folder.rglob("*.py")
+        for name, line in _imported(path)
+        if _inside(name, "asql")
+        and name != "asql"
+        and not any(_inside(name, allowed) for allowed in CORE_MAY_IMPORT)
+        # `from asql.core import Plugin` also reads as `asql.core.Plugin`
+    )
+    assert others == []
+
+
+def test_a_step_is_left_out_of_a_listing_by_its_registration():
+    # The registry's description does not know the names the language gives
+    # its symbol steps: a registration says it is another spelling.
+    from asql.core import Plugin, Registry
+
+    plugin = Plugin("spellings")
+    plugin.step("shown", writes=(), doc="A step.")(lambda parser, query: query)
+    plugin.step("asql_named", writes=(), doc="Listed, whatever it is called.")(
+        lambda parser, query: query
+    )
+    plugin.step("other", writes=(), doc="A spelling.", listed=False)(
+        lambda parser, query: query
+    )
+    listed = {step["keyword"] for step in Registry([plugin]).describe()["steps"]}
+    assert listed == {"shown", "asql_named"}
+
+
+def test_the_slots_of_a_stage_are_ordered_by_the_dialect():
+    # `order by` before the projection is ASQL's staging rule: the
+    # framework's stage walks SQL's clauses in SQL's order.
+    import asql
+    from asql.core.steps import SLOTS, Stage
+    from asql.dialect.staging import PipelineStage
+
+    dialect = asql.ASQL()
+    tree = dialect.parse("from t order by a select b as a")[0]
+    select = next(
+        s for s in tree.find_all(asql.dialect.parser.exp.Select) if s.args.get("order")
+    )
+    assert Stage(select, dialect.REGISTRY).slot_order() == list(SLOTS)
+    order = PipelineStage(select, dialect.REGISTRY).slot_order()
+    assert order.index("order") < order.index("expressions")
+
+
 def test_the_walk_sees_local_relative_and_typing_imports(tmp_path, monkeypatch):
     # The check is only as good as what it reads: one of each kind, found.
     source = (

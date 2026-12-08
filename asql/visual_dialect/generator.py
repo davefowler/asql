@@ -60,6 +60,7 @@ from asql.dialect.staging import (
     CARRIED_KEY,
     HIDES_HELPERS_OF,
     ORDER_BEFORE_PROJECTION,
+    PipelineStage,
     stage_order,
 )
 from asql.errors import ASQLCompilationError
@@ -839,7 +840,9 @@ class VisualASQLGenerator(Generator):
             # SELECT without FROM (`SELECT 1 AS a`): nothing to pipeline from.
             return self._raw_pipeline(expression)
 
-        stage = Stage(expression, self.REGISTRY, name=cte_name, known=known_ctes)
+        stage = PipelineStage(
+            expression, self.REGISTRY, name=cte_name, known=known_ctes
+        )
         stage.continues = continues
         stage.skip = self._spelled.skip(stage.id)
         stage.as_built = self._spelled.as_built

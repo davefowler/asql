@@ -27,6 +27,7 @@ from asql.dialect import diagnostics as dx, language, reads_back
 from asql.dialect.staging import (
     AUTO_CTE_RE,
     HIDES_HELPERS_OF,
+    PipelineStage,
     find_stage,
     stage_order,
 )
@@ -929,7 +930,7 @@ class ASQLGenerator(Generator):
 
         # The steps are written before the source: one found on the source
         # (a pivot over a subquery) says what the source is.
-        stage = Stage(expression, self.REGISTRY, name=stage_name)
+        stage = PipelineStage(expression, self.REGISTRY, name=stage_name)
         stage.continues = continues
         stage.id = stage_id
         if self._spelled is not None:
@@ -981,7 +982,7 @@ class ASQLGenerator(Generator):
 
     def join_sql(self, expression: exp.Join, join_op: str | None = None) -> str:
         """A join on its own, as its step writes it (`& t on ...`)."""
-        stage = Stage(exp.Select(), self.REGISTRY)
+        stage = PipelineStage(exp.Select(), self.REGISTRY)
         return "\n".join(self.step_lines(stage, "joins", expression))
 
 
