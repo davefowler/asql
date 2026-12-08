@@ -60,6 +60,7 @@ from asql.dialect.staging import (
     CARRIED_KEY,
     HIDES_HELPERS_OF,
     ORDER_BEFORE_PROJECTION,
+    PipelineStage,
     stage_order,
 )
 from asql.errors import ASQLCompilationError
@@ -72,6 +73,7 @@ from asql.functions import (
 from asql.json_schema import name_sql, quote_identifier
 from asql.stdlib import REGISTRY, operators as stdlib_operators
 from asql.stdlib.diagnostics.visual import STAR_MODIFIER
+from asql.stdlib.rewrites.carried_order import written_out
 
 # Spellings for the ASQL text carried in the JSON. Function style keeps every
 # spelling a call the ASQL parser reads back to the same node (`COALESCE(a, b)`
@@ -425,8 +427,6 @@ class VisualASQLGenerator(Generator):
 
         # Build JSON structure (always an array)
         self._commented = set()
-        from asql.stdlib.rewrites.carried_order import written_out
-
         # What each node is with the carried orders written out: the SQL
         # text the JSON carries has no stage to go on from (`_written_out`).
         self._written_out = written_out(expression, self._schema)[1]
@@ -840,7 +840,9 @@ class VisualASQLGenerator(Generator):
             # SELECT without FROM (`SELECT 1 AS a`): nothing to pipeline from.
             return self._raw_pipeline(expression)
 
-        stage = Stage(expression, self.REGISTRY, name=cte_name, known=known_ctes)
+        stage = PipelineStage(
+            expression, self.REGISTRY, name=cte_name, known=known_ctes
+        )
         stage.continues = continues
         stage.skip = self._spelled.skip(stage.id)
         stage.as_built = self._spelled.as_built

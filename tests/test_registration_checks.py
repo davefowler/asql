@@ -1,4 +1,7 @@
-"""Regressions for the framework bugs found by the 2026-11-30 audit
+"""What a registry refuses when it is built, and what `transpile` refuses of its
+arguments: conflicts between plugins, registrations that could never run, settings.
+
+First found as the framework bugs found by the 2026-11-30 audit
 (`ai_notes/audit-2026-11-30.md`, the F findings)."""
 
 from __future__ import annotations

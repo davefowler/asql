@@ -457,19 +457,23 @@ class ASQLConfig:
         declared by ASQL and by the plugins the config names: an unknown
         setting or a refused value is a `ValueError` that names the key."""
         from asql.core.settings import SettingError
-        from asql.stdlib.settings import per_function_setting
 
         registry: Registry | None = None
         where = f"{self.path}: " if self.path else "config: "
         for section in _SECTIONS:
             view: SettingsView = getattr(self, section)
+            if view.given() and registry is None:
+                registry = _registry(None).extended(self.load_plugins())
+            if registry is not None:
+                # One entry of a plugin's mapping, under a name of its own:
+                # read before the plugins were, it is filed now.
+                _file_entries(view, registry)
             for name, value in view.given().items():
-                if registry is None:
-                    registry = _registry(None).extended(self.load_plugins())
+                assert registry is not None
                 declared = registry.settings.get(name)
-                form = per_function_setting(name) if declared is None else None
-                if form is not None and form[0] in registry.settings:
-                    # A text value was filed under the setting when read.
+                form = registry.entry_setting(name) if declared is None else None
+                if form is not None:
+                    # A text value was filed under the setting.
                     raise ValueError(
                         f"{where}{section}.{name}: expected text, got {value!r}"
                     )
@@ -526,9 +530,7 @@ class ASQLConfig:
 
 def _write(view: SettingsView, key: str, value: Any) -> None:
     """Put one key of a config section into its view, as written."""
-    from asql.stdlib.settings import per_function_setting
-
-    form = per_function_setting(key)
+    form = _registry(view._registry).entry_setting(key)
     if (
         form is not None
         and isinstance(value, str)
@@ -541,3 +543,23 @@ def _write(view: SettingsView, key: str, value: Any) -> None:
         getattr(view, key).update(value)
     else:
         view._values[key] = value
+
+
+def _file_entries(view: SettingsView, registry: Registry) -> None:
+    """`tax_label: VAT` is `labels: {tax: VAT}` where a setting of `registry`
+    says so (`entry_suffix`): what `_write` does for ASQL's own settings,
+    for a plugin's, which were not declared yet when the file was read."""
+    for key, value in list(view._values.items()):
+        if key in registry.settings or not isinstance(value, str):
+            continue
+        form = registry.entry_setting(key)
+        if form is None or registry.settings[form[0]].group != view.GROUP:
+            continue
+        name, entry = form
+        mapping = view._values.get(name)
+        if mapping is None:
+            mapping = copy.copy(registry.settings[name].default) or {}
+        if not isinstance(mapping, dict):
+            continue  # a bad value for the mapping: reported as that
+        del view._values[key]
+        view._values[name] = {**mapping, entry: value}

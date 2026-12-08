@@ -13,7 +13,7 @@ from sqlglot.optimizer.scope import find_all_in_scope
 from sqlglot.transforms import eliminate_window_clause
 
 from asql import date_differences
-from asql.core.diagnostics import Declared, DiagnosticDef
+from asql.core.diagnostics import DiagnosticDef
 from asql.core.macros import nested_too_deeply
 from asql.core.steps import (
     NAME_SLOT,
@@ -23,8 +23,14 @@ from asql.core.steps import (
     lines,
     stage_continued,
 )
-from asql.dialect import reads_back
-from asql.dialect.staging import AUTO_CTE_RE, HIDES_HELPERS_OF, stage_order
+from asql.dialect import diagnostics as dx, language, reads_back
+from asql.dialect.staging import (
+    AUTO_CTE_RE,
+    HIDES_HELPERS_OF,
+    PipelineStage,
+    find_stage,
+    stage_order,
+)
 from asql.errors import ASQLCompilationError
 from asql.functions import (
     ALIAS_FUNC_META,
@@ -32,12 +38,6 @@ from asql.functions import (
     DATE_TRUNC_FUNCS,
     unit_function_arg,
 )
-
-if t.TYPE_CHECKING:
-    from asql.stdlib.diagnostics import reverse as dx
-else:
-    # The standard library's modules import this one.
-    dx = Declared("asql.stdlib.diagnostics.reverse")
 
 if t.TYPE_CHECKING:
     from asql.core import Registry
@@ -893,9 +893,9 @@ class ASQLGenerator(Generator):
             # No pipeline goes on from a stage there (nor from a subquery a
             # plugin's step read), so the order a SELECT reads one in is
             # written out, as the compiler writes it.
-            from asql.stdlib.rewrites.carried_order import written_out
-
-            written, copies = written_out(expression, self._get_setting("schema"))
+            written, copies = language.installed().written_out(
+                expression, self._get_setting("schema")
+            )
             if written is not expression:
                 self._written_out = True
                 # What was noted of a SELECT of the tree (`Spelled`, by id)
@@ -930,7 +930,7 @@ class ASQLGenerator(Generator):
 
         # The steps are written before the source: one found on the source
         # (a pivot over a subquery) says what the source is.
-        stage = Stage(expression, self.REGISTRY, name=stage_name)
+        stage = PipelineStage(expression, self.REGISTRY, name=stage_name)
         stage.continues = continues
         stage.id = stage_id
         if self._spelled is not None:
@@ -982,7 +982,7 @@ class ASQLGenerator(Generator):
 
     def join_sql(self, expression: exp.Join, join_op: str | None = None) -> str:
         """A join on its own, as its step writes it (`& t on ...`)."""
-        stage = Stage(exp.Select(), self.REGISTRY)
+        stage = PipelineStage(exp.Select(), self.REGISTRY)
         return "\n".join(self.step_lines(stage, "joins", expression))
 
 
@@ -992,7 +992,7 @@ def continued_stage(select: exp.Expr | None, registry: Registry) -> exp.CTE | No
     parser gave it. See `asql.core.steps.stage_continued`."""
     if not isinstance(select, exp.Select):
         return None
-    cte = stage_continued(select, registry)
+    cte = stage_continued(PipelineStage(select, registry))
     if cte is None or not AUTO_CTE_RE.fullmatch(cte.alias):
         return None
     return cte
@@ -1054,10 +1054,8 @@ def bind(cls: type[ASQLGenerator], registry: Registry) -> None:
 def reads_a_subquery_in_order(select: exp.Select) -> bool:
     """Whether `select` reads, in its order, the rows of a subquery of its
     FROM (a plugin's step that wrapped the query it was given)."""
-    from asql.dialect import staging
-
     name = stage_order(select)
-    stage = staging.find_stage(select, name) if name else None
+    stage = find_stage(select, name) if name else None
     return stage is not None and not isinstance(stage.parent, exp.CTE)
 
 

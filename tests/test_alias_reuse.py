@@ -1,9 +1,14 @@
 """Tests for alias reuse functionality."""
 
+from __future__ import annotations
+
+import duckdb
 import pytest
 import sqlglot
 
+import asql
 from asql.errors import ASQLCompilationError
+from asql.schema import Schema
 
 from .fixtures import assert_valid_sql, transpile
 
@@ -305,3 +310,59 @@ def test_a_name_a_star_leaves_out_is_a_column_of_the_source(
     result = con.sql(runnable)
     row = dict(zip(result.columns, result.fetchone(), strict=True))
     assert row["z"] == z, compiled
+
+
+def test_alias_chain_keeps_one_star_and_no_duplicate_outputs() -> None:
+    """The CTE chain for non-DuckDB dialects projected the user's `*` next to
+    its own (`SELECT *, *`) and re-selected every alias after a `*` that
+    already carried it."""
+    sql = asql.transpile(
+        "from users select *, upper(name) as n, n || 'x' as nx", write="postgres"
+    )[0]
+    assert "*, *" not in sql
+    con = duckdb.connect()
+    con.sql("create table users as select 1 as id, 'a' as name, 'e' as email")
+    rel = con.sql(sqlglot.transpile(sql, read="postgres", write="duckdb")[0])
+    assert rel.columns == ["id", "name", "email", "n", "nx"]
+    assert rel.fetchall() == [(1, "a", "e", "A", "Ax")]
+
+
+def test_alias_chain_keeps_the_star_override_on_the_base() -> None:
+    """`select *, upper(name) as name` excludes the source `name`; the chain's
+    base must carry that exclusion or the CTE has two `name` columns."""
+    sql = asql.transpile(
+        "from users select *, upper(name) as name, name || '!' as shout",
+        write="postgres",
+        schema=_users_schema(),
+    )[0]
+    con = duckdb.connect()
+    con.sql("create table users as select 1 as id, 'a' as name, 'e' as email")
+    rel = con.sql(sqlglot.transpile(sql, read="postgres", write="duckdb")[0])
+    assert rel.columns == ["id", "email", "name", "shout"]
+    assert rel.fetchall() == [(1, "e", "A", "A!")]
+
+
+def test_except_then_alias_chain_expands_on_postgres() -> None:
+    """With a schema, nothing `EXCEPT`-shaped may survive to PostgreSQL."""
+    sql = asql.transpile(
+        "from users select *, upper(name) as n, n || 'x' as nx except email",
+        write="postgres",
+        schema=_users_schema(),
+    )[0]
+    assert "EXCEPT" not in sql.upper()
+    con = duckdb.connect()
+    con.sql("create table users as select 1 as id, 'a' as name, 'e' as email")
+    rel = con.sql(sqlglot.transpile(sql, read="postgres", write="duckdb")[0])
+    assert rel.columns == ["id", "name", "n", "nx"]
+
+
+def _users_schema() -> Schema:
+    return Schema.from_dict(
+        {
+            "tables": {
+                "users": {
+                    "columns": {"id": "INT", "name": "VARCHAR", "email": "VARCHAR"}
+                }
+            }
+        }
+    )

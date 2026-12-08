@@ -83,8 +83,10 @@ from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import ErrorLevel, SqlglotError
 
+from asql.core.context import Context
 from asql.core.passes import run_passes
 from asql.core.provenance import SETTINGS_META, STATEMENT_META
+from asql.dialect import diagnostics as dx, language
 from asql.dialect.staging import HIDES_HELPERS_OF, ORDER_OF_STAGE
 from asql.errors import ASQLCompilationError, ASQLError
 from asql.expressions import Definition
@@ -135,9 +137,7 @@ class Spelled:
 
 def of_the_language(step: StepDef) -> bool:
     """Whether `step` is one of ASQL's own, not a plugin's."""
-    from asql.stdlib import REGISTRY
-
-    return REGISTRY.steps.get(step.keyword) is step
+    return language.installed().registry.steps.get(step.keyword) is step
 
 
 def owns_its_clause(step: StepDef) -> bool:
@@ -306,15 +306,12 @@ def _compiled(
     no meaning; (None, why) when it is refused. A tree the ASQL parser read
     goes through the compile-stage passes. One read from SQL is that SQL,
     with the names ASQL gives the columns the SQL left unnamed."""
-    from asql.core import Context
-    from asql.stdlib.rewrites.auto_alias import apply_auto_aliasing
-
     try:
         context = Context.from_dialect(reader, target=_TARGET)
         if read_as_asql:
             tree = run_passes(tree.copy(), registry.passes, "compile", context)
         else:
-            tree = apply_auto_aliasing(tree.copy(), context.compile)
+            tree = language.installed().name_columns(tree.copy(), context.compile)
         sql = tree.sql(dialect=_TARGET, unsupported_level=ErrorLevel.RAISE)
         return sqlglot.parse_one(sql, read=_TARGET).transform(_cosmetic), ""
     except (SqlglotError, ASQLError) as error:
@@ -446,8 +443,6 @@ def checked(
 
 
 def _not_verified(plugin: list[str], tree: exp.Expr, why: str) -> ASQLCompilationError:
-    from asql.stdlib.diagnostics import reverse as dx
-
     return ASQLCompilationError.from_code(
         dx.STEP_NOT_VERIFIED,
         node=tree,
@@ -468,8 +463,6 @@ def _refusal(
     registry: Registry,
     tree: exp.Expr,
 ) -> ASQLCompilationError:
-    from asql.stdlib.diagnostics import reverse as dx
-
     def hookless(keyword: str) -> bool:
         return _hookless(keyword, registry)
 

@@ -7,7 +7,7 @@ import typing as t
 from sqlglot import exp
 
 from asql.core.steps import Stage
-from asql.dialect.staging import AUTO_CTE_RE
+from asql.dialect.staging import AUTO_CTE_RE, ordered_before_projection
 from asql.stdlib.writing import entry_name
 from asql.stdlib.writing.clauses import columns_text
 
@@ -45,7 +45,7 @@ def _is_extend(stage: Stage, select: exp.Select) -> bool:
     """
     if _added(select) is None or any(stage.filled(slot) for slot in _AFTER_EXTEND):
         return False
-    if stage.filled("order") and not stage.ordered_before_projection():
+    if stage.filled("order") and not ordered_before_projection(stage.select):
         return False
     return stage.written_as("expressions", "EXTEND") or bool(
         stage.name and AUTO_CTE_RE.fullmatch(stage.name)

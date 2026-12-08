@@ -34,6 +34,10 @@ class Setting:
     `annotation` is the Python type of its value, as source text
     (`"dict[str, str]"`), for the typed settings objects generated from the
     registry; left out, it is read off `choices` and the default.
+    `entry_suffix` gives a setting whose value is a mapping a flat spelling
+    for one entry: with `"_alias_prefix"` on `alias_prefixes`,
+    `SET count_alias_prefix = 'num'` sets its entry `count`
+    (`Registry.entry_setting`).
     """
 
     name: str
@@ -47,6 +51,7 @@ class Setting:
     example: str = ""
     validate: t.Callable[[t.Any], t.Any] | None = None
     annotation: str = ""
+    entry_suffix: str = ""
 
     def __post_init__(self) -> None:
         # Choices are compared lowercase, so they are kept that way.

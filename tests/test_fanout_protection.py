@@ -1,4 +1,6 @@
-"""Fanout findings P12-P14 of ai_notes/audit-2026-11-30.md, executed on DuckDB.
+"""Fanout protection: an aggregate over a join counts each row of its table once.
+
+First found as fanout findings P12-P14 of ai_notes/audit-2026-11-30.md, executed on DuckDB.
 
 Every expected number is what the tables give without the join multiplying
 rows: order 1 has two items, order 2 has three, so a naive join counts order
@@ -397,3 +399,58 @@ def test_aggregate_at_the_many_side_grain_does_not_raise(con) -> None:
         "order by order_items.item_id"
     )
     assert _rows(con, sql) == [(1, 2), (2, 3), (3, 3), (4, 1), (5, 1)]
+
+
+# C8 ---------------------------------------------------------------------------
+def _chain_schema() -> Schema:
+    schema = Schema()
+    orders = Table(name="orders")
+    orders.add_column(Column(name="order_id", primary_key=True))
+    schema.add_table(orders)
+    items = Table(name="order_items")
+    for name in ("order_id", "product_id", "quantity"):
+        items.add_column(Column(name=name))
+    schema.add_table(items)
+    products = Table(name="products")
+    products.add_column(Column(name="id", primary_key=True))
+    products.add_column(Column(name="name"))
+    schema.add_table(products)
+    schema.add_relationship(
+        Relationship(
+            from_table="order_items",
+            from_column="order_id",
+            to_table="orders",
+            to_column="order_id",
+            source="explicit",
+        )
+    )
+    schema.add_relationship(
+        Relationship(
+            from_table="order_items",
+            from_column="product_id",
+            to_table="products",
+            to_column="id",
+            source="explicit",
+        )
+    )
+    return schema
+
+
+def test_fanout_keeps_columns_a_later_join_needs() -> None:
+    con = duckdb.connect()
+    con.sql("create table orders as select * from (values (1), (2)) t(order_id)")
+    con.sql(
+        "create table products as select * from (values (10, 'a'), (11, 'b')) t(id, name)"
+    )
+    con.sql(
+        "create table order_items as select * from (values (1, 10, 2), (1, 11, 1), (2, 10, 3)) "
+        "t(order_id, product_id, quantity)"
+    )
+    sql = asql.transpile(
+        "from orders join order_items on orders.order_id = order_items.order_id "
+        "join products on order_items.product_id = products.id "
+        "group by products.name (sum(order_items.quantity) as qty)",
+        write="duckdb",
+        schema=_chain_schema(),
+    )[0]
+    assert sorted(con.sql(sql).fetchall()) == [("a", 5), ("b", 1)]

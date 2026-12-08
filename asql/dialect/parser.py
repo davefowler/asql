@@ -63,7 +63,7 @@ from asql.core.provenance import (
 from asql.core.settings import SettingError
 from asql.core.shapes import kept
 from asql.core.targets import building
-from asql.dialect import staging
+from asql.dialect import diagnostics as dx, language, staging
 from asql.dialect.staging import (
     GROUP_STAGE,
     STASHED,
@@ -74,9 +74,6 @@ from asql.dialect.staging import (
 from asql.errors import ASQLCompilationError, ASQLError, ASQLSyntaxError
 from asql.expressions import Definition
 from asql.functions import ALIAS_FUNC_META
-from asql.stdlib import REGISTRY, grouping
-from asql.stdlib.diagnostics import syntax as dx
-from asql.stdlib.settings import per_function_setting
 
 _T = t.TypeVar("_T")
 _E = t.TypeVar("_E", bound=exp.Expr)
@@ -428,7 +425,7 @@ class ASQLParser(Parser):
 
             declared = self.REGISTRY.settings.get(key)
             # `count_alias_prefix`: one entry of `alias_prefixes`.
-            per_function = None if declared else per_function_setting(key)
+            per_function = None if declared else self.REGISTRY.entry_setting(key)
             if per_function is not None:
                 pass
             elif declared is None:
@@ -748,8 +745,8 @@ class ASQLParser(Parser):
             )
         return t.cast(exp.Expr, expression)
 
-    # Override PIPE_SYNTAX_TRANSFORM_PARSERS to add GROUP BY support
-    # This extends SQLGlot's BigQuery-style pipe syntax
+    # SQLGlot's BigQuery-style pipe syntax, with HAVING and QUALIFY. (GROUP BY
+    # is the standard library's: a table entry of asql/stdlib/pipeline.py.)
     # Handler signature: (parser, pipeline query) -> transformed query, or None to
     # fall through. The query is a Select at runtime but typed exp.Query throughout
     # this module, so the second parameter stays untyped to bridge the two.
@@ -757,7 +754,6 @@ class ASQLParser(Parser):
         dict[str, t.Callable[[ASQLParser, t.Any], exp.Query | None]]
     ] = {
         **Parser.PIPE_SYNTAX_TRANSFORM_PARSERS,
-        "GROUP BY": lambda self, query: grouping.pipe_group_by(self, query),
         "HAVING": lambda self, query: query.having(
             self._parse_assignment(), copy=False
         ),
@@ -801,7 +797,7 @@ class ASQLParser(Parser):
         if registry is cls.REGISTRY:
             return cls
         extended = type(cls.__name__, (cls,), {})
-        _bind(extended, registry, beyond=cls.REGISTRY)
+        bind(extended, registry, beyond=cls.REGISTRY)
         return extended
 
     # True while the items of `group by k ( ... )` / `spine by k ( ... )` are
@@ -1594,7 +1590,7 @@ class ASQLParser(Parser):
         result = t.cast("exp.Query | None", step.parse(self, query, **(operands or {})))
         if transform_name in self.REGISTRY.steps:
             own = self.REGISTRY.steps[transform_name]
-            if REGISTRY.steps.get(transform_name) is not own:
+            if language.installed().registry.steps.get(transform_name) is not own:
                 self._plugin_steps.append(transform_name)
             # What the step filled says it was written as this step, for
             # the printers (a `def`'s steps record themselves as they run).
@@ -2602,7 +2598,7 @@ def _layer(fn: t.Callable[..., t.Any], inner: t.Callable[..., t.Any]) -> t.Any:
     return method
 
 
-def _bind(
+def bind(
     cls: type[ASQLParser], registry: Registry, beyond: Registry | None = None
 ) -> None:
     """Fill `cls`'s tables from `registry`.
@@ -2651,6 +2647,3 @@ def _bind(
         if not callable(inner):
             raise ValueError(f"the parser has no method {layer.method!r}")
         setattr(cls, layer.method, _layer(layer.fn, inner))
-
-
-_bind(ASQLParser, REGISTRY)

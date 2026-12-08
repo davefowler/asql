@@ -75,3 +75,57 @@ class TestSnowflake:
             "from t where day of week d + 1 = 7 select d", write="snowflake"
         )[0]
         assert "(DAYOFWEEKISO(d) % 7) + 1 = 7" in sql
+
+
+# =============================================================================
+# L10: target spellings
+# =============================================================================
+
+
+class TestDayOfWeek:
+    def test_postgres(self) -> None:
+        sql = asql.transpile("from t select day of week d as dow", write="postgres")[0]
+        assert sql == "SELECT EXTRACT(DOW FROM d) AS dow FROM t"
+
+    def test_redshift(self) -> None:
+        sql = asql.transpile("from t select day of week d as dow", write="redshift")[0]
+        assert "DAY_OF_WEEK" not in sql
+        assert "DOW" in sql
+
+    def test_bigquery(self) -> None:
+        sql = asql.transpile("from t select day of week d as dow", write="bigquery")[0]
+        # BigQuery counts from 1; `day of week` is 0 (Sunday) to 6 everywhere.
+        assert sql == "SELECT (EXTRACT(DAYOFWEEK FROM d) - 1) AS dow FROM t"
+
+    def test_mysql_counts_from_one(self) -> None:
+        sql = asql.transpile("from t select day of week d as dow", write="mysql")[0]
+        assert sql == "SELECT (DAYOFWEEK(d) - 1) AS dow FROM t"
+
+    def test_function_form(self) -> None:
+        sql = asql.transpile("from t select day_of_week(d) as dow", write="postgres")[0]
+        assert sql == "SELECT EXTRACT(DOW FROM d) AS dow FROM t"
+
+    def test_function_form_matches_the_operator(self) -> None:
+        for write in ("duckdb", "bigquery", "mysql"):
+            spoken = asql.transpile("from t select day of week d as dow", write=write)
+            for call in ("day_of_week(d)", "dayofweek(d)"):
+                called = asql.transpile(f"from t select {call} as dow", write=write)
+                assert called == spoken, (write, call)
+
+    def test_sql_that_counts_from_one_says_so_in_asql(self) -> None:
+        # MySQL's DAYOFWEEK is 1 (Sunday) to 7; DuckDB's is 0 to 6.
+        from_mysql = sqlglot.transpile(
+            "SELECT DAYOFWEEK(d) AS dow FROM t", read="mysql", write="asql"
+        )[0]
+        assert "(DAY_OF_WEEK(d::DATE) + 1)" in from_mysql
+        from_duckdb = sqlglot.transpile(
+            "SELECT DAYOFWEEK(d) AS dow FROM t", read="duckdb", write="asql"
+        )[0]
+        assert "DAY_OF_WEEK(d) AS dow" in from_duckdb
+        assert asql.transpile(from_mysql, write="mysql")[0] == (
+            "SELECT ((DAYOFWEEK(CAST(d AS DATE)) - 1) + 1) AS dow FROM t"
+        )
+
+    def test_duckdb_is_unchanged(self) -> None:
+        sql = asql.transpile("from t select day of week d as dow", write="duckdb")[0]
+        assert sql == "SELECT DAYOFWEEK(d) AS dow FROM t"

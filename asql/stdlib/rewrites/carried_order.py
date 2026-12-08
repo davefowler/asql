@@ -35,12 +35,11 @@ import typing as t
 
 from sqlglot import exp
 
+from asql.core import Context
 from asql.dialect import staging
+from asql.dialect.diagnostics import ORDER_NOT_KEPT
 from asql.dialect_features import supports_column_exclude
 from asql.errors import ASQLCompilationError
-
-if t.TYPE_CHECKING:
-    from asql.core import Context
 
 # Select.meta key, while `give_carried_orders` runs: the helper columns the
 # SELECT returns (added to it, or passed through its `*` for a reader).
@@ -96,8 +95,6 @@ def _give(reader: exp.Select, ctx: Context, done: set[int]) -> None:
         keys = staging.stage_keys(stage, ctx.schema)
         staging.positions_kept(reader, ctx.schema)
     except staging.OrderNotKept as refused:
-        from asql.stdlib.diagnostics.syntax import ORDER_NOT_KEPT
-
         # The parser refuses these where the step is written; a tree built
         # another way is refused here, naming the last step that wrote on
         # the reader.
@@ -270,8 +267,6 @@ def written_out(
     `tree` is in the copy (by `id`). The tree itself when nothing in it is
     read in order, or the order cannot be written (a refusal the compiler
     would make)."""
-    from asql.core import Context
-
     if not any(staging.stage_order(s) for s in tree.find_all(exp.Select)):
         return tree, {}
     copy = tree.copy()

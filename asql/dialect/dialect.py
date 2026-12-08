@@ -10,12 +10,12 @@ import typing as t
 from sqlglot.dialects.dialect import Dialect
 
 from asql.core import Diagnostic, Plugin, Registry
-from asql.dialect.generator import ASQLGenerator, bind
-from asql.dialect.parser import ASQLParser
+from asql.dialect import language
+from asql.dialect.generator import ASQLGenerator, bind as bind_generator
+from asql.dialect.parser import ASQLParser, bind as bind_parser
 from asql.dialect.tokenizer import ASQLTokenizer
-from asql.stdlib import REGISTRY
 
-bind(ASQLGenerator, REGISTRY)
+_SQLGLOT_SETTINGS = ("version", "normalization_strategy")
 
 
 class ASQL(Dialect):
@@ -62,10 +62,11 @@ class ASQL(Dialect):
 
     # Every setting is declared once, in a plugin (`asql/stdlib/settings.py`
     # for the built-in ones). These two views are what sqlglot's Dialect and
-    # the constructor read.
-    REGISTRY: t.ClassVar[Registry] = REGISTRY
-    SUPPORTED_SETTINGS = {"version", "normalization_strategy", *REGISTRY.settings}
-    SETTING_DEFAULTS: dict[str, object] = REGISTRY.setting_defaults()
+    # the constructor read. All three are the installed language's: filled
+    # in by `install`, below.
+    REGISTRY: t.ClassVar[Registry]
+    SUPPORTED_SETTINGS = {*_SQLGLOT_SETTINGS}
+    SETTING_DEFAULTS: dict[str, object] = {}
 
     # Dialect configuration constants (following ClickHouse pattern)
     DPIPE_IS_STRING_CONCAT = True  # || is string concatenation, not OR
@@ -109,11 +110,7 @@ class ASQL(Dialect):
             (cls,),
             {
                 "REGISTRY": registry,
-                "SUPPORTED_SETTINGS": {
-                    "version",
-                    "normalization_strategy",
-                    *registry.settings,
-                },
+                "SUPPORTED_SETTINGS": {*_SQLGLOT_SETTINGS, *registry.settings},
                 "SETTING_DEFAULTS": registry.setting_defaults(),
                 "Parser": cls.parser_class.for_registry(registry),  # type: ignore[attr-defined]
                 "Generator": cls.generator_class.for_registry(registry),  # type: ignore[attr-defined]
@@ -181,3 +178,17 @@ class ASQL(Dialect):
         # Warnings reported while this instance parses and compiles (see
         # `asql.core.Context.warn`); `asql.compile()` returns them.
         self.diagnostics: list[Diagnostic] = []
+
+
+def install(installed: language.Language) -> None:
+    """Make `installed` the language `ASQL` reads and writes: its registry is
+    what the parser's tables, the generator's spellings and the dialect's
+    settings are filled from. Called once, by the package that builds the
+    registry (`asql/stdlib/__init__.py`)."""
+    language._install(installed)
+    registry = installed.registry
+    bind_parser(ASQLParser, registry)
+    bind_generator(ASQLGenerator, registry)
+    ASQL.REGISTRY = registry
+    ASQL.SUPPORTED_SETTINGS = {*_SQLGLOT_SETTINGS, *registry.settings}
+    ASQL.SETTING_DEFAULTS = registry.setting_defaults()

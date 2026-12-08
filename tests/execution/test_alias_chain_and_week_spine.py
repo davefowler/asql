@@ -1,4 +1,6 @@
-"""Wrong-result findings from ai_notes/audit-2026-10-21.md, executed on DuckDB.
+"""Alias chains and Sunday-week spines, executed on DuckDB.
+
+First found as wrong-result findings from ai_notes/audit-2026-10-21.md, executed on DuckDB.
 
 Each test compiles ASQL for the dialect under test, then runs the DuckDB
 spelling of the same shape against small in-memory tables. For Postgres the

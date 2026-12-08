@@ -554,6 +554,18 @@ with `ctx.get("pct_scale")`. A setting with
 `choices` accepts only those; one with `boolean=True` only true or false; one
 whose default is a number takes a number, also when set inline.
 
+A setting whose value is a mapping can give each entry a name of its own with
+`entry_suffix=`:
+
+```python
+mine.setting("labels", {}, entry_suffix="_label")
+# SET tax_label = 'VAT'      is the entry `tax` of `labels`
+# compile: {tax_label: VAT}  in asql.config.yaml, the same
+```
+
+The value of an entry set this way is text. ASQL's own `count_alias_prefix`
+is the entry `count` of `alias_prefixes` by the same declaration.
+
 For any other rule, give a validator. It raises `ValueError` with the reason,
 which the user sees whichever way the value was given; it may return the
 value to keep in place of the one given. It runs once for each value given,
@@ -666,6 +678,19 @@ say something about themselves, every setting with its default, and their
 `def` blocks. An agent, or a person, writing queries against the plugin reads
 that page; a hook with no `doc` is one they cannot know about. A syntax layer
 most of all: `_parse_unary` says nothing about what a query may now write.
+
+A step that is only another spelling of one already listed (a symbol for a
+word, as `&` is for `join`) says `listed=False`: it parses as before, and
+`Registry.describe()`, the generated guide and the visual editor's list of
+steps leave it out. Nothing is read off a step's name: every other step is
+listed, whatever its keyword.
+
+```python
+@mine.step("only", writes=("where",), doc="Keep the rows a condition holds for.")
+def only(p, query): ...
+
+mine.step("keep", writes=("where",), listed=False)(only)
+```
 
 A visual editor lists functions by group, with their arguments. A function
 says where it goes with `category=` (`"date"`, `"string"`, `"math"`,
