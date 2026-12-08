@@ -68,7 +68,12 @@ def column_entries(
             isinstance(expr.this, exp.Star) or expr.name == "*"
         ):
             # orders.* keeps its table; json_to_asql pastes the expression.
-            columns.append({"name": "*", "expression": g.text(expr)})
+            # With an EXCLUDE after it (`s.* EXCLUDE (_o)`) the text is its
+            # own name, or it is read back as an expression named `*`.
+            text = g.text(expr)
+            columns.append(
+                {"name": "*" if text.endswith("*") else text, "expression": text}
+            )
         elif g.is_plain_column(expr):
             entry = {"name": g.name_part(expr.this) or expr.name}
             if table := expr.args.get("table"):
