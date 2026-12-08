@@ -1,4 +1,7 @@
-"""Regressions for the pass bugs found by the 2026-11-30 audit
+"""The rewrite passes, one known wrong result each: group-key aliases, alias reuse,
+spine, week start, joins, running windows, column operators.
+
+First found as the pass bugs found by the 2026-11-30 audit
 (`ai_notes/audit-2026-11-30.md`, the P findings)."""
 
 from __future__ import annotations
@@ -8,6 +11,8 @@ import pytest
 
 import asql
 from asql.errors import ASQLCompilationError, ASQLDialectError, ASQLResolutionError
+
+from .fixtures import transpile
 
 
 def compile_(query: str, write: str = "duckdb", **settings: object) -> str:
@@ -135,3 +140,32 @@ class TestColumnOperators:
         except (ValueError, TypeError, KeyError):
             pytest.skip("schema shape")
         assert sql == "SELECT id, amount FROM orders"
+
+
+# A group key named like a column of another joined table ----------------------
+def test_group_key_alias_that_names_an_input_column_groups_by_the_expression() -> None:
+    """`GROUP BY customer_id` would bind to orders.customer_id, not to the
+    alias of customers.id, and the engine refuses the select list."""
+    import duckdb
+
+    query = (
+        "from orders & customers on orders.customer_id = customers.id "
+        "group by customers.id as customer_id (# as orders)"
+    )
+    assert transpile(query) == (
+        "SELECT customers.id AS customer_id, COUNT(*) AS orders FROM orders "
+        "INNER JOIN customers ON orders.customer_id = customers.id "
+        "GROUP BY customers.id"
+    )
+    connection = duckdb.connect()
+    connection.execute("create table customers as select 1 as id")
+    connection.execute("create table orders as select 7 as id, 1 as customer_id")
+    assert connection.execute(transpile(query, dialect="duckdb")).fetchall() == [(1, 1)]
+    # Named in a filter only.
+    assert transpile(
+        "from orders where region is not null group by upper(area) as region (# as n)"
+    ).endswith("GROUP BY UPPER(area)")
+    # An alias no input column is known to have is still grouped by name.
+    assert transpile("from orders group by month(created_at) as m (# as n)").endswith(
+        "GROUP BY m"
+    )

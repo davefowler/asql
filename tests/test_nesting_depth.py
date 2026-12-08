@@ -17,11 +17,12 @@ import sqlglot
 from sqlglot import exp
 
 import asql
+from asql.core import Plugin
 from asql.dialect import ASQL
 from asql.errors import ASQLCompilationError
 from asql.json_schema import json_to_asql
 
-from .test_audit_fix_playground import call
+from .test_playground_api import call
 
 SAYS = "nested too deeply"
 
@@ -119,3 +120,44 @@ def test_playground_endpoints_answer_with_the_error(path: str, body: t.Any) -> N
     status, answer = call("POST", path, body)
     assert status == 200, answer
     assert SAYS in answer["error"]
+
+
+def compile_(query: str, write: str = "duckdb", **settings: object) -> str:
+    return asql.transpile(query, write=write, **settings)[0]
+
+
+def same_sql(left: str, right: str) -> bool:
+    return sqlglot.parse_one(left, read="duckdb") == sqlglot.parse_one(
+        right, read="duckdb"
+    )
+
+
+class TestANestedCallIsParsedOnce:
+    """The comparison level parsed its left operand, then rewound and had
+    sqlglot parse it again: every level of nesting doubled the work, and a
+    function sixteen calls deep was built 65,000 times (25 s)."""
+
+    def test_each_call_is_built_once(self):
+        built = []
+        plugin = Plugin("counting")
+
+        @plugin.function
+        def wrapped(value):
+            built.append(1)
+            return sqlglot.exp.Upper(this=value)
+
+        depth = 12
+        query = "from t select " + "wrapped(" * depth + "a" + ")" * depth + " as y"
+        sql = compile_(query, plugins=[plugin])
+        assert sql.count("UPPER(") == depth
+        assert len(built) == depth
+
+    def test_word_operators_and_comparisons_still_parse(self):
+        assert same_sql(
+            compile_(
+                "from t where upper(lower(name)) contains 'x' "
+                "and len(trim(name)) >= 2 and not (a = b)"
+            ),
+            "SELECT * FROM t WHERE UPPER(LOWER(name)) LIKE '%x%' "
+            "AND LENGTH(TRIM(name)) >= 2 AND NOT (a = b)",
+        )

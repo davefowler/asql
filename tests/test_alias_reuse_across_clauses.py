@@ -1,4 +1,7 @@
-"""Regressions for the alias findings of the 2026-11-30 audit
+"""An alias read again in the same query: in a grouping, a nested SELECT, a chain of
+aliases, the clauses after the projection, and a later stage.
+
+First found as the alias findings of the 2026-11-30 audit
 (`ai_notes/audit-2026-11-30.md`: P2, P4, P5, P10, P31, P32).
 
 DuckDB resolves a reference to an earlier alias itself, so running the SQL

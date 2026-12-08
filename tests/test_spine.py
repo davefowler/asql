@@ -8,10 +8,18 @@ Usage:
     from orders group by spine(month(created_at)), region (sum(amount))
 """
 
+from __future__ import annotations
+
+import typing as t
+
+import duckdb
 import pytest
 import sqlglot
+from sqlglot import exp
 
+import asql
 from asql.errors import ASQLCompilationError
+from asql.schema import Schema
 
 from .fixtures import transpile
 
@@ -573,3 +581,175 @@ class TestSpineKeepsTheOrdering:
         order = sqlglot.parse_one(sql, read="duckdb").args["order"].expressions[0]
         assert order.this.sql() == "spine_col_0_spine.spine_col_0_key"
         assert order.args.get("nulls_first") is True
+
+
+def compile_one(query: str, write: str = "duckdb", **settings: t.Any) -> str:
+    (sql,) = asql.transpile(query, write=write, **settings)
+    return sql
+
+
+@pytest.fixture
+def db() -> t.Iterator[t.Any]:
+    duckdb = pytest.importorskip("duckdb")
+    con = duckdb.connect()
+    con.execute(
+        """
+        create table users(id int, name text, region text, signup_date date);
+        create table orders(
+            id int, user_id int, amount int, status text, created_at timestamp
+        );
+        insert into users values
+            (1, 'a', 'east', '2024-01-05'), (2, 'b', 'west', '2024-03-10'),
+            (3, 'c', 'north', '2024-03-11');
+        insert into orders values
+            (1, 1, 10, 'paid', '2024-01-10'), (2, 1, 20, 'paid', '2024-03-02'),
+            (3, 2, 5, 'open', '2024-03-20'), (4, 2, 7, 'paid', '2024-05-01');
+        """
+    )
+    yield con
+    con.close()
+
+
+def rows(db: t.Any, query: str, **settings: t.Any) -> list[tuple[t.Any, ...]]:
+    result: list[tuple[t.Any, ...]] = db.execute(
+        compile_one(query, **settings)
+    ).fetchall()
+    return sorted(result, key=repr)
+
+
+JOINED = "from orders & users on orders.user_id = users.id"
+
+
+class TestSpineOverJoins:
+    """P7: the spine reads its values from the joined source, not only from
+    the first table, so a key or a filter on a joined table is in scope."""
+
+    def test_categorical_key_on_a_joined_table(self, db: t.Any) -> None:
+        query = f"{JOINED} spine by users.region (sum(orders.amount) as total)"
+        assert rows(db, query) == [("east", 30), ("west", 12)]
+
+    def test_aliased_tables(self, db: t.Any) -> None:
+        query = (
+            "from orders as o & users as u on o.user_id = u.id "
+            "spine by u.region (sum(o.amount) as total)"
+        )
+        assert rows(db, query) == [("east", 30), ("west", 12)]
+
+    def test_filter_on_a_joined_table(self, db: t.Any) -> None:
+        query = (
+            f"{JOINED} where users.region != 'west' "
+            "spine by orders.status (sum(orders.amount) as total)"
+        )
+        assert rows(db, query) == [("paid", 30)]
+
+    def test_date_key_on_a_joined_table(self, db: t.Any) -> None:
+        import datetime
+
+        query = f"{JOINED} spine by month(users.signup_date) (count(*) as n)"
+        assert rows(db, query) == sorted(
+            [
+                (datetime.date(2024, 1, 1), 2),
+                (datetime.date(2024, 2, 1), 0),
+                (datetime.date(2024, 3, 1), 2),
+            ],
+            key=repr,
+        )
+
+    def test_date_range_respects_a_filter_on_a_joined_table(self, db: t.Any) -> None:
+        import datetime
+
+        query = (
+            f"{JOINED} where users.region = 'west' "
+            "spine by month(orders.created_at) (sum(orders.amount) as total)"
+        )
+        assert rows(db, query) == sorted(
+            [
+                (datetime.date(2024, 3, 1), 5),
+                (datetime.date(2024, 4, 1), None),
+                (datetime.date(2024, 5, 1), 7),
+            ],
+            key=repr,
+        )
+
+    @pytest.mark.parametrize("target", ["postgres", "bigquery", "snowflake"])
+    @pytest.mark.parametrize(
+        "key", ["users.region", "month(users.signup_date)", "month(orders.created_at)"]
+    )
+    def test_every_spine_subquery_reads_the_joined_source(
+        self, target: str, key: str
+    ) -> None:
+        sql = compile_one(
+            f"{JOINED} where users.region != 'west' "
+            f"spine by {key} (sum(orders.amount) as total)",
+            write=target,
+        )
+        tree = sqlglot.parse_one(sql, dialect=target)
+        for select in tree.find_all(exp.Select):
+            source = select.args.get("from_")
+            if source is None or source.this.name != "orders":
+                continue
+            joined = {join.this.name for join in select.args.get("joins") or []}
+            assert "users" in joined, select.sql(dialect=target)
+
+
+# C7 ---------------------------------------------------------------------------
+def test_data_bounded_date_spine_on_bigquery_and_snowflake() -> None:
+    bq = transpile(
+        "from orders spine by month(order_date) (sum(amount) as s)", dialect="bigquery"
+    )
+    assert (
+        "GENERATE_DATE_ARRAY" in bq
+        and "MIN(order_date)" in bq
+        and "DISTINCT DATE_TRUNC(order_date" not in bq
+    )
+    sf = transpile(
+        "from orders spine by month(order_date) (sum(amount) as s)", dialect="snowflake"
+    )
+    assert "GENERATOR" in sf and "MIN(order_date)" in sf
+
+
+def test_data_bounded_date_spine_is_a_series_everywhere() -> None:
+    for dialect in ("spark", "trino", "postgres"):
+        sql = transpile(
+            "from orders spine by month(order_date) (sum(amount) as s)", dialect=dialect
+        )
+        assert "MIN(order_date)" in sql and "DISTINCT DATE_TRUNC" not in sql.replace(
+            "DISTINCT DATE_TRUNC(d", ""
+        )
+
+
+def test_strict_lower_bound_on_a_date_column_starts_the_spine_next_day() -> None:
+    schema = Schema.from_dict(
+        {
+            "tables": {
+                "orders": {"columns": {"d": "DATE", "ts": "TIMESTAMP", "amount": "INT"}}
+            }
+        }
+    )
+    con = duckdb.connect()
+    con.sql(
+        "create table orders as select date '2024-01-03' as d, timestamp '2024-01-01 09:00' as ts, 1 as amount"
+    )
+    sql = asql.transpile(
+        "from orders where d > @2024-01-01 and d < @2024-01-05 spine by day(d) (sum(amount) as rev)",
+        write="duckdb",
+        schema=schema,
+    )[0]
+    assert len(con.sql(sql).fetchall()) == 3  # Jan 2, 3, 4
+    # A timestamp column has rows later on the bound's day, so it keeps the day.
+    sql = asql.transpile(
+        "from orders where ts > @2024-01-01 and ts < @2024-01-05 spine by day(ts) (sum(amount) as rev)",
+        write="duckdb",
+        schema=schema,
+    )[0]
+    assert len(con.sql(sql).fetchall()) == 4
+
+
+def test_spine_bounds_ignore_a_subquery_where() -> None:
+    sql = asql.transpile(
+        "from orders where exists (from x where d >= @2020-01-01) "
+        "spine by month(d) (sum(amount) as rev)",
+        write="duckdb",
+    )[0]
+    # Bounds come from the data, not from the subquery's own filter
+    assert "GENERATE_SERIES(CAST(DATE_TRUNC('MONTH', CAST(min_d" in sql

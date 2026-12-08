@@ -537,3 +537,211 @@ class TestExpansionIsBounded:
         (text,) = sqlglot.transpile(query, read="asql", write="visual_asql")
         back = json_to_asql(json.loads(text))
         assert "select same(days_since(same(month(d)))) as y" in back
+
+
+def compile_(query: str, write: str = "duckdb", **settings: object) -> str:
+    return asql.transpile(query, write=write, **settings)[0]
+
+
+def rows(query: str, setup: str, **settings: object) -> list[tuple]:
+    con = duckdb.connect()
+    con.execute(setup)
+    return con.execute(compile_(query, **settings)).fetchall()
+
+
+def same_sql(left: str, right: str) -> bool:
+    return sqlglot.parse_one(left, read="duckdb") == sqlglot.parse_one(
+        right, read="duckdb"
+    )
+
+
+ORDERS = """
+create table users (id int, name text);
+insert into users values (1, 'ann'), (2, 'bo');
+create table orders (id int, user_id int, amount int);
+insert into orders values (10, 1, 5), (11, 1, 50), (12, 2, 70);
+"""
+
+
+class TestSourceDefinitionAsJoinTarget:
+    """L18: a source-shaped `def` joined to a pipeline is a table named after
+    the definition, in the star expansion as everywhere else."""
+
+    BIG = "def big(minimum) = (from orders where amount > minimum)\n"
+
+    def test_star_expansion_names_the_definition(self):
+        sql = compile_(self.BIG + "from users & big(10) on users.id = big.user_id")
+        assert '""' not in sql
+        assert "big.*" in sql
+
+    def test_joined_rows(self):
+        result = rows(
+            self.BIG + "from users & big(10) on users.id = big.user_id order by big.id",
+            ORDERS,
+        )
+        assert result == [(1, "ann", 11, 1, 50), (2, "bo", 12, 2, 70)]
+
+    def test_as_the_from_source_of_a_join(self):
+        result = rows(
+            self.BIG + "from big(10) & users on users.id = big.user_id order by big.id",
+            ORDERS,
+        )
+        assert result == [(11, 1, 50, 1, "ann"), (12, 2, 70, 2, "bo")]
+
+    def test_an_explicit_alias_wins(self):
+        sql = compile_(self.BIG + "from users & big(10) as b on users.id = b.user_id")
+        assert "b.*" in sql and "AS b" in sql and "big" not in sql
+
+
+class TestDefinitionBodiesFollowSettings:
+    """F3: the body of a `plugin.macro` or `plugin.define` definition is
+    parsed with the settings of the query that calls it, not with those of
+    whichever query used the plugin first."""
+
+    QUERY = "from t where recent(d)"
+
+    @staticmethod
+    def _plugin(kind: str) -> Plugin:
+        plugin = Plugin(f"f3_{kind}")
+        if kind == "macro":
+            plugin.macro("recent(d)", "d > 7 days ago")
+        elif kind == "define":
+            plugin.define("def recent(d) = d > 7 days ago")
+        else:
+            plugin.define("def late(d) = d > 7 days ago\ndef recent(d) = late(d)")
+        return plugin
+
+    @pytest.mark.parametrize("kind", ["macro", "define", "nested"])
+    def test_a_setting_passed_after_the_first_use(self, kind):
+        plugin = self._plugin(kind)
+        first = compile_(self.QUERY, plugins=[plugin])
+        assert "CURRENT_TIMESTAMP" in first
+        as_date = compile_(self.QUERY, plugins=[plugin], relative_date_type="date")
+        assert "CURRENT_DATE" in as_date and "CURRENT_TIMESTAMP" not in as_date
+        again = compile_(self.QUERY, plugins=[plugin])
+        assert again == first
+
+    @pytest.mark.parametrize("kind", ["macro", "define", "nested"])
+    def test_an_inline_set(self, kind):
+        plugin = self._plugin(kind)
+        compile_(self.QUERY, plugins=[plugin])
+        as_date = compile_(
+            "SET relative_date_type = 'date';\n" + self.QUERY, plugins=[plugin]
+        )
+        assert "CURRENT_DATE" in as_date and "CURRENT_TIMESTAMP" not in as_date
+
+    def test_a_set_keeps_the_definitions_of_the_query(self):
+        plugin = self._plugin("define")
+        sql = compile_(
+            "def old(d) = not recent(d)\n"
+            "SET relative_date_type = 'date';\n"
+            "from t where old(d) or recent(d)",
+            plugins=[plugin],
+        )
+        # `old` was written before the SET and keeps what it meant there.
+        assert sql.count("CURRENT_TIMESTAMP") == 1
+        assert sql.count("CURRENT_DATE") == 1
+
+    def test_a_mistake_in_a_definition_is_still_reported_on_loading(self):
+        plugin = Plugin("f3_bad")
+        plugin.define("def broken(a) = a +")
+        with pytest.raises(Exception, match="broken|expression|Unexpected"):
+            ASQL.with_plugins([plugin])
+
+    def test_a_macro_and_a_definition_can_call_each_other(self):
+        plugin = Plugin("f3_mixed")
+        plugin.define("def late(d) = d > 7 days ago")
+        plugin.macro("recent(d)", "late(d)")
+        plugin.define("def very_recent(d) = recent(d) and d > 1 days ago")
+        query = "from t where very_recent(d)"
+        assert compile_(query, plugins=[plugin]).count("CURRENT_TIMESTAMP") == 2
+        as_date = compile_(query, plugins=[plugin], relative_date_type="date")
+        assert as_date.count("CURRENT_DATE") == 2 and "late" not in as_date.lower()
+
+    def test_a_dialect_instance_follows_its_settings(self):
+        plugin = self._plugin("define")
+        dialect = ASQL.with_plugins([plugin])()
+        first = asql.transpile(self.QUERY, read=dialect)[0]
+        assert asql.transpile(self.QUERY, read=dialect)[0] == first
+        assert "CURRENT_TIMESTAMP" in first
+        other = ASQL.with_plugins([plugin])(relative_date_type="date")
+        assert "CURRENT_DATE" in asql.transpile(self.QUERY, read=other)[0]
+
+
+class TestStepDefinitionBodies:
+    """L17: a step-shaped `def` may start with any step: one whose word is a
+    SQL keyword token (`rename`, `replace`, `number`), or another step def."""
+
+    @pytest.mark.parametrize(
+        ("defined", "written"),
+        [
+            ("def r(x) = rename x as y\nfrom t r(a)", "from t rename a as y"),
+            (
+                "def bump(x) = replace x with x + 1\nfrom t bump(a)",
+                "from t replace a with a + 1",
+            ),
+            (
+                "def bump(x, y) = replace x with x + 1, y with 0\nlimit 3\nfrom t bump(a, b)",
+                "from t replace a with a + 1, b with 0 limit 3",
+            ),
+            ("def numbered(x) = number by x\nfrom t numbered(a)", "from t number by a"),
+            (
+                "def numbered(x) = number by -x as n\nwhere n = 1\nfrom t numbered(a)",
+                "from t number by -a as n where n = 1",
+            ),
+            (
+                "def big(x) = where x > 1\ndef top(x) = big(x) limit 3\nfrom t top(a)",
+                "from t where a > 1 limit 3",
+            ),
+            (
+                "def big(x) = where x > 1\n"
+                "def top(x) = big(x) order by -x\n"
+                "def top3(x) = top(x) limit 3\n"
+                "from t top3(a)",
+                "from t where a > 1 order by -a limit 3",
+            ),
+            (
+                "def bump(x) = replace x with x + 1\nwith c as (from t) from c bump(a)",
+                "with c as (from t) from c replace a with a + 1",
+            ),
+        ],
+    )
+    def test_expands_to_the_steps_written_out(self, defined, written):
+        assert compile_(defined) == compile_(written)
+
+    def test_a_plugin_step_definition_can_start_another(self):
+        plugin = Plugin("l17")
+        plugin.define("def big(x) = where x > 1\ndef top(x) = big(x) limit 3")
+        assert compile_("from t top(a)", plugins=[plugin]) == compile_(
+            "from t where a > 1 limit 3"
+        )
+
+    @pytest.mark.parametrize(
+        ("defined", "written"),
+        [
+            # A keyword that is called, or that is a column, is an expression.
+            (
+                "def f(x) = replace(x, 'a', 'b')\nfrom t select f(a) as r",
+                "from t select replace(a, 'a', 'b') as r",
+            ),
+            (
+                "def f(x) = number + x\nfrom t select f(a) as r",
+                "from t select (number + a) as r",
+            ),
+            (
+                "def f(x) = rank() over (order by x)\nfrom t select f(a) as r",
+                "from t select rank() over (order by a) as r",
+            ),
+        ],
+    )
+    def test_expression_definitions_are_still_expressions(self, defined, written):
+        assert same_sql(compile_(defined), compile_(written))
+
+    def test_step_definitions_cannot_call_each_other_in_a_circle(self):
+        query = (
+            "def first_one() = limit 1 second_one()\n"
+            "def second_one() = limit 1 first_one()\n"
+            "from t first_one()"
+        )
+        with pytest.raises(ASQLCompilationError, match="call"):
+            compile_(query)

@@ -1,4 +1,6 @@
-"""Audit 2026-11-30, V17-V19: the playground backend.
+"""The playground backend: what each endpoint compiles, returns and refuses.
+
+First found as audit 2026-11-30, V17-V19: the playground backend.
 
 V17: every endpoint compiled statement `[0]` and dropped the rest.
 V18: `/api/settings-schema` was a hand-written copy of the settings registry.

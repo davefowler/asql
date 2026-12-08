@@ -1,4 +1,7 @@
-"""Regressions for the parser and step bugs found by the 2026-11-30 audit
+"""Steps as the parser reads them: after a dedupe, `sample`, `order by`, the count
+shorthand, and what is refused where it used to be dropped.
+
+First found as the parser and step bugs found by the 2026-11-30 audit
 (`ai_notes/audit-2026-11-30.md`, the L findings)."""
 
 from __future__ import annotations
@@ -7,6 +10,8 @@ import duckdb
 import pytest
 
 import asql
+
+from .fixtures import transpile
 
 
 def compile_(query: str, write: str = "duckdb", **settings: object) -> str:
@@ -71,49 +76,12 @@ class TestSample:
         )
 
 
-class TestRelativeDateOperand:
-    """L4: `7 days ago` is one operand."""
-
-    def test_subtracting_a_relative_date(self):
-        sql = compile_("from t select d - 7 days ago as age")
-        assert "d - (CURRENT_TIMESTAMP - INTERVAL '7' DAY)" in sql
-
-    def test_comparison_needs_no_parentheses(self):
-        assert compile_("from t where d > 7 days ago").endswith(
-            "WHERE d > CURRENT_TIMESTAMP - INTERVAL '7' DAY"
-        )
-
-
 class TestOrderBy:
     def test_descending_shorthand_keeps_explicit_nulls(self):
         """L12: `-a nulls first` lost the null ordering."""
         result = rows("from t select a order by -a nulls first limit 1", T)
         assert result == [(None,)]
         assert rows("from t select a order by -a limit 1", T) == [(3,)]
-
-
-class TestDateLiterals:
-    """L11: a partial time was read and thrown away."""
-
-    @pytest.mark.parametrize(
-        ("literal", "expected"),
-        [
-            ("@2024-01-15T10", "2024-01-15 10:00:00"),
-            ("@2024-01-15T10:30", "2024-01-15 10:30:00"),
-            ("@2024-01-15T10:30:15", "2024-01-15 10:30:15"),
-        ],
-    )
-    def test_time_parts(self, literal, expected):
-        assert f"CAST('{expected}' AS TIMESTAMP)" in compile_(
-            f"from t select {literal} as x"
-        )
-
-    @pytest.mark.parametrize(
-        "literal", ["@2024-13-45", "@2024-02-30", "@2024-01-15T25:00"]
-    )
-    def test_impossible_dates_raise(self, literal):
-        with pytest.raises(Exception, match="is not a"):
-            compile_(f"from t where d > {literal}")
 
 
 class TestNothingIsDroppedSilently:
@@ -172,63 +140,17 @@ class TestCountShorthand:
         assert "COUNT(DISTINCT t.id)" in compile_("from t select ##t.id as n")
 
 
-U = (
-    T
-    + "create table u (a int, b int, c int); insert into u values (10, 1, 0), (20, 2, 1);"
-)
-
-
-class TestSetOperationsBetweenPipelines:
-    """L8: the right side was read by sqlglot's SELECT parser, which stops at
-    the first ASQL step."""
-
-    def test_steps_on_the_right_side(self):
-        assert sorted(
-            rows("from t select a, b union all from u group by a (sum(b) as b)", U),
-            key=repr,
-        )[-2:] == [(3, 1), (None, 5)]
-
-    def test_filter_after_a_projection_on_the_right_reads_the_projection(self):
-        result = rows("from t select a union all from t select b as a where a > 4", U)
-        assert sorted(result, key=repr)[-1] == (None,) and (5,) in result
-        assert len(result) == 7
-
-    def test_staged_ctes_join_the_head_of_the_query(self):
-        sql = compile_(
-            "from t extend a + 1 as d where d > 2 union all from u extend a + 1 as d"
-        )
-        assert sql.startswith("WITH __tmp1 AS") and "UNION ALL WITH" not in sql
-        assert (
-            len(
-                rows(
-                    "from t extend a + 1 as d where d > 2 union all from u extend a + 1 as d",
-                    U,
-                )
-            )
-            == 5
-        )
-
-    def test_three_branches(self):
-        assert compile_("from a union from b union all from c") == (
-            "SELECT * FROM a UNION SELECT * FROM b UNION ALL SELECT * FROM c"
-        )
-
-
-class TestPipeAfterSelectFirst:
-    """L5: `select ... | step` went through sqlglot's BigQuery pipe engine."""
-
-    def test_projection_is_kept(self):
-        sql = compile_("select a, b from t | extend a + 1 as d | where d > 1")
-        assert "SELECT a, b FROM t" in sql and sql.endswith("WHERE d > 1")
-
-    def test_filter_after_limit_reads_the_limited_rows(self):
-        sql = compile_("select * from t | limit 5 | where a = 1")
-        assert sql == (
-            "WITH __tmp1 AS (SELECT * FROM t LIMIT 5) SELECT * FROM __tmp1 WHERE a = 1"
-        )
-
-    @pytest.mark.parametrize(
-        "step", ["rename a as x", "per a first by b", "stash as s"]
+# `#` before a function call ---------------------------------------------------
+def test_count_shorthand_takes_a_function_call() -> None:
+    assert transpile(
+        "from readings group by sensor (# try_cast(raw_value as double) as numeric)",
+        dialect="duckdb",
+    ) == (
+        "SELECT sensor, COUNT(TRY_CAST(raw_value AS DOUBLE)) AS numeric "
+        "FROM readings GROUP BY sensor"
     )
-    def test_any_step_may_follow(self, step):
-        compile_(f"select a, b from t | {step}")
+    assert transpile("from t select # nullif(a, 0) as n, ## lower(b) as m") == (
+        "SELECT COUNT(NULLIF(a, 0)) AS n, COUNT(DISTINCT LOWER(b)) AS m FROM t"
+    )
+    # `# name` alone is unchanged.
+    assert transpile("from t select # a as n") == "SELECT COUNT(a) AS n FROM t"
