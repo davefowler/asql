@@ -3554,6 +3554,224 @@ class TestDistinctOnOnPostgres:
             asql.transpile(query, write="postgres")
         assert caught.value.code == "ERR-TARGET-DISTINCT-ON-ORDER"
 
+    JOINED = "from t & u as u1 on grp = u1.g "
+
+    @pytest.mark.parametrize(
+        ("query", "schema"),
+        [
+            # An alias and a column of one table of the join in one key:
+            # under the `*` it is no expression of the rows' columns, and a
+            # column computed for it would be returned.
+            (
+                JOINED
+                + "select *, -val as nv order by nv + t.p1, id distinct on (grp)",
+                False,
+            ),
+            # With a schema the alias is written out (`(-val) + t._o`), and
+            # both tables have `_o`.
+            (
+                JOINED
+                + "select *, -val as nv order by nv + t._o, id distinct on (grp)",
+                True,
+            ),
+            # A column of one table of the join, without a schema: the
+            # other table may have one of that name.
+            (JOINED + "order by t.p1 desc, id distinct on (grp)", False),
+            # Both tables have `_o`, as the schema shows.
+            (JOINED + "order by t._o desc, id distinct on (grp)", True),
+        ],
+    )
+    def test_a_key_under_a_star_that_could_be_another_column_is_refused(
+        self, con: duckdb.DuckDBPyConnection, query: str, schema: bool
+    ) -> None:
+        given = _t_schema() if schema else None
+        assert con.sql(asql.transpile(query, schema=given)[0]).fetchall()
+        with pytest.raises(ASQLError) as caught:
+            asql.transpile(query, write="postgres", schema=given)
+        assert caught.value.code == "ERR-TARGET-DISTINCT-ON-ORDER"
+
+    def test_a_schema_shows_a_key_of_one_table_of_a_join(
+        self, con: duckdb.DuckDBPyConnection
+    ) -> None:
+        # Only `t` has `p1`: the SELECT around the DISTINCT ON reads it by
+        # name, and the rows come in DuckDB's order.
+        for query in (
+            self.JOINED + "order by t.p1 desc, id distinct on (grp)",
+            self.JOINED
+            + "select *, -val as nv order by nv + t.p1, id distinct on (grp)",
+        ):
+            sql = asql.transpile(query, write="postgres", schema=_t_schema())[0]
+            ours = con.sql(asql.transpile(query, schema=_t_schema())[0]).fetchall()
+            theirs = con.sql(sqlglot.transpile(sql, read="postgres", write="duckdb")[0])
+            assert theirs.fetchall() == ours, sql
+
+
+# =============================================================================
+# DISTINCT ON on PostgreSQL, as a grid
+# =============================================================================
+# Every way an ordering key can relate to the columns of a `distinct on`'s
+# rows, generated rather than chosen: where the `order by` sits, what its key
+# names, what the select returns, the direction, and where the `distinct on`
+# is. Each sorts by `<key> <direction>, id` (no ties). Each has to return on
+# PostgreSQL the rows DuckDB returns, in DuckDB's order, or be refused with
+# a code the shape is listed for in `DISTINCT_ON_DECLINES`. A case DuckDB
+# itself refuses is not a query and is skipped.
+
+# What the select returns; a key kind may need its own projection.
+_DO_PROJECTIONS: dict[str, dict[str, str]] = {
+    "named": {"*": "grp, id, p1, q1, -val as val, -w as nw"},
+    "star and named": {"*": "*, -w as nw", "shadowing alias": "*, -val as val"},
+    "star": {"*": "*"},
+}
+# What the key names: the same text before and after the select, which
+# means an input column before it and the select's own column after it.
+_DO_KEYS: dict[str, str] = {
+    "input column": "p1",
+    "shadowing alias": "val",
+    "other alias": "nw",
+    "expression over an alias": "nw * 2",
+    "expression over input": "q1 - p1",
+    "position": "4",
+}
+_DO_DIRECTIONS = {"asc": "", "desc nulls last": " desc nulls last"}
+_DO_PLACES: dict[str, tuple[str, str]] = {
+    "top": ("from t ", ""),
+    "over a stage": ("from t order by id limit 11 where id > 0 ", ""),
+    "limit after": ("from t ", " limit 2"),
+}
+
+
+@dataclass(frozen=True)
+class DistinctOnCase:
+    order: str  # "before select" / "after select"
+    key: str
+    columns: str
+    direction: str
+    place: str
+    schema: bool
+
+    @property
+    def query(self) -> str:
+        projections = _DO_PROJECTIONS[self.columns]
+        select = "select " + projections.get(self.key, projections["*"])
+        order = f"order by {_DO_KEYS[self.key]}{_DO_DIRECTIONS[self.direction]}, id"
+        head, tail = _DO_PLACES[self.place]
+        steps = (
+            f"{order} {select}"
+            if self.order == "before select"
+            else f"{select} {order}"
+        )
+        return f"{head}{steps} distinct on (grp){tail}"
+
+
+DISTINCT_ON_GRID = [
+    DistinctOnCase(*each)
+    for each in itertools.product(
+        ("before select", "after select"),
+        _DO_KEYS,
+        _DO_PROJECTIONS,
+        _DO_DIRECTIONS,
+        _DO_PLACES,
+        (False, True),
+    )
+]
+
+
+@functools.cache
+def _t_schema() -> Schema:
+    """The columns of `t` and `u`, for the cases compiled with a schema."""
+    con = connect()
+    return Schema.from_dict(
+        {
+            "tables": {
+                name: {
+                    "columns": {
+                        column: str(kind)
+                        for column, kind in zip(
+                            con.table(name).columns, con.table(name).types, strict=True
+                        )
+                    }
+                }
+                for name in ("t", "u")
+            }
+        }
+    )
+
+
+def _distinct_on_sql(case: DistinctOnCase, dialect: str) -> str:
+    schema = _t_schema() if case.schema else None
+    return asql.transpile(case.query, write=dialect, schema=schema)[0]
+
+
+# The shapes PostgreSQL's SQL may be refused for, with the code: the case
+# → why. Strict: each listed shape has to be refused, and nothing else.
+DISTINCT_ON_DECLINES: dict[str, tuple[str, t.Callable[[DistinctOnCase], bool]]] = {
+    "ERR-TARGET-STAR-NEEDS-SCHEMA": (
+        "`select *, -val as val` leaves the table's `val` out of the `*`, "
+        "which PostgreSQL can only write with the columns listed",
+        lambda case: (
+            case.columns == "star and named"
+            and case.key == "shadowing alias"
+            and not case.schema
+        ),
+    ),
+}
+
+
+def _distinct_on_id(case: DistinctOnCase) -> str:
+    return case.query + (" (schema)" if case.schema else "")
+
+
+def _distinct_on_outcome(
+    con: duckdb.DuckDBPyConnection, case: DistinctOnCase
+) -> tuple[str, str, list[t.Any]]:
+    """("sql", PostgreSQL's SQL, DuckDB's rows), ("refused", code, []), or
+    ("not a query", "", []) when the query is refused or fails on DuckDB."""
+    try:
+        ours = con.sql(_distinct_on_sql(case, "duckdb")).fetchall()
+    except (ASQLError, duckdb.Error):
+        return "not a query", "", []
+    try:
+        return "sql", _distinct_on_sql(case, "postgres"), ours
+    except ASQLError as error:
+        return "refused", str(error.code), []
+
+
+def _declined(case: DistinctOnCase) -> str | None:
+    for code, (_, shape) in DISTINCT_ON_DECLINES.items():
+        if shape(case):
+            return code
+    return None
+
+
+@pytest.mark.parametrize("case", DISTINCT_ON_GRID, ids=_distinct_on_id)
+def test_distinct_on_on_duckdb(
+    con: duckdb.DuckDBPyConnection, case: DistinctOnCase
+) -> None:
+    """PostgreSQL's SQL, run by DuckDB: DuckDB's rows in DuckDB's order."""
+    kind, sql, ours = _distinct_on_outcome(con, case)
+    if kind == "not a query":
+        pytest.skip("DuckDB refuses the query itself")
+    if kind == "refused":
+        assert _declined(case) == sql, f"{case.query}: refused with {sql}"
+        return
+    assert _declined(case) is None, f"{case.query}: compiled, listed as refused"
+    theirs = con.sql(sqlglot.transpile(sql, read="postgres", write="duckdb")[0])
+    assert theirs.fetchall() == ours, sql
+
+
+@pytest.mark.parametrize("case", DISTINCT_ON_GRID, ids=_distinct_on_id)
+def test_distinct_on_on_postgres(
+    con: duckdb.DuckDBPyConnection, pg: t.Any, case: DistinctOnCase
+) -> None:
+    """The same on PostgreSQL itself."""
+    kind, sql, ours = _distinct_on_outcome(con, case)
+    if kind != "sql":
+        pytest.skip(kind)
+    assert _comparable(pg.execute(sql), keep_order=True) == _comparable(
+        ours, keep_order=True
+    ), sql
+
 
 # The order a stage is read in, written back by each writer: shapes the
 # writers print as SQL text (a `with recursive`, a subquery) or name.
