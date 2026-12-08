@@ -362,6 +362,7 @@ class ASQLGenerator(Generator):
 
     # Set while a statement whose carried orders are written out is printed.
     _written_out = False
+    _copy_of: t.ClassVar[dict[int, int]] = {}
 
     def generate(self, expression: exp.Expr, copy: bool = True) -> str:
         """`expression` as ASQL. A statement written with a step's spelling
@@ -881,7 +882,7 @@ class ASQLGenerator(Generator):
                 raise no_spelling(name, "Keep this query in SQL.")
 
         # The CTE this SELECT is the body of names the stage.
-        stage_id = id(expression)
+        stage_id = self._copy_of.get(id(expression), id(expression))
         cte = expression.parent
         stage_name: str | None = cte.alias if isinstance(cte, exp.CTE) else None
         with_ = expression.args.get("with_")
@@ -894,13 +895,17 @@ class ASQLGenerator(Generator):
             # written out, as the compiler writes it.
             from asql.stdlib.rewrites.carried_order import written_out
 
-            written, _ = written_out(expression, self._get_setting("schema"))
+            written, copies = written_out(expression, self._get_setting("schema"))
             if written is not expression:
                 self._written_out = True
+                # What was noted of a SELECT of the tree (`Spelled`, by id)
+                # is asked of its copy under the id it was noted by.
+                self._copy_of = {id(copy): of for of, copy in copies.items()}
                 try:
                     return self.select_sql(t.cast(exp.Select, written))
                 finally:
                     self._written_out = False
+                    self._copy_of = {}
 
         # Whether this SELECT is more steps of the stage before it (asked of
         # the tree as given: a copy has no stage before it).
