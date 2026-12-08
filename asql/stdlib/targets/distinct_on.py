@@ -16,13 +16,17 @@ subquery, returns them, and in a stage (a CTE) with a limit or an offset. A
 stage without either, or a branch of a set operation, has rows in no order,
 and only the leading keys are added.
 
-The SELECT around it reads the keys from the rows. With a list of named
-columns each key is computed inside under a name of its own (`_dk`, `_dk2`,
-...), so an alias that shadows a column (`-x AS x ... ORDER BY t.x`) is not
-read for it, and the list is selected again outside. A `*` (whose columns are
-not known) is selected as `*`, and a key is read by its column's name: a name
-a named column of the rows also has, or a column of one table of a join
-without a schema, could be another column, and is refused
+The SELECT around it sorts by what each key means on the DISTINCT ON's own
+SELECT, as DuckDB reads it there: a name written after the projection is
+the projection's column (`select g, -x as x order by x` sorts by `-x`), one
+written before it, or qualified, a column of the rows it reads
+(`staging.output_reading`). A key whose every column is an output column of
+that name is read from the rows by name. Any other is computed inside
+under a name of its own (`_dk`, `_dk2`, ...), with an alias it reads
+written out (`staging.key_of_input`), and the named columns are listed
+again outside. Under a `*` such a column would be returned, so a key is
+read by name only where the schema shows one table with each column it
+reads and no named column has the name; otherwise it is refused
 (`ERR-TARGET-DISTINCT-ON-ORDER`). A position (`ORDER BY 2`) counts the same
 columns inside and out.
 
@@ -36,7 +40,12 @@ import typing as t
 
 from sqlglot import exp
 
-from asql.dialect.staging import helper_name
+from asql.dialect.staging import (
+    ORDER_BEFORE_PROJECTION,
+    helper_name,
+    key_of_input,
+    output_reading,
+)
 from asql.errors import ASQLDialectError
 from asql.stdlib.diagnostics.targets import TARGET_DISTINCT_ON_ORDER
 
@@ -76,13 +85,15 @@ def _lead_with_the_on_keys(select: exp.Select, schema: t.Any) -> exp.Select | No
     )
     if not _order_matters(select):
         return None
+    reads_input = bool(order.meta.get(ORDER_BEFORE_PROJECTION))
     star = any(each.is_star for each in select.expressions)
     if star:
         columns: list[exp.Expr] = [exp.Star()]
-        outer_keys = [_read_by_name(select, ordered, schema) for ordered in original]
     else:
         columns = [_output_column(select, each) for each in select.expressions]
-        outer_keys = [_computed(select, ordered) for ordered in original]
+    outer_keys = [
+        _outer_key(select, ordered, reads_input, star, schema) for ordered in original
+    ]
     limit = select.args.get("limit")
     offset = select.args.get("offset")
     select.set("limit", None)
@@ -115,43 +126,71 @@ def _position(key: exp.Expr) -> bool:
     return isinstance(key, exp.Literal) and key.is_int
 
 
-def _computed(select: exp.Select, ordered: exp.Ordered) -> exp.Ordered:
-    """The outer key of `ordered`, computed inside under a name of its own
-    (a position counts the same columns outside)."""
+def _outer_key(
+    select: exp.Select,
+    ordered: exp.Ordered,
+    reads_input: bool,
+    star: bool,
+    schema: t.Any,
+) -> exp.Ordered:
+    """The key the SELECT around `select` sorts by for `ordered`, which
+    means what it means on `select` (DuckDB's reading): a name read after
+    the projection is the projection's own column, one read before it, or
+    qualified, the column of the rows `select` reads.
+
+    - A position counts the same columns outside.
+    - A key every column of which is an output column of that name (the
+      same column, or the alias it reads) is read from the rows by name.
+    - Otherwise, with named columns, it is computed inside under a name of
+      its own (`_dk`, ...): as it is when it reads input columns only, with
+      each alias replaced by what it stands for when it reads both.
+    - Under a `*` a column computed inside would be returned: a key of
+      input columns is read by name only where the schema shows one table
+      with that column, no other column of the rows having it; else it is
+      refused.
+    """
     key = ordered.copy()
     if _position(ordered.this):
         return key
-    name = helper_name(select, "_dk", None)
-    select.select(exp.alias_(ordered.this.copy(), name), copy=False)
-    key.set("this", exp.column(name))
+    reading = output_reading(select, ordered.this, reads_input)
+    if reading == "name":
+        return _by_name(key)
+    if not star:
+        computed = (
+            ordered.this if reading == "carry" else key_of_input(select, ordered.this)
+        )
+        if computed is not None:
+            name = helper_name(select, "_dk", None)
+            select.select(exp.alias_(computed.copy(), name), copy=False)
+            key.set("this", exp.column(name))
+            return key
+    elif reading == "carry" and _one_relation_has_each(select, ordered.this, schema):
+        return _by_name(key)
+    raise ASQLDialectError.from_code(
+        TARGET_DISTINCT_ON_ORDER, key=ordered.this.sql(dialect="postgres")
+    )
+
+
+def _by_name(key: exp.Ordered) -> exp.Ordered:
+    for column in key.find_all(exp.Column):
+        column.set("table", None)
     return key
 
 
-def _read_by_name(
-    select: exp.Select, ordered: exp.Ordered, schema: t.Any
-) -> exp.Ordered:
-    """The outer key of `ordered` read from the `*` of the rows by column
-    name; refused when that name could be another column."""
-    key = ordered.copy()
-    if _position(ordered.this):
-        return key
+def _one_relation_has_each(select: exp.Select, key: exp.Expr, schema: t.Any) -> bool:
+    """Whether each column `key` reads is one the rows of `select` have
+    under its name once: no named column of `select` has the name, and the
+    schema shows exactly one of the tables it reads with that column."""
     named = {
         each.alias_or_name.lower()
         for each in select.expressions
         if not each.is_star and each.alias_or_name
     }
-    joined = bool(select.args.get("joins"))
-    for column in key.find_all(exp.Column):
-        name = column.name.lower()
-        other = name in named or (
-            joined and column.table and not _one_relation_has(select, name, schema)
-        )
-        if other:
-            raise ASQLDialectError.from_code(
-                TARGET_DISTINCT_ON_ORDER, key=ordered.this.sql(dialect="postgres")
-            )
-        column.set("table", None)
-    return key
+    return all(
+        column.name.lower() not in named
+        and _one_relation_has(select, column.name.lower(), schema)
+        for column in key.find_all(exp.Column)
+    )
 
 
 def _one_relation_has(select: exp.Select, name: str, schema: t.Any) -> bool:
