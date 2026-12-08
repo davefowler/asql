@@ -1575,3 +1575,50 @@ class TestTableEntriesThroughChainedPlugins:
         assert asql.transpile("from t select twice(#) as n", read=chained()) == [
             "SELECT (42 * 2) AS n FROM t"
         ]
+
+
+class TestAStepSaysWhetherItIsListed:
+    """`listed=False`: another spelling of a step that is listed. Nothing
+    is read off the keyword (the symbol joins are `ASQL_...` and unlisted
+    because their registrations say so)."""
+
+    @staticmethod
+    def _plugin() -> Plugin:
+        plugin = Plugin("spellings")
+
+        def same(parser: object, query: exp.Query) -> exp.Query:
+            return query
+
+        plugin.step("shown", writes=(), doc="A step.")(same)
+        plugin.step("asql_x", writes=(), doc="Listed, whatever it is called.")(same)
+        plugin.step("other", writes=(), doc="A spelling.", listed=False)(same)
+        return plugin
+
+    def test_in_what_the_registry_describes(self) -> None:
+        described = asql.core.Registry([self._plugin()]).describe()["steps"]
+        assert {step["keyword"] for step in described} == {"shown", "asql_x"}
+
+    def test_in_the_ui_schema(self) -> None:
+        from asql.stdlib import REGISTRY
+        from asql.ui_schema import build_schema
+
+        transforms = build_schema(REGISTRY.extended([self._plugin()]))["transforms"]
+        assert {"shown", "asql_x"} <= set(transforms)
+        assert "other" not in transforms
+
+    def test_an_unlisted_step_is_still_a_step(self) -> None:
+        sql = asql.transpile("from t other where a = 1", plugins=[self._plugin()])
+        assert sql == asql.transpile("from t where a = 1")
+
+    def test_the_symbol_joins_are_unlisted_by_registration(self) -> None:
+        from asql.stdlib import REGISTRY
+
+        unlisted = {s.keyword for s in REGISTRY.steps.values() if not s.listed}
+        assert unlisted == {
+            "ASQL_INNER_JOIN",
+            "ASQL_QMARK_JOIN",
+            "ASQL_FULL_JOIN",
+            "ASQL_CROSS_JOIN",
+        }
+        described = {s["keyword"] for s in REGISTRY.describe()["steps"]}
+        assert not {name.lower() for name in unlisted} & described

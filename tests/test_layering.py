@@ -89,23 +89,6 @@ def test_the_framework_imports_the_framework():
     assert others == []
 
 
-def test_a_step_is_left_out_of_a_listing_by_its_registration():
-    # The registry's description does not know the names the language gives
-    # its symbol steps: a registration says it is another spelling.
-    from asql.core import Plugin, Registry
-
-    plugin = Plugin("spellings")
-    plugin.step("shown", writes=(), doc="A step.")(lambda parser, query: query)
-    plugin.step("asql_named", writes=(), doc="Listed, whatever it is called.")(
-        lambda parser, query: query
-    )
-    plugin.step("other", writes=(), doc="A spelling.", listed=False)(
-        lambda parser, query: query
-    )
-    listed = {step["keyword"] for step in Registry([plugin]).describe()["steps"]}
-    assert listed == {"shown", "asql_named"}
-
-
 def test_the_slots_of_a_stage_are_ordered_by_the_dialect():
     # `order by` before the projection is ASQL's staging rule: the
     # framework's stage walks SQL's clauses in SQL's order.
