@@ -1111,13 +1111,27 @@ from opportunities &? users as owner
   select opportunities.amount, owner.name, owner.email
 ```
 
-An alias that is not a short form of the table's name says which role the
-table plays, and names the key of a join written without `on`: `users as
-owner` joins on `opportunities.owner_id = owner.id`. A relationship in the
-schema on that column is used as it is; without one the column is a guess
-from the name and needs `infer_join_keys`, and a schema that lists the
-columns of `opportunities` has to have it. An alias that only shortens the
-name (`users as u`) joins as the table does, on `user_id`.
+An alias can say which role the table plays, and then names the key of a
+join written without `on`: `users as owner` joins on
+`opportunities.owner_id = owner.id`. What decides, in this order:
+
+1. A relationship in the schema on `owner_id` to `users` is used as it is,
+   with no setting.
+2. Any other relationship the schema declares between the two tables is
+   used. A guess from a name never replaces it.
+3. With `infer_join_keys`, the column `owner_id` is a guess from the name.
+   A schema that lists the columns of `opportunities` has to have it, and
+   must not say it refers to another table (`users as customer` does not
+   join on a `customer_id` that points at `customers`). Without such a
+   schema the alias is read as a role when it is a word of three letters or
+   more, without digits, that does not shorten the table's name: `owner`
+   and `manager` are, `u`, `usr`, `c` and `u2` are not.
+4. Otherwise the join is the table's own: a relationship the schema inferred
+   from its column names, or with `infer_join_keys` the column `user_id`.
+
+A table joined to itself (`from users & users as manager`) joins on the
+role's column only, `users.manager_id = manager.id`; `user_id` there would
+match each row with itself, so without a role column the join is refused.
 
 ### 7.4 Explicit Join Conditions
 

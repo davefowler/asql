@@ -7,6 +7,7 @@ Handles two cases:
 
 from __future__ import annotations
 
+import typing as t
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -212,13 +213,28 @@ def _role(source: _Source) -> str | None:
 
 def _is_short_form(short: str, table: str) -> bool:
     """Whether an alias only shortens its table's name (`u`, `usr`, `user`
-    for `users`; `oi` for `order_items`): its letters, in order, starting
-    with the table's first. Any other alias names a role (`users as owner`)."""
+    for `users`; `oi`, `items` for `order_items`): its letters are letters of
+    the name, in order, from the first letter of one of the name's words."""
     short, table = short.lower(), table.lower()
-    if not short or short[0] != table[0]:
-        return False
-    rest = iter(table)
-    return all(letter in rest for letter in short)
+    starts = [0, *(at + 1 for at, letter in enumerate(table) if letter == "_")]
+    for start in starts:
+        rest = iter(table[start:])
+        if short and table[start : start + 1] == short[0]:
+            if all(letter in rest for letter in short):
+                return True
+    return False
+
+
+def _reads_as_a_role(alias: str, table: str) -> bool:
+    """Whether an alias says what a table is there for, where no schema can
+    say: a word of three letters or more, without digits, that does not
+    shorten the table's name. `owner` and `manager` do; `u`, `usr`, `c`,
+    `u2` and `t1` only tell two tables apart."""
+    return (
+        len(alias) >= 3
+        and alias.replace("_", "").isalpha()
+        and not _is_short_form(alias, table)
+    )
 
 
 def _lists(schema: Schema | None, table: str) -> bool:
@@ -233,38 +249,87 @@ def _lacks(schema: Schema | None, table: str, column: str) -> bool:
     return bool(known and known.columns and not known.has_column(column))
 
 
-def _guessed_keys(left: _Source, right: _Source, schema: Schema | None) -> list[str]:
-    """The columns of `left` the naming convention would join `right` on, the
-    likeliest first: `<role>_id` when the alias names a role, `<table>_id`.
+def _points_elsewhere(
+    schema: Schema | None, source: str, column: str, target: str
+) -> bool:
+    """Whether the schema relates `source.column` to a table, and never to
+    `target`: the column is a key, and not one into `target`."""
+    if schema is None:
+        return False
+    targets = {
+        relationship.to_table
+        for relationship in schema.relationships
+        if relationship.from_table == source.lower()
+        and relationship.from_column == column.lower()
+    }
+    return bool(targets) and target.lower() not in targets
 
-    A schema that lists `left`'s columns decides whether the alias names one;
-    without that, an alias that only shortens the table's name does not.
+
+def _role_key(left: _Source, right: _Source, schema: Schema | None) -> str | None:
+    """The column of `left` named after the role `right`'s alias gives it,
+    `<role>_id`, when the alias is a role.
+
+    With a schema that lists `left`'s columns, it is one when the column
+    exists; without, when the alias reads as one. Never when the schema says
+    the column is a key into another table.
     """
-    keys = [f"{singularize(right.table.lower())}_id"]
     role = _role(right)
-    if role and f"{role}_id" not in keys:
-        key = f"{role}_id"
-        if _lists(schema, left.table):
-            if not _lacks(schema, left.table, key):
-                keys.insert(0, key)
-        elif not _is_short_form(right.alias, right.table):
-            keys.insert(0, key)
-    return keys
+    if role is None:
+        return None
+    key = f"{role}_id"
+    if _points_elsewhere(schema, left.table, key, right.table):
+        return None
+    if _lists(schema, left.table):
+        return None if _lacks(schema, left.table, key) else key
+    return key if _reads_as_a_role(right.alias, right.table) else None
 
 
-def _from_convention(
-    scope: list[_Source], right: _Source, schema: Schema | None
+def _table_key(left: _Source, right: _Source, schema: Schema | None) -> str | None:
+    """The column of `left` named after `right`'s table, `<table>_id`. A
+    table joined to itself has none: `users.user_id = manager.id` would be
+    read as each row's own id."""
+    if _same(left.table, right.table):
+        return None
+    key = f"{singularize(right.table.lower())}_id"
+    return None if _lacks(schema, left.table, key) else key
+
+
+def _guessed(
+    scope: list[_Source],
+    right: _Source,
+    schema: Schema | None,
+    key_of: t.Callable[[_Source, _Source, Schema | None], str | None],
 ) -> JoinCondition | None:
-    """The `<role>_id` / `<table>_id` guess, for the nearest table the schema
-    does not rule out."""
+    """The naming convention's condition on `key_of`, for the nearest table
+    it gives a key for."""
     if _lacks(schema, right.table, "id"):
         return None
     for left in scope:
-        if _same(left.table, right.table) and not _role(right):
-            continue
-        for key in _guessed_keys(left, right, schema):
-            if not _lacks(schema, left.table, key):
-                return JoinCondition(left.alias, key, right.alias, "id", "convention")
+        key = key_of(left, right, schema)
+        if key:
+            return JoinCondition(left.alias, key, right.alias, "id", "convention")
+    return None
+
+
+def _declared_on_role(
+    scope: list[_Source], right: _Source, schema: Schema
+) -> JoinCondition | None:
+    """A relationship the schema has on `<role>_id`, or under the role's
+    name, to `right`'s table, from the nearest table that has one. A table
+    joined to itself is read here too: the role is the side referred to."""
+    role = _role(right)
+    if role is None:
+        return None
+    for left in scope:
+        for relationship in schema.find_all_relationships(left.table, right.table):
+            if relationship.from_column == f"{role}_id" or relationship.alias == role:
+                return JoinCondition(
+                    left.alias,
+                    relationship.from_column,
+                    right.alias,
+                    relationship.to_column,
+                    relationship.source,
+                )
     return None
 
 
@@ -342,24 +407,36 @@ def _auto_infer_join_condition(
 ) -> None:
     """Infer the join condition when no ON clause is provided.
 
-    Resolution order: a schema relationship on the key the alias names
-    (`& users as buyer` → `buyer_id`); with `infer_join_keys`, a column of
-    that name; a schema relationship (explicit, then inferred) with a table
-    already in the chain; with `infer_join_keys`, the `<table>_id` naming
-    convention. Anything else is an error: a join with no condition would
-    silently become a cross join.
+    Asked in this order, and the first answer is the condition:
+
+    1. a relationship of the schema on the key the alias names (`& users as
+       buyer` → `buyer_id`);
+    2. a relationship the schema declares between the tables, which no
+       guess replaces;
+    3. with `infer_join_keys`, the column `<role>_id` (`_role_key`);
+    4. a relationship the schema inferred from its column names;
+    5. with `infer_join_keys`, the column `<table>_id` (`_table_key`).
+
+    Anything else is an error: a join with no condition would silently
+    become a cross join. Several declared relationships and no role to
+    choose one by is an error too, unless the role names a column of its
+    own.
     """
-    condition = None
-    role = _role(right)
-    if schema and role:
-        condition = _from_schema(scope, right, schema, f"{role}_id", _RELATIONSHIPS)
-    guess = _from_convention(scope, right, schema) if infer_join_keys else None
-    if condition is None and guess and guess.left_column == f"{role}_id":
-        condition = guess
+    condition = _declared_on_role(scope, right, schema) if schema else None
+    ambiguous: ASQLResolutionError | None = None
     if condition is None and schema:
-        condition = _from_schema(scope, right, schema, None, _RELATIONSHIPS)
-    if condition is None:
-        condition = guess
+        try:
+            condition = _from_schema(scope, right, schema, None, ("explicit",))
+        except ASQLResolutionError as error:
+            ambiguous = error
+    if condition is None and infer_join_keys:
+        condition = _guessed(scope, right, schema, _role_key)
+    if condition is None and ambiguous:
+        raise ambiguous
+    if condition is None and schema:
+        condition = _from_schema(scope, right, schema, None, ("inferred",))
+    if condition is None and infer_join_keys:
+        condition = _guessed(scope, right, schema, _table_key)
 
     if condition is None:
         raise _no_relationship(join, scope[0], right, schema, infer_join_keys)
@@ -378,29 +455,19 @@ def _no_relationship(
     rules out."""
     example = f"{left.alias}.<column> = {right.alias}.<column>"
     setting = ""
-    keys = _guessed_keys(left, right, schema)
-    if _same(left.table, right.table) and not _role(right):
-        reason = (
-            f"'{left.table}' is joined to itself, and nothing says which "
-            "column refers to the other row"
-        )
-    elif _lacks(schema, right.table, "id"):
+    role = _role(right)
+    keys = [
+        key
+        for key in (_role_key(left, right, schema), _table_key(left, right, schema))
+        if key
+    ]
+    if _lacks(schema, right.table, "id"):
         reason = (
             f"the naming convention joins on `{right.alias}.id`, and "
             f"'{right.table}' has no `id` column"
         )
-    elif all(_lacks(schema, left.table, key) for key in keys):
-        example = f"{left.alias}.<column> = {right.alias}.id"
-        role = _role(right)
-        tried = dict.fromkeys([*([f"{role}_id"] if role else []), *keys])
-        names = " or ".join(f"`{key}`" for key in tried)
-        reason = (
-            "the naming convention joins on a foreign key named after the "
-            f"joined table, and '{left.table}' has no {names} column"
-        )
-    else:
-        key = next(key for key in keys if not _lacks(schema, left.table, key))
-        example = f"{left.alias}.{key} = {right.alias}.id"
+    elif keys:
+        example = f"{left.alias}.{keys[0]} = {right.alias}.id"
         reason = f"the naming convention would give `{example}`"
         if not infer_join_keys:
             reason += ", and `infer_join_keys` is off"
@@ -408,6 +475,33 @@ def _no_relationship(
                 " To guess keys from the `<table>_id` naming convention "
                 "instead, enable `infer_join_keys` "
                 "(`SET infer_join_keys = true`)."
+            )
+    elif _same(left.table, right.table):
+        example = f"{left.alias}.<column> = {right.alias}.id"
+        reason = (
+            f"'{left.table}' is joined to itself, and nothing says which "
+            "column refers to the other row"
+        )
+    else:
+        example = f"{left.alias}.<column> = {right.alias}.id"
+        tried = [f"{role}_id"] if role else []
+        tried.append(f"{singularize(right.table.lower())}_id")
+        tried = list(dict.fromkeys(tried))
+        elsewhere = [
+            key
+            for key in tried
+            if _points_elsewhere(schema, left.table, key, right.table)
+        ]
+        if elsewhere:
+            reason = (
+                f"the schema says `{left.table}.{elsewhere[0]}` refers to "
+                f"another table than '{right.table}'"
+            )
+        else:
+            names = " or ".join(f"`{key}`" for key in tried)
+            reason = (
+                "the naming convention joins on a foreign key named after the "
+                f"joined table, and '{left.table}' has no {names} column"
             )
     return ASQLResolutionError.from_code(
         JOIN_NO_RELATIONSHIP,

@@ -188,3 +188,104 @@ class TestNoRelationshipMessage:
         assert "`infer_join_keys` is off" in diagnostic.message
         assert "`join users on orders.user_id = users.id`" in diagnostic.fix
         assert "enable `infer_join_keys`" in diagnostic.fix
+
+
+SHOP: dict[str, t.Any] = {
+    "tables": {
+        "orders": {"columns": ["id", "user_id", "customer_id", "approver_id"]},
+        "users": {"columns": ["id", "name", "manager_id", "user_id"]},
+        "customers": {"columns": ["id"]},
+    },
+    "relationships": [
+        {"from_table": "orders", "from_column": "user_id", "to_table": "users"},
+        {
+            "from_table": "orders",
+            "from_column": "customer_id",
+            "to_table": "customers",
+        },
+    ],
+}
+
+
+class TestWhatTheSchemaSaysIsNotGuessedOver:
+    @pytest.mark.parametrize("infer", [False, True])
+    def test_a_role_column_that_is_a_key_into_another_table(self, infer: bool) -> None:
+        assert conditions(
+            "from orders & users as customer", schema=SHOP, infer_join_keys=infer
+        ) == ["orders.user_id = customer.id"]
+
+    @pytest.mark.parametrize("infer", [False, True])
+    def test_a_declared_relationship_beats_an_undeclared_role_column(
+        self, infer: bool
+    ) -> None:
+        assert conditions(
+            "from orders & users as approver", schema=SHOP, infer_join_keys=infer
+        ) == ["orders.user_id = approver.id"]
+
+    def test_several_declared_and_a_role_column_of_its_own(self) -> None:
+        schema = {
+            "tables": {
+                "orders": {"columns": ["id", "buyer_id", "seller_id", "approver_id"]},
+                "users": {"columns": ["id"]},
+            },
+            "relationships": [
+                {"from_table": "orders", "from_column": key, "to_table": "users"}
+                for key in ("buyer_id", "seller_id")
+            ],
+        }
+        assert conditions(
+            "from orders & users as approver", schema=schema, infer_join_keys=True
+        ) == ["orders.approver_id = approver.id"]
+        with pytest.raises(ASQLResolutionError) as raised:
+            asql.transpile("from orders & users as approver", schema=schema)
+        assert raised.value.code == "ERR-JOIN-AMBIGUOUS-RELATIONSHIP"
+
+
+class TestATableJoinedToItself:
+    def test_never_on_the_tables_own_key(self) -> None:
+        # `users.user_id = boss.id` would be read as each row's own id.
+        diagnostic = no_relationship(
+            "from users & users as boss", schema=SHOP, infer_join_keys=True
+        )
+        assert "user_id" not in diagnostic.message
+        assert "joined to itself" in diagnostic.message
+
+    def test_on_the_role_column(self) -> None:
+        assert conditions(
+            "from users & users as manager", schema=SHOP, infer_join_keys=True
+        ) == ["users.manager_id = manager.id"]
+
+    def test_on_the_playground_schema(self) -> None:
+        no_relationship(
+            "from users & users as manager",
+            schema=playground_schema(),
+            infer_join_keys=True,
+        )
+
+    def test_a_declared_self_reference_needs_no_setting(self) -> None:
+        schema = {
+            "tables": {"users": {"columns": ["id", "manager_id"]}},
+            "relationships": [
+                {
+                    "from_table": "users",
+                    "from_column": "manager_id",
+                    "to_table": "users",
+                }
+            ],
+        }
+        assert conditions("from users & users as manager", schema=schema) == [
+            "users.manager_id = manager.id"
+        ]
+
+
+class TestAnAliasThatOnlyTellsTablesApart:
+    @pytest.mark.parametrize("name", ["c", "u2", "t1", "x"])
+    def test_is_not_a_role_without_a_schema(self, name: str) -> None:
+        assert conditions(f"from orders & users as {name}", infer_join_keys=True) == [
+            f"orders.user_id = {name}.id"
+        ]
+
+    def test_a_word_of_the_table_name_is_not_a_role(self) -> None:
+        assert conditions(
+            "from orders & order_items as items", infer_join_keys=True
+        ) == ["orders.order_item_id = items.id"]

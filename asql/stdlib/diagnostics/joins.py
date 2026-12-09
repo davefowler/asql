@@ -91,10 +91,13 @@ JOIN_NO_RELATIONSHIP = plugin.diagnostic(
         "default, because a wrong guess compiles to a query that runs and "
         "returns the wrong rows. With `infer_join_keys` on, the key is "
         "`<table>_id` on the earlier table (`orders.user_id = users.id`), or "
-        "`<alias>_id` when the joined table is given a name that is not a "
-        "short form of its own (`& users as owner` joins on `owner_id`); a "
-        "schema that lists the earlier table's columns must have the column. "
-        "The message says which of these failed."
+        "`<alias>_id` when the joined table is given a name that says its "
+        "role (`& users as owner` joins on `owner_id`). A schema that lists "
+        "the earlier table's columns must have that column, and must not say "
+        "it refers to another table; without one the name has to be a word "
+        "that does not shorten the table's (`u`, `usr`, `u2` are not roles). "
+        "A table joined to itself is joined on the role's column only. The "
+        "message says which of these failed."
     ),
 )
 
