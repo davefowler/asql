@@ -1245,7 +1245,10 @@ class Registry:
             hook.fail(error)
 
     def filed(
-        self, values: t.Mapping[str, t.Any], group: str | None = None
+        self,
+        values: t.Mapping[str, t.Any],
+        group: str | None = None,
+        onto: t.Mapping[str, t.Any] | None = None,
     ) -> dict[str, t.Any]:
         """`values` with each entry key filed in its mapping:
         `{"count_alias_prefix": "num"}` is `{"alias_prefixes": {"count":
@@ -1261,14 +1264,21 @@ class Registry:
         in `alias_prefixes`), the key is its value, in whichever order they
         were given: the key is the more particular of the two, and the order
         of keyword arguments or of a file's keys says nothing.
+
+        `onto` is settings already filed that `values` are given over (the
+        base of a merge): a mapping of `values` goes over the mapping `onto`
+        has entry by entry, and anything else replaces.
         """
-        filed: dict[str, t.Any] = {}
+        filed: dict[str, t.Any] = dict(onto or {})
         entries: list[tuple[str, str, str, t.Any]] = []
         for key, value in values.items():
             form = None if key in self.settings else self.entry_setting(key)
             if form is None or (
                 group is not None and self.settings[form[0]].group != group
             ):
+                under = filed.get(key) if onto is not None else None
+                if isinstance(under, dict) and isinstance(value, dict):
+                    value = {**under, **value}
                 filed[key] = value
             else:
                 entries.append((key, *form, value))

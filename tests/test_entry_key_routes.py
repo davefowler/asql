@@ -372,3 +372,35 @@ def test_the_visual_dialect_takes_an_entry_key_as_the_asql_dialect_does() -> Non
     )
     with pytest.raises(ValueError, match="count_alias_prefx"):
         VisualASQL(count_alias_prefx="n_")
+
+
+@pytest.mark.parametrize(
+    ("settings", "names"),
+    [
+        ({"count_alias_prefix": 3}, "count_alias_prefix"),
+        ({"count_alias_prefx": "n_"}, "count_alias_prefx"),
+    ],
+)
+def test_the_visual_dialect_refuses_when_built_what_the_asql_dialect_does(
+    settings: dict[str, t.Any], names: str
+) -> None:
+    from asql.visual_dialect import VisualASQL
+
+    with pytest.raises(ValueError, match=names) as expected:
+        asql.ASQL(**settings)
+    with pytest.raises(ValueError, match=names) as refused:
+        VisualASQL(**settings)
+    assert type(refused.value) is type(expected.value)
+    assert str(refused.value) == str(expected.value)
+
+
+def test_the_visual_dialect_leaves_a_value_to_be_checked_when_used() -> None:
+    """A setting's own check runs once, for the value in force: built with
+    one a keyword replaces, the dialect has nothing to refuse."""
+    from asql.visual_dialect import VisualASQL
+
+    visual = VisualASQL(week_start="someday")
+    (as_json,) = asql.transpile("from t", write=VisualASQL)
+    with pytest.raises(ValueError, match="week_start"):
+        asql.transpile(as_json, read=visual, write="duckdb")
+    assert asql.transpile(as_json, read=visual, write="duckdb", week_start="sunday")

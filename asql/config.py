@@ -70,6 +70,41 @@ def _own(value: Any) -> Any:
 _PLAIN = (str, int, float, bool, dict, list, tuple)
 
 
+def _filed(
+    registry: Registry, sides: tuple[dict[str, Any], ...], group: str
+) -> dict[str, Any]:
+    """`sides`, each filed by `registry`, the later over the earlier."""
+    filed: dict[str, Any] = {}
+    for side in sides:
+        filed = registry.filed(side, group, onto=filed)
+    return {name: _own(value) for name, value in filed.items()}
+
+
+def _as_written(sides: tuple[dict[str, Any], ...], group: str) -> dict[str, Any]:
+    """`sides` in one mapping with the keys as each wrote them, that files
+    by ASQL's own registry to what `_filed` gives: a later side's mapping
+    entry removes an earlier side's key for that entry (the key would beat
+    it), and never a key of its own side."""
+    registry = _registry(None)
+    merged: dict[str, Any] = {}
+    for side in sides:
+        for name, value in side.items():
+            if isinstance(value, dict):
+                for key in [key for key in merged if key not in side]:
+                    form = (
+                        None
+                        if key in registry.settings
+                        else registry.entry_setting(key)
+                    )
+                    if form is not None and form[0] == name and form[1] in value:
+                        del merged[key]
+                under = merged.get(name)
+                if isinstance(under, dict):
+                    value = {**under, **value}
+            merged[name] = _own(value)
+    return merged
+
+
 class SettingsView:
     """The settings of one group as an object: `settings.week_start`.
 
@@ -95,6 +130,8 @@ class SettingsView:
     GROUP: ClassVar[Group]
     _registry: Registry | None
     _values: dict[str, Any]
+    # The sides of a merge that could not be filed yet, base first.
+    _sides: tuple[dict[str, Any], ...] = ()
 
     if not TYPE_CHECKING:
         # A type checker reads the generated signature instead, which names
@@ -215,35 +252,51 @@ class SettingsView:
 
     def merge_with(self, overrides: Self) -> Self:
         """New settings with `overrides` applied: its values that differ from
-        the defaults take precedence, and mappings are merged."""
-        # Over the registry that knows a plugin's settings, whichever side
-        # has it; the override's when both do.
+        the defaults take precedence, and mappings are merged entry by entry.
+
+        Each side means what it means filed (`Registry.filed`: the key of
+        one entry, `count_alias_prefix`, beats that entry in the mapping the
+        same side gives), and the override's entries go over the base's.
+        With a registry that has the plugins, whichever side has it (the
+        override's when both do), that is done here. Without one the keys
+        cannot be filed yet, since a plugin may claim one by a longer
+        suffix: each side is kept as written (`_sides`), to be filed in this
+        order by whoever has the registry (`filed_by`, which
+        `ASQLConfig.validate` calls). What the view itself holds is then the
+        keys as written, less a base's key for an entry the override gives
+        in the mapping, as ASQL's own settings read the key: given to a
+        dialect without plugins it files to the same.
+        """
         registry = (
             self._registry if overrides._registry is None else overrides._registry
         )
-        known = _registry(registry)
-        merged = {name: _own(value) for name, value in self.given().items()}
-        for name, value in overrides.given().items():
-            if isinstance(value, dict):
-                # An entry the override gives in the mapping is its value:
-                # this side's key for the same entry (`count_alias_prefix`
-                # beside the override's `alias_prefixes: {count: ...}`),
-                # which would be the entry when the keys are filed, gives
-                # way. Read with the registry the views have.
-                for key in list(merged):
-                    form = None if key in known.settings else known.entry_setting(key)
-                    if form is not None and form[0] == name and form[1] in value:
-                        del merged[key]
-            base = merged.get(name)
-            if isinstance(base, dict) and isinstance(value, dict):
-                value = {**base, **value}
-            merged[name] = _own(value)
-        return self._over(registry, merged)
+        sides = (*self._written(), *overrides._written())
+        if registry is not None:
+            return self._over(registry, _filed(registry, sides, self.GROUP))
+        merged = self._over(None, _as_written(sides, self.GROUP))
+        object.__setattr__(merged, "_sides", sides)
+        return merged
+
+    def _written(self) -> tuple[dict[str, Any], ...]:
+        """What this view was given, side by side: one side, or those of
+        the merge it came from when they could not be filed."""
+        if self._sides:
+            return self._sides
+        return ({name: _own(value) for name, value in self.given().items()},)
+
+    def filed_by(self, registry: Registry) -> None:
+        """File the entry keys in their mappings, in place, now that
+        `registry` has the plugins: the same filing a dialect does, side by
+        side for a view that came from a merge."""
+        filed = _filed(registry, self._written(), self.GROUP)
+        self._values.clear()
+        self._values.update(filed)
+        object.__setattr__(self, "_sides", ())
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, SettingsView) or type(other) is not type(self):
             return NotImplemented
-        return self.given() == other.given()
+        return self.given() == other.given() and self._sides == other._sides
 
     __hash__ = None  # type: ignore[assignment]
 
@@ -532,10 +585,11 @@ class ASQLConfig:
                     raise ValueError(f"{where}{section}.{name}: {error}") from None
             if registry is not None:
                 # Each entry key into its mapping, now that the plugins the
-                # config names are loaded: the same filing a dialect does.
-                filed = registry.filed(view._values, section)
-                view._values.clear()
-                view._values.update(filed)
+                # config names are loaded.
+                try:
+                    view.filed_by(registry)
+                except SettingError as error:
+                    raise ValueError(f"{where}{section}: {error}") from None
 
     def compile_kwargs(self) -> dict[str, Any]:
         """The `compile:` section as keyword arguments for `asql.transpile()`:
