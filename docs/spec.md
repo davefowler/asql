@@ -1137,6 +1137,10 @@ of the rule above:
    without digits, that does not shorten the table's name: `owner` and
    `manager` are, `u`, `usr`, `c` and `u2` are not.
 
+The table's own name in the other number is never a role, under either
+rule: `users as user`, `data as datum` and `person as people` name the
+table, and `user_id` is its key by the rule above.
+
 A table joined to itself (`from users & users as manager`) joins on the
 role's column only, `users.manager_id = manager.id`; `user_id` there would
 match each row with itself, so without a role column the join is refused.
@@ -1180,6 +1184,11 @@ from accounts &? users as owner on owner_id
 The FK column shorthand assumes:
 - The FK column is on the "from" table (left side)
 - The FK points to `id` on the target table
+
+Which table has the column is known for a table, from the schema or its
+name. A joined subquery has neither, so `& (from users) as u on user_id` is
+refused (`ERR-JOIN-SUBQUERY-NEEDS-ON`): write the condition out, `on
+orders.user_id = u.id`.
 
 #### Fully Explicit Conditions
 

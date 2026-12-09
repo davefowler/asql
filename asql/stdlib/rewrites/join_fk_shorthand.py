@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 from sqlglot import exp
 
 from asql.errors import ASQLResolutionError
-from asql.inflection import singularize
+from asql.inflection import plural_forms, singular_forms, singularize
 from asql.stdlib.diagnostics.joins import (
     JOIN_AMBIGUOUS_LEFT,
     JOIN_KEY_NOT_FOUND,
@@ -62,11 +62,28 @@ class _Source:
     refers to it by (the same when the table is not aliased), and `name`
     that name as the query wrote it: the identifier a condition names the
     table with, so that `users as \`Buyer\`` is `"Buyer"` there too.
+    `written` is the source as a join of the query writes it (`users as
+    \`Buyer\``), for a message that offers one.
     """
 
     alias: str
     table: str
     name: exp.Identifier | None = field(default=None, compare=False)
+    written: str = field(default="", compare=False)
+
+
+def _ticked(text: str, identifier: exp.Expr | None) -> str:
+    """`text`, the name of a table or an alias, as ASQL has to write it:
+    in backticks where the query wrote it so. Every name a join message
+    prints as code goes through here, so that what it offers can be
+    written."""
+    quoted = isinstance(identifier, exp.Identifier) and identifier.args.get("quoted")
+    return f"`{text}`" if quoted else text
+
+
+def _said(source: _Source) -> str:
+    """The name a table is read by, as the query has to write it."""
+    return _ticked(source.alias, source.name)
 
 
 def _source(node: exp.Expr) -> _Source | None:
@@ -75,14 +92,19 @@ def _source(node: exp.Expr) -> _Source | None:
     if isinstance(node, exp.Table):
         if not node.name:
             return None
-        if not isinstance(name, exp.Identifier):
+        written = _ticked(node.name, node.this)
+        if isinstance(name, exp.Identifier):
+            written += f" as {_ticked(name.name, name)}"
+        else:
             name = node.this if isinstance(node.this, exp.Identifier) else None
-        return _Source(alias=node.alias_or_name, table=node.name, name=name)
+        return _Source(node.alias_or_name, node.name, name, written)
     # A subquery has no schema table: its alias is the only name it has.
     alias = node.alias_or_name
     if not isinstance(name, exp.Identifier):
         name = None
-    return _Source(alias=alias, table=alias, name=name) if alias else None
+    if not alias:
+        return None
+    return _Source(alias, alias, name, _ticked(alias, name))
 
 
 def _resolve_select_joins(
@@ -137,7 +159,7 @@ def _resolve_select_joins(
 
         if not scope and (on_cond is None or isinstance(on_cond, exp.Column)):
             raise ASQLResolutionError.from_code(
-                JOIN_SOURCE_NEEDS_ALIAS, node=join, table=right.alias
+                JOIN_SOURCE_NEEDS_ALIAS, node=join, table=right.written
             )
 
         if isinstance(on_cond, exp.Column):
@@ -172,7 +194,8 @@ def _resolve(
         # A self join: the schema cannot say which of the two aliases holds
         # the key and which the reference.
         return None
-    found = resolve_join_condition(left.table, right.table, schema, hint_column)
+    said = {left.table: _said(left), right.table: _said(right)}
+    found = resolve_join_condition(left.table, right.table, schema, hint_column, said)
     if found is None:
         return None
     if schema:
@@ -238,18 +261,16 @@ def _role(source: _Source) -> str | None:
     given one: `users as owners` plays the role `owner`. The table's own
     name in another number (`users as user`) is no name of a role: `user_id`
     is the table's key, and the chain rule asks for that."""
-    role = singularize(source.alias.lower())
-    if _same(source.alias, source.table) or role == singularize(source.table.lower()):
+    alias, table = source.alias.lower(), source.table.lower()
+    if alias == table or _one_word(alias, table) or _one_word(table, alias):
         return None
-    return role
+    return singularize(alias)
 
 
-def _said(source: _Source) -> str:
-    """The name a table is read by, as the query has to write it: quoted
-    where the query quoted it, so that what a message offers can be
-    written."""
-    quoted = source.name is not None and source.name.args.get("quoted")
-    return f"`{source.alias}`" if quoted else source.alias
+def _one_word(one: str, other: str) -> bool:
+    """Whether `one` is a singular or a plural of `other` (`user` of
+    `users`, `datum` of `data`, `people` of `person`)."""
+    return one in singular_forms(other) or one in plural_forms(other)
 
 
 def _is_short_form(short: str, table: str) -> bool:
@@ -472,8 +493,8 @@ def _expand_fk_shorthand(
             JOIN_KEY_NOT_FOUND,
             node=join,
             column=fk_col,
-            left=left.alias,
-            right=right.alias,
+            left=_said(left),
+            right=_said(right),
         )
     join.set("on", _on_clause(condition, [*scope, right]))
 
@@ -564,14 +585,14 @@ def _no_relationship(
     ]
     if _lacks(schema, right.table, "id"):
         reason = (
-            f"the naming convention joins on `{right.alias}.id`, and "
+            f"the naming convention joins on `{_said(right)}.id`, and "
             f"'{right.table}' has no `id` column"
         )
     elif keys:
         example = f"{_said(left)}.{keys[0]} = {_said(right)}.id"
         # The key the convention would give is the role's or the table's.
         convention = (
-            f"`{keys[0]}`, after the role `{right.alias}`"
+            f"`{keys[0]}`, after the role '{_said(right)}'"
             if role and keys[0] == f"{role}_id"
             else "the `<table>_id` naming convention"
         )
@@ -613,7 +634,7 @@ def _no_relationship(
         JOIN_NO_RELATIONSHIP,
         node=join,
         left=_said(left),
-        right=_said(right),
+        right=right.written,
         reason=reason,
         example=example,
         setting=setting,

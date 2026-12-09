@@ -40,8 +40,12 @@ def resolve_join_condition(
     right_table: str,
     schema: Schema | None = None,
     hint_column: str | None = None,
+    said: dict[str, str] | None = None,
 ) -> JoinCondition | None:
     """Resolve join condition between two tables.
+
+    `said` is how a message names each table (the query's own name for it,
+    where it has one); the tables' names otherwise.
 
     Resolution order:
     1. Schema relationships (explicit, then inferred)
@@ -64,7 +68,7 @@ def resolve_join_condition(
     # 1. Try schema relationships first
     if schema:
         condition = _resolve_from_relationships(
-            left_table, right_table, schema, hint_column
+            left_table, right_table, schema, hint_column, said or {}
         )
         if condition:
             return condition
@@ -85,7 +89,8 @@ def _resolve_from_relationships(
     left: str,
     right: str,
     schema: Schema,
-    hint_column: str | None = None,
+    hint_column: str | None,
+    said: dict[str, str],
 ) -> JoinCondition | None:
     """Try to resolve from schema relationships (explicit before inferred).
 
@@ -104,8 +109,8 @@ def _resolve_from_relationships(
             )
             raise ASQLResolutionError.from_code(
                 JOIN_AMBIGUOUS_RELATIONSHIP,
-                from_table=from_table,
-                to_table=to_table,
+                from_table=said.get(from_table, from_table),
+                to_table=said.get(to_table, to_table),
                 names=names,
             )
         rel = explicit[0] if explicit else (rels[0] if rels else None)

@@ -308,7 +308,7 @@ class TestTheRefusalNamesTheConventionItMeans:
         assert diagnostic.fix is not None
         assert "users.manager_id = manager.id" in diagnostic.fix
         assert "<table>_id" not in diagnostic.fix
-        assert "after the role `manager`" in diagnostic.fix
+        assert "after the role 'manager'" in diagnostic.fix
 
     def test_a_table_key_is(self) -> None:
         diagnostic = no_relationship("from orders & users")
@@ -316,44 +316,151 @@ class TestTheRefusalNamesTheConventionItMeans:
         assert "<table>_id" in diagnostic.fix
 
 
-class TestWhatARefusalOffersCanBeWritten:
-    """The fix names each table as the query has to: a name the query
-    quoted is quoted in it."""
-
-    SCHEMA: t.ClassVar[dict[str, t.Any]] = {
-        "tables": {
-            "orders": {"columns": ["id", "user_id"]},
-            "tickets": {"columns": ["id", "order_id", "user_id"]},
-            "notes": {"columns": ["id", "ticket_id"]},
-            "users": {"columns": ["id"]},
-        },
-        "relationships": [
-            {"from_table": "orders", "from_column": "user_id", "to_table": "users"},
-            {"from_table": "tickets", "from_column": "user_id", "to_table": "users"},
-            {"from_table": "tickets", "from_column": "order_id", "to_table": "orders"},
-            {"from_table": "notes", "from_column": "ticket_id", "to_table": "tickets"},
+LEFTS = {
+    "no alias": "orders",
+    "plain": "orders as o",
+    "quoted": "orders as `My Orders`",
+}
+RIGHTS = {
+    "no alias": "users",
+    "plain": "users as buyer",
+    "quoted": "users as `The Buyer`",
+}
+CHAIN: dict[str, t.Any] = {
+    "tables": {
+        "orders": {"columns": ["id", "user_id"]},
+        "tickets": {"columns": ["id", "order_id", "user_id"]},
+        "notes": {"columns": ["id", "ticket_id"]},
+        "users": {"columns": ["id"]},
+    },
+    "relationships": [
+        {"from_table": "orders", "from_column": "user_id", "to_table": "users"},
+        {"from_table": "tickets", "from_column": "user_id", "to_table": "users"},
+        {"from_table": "tickets", "from_column": "order_id", "to_table": "orders"},
+        {"from_table": "notes", "from_column": "ticket_id", "to_table": "tickets"},
+    ],
+}
+TWO_WAYS: dict[str, t.Any] = {
+    "tables": {
+        "orders": {"columns": ["id", "buyer_id", "seller_id"]},
+        "users": {"columns": ["id"]},
+    },
+    "relationships": [
+        {"from_table": "orders", "from_column": "buyer_id", "to_table": "users"},
+        {"from_table": "orders", "from_column": "seller_id", "to_table": "users"},
+    ],
+}
+NO_ID: dict[str, t.Any] = {
+    "tables": {"orders": {"columns": ["id", "user_id"]}, "users": {"columns": ["key"]}}
+}
+KEYED: dict[str, t.Any] = {
+    "tables": {"orders": {"columns": ["id", "user_id"]}, "users": {"columns": ["id"]}}
+}
+# code → the query (`{left}`, `{right}` as written), its settings, and how
+# each condition or join the fix offers is cut out of it: a pattern with one
+# group, and what the group is written into.
+OFFERS: dict[str, tuple[str, dict[str, t.Any], list[tuple[str, str]]]] = {
+    "ERR-JOIN-NO-RELATIONSHIP": (
+        "from {left} & {right}",
+        {},
+        [
+            (r"e\.g\. `(join .+? on .+?)`, or define", "from {left} {offer}"),
+            (r"use `(\* .+)`\.$", "from {left} {offer}"),
         ],
-    }
+    ),
+    "ERR-JOIN-NO-RELATIONSHIP, a key the setting would guess": (
+        "from {left} & {right}",
+        {"schema": KEYED},
+        [(r"e\.g\. `(join .+? on .+?)`, or define", "from {left} {offer}")],
+    ),
+    "ERR-JOIN-NO-RELATIONSHIP, no id": (
+        "from {left} & {right}",
+        {"schema": NO_ID, "infer_join_keys": True},
+        [(r"e\.g\. `(join .+? on .+?)`, or define", "from {left} {offer}")],
+    ),
+    "ERR-JOIN-KEY-NOT-FOUND": (
+        "from {left} & {right} on foo_id",
+        {},
+        [(r"e\.g\. `(on .+? = .+?\.id)`, provide", "from {left} & {right} {offer}")],
+    ),
+    "ERR-JOIN-AMBIGUOUS-LEFT": (
+        "from {left} & tickets & notes & {right}",
+        {"schema": CHAIN},
+        [
+            (
+                r": `(on .+?)` or `on ",
+                "from {left} & tickets & notes & {right} {offer}",
+            ),
+            (r"` or `(on .+)`\.$", "from {left} & tickets & notes & {right} {offer}"),
+        ],
+    ),
+    "ERR-JOIN-AMBIGUOUS-RELATIONSHIP": (
+        "from {left} & {right}",
+        {"schema": TWO_WAYS},
+        [(r"`(on .+ = .+)`\.$", "from {left} & {right} {offer}")],
+    ),
+    "ERR-JOIN-SOURCE-NEEDS-ALIAS": (
+        "from (from orders) & {right}",
+        {},
+        [
+            (
+                r"as o (& .+) on \.\.\.`",
+                "from (from orders) as o {offer} on o.user_id = {said}.id",
+            )
+        ],
+    ),
+}
 
-    def test_no_relationship(self) -> None:
-        diagnostic = no_relationship("from orders as `My Orders` & users")
-        assert diagnostic.fix is not None
-        assert "on `My Orders`.user_id = users.id" in diagnostic.fix
-        (sql,) = asql.transpile(
-            "from orders as `My Orders` & users on `My Orders`.user_id = users.id"
+
+class TestWhatARefusalOffersCanBeWritten:
+    """Every join refusal, for a table with no alias, a plain one and a
+    quoted one on either side: each condition or join its fix offers
+    compiles as written, and joins the table the query joined."""
+
+    @pytest.mark.parametrize("right", RIGHTS)
+    @pytest.mark.parametrize("left", LEFTS)
+    @pytest.mark.parametrize("case", OFFERS)
+    def test_it_compiles(self, case: str, left: str, right: str) -> None:
+        import re
+
+        query, settings, offers = OFFERS[case]
+        names = {"left": LEFTS[left], "right": RIGHTS[right]}
+        if case == "ERR-JOIN-AMBIGUOUS-RELATIONSHIP" and right == "plain":
+            # `users as buyer` is the role of one of the two: no refusal.
+            (on,) = conditions(query.format(**names), **settings)
+            assert on.endswith(".buyer_id = buyer.id")
+            return
+        with pytest.raises(ASQLResolutionError) as refused:
+            asql.transpile(query.format(**names), **settings)
+        diagnostic = refused.value.diagnostic
+        assert diagnostic is not None and diagnostic.fix is not None
+        assert diagnostic.code == case.split(",")[0]
+        said = RIGHTS[right].split(" as ")[-1]
+        for pattern, into in offers:
+            found = re.search(pattern, diagnostic.fix)
+            assert found is not None, (pattern, diagnostic.fix)
+            offer = found.group(1)
+            for placeholder, column in (("<column>", "id"), ("<key>", "id")):
+                offer = offer.replace(placeholder, column)
+            written = into.format(offer=offer, said=said, **names)
+            (sql,) = asql.transpile(written, **settings)
+            tree = sqlglot.parse_one(sql, dialect="duckdb")
+            joined = [join.this for join in tree.find_all(exp.Join)]
+            assert joined[-1].name == "users", (written, sql)
+            assert joined[-1].alias_or_name == said.strip("`"), (written, sql)
+
+    def test_the_message_names_them_the_same_way(self) -> None:
+        diagnostic = no_relationship(
+            "from orders as `My Orders` & users as `The Buyer`"
         )
-        assert '"My Orders".user_id = users.id' in sql
-
-    def test_an_ambiguity(self) -> None:
+        assert "join '`My Orders`' to 'users as `The Buyer`'" in diagnostic.message
         with pytest.raises(ASQLResolutionError) as refused:
             asql.transpile(
-                "from orders as `My Orders` & tickets & notes & users",
-                schema=self.SCHEMA,
+                "from orders as `My Orders` & tickets & notes & users", schema=CHAIN
             )
-        diagnostic = refused.value.diagnostic
-        assert diagnostic is not None and diagnostic.code == "ERR-JOIN-AMBIGUOUS-LEFT"
-        assert "`on `My Orders`.user_id = users.id`" in diagnostic.message
-        assert "tickets.user_id = users.id" in diagnostic.message
+        message = refused.value.diagnostic.message  # type: ignore[union-attr]
+        assert "`on `My Orders`.user_id = users.id`" in message
+        assert "tickets.user_id = users.id" in message
 
 
 class TestAKeyWrittenForASubquery:

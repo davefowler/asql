@@ -6,7 +6,9 @@ table first, `tests/test_join_chain_grid.py`) has one table to ask. What
 is asked of it, in this order:
 
 1. A relationship the schema declares on `<role>_id` to the joined table,
-   where the role is the singular of the alias the table was given.
+   where the role is the singular of the alias the table was given. The
+   table's own name in the other number (`users as user`, `data as datum`)
+   is no role: `user_id` is the table's key, which 2, 4 and 5 ask for.
 2. A relationship the schema declares between the two tables. A guess
    never replaces it.
 3. With `infer_join_keys`, the column `<role>_id`. With a schema that lists
@@ -41,6 +43,7 @@ from asql.schema import Schema
 # Aliases of `users`, and whether each is a role where no schema says.
 ALIASES: dict[str, bool] = {
     "": False,
+    "user": False,
     "owner": True,
     "owners": True,
     "manager": True,
@@ -50,6 +53,8 @@ ALIASES: dict[str, bool] = {
     "u2": False,
     "t1": False,
 }
+# The table's own name in the singular: an alias, and no role.
+OWN_NAME = {"user"}
 ROLE_COLUMN = ("absent", "exists", "elsewhere", "here")
 SCHEMAS = ("none", "columns", "inferred", "related")
 
@@ -71,7 +76,9 @@ class Case(t.NamedTuple):
 
     @property
     def role_key(self) -> str | None:
-        return f"{singularize(self.alias)}_id" if self.alias else None
+        if not self.alias or self.alias in OWN_NAME:
+            return None
+        return f"{singularize(self.alias)}_id"
 
     @property
     def query(self) -> str:
@@ -135,7 +142,9 @@ def _cases() -> t.Iterator[Case]:
     for schema, role_column, self_join, infer, alias in itertools.product(
         SCHEMAS, ROLE_COLUMN, (False, True), (False, True), ALIASES
     ):
-        if role_column != "absent" and (schema == "none" or not alias):
+        if role_column != "absent" and (
+            schema == "none" or not alias or alias in OWN_NAME
+        ):
             continue
         if self_join and (not alias or schema == "related"):
             # A table joined to itself needs a name of its own, and a
@@ -162,6 +171,77 @@ def test_the_key_is_the_one_the_rules_give(case: Case) -> None:
         return
     (sql,) = asql.transpile(case.query, **case.settings())
     (join,) = sqlglot.parse_one(sql, dialect="duckdb").find_all(exp.Join)
-    assert join.args["on"].sql() == f"{case.left}.{key} = {case.right}.id"
+    assert (
+        join.args["on"].sql().replace(chr(34), "")
+        == f"{case.left}.{key} = {case.right}.id"
+    )
     if case.self_join:
         assert key != "user_id"
+
+
+# A table and an alias that is the same word in the other number, regular
+# and not: the alias is no role, in either direction.
+ONE_WORD = [
+    ("users", "user"),
+    ("user", "users"),
+    ("data", "datum"),
+    ("people", "person"),
+    ("person", "people"),
+    ("categories", "category"),
+    ("indices", "index"),
+    ("children", "child"),
+    ("statuses", "status"),
+]
+
+
+@pytest.mark.parametrize(("table", "alias"), ONE_WORD)
+def test_the_table_s_name_in_the_other_number_is_no_role(
+    table: str, alias: str
+) -> None:
+    """Joined to another table it is joined on the table's key; joined to
+    itself there is no role column to ask, and it is refused."""
+    key = f"{singularize(table)}_id"
+    (sql,) = asql.transpile(
+        f"from orders & {table} as {alias} select orders.id as l",
+        infer_join_keys=True,
+    )
+    (join,) = sqlglot.parse_one(sql, read="duckdb").find_all(exp.Join)
+    assert join.args["on"].sql().replace(chr(34), "") == f"orders.{key} = {alias}.id"
+    for settings in (
+        {"infer_join_keys": True},
+        {
+            "infer_join_keys": True,
+            "schema": {"tables": {table: {"columns": ["id", key, f"{alias}_id"]}}},
+        },
+    ):
+        with pytest.raises(ASQLResolutionError) as refused:
+            asql.transpile(f"from {table} & {table} as {alias}", **settings)
+        assert refused.value.code == "ERR-JOIN-NO-RELATIONSHIP"
+
+
+@pytest.mark.parametrize("join", ["&", "&?", "?&", "?&?"])
+@pytest.mark.parametrize("subquery", ["(from users)", "(from users select id)"])
+@pytest.mark.parametrize("infer", [False, True])
+def test_the_key_shorthand_is_refused_for_a_subquery(
+    join: str, subquery: str, infer: bool
+) -> None:
+    """Which table has `user_id` is known per table of the schema; the
+    column is never the join's whole condition."""
+    for settings in (
+        {},
+        {"schema": {"tables": {"orders": {"columns": ["id", "user_id"]}}}},
+    ):
+        with pytest.raises(ASQLResolutionError) as refused:
+            asql.transpile(
+                f"from orders {join} {subquery} as u on user_id",
+                infer_join_keys=infer,
+                **settings,
+            )
+        assert refused.value.code == "ERR-JOIN-SUBQUERY-NEEDS-ON"
+    (sql,) = asql.transpile(
+        f"from orders {join} {subquery} as u on orders.user_id = u.id"
+    )
+    (on,) = [
+        each.args["on"].sql() for each in sqlglot.parse_one(sql).find_all(exp.Join)
+    ]
+    assert on == "orders.user_id = u.id"
