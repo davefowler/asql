@@ -280,3 +280,53 @@ def test_the_table_s_key_is_any_singular_of_its_name(
         join.args["on"].sql().replace(chr(34), "")
         == f"orders.{key} = {alias or table}.id"
     )
+
+
+BOTH_KEYS = {
+    "tables": {
+        "orders": {"columns": ["id", "data_id", "datum_id"]},
+        "data": {"columns": ["id"]},
+    }
+}
+
+
+@pytest.mark.parametrize("related", [False, True])
+@pytest.mark.parametrize("alias", ["", " as datum", " as d"])
+def test_a_key_under_each_singular_of_the_name_is_not_chosen_between(
+    related: bool, alias: str
+) -> None:
+    """`orders.data_id` and `orders.datum_id` are both the key of `data` by
+    its name: neither is taken; `on <key>` says which."""
+    schema = Schema.from_dict(BOTH_KEYS)
+    if related:
+        schema.infer_relationships()
+    with pytest.raises(ASQLResolutionError) as refused:
+        asql.transpile(
+            f"from orders & data{alias}", schema=schema, infer_join_keys=True
+        )
+    assert refused.value.code == "ERR-JOIN-AMBIGUOUS-RELATIONSHIP"
+    assert "data_id" in str(refused.value) and "datum_id" in str(refused.value)
+    for key in ("data_id", "datum_id"):
+        (sql,) = asql.transpile(
+            f"from orders & data{alias} on {key}", schema=schema, infer_join_keys=True
+        )
+        (join,) = sqlglot.parse_one(sql, read="duckdb").find_all(exp.Join)
+        said = alias.split(" as ")[-1] or "data"
+        assert join.args["on"].sql().replace(chr(34), "") == f"orders.{key} = {said}.id"
+
+
+def test_the_nearest_table_with_a_key_under_any_singular_is_joined() -> None:
+    """`from x & y & data`: `y` is asked first, for `data_id` and then for
+    `datum_id`, before `x` is asked for either."""
+    schema = Schema.from_dict(
+        {
+            "tables": {
+                "x": {"columns": ["id", "data_id", "y_id"]},
+                "y": {"columns": ["id", "datum_id"]},
+                "data": {"columns": ["id"]},
+            }
+        }
+    )
+    (sql,) = asql.transpile("from x & y & data", schema=schema, infer_join_keys=True)
+    joins = list(sqlglot.parse_one(sql, read="duckdb").find_all(exp.Join))
+    assert joins[-1].args["on"].sql() == "y.datum_id = data.id"

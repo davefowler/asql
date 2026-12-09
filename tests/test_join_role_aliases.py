@@ -325,6 +325,10 @@ RIGHTS = {
     "no alias": "users",
     "plain": "users as buyer",
     "quoted": "users as `The Buyer`",
+    "quoted table": "`users`",
+    "schema": "main.users",
+    "quoted schema": "`my db`.users as b",
+    "all quoted": "`my db`.`users` as `The Buyer`",
 }
 CHAIN: dict[str, t.Any] = {
     "tables": {
@@ -459,7 +463,9 @@ class TestWhatARefusalOffersCanBeWritten:
         diagnostic = refused.value.diagnostic
         assert diagnostic is not None and diagnostic.fix is not None
         assert diagnostic.code == case.split(",")[0]
-        said = RIGHTS[right].split(" as ")[-1]
+        # What the rest of a query calls the table: its alias, or its
+        # name without the schema.
+        said = RIGHTS[right].split(" as ")[-1].split(".")[-1]
         for pattern, into in offers:
             found = re.search(pattern, diagnostic.fix)
             assert found is not None, (pattern, diagnostic.fix)
@@ -520,6 +526,43 @@ class TestWhatARefusalOffersCanBeWritten:
             (sql,) = asql.transpile(f"{head} {example.replace('<column>', 'id')}")
             tree = sqlglot.parse_one(sql, dialect="duckdb")
             assert _qualifiers(tree) <= _sources(tree), sql
+
+    @pytest.mark.parametrize(
+        ("query", "example"),
+        [
+            (
+                "from (from orders) & (from users)",
+                "from (...) as a & (...) as s on a.<column> = s.<column>",
+            ),
+            (
+                "from (from orders) & (from users) as u",
+                "from (...) as a & (...) as u on a.<column> = u.<column>",
+            ),
+            (
+                "from (from orders) & (from users) as `The U` on user_id",
+                "from (...) as a & (...) as `The U` on a.<column> = `The U`.<column>",
+            ),
+        ],
+    )
+    def test_a_subquery_joined_to_an_unnamed_one_is_told_to_name_it(
+        self, query: str, example: str
+    ) -> None:
+        with pytest.raises(ASQLResolutionError) as refused:
+            asql.transpile(query)
+        diagnostic = refused.value.diagnostic
+        assert diagnostic is not None and diagnostic.fix is not None
+        assert diagnostic.code == "ERR-JOIN-SUBQUERY-NEEDS-ON"
+        assert "<table>" not in diagnostic.message + diagnostic.fix
+        assert "the subquery in `from` has no alias" in diagnostic.message
+        assert f"`{example}`" in diagnostic.fix
+        written = (
+            example.replace("(...) as a", "(from orders) as a")
+            .replace("(...)", "(from users)")
+            .replace("<column>", "id")
+        )
+        (sql,) = asql.transpile(written)
+        tree = sqlglot.parse_one(sql, dialect="duckdb")
+        assert _qualifiers(tree) <= _sources(tree), sql
 
     def test_the_message_names_them_the_same_way(self) -> None:
         diagnostic = no_relationship(

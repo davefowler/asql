@@ -122,7 +122,9 @@ JOIN_AMBIGUOUS_RELATIONSHIP = plugin.diagnostic(
         "The schema declares several relationships between the same two "
         "tables, such as a buyer and a seller that both reference users. Each "
         "gives a different join, so ASQL asks which one is meant instead of "
-        "taking the first."
+        "taking the first. The same holds where the naming convention finds "
+        "two keys: a table with both `data_id` and `datum_id` beside a table "
+        "`data`, whose name has both singulars."
     ),
 )
 

@@ -198,13 +198,15 @@ TARGET_STAR_COLUMN_CASE = plugin.diagnostic(
     title="A quoted name differs by case from a column a `*` is listed as",
     message=(
         "The rows of {step} are chosen by a row-number column on {target}, so "
-        "their `*` is written as its columns, with the schema's `{column}` as "
-        "{listed}, which is what an unquoted name reads on {target}; the "
-        "query also names {written}, which is another column there"
+        "their `*` is written as its columns, one of them {listed}; the query "
+        "also names {written}, which is another column on {target}"
     ),
     fix=(
-        "Name the columns in the step instead of `*`, {written} among them, "
-        "or spell the column in the schema in the case the database has it."
+        "If {written} is a column of that step's rows, name the columns in "
+        "the step instead of `*`, {written} among them, or spell the column "
+        "in the schema in the case the database has it. If it is another "
+        "table's column or an alias, name the step's columns instead of `*` "
+        "all the same: the list is then yours, and nothing is compared."
     ),
     doc=(
         "A dialect that reads an unquoted name in upper case (Oracle) has "

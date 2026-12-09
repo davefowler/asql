@@ -226,3 +226,41 @@ def test_a_column_the_query_does_not_name_is_as_an_unquoted_name_reads() -> None
     written = _identifiers(sql, "postgres")
     assert written["date"] == {("date", True)}
     assert written["createdat"] == {("CreatedAt", True)}
+
+
+@pytest.mark.parametrize(
+    ("named", "said", "unsaid"),
+    [
+        # The schema's lower-case `date` is listed as an unquoted name reads.
+        (
+            "`date`",
+            ["the schema's `date`", '"DATE"', "an unquoted name reads", '"date"'],
+            [],
+        ),
+        # `CreatedAt` is listed as the schema spells it: nothing was raised,
+        # and the schema has no `createdat`.
+        (
+            "`createdat`",
+            ['"CreatedAt"', '"createdat"'],
+            ["unquoted name reads", "the schema's", "CREATEDAT"],
+        ),
+    ],
+)
+def test_the_refusal_says_what_the_list_did(
+    named: str, said: list[str], unsaid: list[str]
+) -> None:
+    with pytest.raises(ASQLError) as refused:
+        asql.transpile(
+            f"from ev per user_id first by -id where {named} is not null",
+            write="oracle",
+            schema=SCHEMA,
+        )
+    diagnostic = refused.value.diagnostic
+    assert diagnostic is not None and diagnostic.code == CASE
+    for text in said:
+        assert text in diagnostic.message, diagnostic.message
+    for text in unsaid:
+        assert text not in diagnostic.message, diagnostic.message
+    # True also where the name is another table's column, or an alias.
+    assert diagnostic.fix is not None
+    assert "another table's column" in diagnostic.fix

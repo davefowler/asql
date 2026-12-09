@@ -239,7 +239,7 @@ A join could attach to more than one earlier table. In `from a & b & c` the new 
 
 ### ERR-JOIN-AMBIGUOUS-RELATIONSHIP
 
-Two tables are related in more than one way. The schema declares several relationships between the same two tables, such as a buyer and a seller that both reference users. Each gives a different join, so ASQL asks which one is meant instead of taking the first.
+Two tables are related in more than one way. The schema declares several relationships between the same two tables, such as a buyer and a seller that both reference users. Each gives a different join, so ASQL asks which one is meant instead of taking the first. The same holds where the naming convention finds two keys: a table with both `data_id` and `datum_id` beside a table `data`, whose name has both singulars.
 
 - Message: Tables "{from_table}" and "{to_table}" are related several ways ({names})
 - Fix: Write the join condition with on, naming the key to follow: `on {from_table}.<key> = {to_table}.<key>`.
@@ -766,8 +766,8 @@ The target's REGEXP_REPLACE takes no flags argument. A fourth argument of text i
 
 A quoted name differs by case from a column a `*` is listed as. A dialect that reads an unquoted name in upper case (Oracle) has `"date"` and `"DATE"` as two columns. Where ASQL writes a `*` as its columns there, a column the step itself does not name is listed from the schema, and a schema's lower-case `date` cannot say which of the two the table has: it is taken as what an unquoted name reads, `"DATE"`. A quoted name elsewhere in the query that differs from it by case alone (a later step's `` `date` ``) would then name a column the list does not return, so the query is refused instead. ASQL does not work out whether that name refers to this column: the same name quoted for another table's column is refused too, and naming the columns in the step always compiles.
 
-- Message: The rows of {step} are chosen by a row-number column on {target}, so their `*` is written as its columns, with the schema's `{column}` as {listed}, which is what an unquoted name reads on {target}; the query also names {written}, which is another column there
-- Fix: Name the columns in the step instead of `*`, {written} among them, or spell the column in the schema in the case the database has it.
+- Message: The rows of {step} are chosen by a row-number column on {target}, so their `*` is written as its columns, one of them {listed}; the query also names {written}, which is another column on {target}
+- Fix: If {written} is a column of that step's rows, name the columns in the step instead of `*`, {written} among them, or spell the column in the schema in the case the database has it. If it is another table's column or an alias, name the step's columns instead of `*` all the same: the list is then yours, and nothing is compared.
 
 ### ERR-TARGET-STAR-DUPLICATE-COLUMN
 

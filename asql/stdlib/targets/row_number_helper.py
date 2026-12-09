@@ -80,6 +80,10 @@ def _raises_case(target: str) -> bool:
     return strategy is NormalizationStrategy.UPPERCASE
 
 
+# On an identifier `schema_column` raised: how the schema spells it.
+_SPELLED = "asql_schema_spelling"
+
+
 def schema_column(spelling: str, target: str) -> exp.Identifier:
     """The identifier of a column the schema spells `spelling` and the
     query does not name, for `target`: the name as spelled, quoted, so that
@@ -95,7 +99,9 @@ def schema_column(spelling: str, target: str) -> exp.Identifier:
     spelled in the schema with what tells it apart.
     """
     if _raises_case(target) and _LOWER_CASE_NAME.fullmatch(spelling):
-        spelling = spelling.upper()
+        raised = exp.to_identifier(spelling.upper(), quoted=True)
+        raised.meta[_SPELLED] = spelling  # for a message that says so
+        return raised
     return exp.to_identifier(spelling, quoted=True)
 
 
@@ -484,12 +490,19 @@ def list_columns_beside_row_number(
         other = _other_case(select, listed, ast) if _raises_case(target) else None
         if other is not None:
             mine, written = other
+            reads = mine.name if mine.args.get("quoted") else mine.name.upper()
+            spelled = mine.meta.get(_SPELLED)
             raise ASQLDialectError.from_code(
                 TARGET_STAR_COLUMN_CASE,
                 target=target,
                 step=step,
-                column=written.name.lower(),
-                listed=f'"{mine.name if mine.args.get("quoted") else mine.name.upper()}"',
+                listed=f'"{reads}"'
+                + (
+                    f" (the schema's `{spelled}`, as an unquoted name reads "
+                    f"on {target})"
+                    if spelled
+                    else ""
+                ),
                 written=f'"{written.name}"',
             )
         select.set("expressions", listed)

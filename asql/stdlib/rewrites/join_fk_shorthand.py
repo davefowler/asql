@@ -18,6 +18,7 @@ from asql.errors import ASQLResolutionError
 from asql.inflection import plural_forms, singular_forms, singularize
 from asql.stdlib.diagnostics.joins import (
     JOIN_AMBIGUOUS_LEFT,
+    JOIN_AMBIGUOUS_RELATIONSHIP,
     JOIN_KEY_NOT_FOUND,
     JOIN_NO_RELATIONSHIP,
     JOIN_SOURCE_NEEDS_ALIAS,
@@ -113,15 +114,22 @@ def _source(node: exp.Expr) -> _Source | None:
     return _Source(alias, alias, name, _ticked(alias, name))
 
 
-def _subquery_condition(scope: list[_Source], join: exp.Join) -> str:
-    """A condition for a joined subquery, in the names the query has: the
-    nearest table's and the subquery's alias (`s`, to be given, where it
-    has none)."""
+def _subquery_condition(scope: list[_Source], join: exp.Join) -> tuple[str, str]:
+    """What a joined subquery lacks besides its condition, and a condition
+    for it in the names the query has: the nearest table's and the
+    subquery's alias. A side that has no name is given one (`a`, `s`), and
+    the example says where."""
     right = _source(join.this)
-    left = _said(scope[0]) if scope else "<table>"
+    named = _said(right) if right else "s"
+    if not scope:
+        return (
+            ", and the subquery in `from` has no alias to name its columns by",
+            f"from (...) as a & (...) as {named} on a.<column> = {named}.<column>",
+        )
+    left = _said(scope[0])
     if right is None:
-        return f"& (...) as s on {left}.<column> = s.<column>"
-    return f"on {left}.<column> = {_said(right)}.<column>"
+        return "", f"& (...) as s on {left}.<column> = s.<column>"
+    return "", f"on {left}.<column> = {named}.<column>"
 
 
 def _resolve_select_joins(
@@ -157,25 +165,27 @@ def _resolve_select_joins(
 
         if not right:
             if join.kind and on_cond is None and not join.args.get("using"):
+                lacks, example = _subquery_condition(scope, join)
                 raise ASQLResolutionError.from_code(
                     JOIN_SUBQUERY_NEEDS_ON,
                     node=join,
-                    why="it has no `on`",
-                    example=_subquery_condition(scope, join),
+                    why=f"it has no `on`{lacks}",
+                    example=example,
                 )
             if isinstance(on_cond, exp.Column) and not on_cond.table:
                 # `on user_id`: the shorthand of a key, which is found per
                 # table of the schema. Left as it is, the column would be
                 # the join's whole condition.
+                lacks, example = _subquery_condition(scope, join)
                 raise ASQLResolutionError.from_code(
                     JOIN_SUBQUERY_NEEDS_ON,
                     node=join,
                     why=(
                         f"`on {_ticked(on_cond.name, on_cond.this)}` names a "
                         "key, and which table has it is known for a table of "
-                        "the schema only"
+                        f"the schema only{lacks}"
                     ),
-                    example=_subquery_condition(scope, join),
+                    example=example,
                 )
             continue
 
@@ -368,18 +378,32 @@ def _role_key(left: _Source, right: _Source, schema: Schema | None) -> str | Non
     return key if _reads_as_a_role(right.alias, right.table) else None
 
 
-def _table_key(left: _Source, right: _Source, schema: Schema | None) -> str | None:
-    """The column of `left` named after `right`'s table, `<table>_id`. A
-    table joined to itself has none: `users.user_id = manager.id` would be
-    read as each row's own id."""
+def _table_keys(left: _Source, right: _Source, schema: Schema | None) -> list[str]:
+    """The columns of `left` named after `right`'s table, `<table>_id`,
+    under each singular the name has (`data`: `data_id`, `datum_id`), the
+    usual one first. A schema that lists `left`'s columns says which there
+    are; without one it is the usual one. A table joined to itself has
+    none: `users.user_id = manager.id` would be read as each row's own id."""
     if _same(left.table, right.table):
-        return None
-    # Each singular the name has (`data`: `data`, `datum`), the usual one
-    # first: a schema that lists the columns says which there is.
-    for singular in singular_forms(right.table.lower()):
-        if not _lacks(schema, left.table, f"{singular}_id"):
-            return f"{singular}_id"
-    return None
+        return []
+    keys = [f"{singular}_id" for singular in singular_forms(right.table.lower())]
+    if not _lists(schema, left.table):
+        return keys[:1]
+    return [key for key in keys if not _lacks(schema, left.table, key)]
+
+
+def _table_key(left: _Source, right: _Source, schema: Schema | None) -> str | None:
+    """The one column of `left` named after `right`'s table. Two of them
+    (`data_id` and `datum_id`) are two ways to join, and neither is taken."""
+    keys = _table_keys(left, right, schema)
+    if len(keys) > 1:
+        raise ASQLResolutionError.from_code(
+            JOIN_AMBIGUOUS_RELATIONSHIP,
+            from_table=_said(left),
+            to_table=_said(right),
+            names=", ".join(keys),
+        )
+    return keys[0] if keys else None
 
 
 def _guessed(
@@ -606,7 +630,7 @@ def _no_relationship(
     role = _role(right)
     keys = [
         key
-        for key in (_role_key(left, right, schema), _table_key(left, right, schema))
+        for key in (_role_key(left, right, schema), *_table_keys(left, right, schema))
         if key
     ]
     if _lacks(schema, right.table, "id"):

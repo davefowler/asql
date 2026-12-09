@@ -113,6 +113,16 @@ def _resolve_from_relationships(
                 to_table=said.get(to_table, to_table),
                 names=names,
             )
+        inferred = {(rel.from_column, rel.to_column) for rel in rels}
+        if not explicit and len(inferred) > 1:
+            # Read off the column names: a key under each singular of the
+            # table's name (`data_id`, `datum_id`). Neither is the one.
+            raise ASQLResolutionError.from_code(
+                JOIN_AMBIGUOUS_RELATIONSHIP,
+                from_table=said.get(from_table, from_table),
+                to_table=said.get(to_table, to_table),
+                names=", ".join(sorted({rel.from_column for rel in rels})),
+            )
         rel = explicit[0] if explicit else (rels[0] if rels else None)
         if rel:
             return JoinCondition(
