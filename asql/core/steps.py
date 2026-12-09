@@ -28,6 +28,7 @@ import typing as t
 
 from sqlglot import exp
 
+from asql.core.checked import Signal
 from asql.core.provenance import PROJECTION_STEP_META, STEP_META, StepOrigin
 
 if t.TYPE_CHECKING:
@@ -64,7 +65,7 @@ NAME_SLOT = "name"
 RAW_TRANSFORM = "raw"
 
 
-class StepNotWritten(Exception):
+class StepNotWritten(Signal):
     """A step with no `print` hook whose written text cannot stand for it."""
 
     def __init__(self, origin: StepOrigin, why: str) -> None:
@@ -351,7 +352,8 @@ def _is_found(
     (`left join` writes a join as `join` does); one registered for other
     slots only filled this one in passing, and does not write it."""
     if step.recognise is not None:
-        return bool(step.recognise(stage, node))
+        hook = stage.registry.hook(step).of("`recognise` hook")
+        return bool(hook.call(step.recognise, stage, node))
     return slot in step.slots or (written and not step.slots)
 
 

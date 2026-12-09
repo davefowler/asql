@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any
 from sqlglot.parser import Parser
 from sqlglot.tokens import TokenType
 
+from asql.core.checked import Signal
 from asql.core.macros import nested_too_deeply
 from asql.core.steps import NAME_SLOT, RAW_TRANSFORM, lines as step_lines
 from asql.dialect.tokenizer import ASQLTokenizer
@@ -106,7 +107,7 @@ _COMPARISON_NODES = frozenset(
 )
 
 
-class WrongValue(Exception):
+class WrongValue(Signal):
     """A value of the visual JSON of a kind that is not read where it is.
 
     The one exception a reader raises for the JSON being at fault: it is
@@ -369,7 +370,7 @@ def json_to_asql(
         raise _wrong_value("", error, trail) from error
 
 
-class _Wrong(Exception):
+class _Wrong(Signal):
     """A `WrongValue` on its way out, with the transform it was found in."""
 
     def __init__(self, where: str, error: WrongValue) -> None:
@@ -538,7 +539,9 @@ def _named(name: Any, registry: "Registry") -> str:
     """`stash as name`: the step that names a stage writes it."""
     step = registry.steps_at(NAME_SLOT)[-1]
     assert step.from_json is not None
-    return f"  {''.join(step_lines(step.from_json({'name': name}, _READER)))}"
+    hook = registry.hook(step).of("`from_json` hook")
+    written = hook.call(step.from_json, {"name": name}, _READER)
+    return f"  {''.join(step_lines(written))}"
 
 
 def _transforms_to_asql_lines(
@@ -561,7 +564,8 @@ def _transforms_to_asql_lines(
             if step is not None and step.from_json is not None:
                 if step.shape is not None:
                     _check_operands(step, kind, transform)
-                written = step_lines(step.from_json(transform, _READER))
+                hook = registry.hook(step).of("`from_json` hook")
+                written = step_lines(hook.call(step.from_json, transform, _READER))
             elif kind == RAW_TRANSFORM:
                 written = [_text_needed(transform.get("asql"), "ASQL text")]
             else:

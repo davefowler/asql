@@ -129,10 +129,13 @@ def takes_dialect(build: Builder) -> bool:
 class FunctionDef:
     """`name(args)` → expression.
 
-    `build` receives the parsed argument list and returns the node. `parse`
-    replaces argument parsing altogether, for functions with their own
-    argument grammar (`bucket(x, start=0, end=100, width=10)`); it is called
-    after the opening parenthesis has been consumed.
+    `build` receives the parsed argument list and returns the node, or None
+    when it has no reading for those arguments (`ERR-ARGUMENTS-REFUSED`;
+    not for a builder that `checks_arguments`, where None is a `return`
+    left out). `parse` replaces argument parsing altogether, for functions
+    with their own argument grammar (`bucket(x, start=0, end=100,
+    width=10)`); it is called after the opening parenthesis has been
+    consumed.
 
     Besides `name(args)`, a one-argument function can be given two paren-free
     spellings:
@@ -219,7 +222,11 @@ class StepDef:
     """A pipeline step: `keyword ...` after a source.
 
     `parse(parser, query)` consumes the step's tokens (the keyword itself is
-    already consumed) and returns the transformed query, or None to decline.
+    already consumed) and returns the transformed query: the SELECT it was
+    given, another, or a set operation. Anything else, None included, is
+    the plugin's mistake (`ERR-PLUGIN-HOOK-RESULT`): the keyword is consumed
+    by then, so there is nothing left to decline. A word that is not always
+    the step says where it is with `guard` (below).
 
     How the step is staged against the query built so far:
 
@@ -396,6 +403,8 @@ class OperatorDef:
 @dataclass(frozen=True)
 class PassDef:
     """An AST pass: `fn(ast, ctx) -> ast` (returning None keeps `ast`).
+    Given a query it returns a query; a statement that is not one (a
+    `CREATE` written in SQL) may become any expression.
 
     stage="parse" passes run inside the ASQL parser, with no target dialect,
     so SQL → ASQL and the visual editor see their effect too. stage="compile"

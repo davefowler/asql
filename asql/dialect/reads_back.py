@@ -83,6 +83,7 @@ from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import ErrorLevel, SqlglotError
 
+from asql.core.checked import is_hook_failure
 from asql.core.context import Context
 from asql.core.passes import run_passes
 from asql.core.provenance import SETTINGS_META, STATEMENT_META
@@ -204,6 +205,8 @@ class _Reading:
                 if statement is not None and not isinstance(statement, Definition)
             ]
         except (SqlglotError, ASQLError) as error:
+            if is_hook_failure(error):
+                raise  # a bug in a hook, not a text that reads differently
             return _Read(why=f"it does not parse ({_first_line(error)})")
         if len(statements) != 1:
             return _Read(why=f"it reads as {len(statements)} statements")
@@ -315,6 +318,8 @@ def _compiled(
         sql = tree.sql(dialect=_TARGET, unsupported_level=ErrorLevel.RAISE)
         return sqlglot.parse_one(sql, read=_TARGET).transform(_cosmetic), ""
     except (SqlglotError, ASQLError) as error:
+        if is_hook_failure(error):
+            raise
         return None, f"it does not compile ({_first_line(error)})"
 
 

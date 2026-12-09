@@ -6,6 +6,7 @@ import typing as t
 
 from sqlglot import exp
 
+from asql.core.checked import UNREGISTERED, Hook
 from asql.core.hooks import PassDef, Stage
 from asql.errors import ASQLError
 
@@ -56,12 +57,25 @@ def order_passes(passes: t.Sequence[PassDef]) -> list[PassDef]:
 def run_passes(
     ast: exp.Expr, passes: t.Iterable[PassDef], stage: Stage, ctx: Context
 ) -> exp.Expr:
-    """Run the passes of `stage` that apply to `ctx.target`, in order."""
+    """Run the passes of `stage` that apply to `ctx.target`, in order.
+
+    Each is called as a hook is (`asql.core.checked`): what it returns must
+    be a query when it was given one, and an exception that is not ASQL's
+    is reported as the pass's own.
+    """
     for p in passes:
         if p.stage != stage or not p.applies_to(ctx.target):
             continue
+        hook = hook_of(p, ctx)
         try:
-            result = p.fn(ast, ctx)
+            result = hook.call(p.fn, ast, ctx)
+            if result is not None:
+                # A query stays a query; any other statement (one written
+                # in SQL: a CREATE, a command) stays an expression.
+                if isinstance(ast, exp.Query):
+                    hook.query(result, optional=True)
+                else:
+                    hook.expression(result, optional=True)
         except ASQLError as error:
             # The innermost pass: a pass that runs others keeps theirs.
             if error.pass_name is None:
@@ -70,3 +84,10 @@ def run_passes(
         if result is not None:
             ast = result
     return ast
+
+
+def hook_of(declared: PassDef, ctx: Context) -> Hook:
+    """How an error names the pass: by the registry in force, if there is one."""
+    if ctx.registry is not None:
+        return ctx.registry.hook(declared)
+    return Hook(UNREGISTERED, "pass", declared.name)

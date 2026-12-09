@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from sqlglot import exp
 from sqlglot.tokens import TokenType
 
+from asql.core.checked import Signal
 from asql.core.hooks import find_aggregates
 from asql.core.steps import Stage
 from asql.dialect import diagnostics as dx, language
@@ -462,7 +463,7 @@ def ends_carried_order(query: exp.Expr) -> bool:
     )
 
 
-class OrderNotKept(Exception):
+class OrderNotKept(Signal):
     """A key of the ordering of a stage that the rows read from it cannot
     be sorted by: the key, why, and what to write instead."""
 

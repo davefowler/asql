@@ -623,7 +623,8 @@ def house_rules(ast, ctx):
   passes. `node` gives the position in the query, when the parser recorded one.
 - A code is claimed like any other registration: two plugins declaring the
   same one is an error when they are loaded, and `ctx.warn` refuses a code
-  that was not declared.
+  that was not declared (the pass that tried is reported,
+  `ERR-PLUGIN-HOOK-RAISED`).
 - A user silences a warning with `SET ignore_diagnostics = 'WARN-ACME-NO-LIMIT'`.
   Errors cannot be silenced.
 - `Plugin("acme", docs_url="https://acme.example/asql/{level}s#{code}")` gives
@@ -635,6 +636,47 @@ def house_rules(ast, ctx):
 
 Write the message for someone who sees nothing else: say what is wrong using
 the names from the query, and put what to write in the fix.
+
+#### When a hook misbehaves
+
+Every hook is called through one check (`asql/core/checked.py`), ASQL's own
+hooks included, so a mistake in a plugin is reported as the plugin's and not
+as something wrong with the query:
+
+```text
+error[ERR-PLUGIN-HOOK-RESULT]: The step `top` of the plugin `acme` returned a Column, not a query (a sqlglot SELECT or set operation)
+error[ERR-PLUGIN-HOOK-RAISED]: The function `pct` of the plugin `acme` raised ZeroDivisionError: division by zero
+```
+
+What each hook returns:
+
+| Hook | Returns | `None` |
+|---|---|---|
+| a function (`plugin.function`), an operator, a target's builder | a sqlglot expression | refused: a `return` was left out |
+| a raw builder (`plugin.builder`) | a sqlglot expression | the function has no reading for these arguments: `ERR-ARGUMENTS-REFUSED`, about the query |
+| a function's own parser (`plugin.function_parser`) | a sqlglot expression | sqlglot's protocol: nothing was parsed |
+| a step | a query: the `SELECT` it was given, another, or a set operation | refused. A word that is not always the step says so with `guard=`, before the step is called |
+| a pass | a query when it was given one (any expression for a statement that is not a query) | the statement stays as it is |
+| a syntax layer around a parser method that returns an expression | a sqlglot expression | nothing was read there, as the method itself says it |
+| a spelling | text | the node is printed the default way |
+
+Anything else is `ERR-PLUGIN-HOOK-RESULT`, with the plugin, the hook and what
+it returned.
+
+An exception a hook raises is `ERR-PLUGIN-HOOK-RAISED`, with the original as
+its `__cause__`, unless it is one a hook raises on purpose:
+
+- an ASQL error (`asql.errors.ASQLError` and its subclasses: your own code
+  from `ASQLCompilationError.from_code(...)`, `p.raise_coded(...)`, a plain
+  `ASQLCompilationError("...")`), which is how a hook refuses a query and is
+  raised as it is;
+- a sqlglot error: a step that reads its operands with `p._parse_...` lets
+  the `ParseError` for a malformed operand through, and it is reported as the
+  query's (`ERR-SYNTAX`);
+- `ValueError` from a setting's `validate`, which is how it refuses a value.
+
+So a hook never needs a `try` of its own to keep an exception from looking
+like a crash of the compiler, and should not catch what it cannot handle.
 
 ### Saying what a hook adds: `doc=` and `example=`
 

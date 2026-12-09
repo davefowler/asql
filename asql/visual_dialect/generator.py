@@ -43,6 +43,7 @@ from sqlglot.optimizer.annotate_types import annotate_types
 from sqlglot.schema import MappingSchema
 
 from asql.core import Registry
+from asql.core.checked import Signal
 from asql.core.macros import nested_too_deeply
 from asql.core.provenance import DEFINITIONS_META, SETTINGS_META, origin_of
 from asql.core.steps import SOURCE_SLOTS, Stage, StepNotWritten
@@ -262,7 +263,7 @@ def _inside_a_query(node: exp.Expr, top: exp.Expr) -> bool:
     return False
 
 
-class _WholeStatement(Exception):
+class _WholeStatement(Signal):
     """The statement is carried as one piece of text (see `_raw_pipeline`)."""
 
 
@@ -960,9 +961,10 @@ class VisualASQLGenerator(Generator):
         for step in stage.steps_for(slot, node):
             written: t.Any
             if step.to_json is not None:
-                written = step.to_json(stage, node, self)
+                hook = self.REGISTRY.hook(step).of("`to_json` hook")
+                written = hook.call(step.to_json, stage, node, self)
             elif step.print is not None:
-                printed = step.print(stage, node, self._text_generator)
+                printed = self._text_generator.step_print(step, stage, node)
                 written = None
                 if printed is not None:
                     text = "\n".join(printed_lines(step, printed, node))

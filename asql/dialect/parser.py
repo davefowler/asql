@@ -36,6 +36,7 @@ from sqlglot.parser import Parser
 from sqlglot.tokens import Token, TokenType
 
 from asql.core import REMOVE, Context, Registry, macros, steps as stage_steps
+from asql.core.checked import PASSES_THROUGH, Hook
 from asql.core.diagnostics import (
     DEFINITION_RECURSION,
     SPAN_META,
@@ -810,7 +811,9 @@ class ASQLParser(Parser):
             step = self.TOKEN_STEPS[self._curr.token_type]
             # A token that also has another meaning (`*`, `?`) starts the step
             # only where the step says so.
-            if step.guard is not None and not step.guard(self):
+            if step.guard is not None and not self._asked_at(
+                self._index, step.guard, step
+            ):
                 return None
             self._advance()
             return step.keyword
@@ -1587,7 +1590,16 @@ class ASQLParser(Parser):
         before = stage_steps.snapshot(query)
         # A step with a shape has its operands read for it.
         operands = step.shape.read(self, step.keyword) if step.shape else None
-        result = t.cast("exp.Query | None", step.parse(self, query, **(operands or {})))
+        # Called from this frame, not through `hook.call`: a step is on the
+        # Python stack for every query nested in its operands.
+        try:
+            result = step.parse(self, query, **(operands or {}))
+        except PASSES_THROUGH:
+            raise
+        except Exception as error:
+            raise self.REGISTRY.hook(step).raised(error) from error
+        if not isinstance(result, exp.Query):
+            self.REGISTRY.hook(step).query(result)
         if transform_name in self.REGISTRY.steps:
             own = self.REGISTRY.steps[transform_name]
             if language.installed().registry.steps.get(transform_name) is not own:
@@ -2082,13 +2094,16 @@ class ASQLParser(Parser):
 
         return self._tokens_size
 
-    def _asked_at(self, i: int, check: t.Callable[[t.Any], bool]) -> bool:
-        """A step's `guard` or `starts_with` check, asked with the parser
+    def _asked_at(
+        self, i: int, check: t.Callable[[t.Any], bool], step: StepDef
+    ) -> bool:
+        """`step`'s `guard` or `starts_with` check, asked with the parser
         standing on the token at `i`."""
         index = self._index
         self._retreat(i)
+        part = "`guard` check" if check is step.guard else "`starts_with` check"
         try:
-            return bool(check(self))
+            return bool(self.REGISTRY.hook(step).of(part).call(check, self))
         finally:
             self._retreat(index)
 
@@ -2099,7 +2114,7 @@ class ASQLParser(Parser):
         step = self.STEPS.get(self._tokens[i].text.upper())
         if step is None or step.token is not None or step.guard is None:
             return True
-        return self._asked_at(i, step.guard)
+        return self._asked_at(i, step.guard, step)
 
     def _consume_tokens_until_index(self, end_index: int) -> None:
         """Advance tokens until self._index == end_index."""
@@ -2316,19 +2331,28 @@ class ASQLParser(Parser):
             staged.args["with_"].set("recursive", True)
         return staged
 
-    @staticmethod
     def _build_operator(
-        operator: OperatorDef, operands: tuple[exp.Expr, ...]
+        self, operator: OperatorDef, operands: tuple[exp.Expr, ...]
     ) -> exp.Expr:
-        if not operator.targets:
-            return operator.build(*operands)
-        built: exp.Expr = building(
-            operator.position,
-            operator.spelling,
-            operands,
-            lambda: operator.build(*operands),
-        )
-        return built
+        built: t.Any
+        try:
+            if not operator.targets:
+                built = operator.build(*operands)
+            else:
+                built = building(
+                    operator.position,
+                    operator.spelling,
+                    operands,
+                    lambda: operator.build(*operands),
+                )
+        except PASSES_THROUGH:
+            raise
+        except Exception as error:
+            raise self.REGISTRY.hook(operator).raised(error) from error
+        if not isinstance(built, exp.Expr):
+            self.REGISTRY.hook(operator).expression(built)
+        checked: exp.Expr = built
+        return checked
 
     def _parse_comparison(self, this: exp.Expr | None = None) -> exp.Expr | None:
         """Comparison level, with the registered infix word operators
@@ -2524,15 +2548,15 @@ class ASQLParser(Parser):
         step = self.STEPS.get(tokens[i].text.upper())
         starts = step.starts_with if step is not None else None
         if step is not None and step.token is None and step.guard is not None:
-            if not self._asked_at(i, step.guard):
+            if not self._asked_at(i, step.guard, step):
                 return False
             if starts is None:
                 return True
         if isinstance(starts, tuple):
             following = tokens[i + 1 : i + 1 + len(starts)]
             return tuple(token.text.upper() for token in following) == starts
-        if starts is not None:
-            return self._asked_at(i, starts)
+        if step is not None and starts is not None:
+            return self._asked_at(i, starts, step)
         if i + 1 >= len(tokens):
             return False
         after = tokens[i + 1]
@@ -2597,14 +2621,61 @@ class ASQLParser(Parser):
         return built
 
 
-def _layer(fn: t.Callable[..., t.Any], inner: t.Callable[..., t.Any]) -> t.Any:
-    """`fn` as a method wrapping `inner` (see `asql.core.hooks.SyntaxDef`)."""
+# On a parser method: it returns an expression or nothing, so a layer
+# around it does too.
+_PARSES_EXPRESSION = "_asql_parses_expression"
+
+
+def _parses_expression(method: t.Callable[..., t.Any]) -> bool:
+    """Whether a parser method is annotated as returning an expression or
+    None (`exp.Expr | None`, `exp.Pivot | None`), and nothing else (a list,
+    a bool, a token)."""
+    marked = getattr(method, _PARSES_EXPRESSION, None)
+    if marked is not None:
+        return bool(marked)
+    returns = getattr(method, "__annotations__", {}).get("return")
+    if not isinstance(returns, str):
+        return False
+    options = [option.strip() for option in returns.split("|")]
+    return all(
+        option == "None" or re.fullmatch(r"exp\.\w+", option) for option in options
+    )
+
+
+def _layer(
+    fn: t.Callable[..., t.Any], inner: t.Callable[..., t.Any], hook: Hook
+) -> t.Any:
+    """`fn` as a method wrapping `inner` (see `asql.core.hooks.SyntaxDef`),
+    called as a hook is (`asql.core.checked`).
+
+    A layer is on the stack for everything `parse_next()` reads, so an
+    exception that came up through the method it is around is not its own:
+    that one is left as it is, for the hook that raised it to have named.
+    """
+    checks_result = _parses_expression(inner)
+    below = getattr(inner, "__code__", None)
 
     def method(self: ASQLParser, *args: t.Any, **kwargs: t.Any) -> t.Any:
-        return fn(self, functools.partial(inner, self), *args, **kwargs)
+        try:
+            result = fn(self, functools.partial(inner, self), *args, **kwargs)
+        except PASSES_THROUGH:
+            raise
+        except Exception as error:
+            traceback = error.__traceback__
+            # The first frame is this one, which has the code of every layer.
+            traceback = traceback.tb_next if traceback is not None else None
+            while traceback is not None:
+                if traceback.tb_frame.f_code is below:
+                    raise
+                traceback = traceback.tb_next
+            raise hook.raised(error) from error
+        if checks_result and result is not None and not isinstance(result, exp.Expr):
+            raise hook.wrong(result, "a sqlglot expression or None")
+        return result
 
     method.__name__ = getattr(inner, "__name__", fn.__name__)
     method.__doc__ = fn.__doc__
+    setattr(method, _PARSES_EXPRESSION, checks_result)
     return method
 
 
@@ -2656,4 +2727,4 @@ def bind(
         inner = getattr(cls, layer.method, None)
         if not callable(inner):
             raise ValueError(f"the parser has no method {layer.method!r}")
-        setattr(cls, layer.method, _layer(layer.fn, inner))
+        setattr(cls, layer.method, _layer(layer.fn, inner, registry.hook(layer)))

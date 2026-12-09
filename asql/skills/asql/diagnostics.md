@@ -475,6 +475,20 @@ first/last in an aggregate block with several ordering keys. Inside an aggregate
 - Message: pivot ... group by cannot be combined with an aggregate block or select list; the pivot's aggregate already defines the values
 - Fix: Write the keys alone, `pivot ... group by region`, and aggregate further in a following step.
 
+### ERR-PLUGIN-HOOK-RAISED
+
+A plugin's hook that raised an exception. A hook of a plugin (a function, a step, an operator, a pass, a syntax layer, a spelling, a setting's `validate`) raised an exception that is neither an ASQL error nor a sqlglot one: a `KeyError`, a `ZeroDivisionError`. The error names the plugin and the hook, and carries the exception as its `__cause__`. An ASQL error a hook raises (`ASQLCompilationError`, or a code the plugin declared) is how it refuses a query, and is reported as it is.
+
+- Message: The {hook} of the plugin `{plugin}` raised {error}
+- Fix: This is a mistake in the plugin `{plugin}`, not in the query. The exception is this error's `__cause__`. A hook that means to refuse a query raises `ASQLCompilationError`.
+
+### ERR-PLUGIN-HOOK-RESULT
+
+A plugin's hook that returned the wrong kind of thing. What a plugin's hook returns is checked where it is called: a step returns the query, a pass a query or `None` (the query as it is), a function, an operator or a syntax layer an expression, a spelling text. Anything else (a column from a step, text from a function, `None` from a function that forgot its `return`) would be compiled into SQL that is not the query, or fail somewhere unrelated, so it is refused here, with the plugin and the hook by name. The query is not at fault.
+
+- Message: The {hook} of the plugin `{plugin}` returned {returned}, not {wanted}
+- Fix: This is a mistake in the plugin `{plugin}`, not in the query: have the {hook} return {wanted}.
+
 ### ERR-RECURSE-AFTER-STEP
 
 `recurse` follows a step it cannot carry into the recursion. `recurse` compiles to a recursive CTE: the rows the `where` picks, then the table read again for each level below them. A join, a `group by`, a `select` or an `order by` written before it applies to the starting rows only and has no place in the levels that follow, so ASQL refuses it instead of dropping it.

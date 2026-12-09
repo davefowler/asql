@@ -18,6 +18,7 @@ from sqlglot import exp
 from sqlglot.tokens import Tokenizer, TokenType
 
 from asql.core import macros
+from asql.core.checked import PASSES_THROUGH, UNREGISTERED, Hook
 from asql.core.context import Context
 from asql.core.diagnostics import ARGUMENT_COUNT, ARGUMENTS_REFUSED, DiagnosticDef
 from asql.core.hooks import (
@@ -258,8 +259,10 @@ class Plugin:
         """Register a Python function as an ASQL function.
 
         The function receives its arguments as sqlglot expressions and returns
-        one. A parameter named `ctx` receives the `Context` instead of an
-        argument; parameters with defaults are optional in the call.
+        one (anything else, None included, is `ERR-PLUGIN-HOOK-RESULT`; to
+        refuse a call, raise `ASQLCompilationError`). A parameter named `ctx`
+        receives the `Context` instead of an argument; parameters with
+        defaults are optional in the call.
 
             @plugin.function
             def pct(num, den):
@@ -339,7 +342,9 @@ class Plugin:
     ) -> None:
         """Register a builder that takes the raw argument list (sqlglot's
         `Parser.FUNCTIONS` protocol). `function` is the friendlier form.
-        The builders in `targets` take the argument list too."""
+        The builders in `targets` take the argument list too. A builder
+        returns None for arguments it has no reading for, which is reported
+        about the call (`ERR-ARGUMENTS-REFUSED`)."""
         self.functions.append(
             FunctionDef(
                 name=name,
@@ -815,27 +820,47 @@ class Registry:
                 )
             owners[(kind, key)] = plugin.name
 
+        # id(registration) → how an error names it (`hook`).
+        self._hooks: dict[int, Hook] = {}
+
+        def named(record: t.Any, plugin: Plugin, kind: str, name: str) -> None:
+            self._hooks[id(record)] = Hook(plugin.name, kind, name)
+
         all_passes: list[PassDef] = []
         for plugin in self.plugins:
+            for layer in plugin.syntax_layers:
+                self._hooks[id(layer)] = Hook(
+                    plugin.name,
+                    "syntax layer",
+                    getattr(layer.fn, "__name__", "") or layer.method,
+                    f"around `{layer.method}`",
+                )
+            for spelling in plugin.spellings:
+                named(spelling, plugin, "spelling", spelling.node.__name__)
             for setting in plugin.settings:
                 claim("setting", setting.name, plugin)
+                named(setting, plugin, "setting", setting.name)
                 self.settings[setting.name] = setting
             for diagnostic in plugin.diagnostics:
                 claim("diagnostic", diagnostic.code, plugin)
                 self.diagnostics[diagnostic.code] = diagnostic
             for function in plugin.functions:
+                named(function, plugin, "function", function.name.lower())
                 for written in function.names:
                     claim("function", written.upper(), plugin)
                     self.functions[written.upper()] = function
             for step in plugin.steps:
                 claim("step", step.keyword, plugin)
+                named(step, plugin, "step", step.keyword.lower())
                 self.steps[step.keyword] = step
             for operator in plugin.operators:
                 claim(f"{operator.position} operator", operator.spelling, plugin)
                 _check_operator_words(operator, plugin.name)
+                named(operator, plugin, "operator", operator.spelling)
                 self.operators.append(operator)
             for declared in plugin.passes:
                 claim("pass", declared.name, plugin)
+                named(declared, plugin, "pass", declared.name)
                 all_passes.append(declared)
         self.passes: list[PassDef] = order_passes(all_passes)
         # Tables derived from the registrations above, built on first use.
@@ -861,6 +886,24 @@ class Registry:
         name), or None."""
         return self._owners.get((kind, key))
 
+    def hook(self, record: t.Any) -> Hook:
+        """How an error names one registration (a `FunctionDef`, `StepDef`,
+        `OperatorDef`, `PassDef`, `SyntaxDef`, `SpellingDef` or `Setting` of
+        this registry's plugins), and what its functions are called through:
+        see `asql.core.checked`."""
+        found = self._hooks.get(id(record))
+        if found is not None:
+            return found
+        name = (
+            getattr(record, "name", None)
+            or getattr(record, "keyword", None)
+            or getattr(record, "spelling", None)
+            or getattr(record, "method", None)
+            or type(record).__name__
+        )
+        kind = type(record).__name__.removesuffix("Def").lower()
+        return Hook(UNREGISTERED, kind, str(name).lower())
+
     def extended(self, plugins: t.Sequence[Plugin]) -> Registry:
         """This registry plus `plugins` (those already present are skipped)."""
         extra = [p for p in plugins if p not in self.plugins]
@@ -875,7 +918,7 @@ class Registry:
             "function_builders",
             lambda: MappingProxyType(
                 {
-                    written: _remembering(written, function)
+                    written: _remembering(written, function, self.hook(function))
                     for written, function in self.functions.items()
                     if function.build is not None and function.call
                 }
@@ -883,9 +926,10 @@ class Registry:
         )
 
     def function_parsers(self) -> dict[str, t.Callable[[t.Any], exp.Expr | None]]:
-        """`Parser.FUNCTION_PARSERS` entries: NAME → argument parser."""
+        """`Parser.FUNCTION_PARSERS` entries: NAME → argument parser. None
+        from one is sqlglot's protocol: the call parses to nothing."""
         return {
-            written: function.parse
+            written: _checked_parser(function.parse, self.hook(function))
             for written, function in self.functions.items()
             if function.parse is not None
         }
@@ -896,7 +940,7 @@ class Registry:
             "natural_functions",
             lambda: MappingProxyType(
                 {
-                    written: _remembering(written, function)
+                    written: _remembering(written, function, self.hook(function))
                     for written, function in self.functions.items()
                     if function.natural and function.build is not None
                 }
@@ -923,11 +967,15 @@ class Registry:
             found: dict[str, dict[tuple[str, str], TargetBuilder]] = {}
             for function in self.functions.values():
                 for name, build in function.targets.items():
-                    found.setdefault(name, {})[("call", function.name.upper())] = build
+                    found.setdefault(name, {})[("call", function.name.upper())] = (
+                        _checked_target(build, self.hook(function), name)
+                    )
             for operator in self.operators:
                 for name, build in operator.targets.items():
                     key = (operator.position, operator.spelling)
-                    found.setdefault(name, {})[key] = build
+                    found.setdefault(name, {})[key] = _checked_target(
+                        build, self.hook(operator), name
+                    )
             return found
 
         return self._table("target_builders", table).get(target.lower(), {})
@@ -938,7 +986,9 @@ class Registry:
             "spoken_functions",
             lambda: MappingProxyType(
                 {
-                    tuple(written.split("_")): _remembering(written, function)
+                    tuple(written.split("_")): _remembering(
+                        written, function, self.hook(function)
+                    )
                     for written, function in self.functions.items()
                     if function.spoken and function.build is not None
                 }
@@ -948,7 +998,7 @@ class Registry:
     def spellings(self) -> dict[type[exp.Expr], t.Callable[[t.Any, t.Any], str | None]]:
         """Node type → how to print it as ASQL; a later plugin's entry wins."""
         return {
-            spelling.node: spelling.fn
+            spelling.node: _checked_spelling(spelling.fn, self.hook(spelling))
             for plugin in self.plugins
             for spelling in plugin.spellings
         }
@@ -1160,7 +1210,17 @@ class Registry:
 
     def normalize_setting(self, key: str, value: t.Any) -> t.Any:
         setting = self.settings.get(key)
-        return setting.normalize(value) if setting else value
+        if setting is None:
+            return value
+        try:
+            return setting.normalize(value)
+        except ValueError:
+            raise  # a value the setting does not take (`SettingError`)
+        except PASSES_THROUGH:
+            raise
+        except Exception as error:
+            hook = self.hook(setting).of("`validate` hook")
+            raise hook.raised(error) from error
 
     def entry_setting(self, key: str) -> tuple[str, str] | None:
         """`count_alias_prefix` → `("alias_prefixes", "count")`: the mapping
@@ -1190,43 +1250,103 @@ def _check_operator_words(operator: OperatorDef, plugin: str) -> None:
         )
 
 
-def _remembering(written: str, function: FunctionDef) -> Builder:
+def _checked_parser(
+    parse: t.Callable[[t.Any], exp.Expr | None], hook: Hook
+) -> t.Callable[[t.Any], exp.Expr | None]:
+    """A function's own argument parser, called as a hook is."""
+
+    def parser(p: t.Any) -> exp.Expr | None:
+        # Not through `hook.call`: see `_remembering`.
+        try:
+            parsed: t.Any = parse(p)
+        except PASSES_THROUGH:
+            raise
+        except Exception as error:
+            raise hook.raised(error) from error
+        if parsed is not None and not isinstance(parsed, exp.Expr):
+            hook.expression(parsed, optional=True)
+        checked: exp.Expr | None = parsed
+        return checked
+
+    return parser
+
+
+def _checked_target(build: TargetBuilder, hook: Hook, target: str) -> TargetBuilder:
+    """A function's or operator's builder for one target, called as a hook is."""
+    hook = hook.of(f"builder for `{target}`")
+
+    def builder(args: list[exp.Expr], ctx: Context) -> exp.Expr:
+        built: exp.Expr = hook.expression(hook.call(build, args, ctx))
+        return built
+
+    return builder
+
+
+def _checked_spelling(
+    fn: t.Callable[[t.Any, t.Any], str | None], hook: Hook
+) -> t.Callable[[t.Any, t.Any], str | None]:
+    """A spelling, called as a hook is: text, or None to decline."""
+
+    def spell(node: t.Any, generator: t.Any) -> str | None:
+        written: str | None = hook.text(hook.call(fn, node, generator), optional=True)
+        return written
+
+    return spell
+
+
+def _remembering(written: str, function: FunctionDef, hook: Hook) -> Builder:
     """The function's builder as sqlglot calls it.
 
     sqlglot calls build(args) and, on a TypeError, build(args, dialect=...).
     A function that wants the dialect asks for that retry before any of its
     own code runs, so a TypeError raised inside a function is never mistaken
-    for the protocol and reaches the user as it is. The result is checked,
-    and tagged with the written call when the function asks to be remembered.
+    for the protocol: it is reported as the function's own
+    (`ERR-PLUGIN-HOOK-RAISED`). The result is checked, and tagged with the
+    written call when the function asks to be remembered.
+
+    None from a builder that takes the raw argument list (`Plugin.builder`)
+    says the function has no reading for these arguments
+    (`ERR-ARGUMENTS-REFUSED`). A function whose arguments the framework
+    counted itself (`Plugin.function`) has nothing left to say with None:
+    it is a `return` left out, and reported as the plugin's mistake.
     """
     build = function.build
     assert build is not None
     wants_dialect = takes_dialect(build)
+    if written.upper() != function.name.upper():
+        hook = Hook(hook.plugin, hook.kind, written.lower())
+
+    def run(args: list[t.Any], dialect: t.Any) -> t.Any:
+        return build(args, dialect) if wants_dialect else build(args)
 
     def builder(args: list[t.Any], dialect: t.Any = None) -> t.Any:
         if wants_dialect and dialect is None:
             raise TypeError(f"{written.lower()}() needs the dialect")
-        if function.targets:
-            # Where the arguments are in what is built, for the target's
-            # builder to find them (asql/core/targets.py).
-            built = building(
-                "call",
-                function.name.upper(),
-                args,
-                lambda: build(args, dialect) if wants_dialect else build(args),
-            )
-        else:
-            built = build(args, dialect) if wants_dialect else build(args)
-        if built is None:
+        # The function is called from this frame, not through `hook.call`:
+        # a call nested in a call nested in a `def` is as deep on the Python
+        # stack as the query is, and every frame here is one fewer level a
+        # query can have (ERR-NESTED-TOO-DEEPLY).
+        try:
+            if function.targets:
+                # Where the arguments are in what is built, for the target's
+                # builder to find them (asql/core/targets.py).
+                built = building(
+                    "call", function.name.upper(), args, lambda: run(args, dialect)
+                )
+            elif wants_dialect:
+                built = build(args, dialect)
+            else:
+                built = build(args)
+        except PASSES_THROUGH:
+            raise
+        except Exception as error:
+            raise hook.raised(error) from error
+        if built is None and not function.checks_arguments:
             raise ASQLCompilationError.from_code(
                 ARGUMENTS_REFUSED, name=written.lower()
             )
         if not isinstance(built, exp.Expr):
-            # The plugin author's mistake, not the query's: no code.
-            raise ASQLCompilationError(
-                f"{written.lower()}() returned {type(built).__name__}, "
-                "not a sqlglot expression"
-            )
+            hook.expression(built)
         if function.checks_arguments:
             arguments_checked(built)
         if function.aggregate:

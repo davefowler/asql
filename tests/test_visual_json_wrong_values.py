@@ -258,7 +258,15 @@ def test_comments_that_are_an_empty_list_add_nothing() -> None:
 
 class TestAReaderThatRaises:
     """An exception that is not about a value is a defect in the reader:
-    it is not reported as the JSON being wrong."""
+    it is not reported as the JSON being wrong, but as the hook's own
+    (`ERR-PLUGIN-HOOK-RAISED`), with the exception as its cause."""
+
+    @staticmethod
+    def _bug(document: t.Any, registry: t.Any = None) -> ASQLError:
+        with pytest.raises(ASQLError) as raised:
+            json_to_asql(document, registry)
+        assert raised.value.code == "ERR-PLUGIN-HOOK-RAISED"
+        return raised.value
 
     @staticmethod
     def _registry(from_json: t.Any) -> t.Any:
@@ -274,18 +282,21 @@ class TestAReaderThatRaises:
         {"from": {"table": "t"}, "transforms": [{"type": "bump"}]}
     ]
 
-    def test_a_bug_in_a_plugins_reader_surfaces_as_itself(self) -> None:
+    def test_a_bug_in_a_plugins_reader_is_the_readers_own(self) -> None:
         registry = self._registry(lambda transform, r: "limit " + {}["oops"])  # type: ignore[index]
-        with pytest.raises(KeyError, match="oops"):
-            json_to_asql(self.DOCUMENT, registry)
+        error = self._bug(self.DOCUMENT, registry)
+        assert isinstance(error.__cause__, KeyError)
+        assert "`from_json` hook of the step `bump` of the plugin `bump`" in str(error)
+        assert "oops" in str(error)
 
     @pytest.mark.parametrize("error", [AttributeError, TypeError, IndexError])
     def test_whatever_it_raises(self, error: type[Exception]) -> None:
         def from_json(transform: t.Any, r: t.Any) -> str:
             raise error("a bug in the hook")
 
-        with pytest.raises(error, match="a bug in the hook"):
-            json_to_asql(self.DOCUMENT, self._registry(from_json))
+        raised = self._bug(self.DOCUMENT, self._registry(from_json))
+        assert isinstance(raised.__cause__, error)
+        assert "a bug in the hook" in str(raised)
 
     def test_a_value_the_plugins_reader_checks_is_the_json_at_fault(self) -> None:
         registry = self._registry(
@@ -309,7 +320,7 @@ class TestAReaderThatRaises:
             json_to_asql(document, self._registry(from_json))
         assert "`[0].transforms[0].a`" in str(raised.value)
 
-    def test_a_bug_in_a_reader_of_the_language_surfaces_as_itself(
+    def test_a_bug_in_a_reader_of_the_language_is_reported_the_same(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         def broken(name: t.Any) -> str:
@@ -317,8 +328,9 @@ class TestAReaderThatRaises:
 
         monkeypatch.setattr("asql.json_schema._alias_sql", broken)
         transform = {"type": "explode", "column": "tags", "alias": "tag"}
-        with pytest.raises(AttributeError, match="no_such_attribute"):
-            json_to_asql([{"from": {"table": "t"}, "transforms": [transform]}])
+        error = self._bug([{"from": {"table": "t"}, "transforms": [transform]}])
+        assert isinstance(error.__cause__, AttributeError)
+        assert "step `explode` of the plugin `asql.steps`" in str(error)
 
 
 @pytest.mark.parametrize("wrong", WRONG[1:], ids=repr)

@@ -757,9 +757,11 @@ class ASQLGenerator(Generator):
                 written.append(f"{inner_sql}\n")
             elif self.read_in_order(reader) is cte:
                 # More steps of this pipeline, after its `stash as`.
-                written.append(f"{inner_sql} {named.print(None, stashed, self)}\n")
+                written.append(f"{inner_sql} {self.step_print(named, None, stashed)}\n")
             else:
-                written.append(f"{inner_sql} {named.print(None, stashed, self)}\n\n")
+                written.append(
+                    f"{inner_sql} {self.step_print(named, None, stashed)}\n\n"
+                )
         result = "".join(written).rstrip("\n")
 
         # Preserve comments from the WITH clause (e.g., header comments before CTEs)
@@ -970,7 +972,7 @@ class ASQLGenerator(Generator):
         for step in stage.steps_for(slot, node):
             if step.print is None:
                 continue
-            written = step.print(stage, node, self)
+            written = self.step_print(step, stage, node)
             if written is not None:
                 self.spelled(stage, step, step.keyword)
                 return printed_lines(step, written, node)
@@ -978,6 +980,12 @@ class ASQLGenerator(Generator):
             stage.release(node)  # printed with the source, as SQL
             return []
         raise no_spelling(f"this {node.key.upper()}", "Keep this query in SQL.")
+
+    def step_print(self, step: StepDef, stage: Stage | None, node: exp.Expr) -> t.Any:
+        """`step`'s `print` hook, called as a hook is (`asql.core.checked`)."""
+        assert step.print is not None
+        hook = self.REGISTRY.hook(step).of("`print` hook")
+        return hook.call(step.print, stage, node, self)
 
     def spelled(self, stage: Stage, step: StepDef | None, keyword: str) -> None:
         """Note that `step` was written by its spelling in `stage`."""

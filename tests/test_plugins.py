@@ -561,8 +561,8 @@ class TestNaturalFormOfAPluginFunction:
     @pytest.mark.parametrize(
         ("name", "says"),
         [
-            ("strn", r"strn\(\) returned str, not a sqlglot expression"),
-            ("nothing", r"nothing\(\) cannot be called with these arguments"),
+            ("strn", "function `strn` of the plugin `natural` returned a str"),
+            ("nothing", "function `nothing` of the plugin `natural` returned None"),
         ],
     )
     def test_a_bad_result_is_the_same_error_in_both_forms(self, name, says):

@@ -853,9 +853,10 @@ class TestAHookWithNothingToBeHeldTo:
 
 
 class TestACrashWhileReadingBack:
-    def test_surfaces_as_itself(self) -> None:
-        # A step that fails the second time it parses: a bug, not a query
-        # that reads differently, and not the fault of a print hook.
+    def test_surfaces_as_the_steps_own(self) -> None:
+        # A step that fails the second time it parses: a bug in the step,
+        # not a query that reads differently, and not the fault of a print
+        # hook.
         calls: list[int] = []
         plugin = Plugin("brittle")
 
@@ -866,8 +867,11 @@ class TestACrashWhileReadingBack:
                 raise ZeroDivisionError("a bug in the step")
             return query.limit(1, copy=False)
 
-        with pytest.raises(ZeroDivisionError):
+        with pytest.raises(ASQLCompilationError) as raised:
             asql.transpile("from t brittle", write="asql", plugins=[plugin])
+        assert raised.value.code == "ERR-PLUGIN-HOOK-RAISED"
+        assert "step `brittle` of the plugin `brittle`" in raised.value.message
+        assert isinstance(raised.value.__cause__, ZeroDivisionError)
 
 
 class TestEverySpellingIsReadBack:

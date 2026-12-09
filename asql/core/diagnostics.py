@@ -295,7 +295,8 @@ def render_reference(declared: t.Iterable[DiagnosticDef], level: Level) -> str:
 # --- what the framework itself reports ------------------------------------------
 #
 # Calling a registered function or a definition with the wrong arguments is
-# found here, in `asql.core`, whatever plugin registered it. The standard
+# found here, in `asql.core`, whatever plugin registered it, and so is a
+# plugin's hook that misbehaves (`asql/core/checked.py`). The standard
 # library lists these with its own (`asql/stdlib/diagnostics/calls.py`).
 
 ARGUMENT_COUNT = DiagnosticDef(
@@ -408,6 +409,46 @@ NESTED_TOO_DEEPLY = DiagnosticDef(
     ),
 )
 
+HOOK_RESULT = DiagnosticDef(
+    code="ERR-PLUGIN-HOOK-RESULT",
+    title="A plugin's hook that returned the wrong kind of thing",
+    message="The {hook} of the plugin `{plugin}` returned {returned}, not {wanted}",
+    fix=(
+        "This is a mistake in the plugin `{plugin}`, not in the query: have "
+        "the {hook} return {wanted}."
+    ),
+    doc=(
+        "What a plugin's hook returns is checked where it is called: a step "
+        "returns the query, a pass a query or `None` (the query as it is), "
+        "a function, an operator or a syntax layer an expression, a spelling "
+        "text. Anything else (a column from a step, text from a function, "
+        "`None` from a function that forgot its `return`) would be compiled "
+        "into SQL that is not the query, or fail somewhere unrelated, so it "
+        "is refused here, with the plugin and the hook by name. The query "
+        "is not at fault."
+    ),
+)
+
+HOOK_RAISED = DiagnosticDef(
+    code="ERR-PLUGIN-HOOK-RAISED",
+    title="A plugin's hook that raised an exception",
+    message="The {hook} of the plugin `{plugin}` raised {error}",
+    fix=(
+        "This is a mistake in the plugin `{plugin}`, not in the query. The "
+        "exception is this error's `__cause__`. A hook that means to refuse "
+        "a query raises `ASQLCompilationError`."
+    ),
+    doc=(
+        "A hook of a plugin (a function, a step, an operator, a pass, a "
+        "syntax layer, a spelling, a setting's `validate`) raised an "
+        "exception that is neither an ASQL error nor a sqlglot one: a "
+        "`KeyError`, a `ZeroDivisionError`. The error names the plugin and "
+        "the hook, and carries the exception as its `__cause__`. An ASQL "
+        "error a hook raises (`ASQLCompilationError`, or a code the plugin "
+        "declared) is how it refuses a query, and is reported as it is."
+    ),
+)
+
 FRAMEWORK_DIAGNOSTICS = (
     ARGUMENT_COUNT,
     ARGUMENT_EMPTY,
@@ -415,5 +456,7 @@ FRAMEWORK_DIAGNOSTICS = (
     DEFINITION_EXPANSION_LIMIT,
     DEFINITION_RECURSION,
     DEFINITION_TOO_DEEP,
+    HOOK_RAISED,
+    HOOK_RESULT,
     NESTED_TOO_DEEPLY,
 )

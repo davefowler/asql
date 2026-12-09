@@ -108,15 +108,19 @@ class TestRegistryConflicts:
 
 class TestPluginFunctions:
     def test_type_error_inside_a_function_is_not_masked(self):
-        """F7: sqlglot's retry-with-dialect turned it into a protocol error."""
+        """F7: sqlglot's retry-with-dialect turned it into a protocol error.
+        It is the function's own, and reported as that."""
         plugin = Plugin("broken")
 
         @plugin.function
         def strlen(value):
             return exp.Literal.number(len(value))
 
-        with pytest.raises(TypeError, match="len"):
+        with pytest.raises(ASQLCompilationError, match="len") as raised:
             asql.transpile("from t select strlen(x)", plugins=[plugin])
+        assert raised.value.code == "ERR-PLUGIN-HOOK-RAISED"
+        assert "function `strlen` of the plugin `broken`" in raised.value.message
+        assert isinstance(raised.value.__cause__, TypeError)
 
     def test_keyword_only_parameters_are_not_arguments(self):
         """F8"""

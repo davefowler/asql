@@ -337,8 +337,14 @@ def test_warn_refuses_an_undeclared_code() -> None:
     def emit(ast: exp.Expr, ctx: asql.Context) -> None:
         ctx.warn(stray)
 
-    with pytest.raises(ValueError, match="WARN-ACME-STRAY.*plugin.diagnostic"):
+    # The pass's mistake: reported as its own, with the reason.
+    with pytest.raises(
+        ASQLCompilationError, match="WARN-ACME-STRAY.*plugin.diagnostic"
+    ) as raised:
         asql.compile("from t", plugins=[plugin])
+    assert raised.value.code == "ERR-PLUGIN-HOOK-RAISED"
+    assert "pass `emit` of the plugin `acme`" in raised.value.message
+    assert isinstance(raised.value.__cause__, ValueError)
 
 
 def test_warn_refuses_an_error_code() -> None:
@@ -351,8 +357,10 @@ def test_warn_refuses_an_error_code() -> None:
     def emit(ast: exp.Expr, ctx: asql.Context) -> None:
         ctx.warn(fatal)
 
-    with pytest.raises(ValueError, match="ERR-ACME-FATAL.*raise"):
+    with pytest.raises(ASQLCompilationError, match="ERR-ACME-FATAL.*raise") as raised:
         asql.compile("from t", plugins=[plugin])
+    assert raised.value.code == "ERR-PLUGIN-HOOK-RAISED"
+    assert isinstance(raised.value.__cause__, ValueError)
 
 
 @pytest.mark.parametrize("code", ["ACME-1", "warn-acme-x", "WARN-", "WARN-acme"])
