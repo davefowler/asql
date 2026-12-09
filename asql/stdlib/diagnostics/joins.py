@@ -5,7 +5,7 @@ from asql.stdlib.diagnostics import plugin
 JOIN_SUBQUERY_NEEDS_ON = plugin.diagnostic(
     "ERR-JOIN-SUBQUERY-NEEDS-ON",
     title="A joined subquery has no condition",
-    message="Cannot infer the join condition for a subquery: it has no `on`",
+    message="Cannot infer the join condition for a subquery: {why}",
     fix=(
         "Write the condition, e.g. `& (from users ...) as u on u.id = orders.user_id`."
     ),
@@ -50,7 +50,9 @@ JOIN_AMBIGUOUS_LEFT = plugin.diagnostic(
         "earlier tables are tried; if two of them qualify, ASQL does not pick "
         "one, because the two joins return different rows. A role alias "
         "with a column of its own (`& users as owner`, `owner_id`) says "
-        "which."
+        "which when the schema declares a relationship on that column, or, "
+        "with `infer_join_keys` on, when a table has it; without either the "
+        "alias is only a name, and the condition has to be written."
     ),
 )
 

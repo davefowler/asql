@@ -408,6 +408,22 @@ CASES = [
         "JOIN users AS owner ON orders.owner_id = owner.id",
     ),
     Case(
+        "the table's own name in the singular is no role: still not chosen",
+        THREE,
+        "from orders & tickets & notes & users as user "
+        "select orders.id as o, user.id as m",
+        False,
+        AMBIGUOUS,
+    ),
+    Case(
+        "the table's own name in the singular, with the setting",
+        THREE,
+        "from orders & tickets & notes & users as user "
+        "select orders.id as o, user.id as m",
+        True,
+        AMBIGUOUS,
+    ),
+    Case(
         "the same role, without the setting, is no choice",
         THREE,
         "from orders & tickets & notes & users as owner select orders.id as o, owner.id as m",

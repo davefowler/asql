@@ -118,7 +118,21 @@ def _resolve_select_joins(
 
         if not right:
             if join.kind and on_cond is None and not join.args.get("using"):
-                raise ASQLResolutionError.from_code(JOIN_SUBQUERY_NEEDS_ON)
+                raise ASQLResolutionError.from_code(
+                    JOIN_SUBQUERY_NEEDS_ON, node=join, why="it has no `on`"
+                )
+            if isinstance(on_cond, exp.Column) and not on_cond.table:
+                # `on user_id`: the shorthand of a key, which is found per
+                # table of the schema. Left as it is, the column would be
+                # the join's whole condition.
+                raise ASQLResolutionError.from_code(
+                    JOIN_SUBQUERY_NEEDS_ON,
+                    node=join,
+                    why=(
+                        f"`on {on_cond.name}` names a key, and which table has "
+                        "it is known for a table of the schema only"
+                    ),
+                )
             continue
 
         if not scope and (on_cond is None or isinstance(on_cond, exp.Column)):
@@ -207,19 +221,35 @@ def _from_schema(
             return condition
         found.append(condition)
     if len(found) > 1:
-        options = " or ".join(f"`on {condition.as_sql()}`" for condition in found)
+        said = {source.alias: _said(source) for source in (*scope, right)}
+        options = " or ".join(
+            f"`on {said[condition.left_table]}.{condition.left_column} = "
+            f"{said[condition.right_table]}.{condition.right_column}`"
+            for condition in found
+        )
         raise ASQLResolutionError.from_code(
-            JOIN_AMBIGUOUS_LEFT, table=right.alias, options=options
+            JOIN_AMBIGUOUS_LEFT, table=_said(right), options=options
         )
     return found[0] if found else None
 
 
 def _role(source: _Source) -> str | None:
     """The singular of the name a table was given in the query, when it was
-    given one: `users as owners` plays the role `owner`."""
-    if _same(source.alias, source.table):
+    given one: `users as owners` plays the role `owner`. The table's own
+    name in another number (`users as user`) is no name of a role: `user_id`
+    is the table's key, and the chain rule asks for that."""
+    role = singularize(source.alias.lower())
+    if _same(source.alias, source.table) or role == singularize(source.table.lower()):
         return None
-    return singularize(source.alias.lower())
+    return role
+
+
+def _said(source: _Source) -> str:
+    """The name a table is read by, as the query has to write it: quoted
+    where the query quoted it, so that what a message offers can be
+    written."""
+    quoted = source.name is not None and source.name.args.get("quoted")
+    return f"`{source.alias}`" if quoted else source.alias
 
 
 def _is_short_form(short: str, table: str) -> bool:
@@ -524,7 +554,7 @@ def _no_relationship(
     """The error for a join nothing gives a condition for: why the naming
     convention did not, with an example that names no column the schema
     rules out."""
-    example = f"{left.alias}.<column> = {right.alias}.<column>"
+    example = f"{_said(left)}.<column> = {_said(right)}.<column>"
     setting = ""
     role = _role(right)
     keys = [
@@ -538,7 +568,7 @@ def _no_relationship(
             f"'{right.table}' has no `id` column"
         )
     elif keys:
-        example = f"{left.alias}.{keys[0]} = {right.alias}.id"
+        example = f"{_said(left)}.{keys[0]} = {_said(right)}.id"
         # The key the convention would give is the role's or the table's.
         convention = (
             f"`{keys[0]}`, after the role `{right.alias}`"
@@ -553,13 +583,13 @@ def _no_relationship(
                 "enable `infer_join_keys` (`SET infer_join_keys = true`)."
             )
     elif _same(left.table, right.table):
-        example = f"{left.alias}.<column> = {right.alias}.id"
+        example = f"{_said(left)}.<column> = {_said(right)}.id"
         reason = (
             f"'{left.table}' is joined to itself, and nothing says which "
             "column refers to the other row"
         )
     else:
-        example = f"{left.alias}.<column> = {right.alias}.id"
+        example = f"{_said(left)}.<column> = {_said(right)}.id"
         tried = [f"{role}_id"] if role else []
         tried.append(f"{singularize(right.table.lower())}_id")
         tried = list(dict.fromkeys(tried))
@@ -582,8 +612,8 @@ def _no_relationship(
     return ASQLResolutionError.from_code(
         JOIN_NO_RELATIONSHIP,
         node=join,
-        left=left.alias,
-        right=right.alias,
+        left=_said(left),
+        right=_said(right),
         reason=reason,
         example=example,
         setting=setting,

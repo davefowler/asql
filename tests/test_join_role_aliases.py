@@ -314,3 +314,69 @@ class TestTheRefusalNamesTheConventionItMeans:
         diagnostic = no_relationship("from orders & users")
         assert diagnostic.fix is not None
         assert "<table>_id" in diagnostic.fix
+
+
+class TestWhatARefusalOffersCanBeWritten:
+    """The fix names each table as the query has to: a name the query
+    quoted is quoted in it."""
+
+    SCHEMA: t.ClassVar[dict[str, t.Any]] = {
+        "tables": {
+            "orders": {"columns": ["id", "user_id"]},
+            "tickets": {"columns": ["id", "order_id", "user_id"]},
+            "notes": {"columns": ["id", "ticket_id"]},
+            "users": {"columns": ["id"]},
+        },
+        "relationships": [
+            {"from_table": "orders", "from_column": "user_id", "to_table": "users"},
+            {"from_table": "tickets", "from_column": "user_id", "to_table": "users"},
+            {"from_table": "tickets", "from_column": "order_id", "to_table": "orders"},
+            {"from_table": "notes", "from_column": "ticket_id", "to_table": "tickets"},
+        ],
+    }
+
+    def test_no_relationship(self) -> None:
+        diagnostic = no_relationship("from orders as `My Orders` & users")
+        assert diagnostic.fix is not None
+        assert "on `My Orders`.user_id = users.id" in diagnostic.fix
+        (sql,) = asql.transpile(
+            "from orders as `My Orders` & users on `My Orders`.user_id = users.id"
+        )
+        assert '"My Orders".user_id = users.id' in sql
+
+    def test_an_ambiguity(self) -> None:
+        with pytest.raises(ASQLResolutionError) as refused:
+            asql.transpile(
+                "from orders as `My Orders` & tickets & notes & users",
+                schema=self.SCHEMA,
+            )
+        diagnostic = refused.value.diagnostic
+        assert diagnostic is not None and diagnostic.code == "ERR-JOIN-AMBIGUOUS-LEFT"
+        assert "`on `My Orders`.user_id = users.id`" in diagnostic.message
+        assert "tickets.user_id = users.id" in diagnostic.message
+
+
+class TestAKeyWrittenForASubquery:
+    """`on user_id` is a column, and which table has it is known per table
+    of the schema: for a subquery it is refused, not written as the join's
+    whole condition."""
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "from orders & (from users) as u on user_id",
+            "from orders &? (from users select id) as u on user_id",
+        ],
+    )
+    def test_is_refused(self, query: str) -> None:
+        with pytest.raises(ASQLResolutionError) as refused:
+            asql.transpile(query, infer_join_keys=True)
+        assert refused.value.code == "ERR-JOIN-SUBQUERY-NEEDS-ON"
+        diagnostic = refused.value.diagnostic
+        assert diagnostic is not None and "user_id" in diagnostic.message
+
+    def test_a_condition_written_out_is_kept(self) -> None:
+        (sql,) = asql.transpile(
+            "from orders & (from users) as u on orders.user_id = u.id"
+        )
+        assert "ON orders.user_id = u.id" in sql

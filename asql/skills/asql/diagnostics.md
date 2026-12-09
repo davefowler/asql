@@ -232,7 +232,7 @@ A date literal that is not a date. `@2025-01-10` is a date and `@2025-01-10T09:3
 
 ### ERR-JOIN-AMBIGUOUS-LEFT
 
-A join could attach to more than one earlier table. In `from a & b & c` the new table is joined to the previous one when the schema relates them, by a relationship it declares or one it inferred from the column names alike; a relationship of an earlier table never replaces it. When the previous table has none, the earlier tables are tried; if two of them qualify, ASQL does not pick one, because the two joins return different rows. A role alias with a column of its own (`& users as owner`, `owner_id`) says which.
+A join could attach to more than one earlier table. In `from a & b & c` the new table is joined to the previous one when the schema relates them, by a relationship it declares or one it inferred from the column names alike; a relationship of an earlier table never replaces it. When the previous table has none, the earlier tables are tried; if two of them qualify, ASQL does not pick one, because the two joins return different rows. A role alias with a column of its own (`& users as owner`, `owner_id`) says which when the schema declares a relationship on that column, or, with `infer_join_keys` on, when a table has it; without either the alias is only a name, and the condition has to be written.
 
 - Message: Cannot tell which table '{table}' joins to: the schema relates it to more than one table already in the query, which allows {options}
 - Fix: Write the condition you mean after '{table}': {options}.
@@ -276,7 +276,7 @@ Join to a FROM subquery that has no alias. A join without `on`, or with the `on 
 
 A joined subquery has no condition. ASQL infers a join condition from the schema's relationships or from column names, and both are known per table. A subquery is not a table of the schema, so a join to one has to say how its rows match.
 
-- Message: Cannot infer the join condition for a subquery: it has no `on`
+- Message: Cannot infer the join condition for a subquery: {why}
 - Fix: Write the condition, e.g. `& (from users ...) as u on u.id = orders.user_id`.
 
 ### ERR-JSON-MISSING-OPERAND
