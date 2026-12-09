@@ -158,6 +158,21 @@ def build_two_date_diff(args: list[t.Any]) -> exp.DateDiff | None:
 _DATE_SUB_UNITS = frozenset({"SECOND", "MINUTE", "HOUR", "DAY", "WEEK"})
 
 
+def build_regexp_replace(args: list[t.Any]) -> exp.Expr:
+    """`regexp_replace(text, pattern, replacement[, 'flags'])`: every match
+    is replaced. A fourth argument that is text is the flags, as DuckDB and
+    PostgreSQL read it (sqlglot's default reads a start position there), so
+    the `'g'` those two write for "every match" reads back as the plain
+    call; other flags are kept (`'gi'`). A number is a position."""
+    flags = args[3] if len(args) == 4 else None
+    if not (isinstance(flags, exp.Literal) and flags.is_string):
+        return exp.RegexpReplace.from_arg_list(args)
+    replaced = exp.RegexpReplace(this=args[0], expression=args[1], replacement=args[2])
+    if flags.name != "g":
+        replaced.set("modifiers", flags)
+    return replaced
+
+
 def build_date_sub(args: list[t.Any]) -> exp.Expr:
     """DuckDB's `date_sub('unit', start, end)` is the whole units elapsed,
     which is what ASQL compiles a date difference to there for seconds to

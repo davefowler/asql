@@ -129,6 +129,7 @@ window.ASQL_VOCABULARY = {
     "now",
     "prior",
     "quarter",
+    "regexp_replace",
     "rolling_average",
     "rolling_avg",
     "rolling_count",

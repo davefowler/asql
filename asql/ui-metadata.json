@@ -690,6 +690,18 @@
       }
     },
     "string": {
+      "regexp_replace": {
+        "label": "regexp replace",
+        "description": "Replace every match of a regular expression. A fourth argument of text is the flags (`'gi'`: every match, ignoring case), as DuckDB and PostgreSQL read it.",
+        "args": [
+          "text",
+          "pattern",
+          "replacement",
+          "flags?"
+        ],
+        "returns": "string",
+        "asql_only": true
+      },
       "slugify": {
         "label": "slugify",
         "description": "A URL slug: lowercase, each run of other characters replaced by `-`.",

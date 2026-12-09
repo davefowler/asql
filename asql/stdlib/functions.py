@@ -470,6 +470,17 @@ plugin.function_parser(
     "nulls as empty text).",
     example="from events select key(user_id, event_type) as event_key",
 )
+plugin.builder(
+    "REGEXP_REPLACE",
+    f.build_regexp_replace,
+    category="string",
+    args=["text", "pattern", "replacement", "flags?"],
+    returns="string",
+    doc="Replace every match of a regular expression. A fourth argument of "
+    "text is the flags (`'gi'`: every match, ignoring case), as DuckDB and "
+    "PostgreSQL read it.",
+    example="from users select regexp_replace(phone, '[^0-9]+', '') as digits",
+)
 plugin.function_parser(
     "SLUGIFY",
     _slugify,

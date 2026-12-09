@@ -187,20 +187,6 @@ class TestDiagnosticsWhenWritingASQL:
 # Each is older than this test (issue 47). Strict: an entry that passes fails
 # the test.
 _WRONG: dict[str, list[tuple[str, str]]] = {
-    "the SQL of `slugify` (REGEXP_REPLACE with a flags argument) is printed as a call ASQL compiles to SQL DuckDB cannot express": [
-        ("call_under_contains", "sql_as_asql"),
-        ("call_under_contains", "sql_as_json"),
-        ("call_under_ends_with", "sql_as_asql"),
-        ("call_under_ends_with", "sql_as_json"),
-        ("call_under_starts_with", "sql_as_asql"),
-        ("call_under_starts_with", "sql_as_json"),
-        ("def_body_nested_calls", "sql_as_asql"),
-        ("def_body_nested_calls", "sql_as_json"),
-        ("docs:coming-from/dbt.md#6", "sql_as_asql"),
-        ("docs:coming-from/dbt.md#6", "sql_as_json"),
-        ("slugify", "sql_as_asql"),
-        ("slugify", "sql_as_json"),
-    ],
     "COALESCE under an operator is printed `a ?? b / c` without parentheses, which reads as `a ?? (b / c)`": [
         ("docs:coming-from/dbt.md#2", "sql_as_asql"),
         ("docs:coming-from/dbt.md#8", "sql_as_asql"),
