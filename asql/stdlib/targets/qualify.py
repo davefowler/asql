@@ -53,8 +53,10 @@ def lift_paging_out_of_qualify(
     An ordering key that cannot be read from the subquery's output by name
     is computed inside it under a name of its own (`_o`, or `_o2`, ...:
     one the statement and, with a schema, its tables do not have) and ordered by
-    outside, so order and limit stay together. Like `_w`, that column shows
-    in a `select *`; a query with named projections does not select it.
+    outside, so order and limit stay together. Like `_w`, that column would
+    show in a `*` outside; a `*` whose columns the statement returns has
+    been listed before this pass (`row_number_helper`), and a query with
+    named projections does not select it.
     It is carried without a limit or an offset too: an ORDER BY left in
     the subquery is no ordering of the result.
     """

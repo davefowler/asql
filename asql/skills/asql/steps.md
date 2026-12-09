@@ -14,7 +14,7 @@ target refuses, with the error.
 | `limit` | Keep the first N rows; a second `limit` keeps rows of those. | `from orders order by -amount limit 10` |
 | `offset` | Skip the first N rows. | `from orders order by id limit 10 offset 20` |
 | `sample` | Random rows: `sample 100` for a count, `sample 10%` for a share. | `from events sample 100` |
-| `qualify` | Filter on the result of a window function. | `from orders select *, row_number() over (partition by customer_id order by -created_at) as nth qualify nth = 1` |
+| `qualify` | Filter on the result of a window function. (postgres: `ERR-TARGET-STAR-NEEDS-SCHEMA`) | `from orders select *, row_number() over (partition by customer_id order by -created_at) as nth qualify nth = 1` |
 
 ## Columns
 
@@ -53,8 +53,8 @@ The ordering takes several columns and `desc`: `first by -created_at, -id`.
 
 | Step | What it does | Example |
 |---|---|---|
-| `per` | Within each group of rows: `per keys first by -col, -id` keeps one row per group (the second column breaks ties); `per keys number by col` (or `rank by`) numbers them. | `from orders per customer_id first by -created_at` |
-| `deduplicate` | Keep one row per key, the first by the ordering: `deduplicate by keys order by -col`. | `from events deduplicate by user_id, event_type order by -created_at` |
+| `per` | Within each group of rows: `per keys first by -col, -id` keeps one row per group (the second column breaks ties); `per keys number by col` (or `rank by`) numbers them. (postgres: `ERR-TARGET-STAR-NEEDS-SCHEMA`) | `from orders per customer_id first by -created_at` |
+| `deduplicate` | Keep one row per key, the first by the ordering: `deduplicate by keys order by -col`. (postgres: `ERR-TARGET-STAR-NEEDS-SCHEMA`) | `from events deduplicate by user_id, event_type order by -created_at` |
 | `number` | Add a row number in the given order: `number by -col [as name]`. | `from orders number by -amount as position` |
 | `rank` | Add a rank, ties sharing a rank and leaving gaps: `rank by -col [as name]`. | `from orders rank by -amount as amount_rank` |
 | `dense` | Add a rank with no gaps after ties: `dense rank by -col [as name]`. | `from orders dense rank by -amount as amount_rank` |

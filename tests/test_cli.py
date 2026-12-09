@@ -415,7 +415,7 @@ class TestConfigFile:
     def test_its_dialect_is_the_default_target(self, project, capsys):
         import asql
 
-        query = "from t per a first by -b"
+        query = "from t per a first by -b select a, b"
         path = _query(project, query)
         assert main(["compile", path]) == 0
         assert (

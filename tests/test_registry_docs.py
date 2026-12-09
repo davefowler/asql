@@ -104,6 +104,10 @@ def test_examples_that_a_target_refuses_are_the_known_ones():
     star = {"postgres": "ERR-TARGET-STAR-NEEDS-SCHEMA"}
     nulls = {"postgres": "ERR-TARGET-UNSUPPORTED"}
     assert refused == {
+        # `*` beside the row number PostgreSQL filters on, with no schema
+        "PER": star,
+        "DEDUPLICATE": star,
+        "QUALIFY": star,
         "FILL_FORWARD": nulls,
         "FILL_BACKWARD": nulls,
         "PIVOT": nulls,

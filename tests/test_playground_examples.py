@@ -26,7 +26,7 @@ from asql.playground.examples import (
     VISUAL_ASQL_EXAMPLES,
     get_all_examples_flat,
 )
-from asql.playground.schema import PLAYGROUND_SCHEMA
+from asql.playground.schema import PLAYGROUND_SCHEMA, playground_schema
 
 from .fixtures import transpile
 
@@ -162,7 +162,9 @@ class TestPlaygroundExamplesAllDialects:
             pytest.skip(f"Known limitation: {DIALECT_LIMITATIONS[limitation_key]}")
 
         try:
-            result = transpile(query, dialect=dialect, pretty=True)
+            result = transpile(
+                query, dialect=dialect, pretty=True, schema=playground_schema()
+            )
             assert result is not None, "Compilation returned None"
             assert len(result) > 0, "Compilation returned empty string"
         except Exception as e:  # noqa: BLE001
@@ -184,7 +186,9 @@ class TestGeneratedSQLIsValid:
 
         sql = ""
         try:
-            sql = transpile(query, dialect=dialect, pretty=True)
+            sql = transpile(
+                query, dialect=dialect, pretty=True, schema=playground_schema()
+            )
             parsed = sqlglot.parse(sql, dialect=dialect)
 
             assert parsed is not None, "SQLGlot returned None"

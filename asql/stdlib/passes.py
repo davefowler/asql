@@ -52,6 +52,7 @@ from asql.stdlib.targets import (
     date_parts,
     distinct_on,
     qualify,
+    row_number_helper,
     unnest,
 )
 from asql.stdlib.targets.arg_max import transform_arg_max_min
@@ -266,6 +267,20 @@ _compile(
 _compile(
     "native_comprehensions",
     lambda ast, ctx: comprehension.compile_comprehensions(ast, ctx.target or ""),
+)
+
+
+# For a target without QUALIFY or DISTINCT ON and without `* EXCLUDE`: the
+# columns of a `*` beside the row number the target filters on, listed, so
+# the number is not returned with them. After the pass that lists the columns
+# of a `* EXCLUDE`; before the one that wraps a QUALIFY, which reads them.
+_compile(
+    "row_number_helper",
+    lambda ast, ctx: row_number_helper.list_columns_beside_row_number(
+        ast, ctx.target or "", ctx.schema
+    ),
+    after=["carried_order_helpers", "column_operators", "alias_reuse", "spine"],
+    before=["qualify_paging"],
 )
 
 

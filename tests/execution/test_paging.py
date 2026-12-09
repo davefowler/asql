@@ -14,6 +14,7 @@ import sqlglot
 from sqlglot import exp
 
 import asql
+from asql.errors import ASQLDialectError
 from asql.schema import Column, Schema, Table
 
 
@@ -30,7 +31,20 @@ def con() -> duckdb.DuckDBPyConnection:
     return con
 
 
+# A target without QUALIFY lists the columns of a `*` beside the row number
+# it filters on, which takes a schema (`ERR-TARGET-STAR-NEEDS-SCHEMA`).
+TABLES = {
+    "tables": {
+        "n": {"columns": ["x"]},
+        "orders": {"columns": ["id", "customer", "seq"]},
+        "customers": {"columns": ["id", "name"]},
+    }
+}
+
+
 def _sql(query: str, dialect: str = "duckdb", **kw) -> str:
+    if dialect not in ("duckdb", "snowflake"):
+        kw.setdefault("schema", TABLES)
     sql = asql.transpile(query, write=dialect, **kw)[0]
     if dialect != "duckdb":
         sql = sqlglot.transpile(sql, read=dialect, write="duckdb")[0]
@@ -110,7 +124,7 @@ class TestLimitAfterKeepOnePerGroup:
             "FIRST LIMIT 3) AS _t WHERE _w = 1"
         )
         assert [row[0] for row in con.sql(old).fetchall()] == [2]
-        new = asql.transpile(self.QUERY, write="postgres")[0]
+        new = asql.transpile(self.QUERY, write="postgres", schema=TABLES)[0]
         assert new != old
         assert new.index("_w = 1") < new.index("LIMIT 3")
 
@@ -190,13 +204,46 @@ class TestPagingAfterKeepOnePerGroupOverAJoin:
         ],
     )
     def test_ordered_by_the_table_named(self, joined, dialect, steps, expected):
+        if dialect != "duckdb":
+            # `orders.*, customers.*` has two columns named `id`: the query
+            # around the row number can only read its columns by name.
+            with pytest.raises(ASQLDialectError) as refused:
+                _sql(self.JOIN + steps, dialect)
+            assert refused.value.code == "ERR-TARGET-STAR-DUPLICATE-COLUMN"
+            return
         assert _xs(joined, self.JOIN + steps, dialect) == expected
+
+    # The same rows with the columns named: `customers.id` is still not the
+    # output column `id`.
+    NAMED = (
+        "from orders join customers on orders.customer = customers.name "
+        "select orders.id as id, customers.name as who, row_number() over "
+        "(partition by orders.customer order by -orders.seq) as nth "
+        "qualify nth = 1 "
+    )
+
+    @pytest.mark.parametrize("dialect", ["duckdb", "postgres", "mysql"])
+    @pytest.mark.parametrize(
+        ("steps", "expected"),
+        [
+            ("order by customers.id limit 2", [8, 6]),
+            ("order by -customers.id limit 2", [2, 4]),
+            ("order by orders.id limit 2", [2, 4]),
+            ("order by customers.id", [8, 6, 4, 2]),
+            ("order by customers.id limit 2 offset 1", [6, 4]),
+            ("order by customers.id + 0, orders.id limit 3", [8, 6, 4]),
+        ],
+    )
+    def test_ordered_by_the_table_named_with_named_columns(
+        self, joined, dialect, steps, expected
+    ):
+        assert _xs(joined, self.NAMED + steps, dialect) == expected
 
     def test_the_key_is_not_read_by_its_bare_name(self):
         sql = asql.transpile(
-            self.JOIN + "order by customers.id limit 2", write="postgres"
+            self.NAMED + "order by customers.id limit 2", write="postgres"
         )[0]
-        outer = sql[sql.rindex("_w = 1") :]
+        outer = sql[sql.rindex("nth = 1") :]
         assert "ORDER BY id" not in outer
         assert "LIMIT 2" in outer
 
@@ -219,29 +266,36 @@ class TestPagingAfterKeepOnePerGroupOverAJoin:
     def test_without_a_limit_the_order_is_the_result_s_too(self, dialect, steps):
         # An ORDER BY left in the subquery orders nothing a database has to
         # return: only DuckDB happened to keep it.
-        sql = asql.transpile(self.JOIN + steps, write=dialect)[0]
-        assert "ORDER BY" in sql[sql.rindex("_w = 1") :]
+        sql = asql.transpile(self.NAMED + steps, write=dialect)[0]
+        assert "ORDER BY" in sql[sql.rindex("nth = 1") :]
 
     @pytest.mark.parametrize(
         "query",
         [
-            JOIN,
-            JOIN + "order by orders.id limit 2",
             "from orders select id + 0 as n, * "
             "qualify row_number() over (partition by customer order by -seq) = 1",
+            "from orders join (from customers select name) as c "
+            "on orders.customer = c.name per orders.customer first by -orders.seq "
+            "order by orders.id limit 2",
         ],
     )
-    def test_each_star_is_read_once_outside(self, joined, query):
-        # `orders.*, customers.*` (or `n, *`) are all in the subquery's `*`:
-        # outside it, one `*` reads them, or columns come twice (and a name
-        # that orders the rows is ambiguous on PostgreSQL).
-        sql = asql.transpile(query, write="postgres")[0]
+    def test_each_column_of_a_star_is_read_once_outside(self, joined, query):
+        # `n, *` (or `orders.*, c.*`) are the columns of the subquery, with
+        # the row number: outside it each is read by name, once, and the
+        # row number is not.
+        sql = asql.transpile(query, write="postgres", schema=TABLES)[0]
         outer = sqlglot.parse_one(sql, read="postgres")
-        assert [each.sql() for each in outer.expressions] == ["*"], sql
+        assert not any(each.is_star for each in outer.expressions), sql
         want = joined.sql(asql.transpile(query)[0])
         got = joined.sql(sqlglot.transpile(sql, read="postgres", write="duckdb")[0])
-        width = len(want.columns)
-        assert sorted(row[:width] for row in got.fetchall()) == sorted(want.fetchall())
+        assert got.columns == want.columns
+        assert sorted(got.fetchall()) == sorted(want.fetchall())
+
+    @pytest.mark.parametrize("steps", ["", "order by orders.id limit 2"])
+    def test_a_star_without_a_schema_is_refused(self, steps):
+        with pytest.raises(ASQLDialectError) as refused:
+            asql.transpile(self.JOIN + steps, write="postgres")
+        assert refused.value.code == "ERR-TARGET-STAR-NEEDS-SCHEMA"
 
     def test_a_dropped_key_keeps_order_and_limit_together(self, con):
         # Ordered by a column the projection drops: order and limit are both

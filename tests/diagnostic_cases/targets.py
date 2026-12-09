@@ -24,6 +24,14 @@ CASES: dict[str, dict[str, object]] = {
         "sql": "from orders except password_hash",
         "write": "postgres",
     },
+    "ERR-TARGET-STAR-DUPLICATE-COLUMN": {
+        "sql": (
+            "from (from orders select id, customer_id) as o "
+            "& (from customers select id) as c on o.customer_id = c.id "
+            "per o.customer_id first by o.id"
+        ),
+        "write": "postgres",
+    },
     "ERR-TARGET-NO-TRY-CAST": {
         "sql": "from orders select try_cast(note as integer) as n",
         "write": "postgres",

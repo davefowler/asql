@@ -24,6 +24,8 @@ from asql.stdlib.diagnostics.targets import (
 )
 from asql.stdlib.targets.sqlglot_schema_adapter import to_sqlglot_schema
 
+COLUMN_OPERATORS_REQUIRE = "Column operators ('except', 'rename', 'replace') require"
+
 
 def _one_exclusion_per_column(stmt: exp.Expr, dialect: str) -> None:
     """Keep one entry of a star's EXCLUDE per column, as `dialect` names
@@ -103,7 +105,9 @@ def transform_column_operators_for_dialect(
             raise ASQLDialectError.from_code(
                 TARGET_ORDER_KEY_NEEDS_SCHEMA, target=dialect, key=keys
             )
-        raise ASQLDialectError.from_code(TARGET_STAR_NEEDS_SCHEMA, target=dialect)
+        raise ASQLDialectError.from_code(
+            TARGET_STAR_NEEDS_SCHEMA, target=dialect, what=COLUMN_OPERATORS_REQUIRE
+        )
 
     sqlglot_schema = to_sqlglot_schema(schema, dialect=dialect)
     if not sqlglot_schema:

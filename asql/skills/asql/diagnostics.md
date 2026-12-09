@@ -727,11 +727,18 @@ An ordering carried through a stage on a dialect without `* EXCLUDE`. A step tha
 - Message: The rows are sorted by `{key}`, which the rows of the next step do not have under that name, so it is carried in a column of its own; {target} cannot leave that column out of `*` without a schema
 - Fix: Pass `schema=`, or list the columns in a `select` before the step, or sort by a column the rows keep (`select ..., customers.name as customer order by customer`).
 
+### ERR-TARGET-STAR-DUPLICATE-COLUMN
+
+Two columns of one name under a `*` the dialect has to list. A dialect without `QUALIFY` (PostgreSQL, MySQL, SQLite) computes the row number of `per ... first by`, `deduplicate by` and `sample ... per` in a column of a subquery, and one without `DISTINCT ON` does the same for `distinct on`. The query around it lists the columns to return by name, so that the row number is not one of them. After a join, `*` can hold two columns of one name (`orders.id` and `customers.id`), and a name that means two columns cannot be read from the subquery.
+
+- Message: The rows of {step} have two columns named `{name}`; on {target} they are chosen by a row-number column in a subquery, whose columns can only be read by name
+- Fix: Select the columns before the step, each under a name of its own (`select orders.id as order_id, customers.id as customer_id, ...`).
+
 ### ERR-TARGET-STAR-NEEDS-SCHEMA
 
-`except` / `rename` / `replace` on a dialect without `* EXCLUDE`. DuckDB, BigQuery and Snowflake can write `* EXCEPT (password)`. For the other dialects ASQL expands `*` to the remaining columns, and it can only do that when the schema lists the table's columns.
+A `*` that leaves a column out, on a dialect without `* EXCLUDE`. DuckDB, BigQuery and Snowflake can write `* EXCEPT (password)`. For the other dialects ASQL expands `*` to the remaining columns, and it can only do that when the schema lists the table's columns. That is what `except`, `rename` and `replace` need there. So does a `*` after `per ... first by`, `deduplicate by`, `sample ... per` or `distinct on` on a dialect that has no `QUALIFY` or no `DISTINCT ON` (PostgreSQL, MySQL, SQLite): the rows are chosen by a row number computed in a column of a subquery, and `*` around it would return that column, one more than the same query returns on DuckDB. A `select` that names the columns, before or after the step, needs no schema.
 
-- Message: Column operators ('except', 'rename', 'replace') require a schema on {target}, which cannot exclude columns from `*`
+- Message: {what} a schema on {target}, which cannot exclude columns from `*`
 - Fix: Pass `schema=`, or list the columns in `select`.
 
 ### ERR-TARGET-UNSUPPORTED

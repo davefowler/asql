@@ -2114,7 +2114,12 @@ def _fin(p: t.Any, query: exp.Select) -> exp.Select:  # fin x
 
 def _outer_order(query: str, write: str = "duckdb") -> str:
     """The ORDER BY of the statement's own SELECT, as text; "" with none."""
-    (sql,) = asql.transpile(query, write=write, plugins=[*PLUGINS, order_plugin])
+    # A target without QUALIFY lists the columns of a `*` beside its row
+    # number, which takes the schema.
+    schema = None if write == "duckdb" else {"tables": {"dup": {"columns": ["x", "g"]}}}
+    (sql,) = asql.transpile(
+        query, write=write, plugins=[*PLUGINS, order_plugin], schema=schema
+    )
     tree = sqlglot.parse_one(sql, read=write)
     order = tree.args.get("order")
     return order.sql(write).removeprefix("ORDER BY ") if order is not None else ""
