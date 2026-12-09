@@ -17,8 +17,9 @@ The rules, in the order they are asked:
 5. With `infer_join_keys`, `<table>_id`. Never for a table joined to
    itself, which would join each row to itself.
 
-Each case is compiled, its condition compared with the one the rules give,
-and both are run on DuckDB.
+Each case is compiled and its condition compared with the one the rules
+give. Chains of more than two tables, and the rows a join returns, are in
+`tests/test_join_chain_grid.py`.
 """
 
 from __future__ import annotations
@@ -26,7 +27,6 @@ from __future__ import annotations
 import itertools
 import typing as t
 
-import duckdb
 import pytest
 import sqlglot
 from sqlglot import exp
@@ -145,35 +145,13 @@ def _cases() -> t.Iterator[Case]:
 CASES = list(_cases())
 
 
-@pytest.fixture(scope="module")
-def con() -> t.Iterator[duckdb.DuckDBPyConnection]:
-    keys = sorted({case.role_key for case in CASES if case.role_key} | {"user_id"})
-    columns = ", ".join(f"{key} INT" for key in keys)
-    con = duckdb.connect()
-    # Every key column holds another permutation of the ids, so no two
-    # conditions return the same rows.
-    for table in ("orders", "users"):
-        con.execute(f"CREATE TABLE {table} (id INT, name TEXT, {columns})")
-        for row in range(1, 8):
-            values = [(row * (3 + at) + at) % 7 + 1 for at in range(len(keys))]
-            con.execute(
-                f"INSERT INTO {table} VALUES (?, ?, {', '.join('?' * len(keys))})",
-                [row, f"n{row}", *values],
-            )
-    con.execute("CREATE TABLE others (id INT)")
-    yield con
-    con.close()
-
-
 def test_the_grid_is_large_enough() -> None:
     assert len(CASES) > 150
     assert {case.expected() for case in CASES} >= {None, "user_id", "owner_id"}
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: "-".join(map(str, case)))
-def test_the_key_is_the_one_the_rules_give(
-    case: Case, con: duckdb.DuckDBPyConnection
-) -> None:
+def test_the_key_is_the_one_the_rules_give(case: Case) -> None:
     key = case.expected()
     if key is None:
         with pytest.raises(ASQLResolutionError) as refused:
@@ -185,11 +163,3 @@ def test_the_key_is_the_one_the_rules_give(
     assert join.args["on"].sql() == f"{case.left}.{key} = {case.right}.id"
     if case.self_join:
         assert key != "user_id"
-    (written,) = asql.transpile(
-        case.query.replace(
-            " select ", f" on {case.left}.{key} = {case.right}.id select "
-        )
-    )
-    rows = sorted(con.sql(sql).fetchall())
-    assert rows == sorted(con.sql(written).fetchall())
-    assert rows

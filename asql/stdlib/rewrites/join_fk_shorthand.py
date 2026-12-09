@@ -417,12 +417,25 @@ def _auto_infer_join_condition(
     4. a relationship the schema inferred from its column names;
     5. with `infer_join_keys`, the column `<table>_id` (`_table_key`).
 
+    A table that is in the query already (`& users & users as manager`) is
+    asked 1 and 3 only, the role's column: a relationship to the table, or a
+    `<table>_id` column, of whichever table in the chain, is what its first
+    copy joined on, and a second join on it would return the first again.
+
     Anything else is an error: a join with no condition would silently
     become a cross join. Several declared relationships and no role to
     choose one by is an error too, unless the role names a column of its
     own.
     """
+    copy_of = next((left for left in scope if _same(left.table, right.table)), None)
     condition = _declared_on_role(scope, right, schema) if schema else None
+    if copy_of is not None:
+        if condition is None and infer_join_keys:
+            condition = _guessed(scope, right, schema, _role_key)
+        if condition is None:
+            raise _no_relationship(join, copy_of, right, schema, infer_join_keys)
+        join.set("on", _on_clause(condition))
+        return
     ambiguous: ASQLResolutionError | None = None
     if condition is None and schema:
         try:

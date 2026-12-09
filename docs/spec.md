@@ -1132,6 +1132,11 @@ join written without `on`: `users as owner` joins on
 A table joined to itself (`from users & users as manager`) joins on the
 role's column only, `users.manager_id = manager.id`; `user_id` there would
 match each row with itself, so without a role column the join is refused.
+The same holds for a table that is in the query already, wherever it is in
+the chain: in `from orders & users & users as manager` the second `users`
+is not joined on `orders.user_id`, which the first one took, but on
+`manager_id`, asked of the nearest table that has it (`users`, then
+`orders`), and by rules 1 and 3 only.
 
 ### 7.4 Explicit Join Conditions
 
