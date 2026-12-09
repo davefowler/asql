@@ -344,7 +344,10 @@ def checked_settings(settings: dict[str, t.Any]) -> dict[str, t.Any]:
     collide with a parameter (`write`, `schema`) or be a TypeError.
     """
     for name in settings:
-        if name == "schema" or name not in ASQL.REGISTRY.settings:
+        declared = name in ASQL.REGISTRY.settings
+        # `count_alias_prefix`: one entry of `alias_prefixes`, filed by the
+        # dialect the settings are given to.
+        if name == "schema" or not (declared or ASQL.REGISTRY.entry_setting(name)):
             raise ValueError(f"Unknown setting '{name}'")
         if name in _SERVER_SETTINGS:
             raise RequestRefused(SERVER_SETTING, setting=name)

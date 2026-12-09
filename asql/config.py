@@ -100,6 +100,7 @@ class SettingsView:
         def __init__(self, **values: Any) -> None:
             object.__setattr__(self, "_registry", None)
             object.__setattr__(self, "_values", {})
+            values = _registry(None).filed(values, self.GROUP)
             for name, value in values.items():
                 if self._declared(name) is None:
                     raise TypeError(
@@ -114,7 +115,7 @@ class SettingsView:
         view = cls._over(registry, {})
         view._values.update(
             (name, value)
-            for name, value in data.items()
+            for name, value in _registry(registry).filed(data, cls.GROUP).items()
             if view._declared(name) is not None
         )
         return view
@@ -464,19 +465,17 @@ class ASQLConfig:
             view: SettingsView = getattr(self, section)
             if view.given() and registry is None:
                 registry = _registry(None).extended(self.load_plugins())
-            if registry is not None:
-                # One entry of a plugin's mapping, under a name of its own:
-                # read before the plugins were, it is filed now.
-                _file_entries(view, registry)
             for name, value in view.given().items():
                 assert registry is not None
                 declared = registry.settings.get(name)
                 form = registry.entry_setting(name) if declared is None else None
-                if form is not None:
-                    # A text value was filed under the setting.
-                    raise ValueError(
-                        f"{where}{section}.{name}: expected text, got {value!r}"
-                    )
+                if form is not None and registry.settings[form[0]].group == section:
+                    # One entry of a mapping, under a name of its own.
+                    if not isinstance(value, str):
+                        raise ValueError(
+                            f"{where}{section}.{name}: expected text, got {value!r}"
+                        )
+                    continue
                 if declared is None:
                     known = sorted(
                         setting.name
@@ -499,6 +498,12 @@ class ASQLConfig:
                     registry.normalize_setting(name, value)
                 except SettingError as error:
                     raise ValueError(f"{where}{section}.{name}: {error}") from None
+            if registry is not None:
+                # Each entry key into its mapping, now that the plugins the
+                # config names are loaded: the same filing a dialect does.
+                filed = registry.filed(view._values, section)
+                view._values.clear()
+                view._values.update(filed)
 
     def compile_kwargs(self) -> dict[str, Any]:
         """The `compile:` section as keyword arguments for `asql.transpile()`:
@@ -529,37 +534,14 @@ class ASQLConfig:
 
 
 def _write(view: SettingsView, key: str, value: Any) -> None:
-    """Put one key of a config section into its view, as written."""
-    form = _registry(view._registry).entry_setting(key)
-    if (
-        form is not None
-        and isinstance(value, str)
-        and view._declared(key) is None
-        and view._declared(form[0]) is not None
-    ):
-        # `count_alias_prefix: num` is `alias_prefixes: {count: num}`.
-        getattr(view, form[0])[form[1]] = value
-    elif isinstance(value, dict) and isinstance(getattr(view, key, None), dict):
+    """Put one key of a config section into its view, as written.
+
+    An entry key (`count_alias_prefix: num`) is kept under its own name
+    until `validate()` has the plugins the config names and files it
+    (`Registry.filed`). Filed here, with ASQL's settings alone, a key that a
+    plugin's longer suffix claims would be ASQL's.
+    """
+    if isinstance(value, dict) and isinstance(getattr(view, key, None), dict):
         getattr(view, key).update(value)
     else:
         view._values[key] = value
-
-
-def _file_entries(view: SettingsView, registry: Registry) -> None:
-    """`tax_label: VAT` is `labels: {tax: VAT}` where a setting of `registry`
-    says so (`entry_suffix`): what `_write` does for ASQL's own settings,
-    for a plugin's, which were not declared yet when the file was read."""
-    for key, value in list(view._values.items()):
-        if key in registry.settings or not isinstance(value, str):
-            continue
-        form = registry.entry_setting(key)
-        if form is None or registry.settings[form[0]].group != view.GROUP:
-            continue
-        name, entry = form
-        mapping = view._values.get(name)
-        if mapping is None:
-            mapping = copy.copy(registry.settings[name].default) or {}
-        if not isinstance(mapping, dict):
-            continue  # a bad value for the mapping: reported as that
-        del view._values[key]
-        view._values[name] = {**mapping, entry: value}

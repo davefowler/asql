@@ -141,8 +141,23 @@ class ASQL(Dialect):
         would show a validator its own result, and the defaults.
         """
         dialect = cls(**given)
+        # An entry key given (`count_alias_prefix`) is one entry on top of
+        # the mapping `other` has, as an inline `SET` of it is; the mapping
+        # given whole replaces it.
+        entries: dict[str, dict[str, object]] = {}
+        for key in given:
+            form = (
+                None
+                if key in cls.REGISTRY.settings
+                else cls.REGISTRY.entry_setting(key)
+            )
+            if form is not None and form[0] not in given:
+                name, entry = form
+                entries.setdefault(name, {})[entry] = dialect.settings[name][entry]
         for key, value in other.settings.items():
-            if key not in given:
+            if key in entries and isinstance(value, dict):
+                dialect.settings[key] = {**value, **entries[key]}
+            elif key not in given and key not in entries:
                 dialect.settings[key] = value
         return dialect
 
@@ -154,6 +169,9 @@ class ASQL(Dialect):
 
         Settings are stored in self.settings and accessible to parser/generator.
         """
+        # `count_alias_prefix="num"` is one entry of `alias_prefixes`: filed
+        # here, by the registry this class has, plugins and all.
+        kwargs = self.REGISTRY.filed(kwargs)
         # What the caller gave is checked against its declaration. A default
         # is the declaration's own and is taken as it is: a setting's
         # `validate` runs for a value given, once.

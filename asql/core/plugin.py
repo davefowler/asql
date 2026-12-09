@@ -40,7 +40,7 @@ from asql.core.hooks import (
 )
 from asql.core.passes import order_passes
 from asql.core.provenance import remember_call
-from asql.core.settings import Group, Setting
+from asql.core.settings import Group, Setting, SettingError
 from asql.core.shapes import Shape
 from asql.core.steps import RAW_TRANSFORM
 from asql.core.targets import (
@@ -1243,6 +1243,44 @@ class Registry:
         except Exception as error:  # noqa: BLE001 (`fail` raises)
             hook = self.hook(setting).of("`validate` hook")
             hook.fail(error)
+
+    def filed(
+        self, values: t.Mapping[str, t.Any], group: str | None = None
+    ) -> dict[str, t.Any]:
+        """`values` with each entry key filed in its mapping:
+        `{"count_alias_prefix": "num"}` is `{"alias_prefixes": {"count":
+        "num"}}`, on top of the mapping `values` gives or the default.
+
+        The one place settings given together are filed, by `entry_setting`
+        of this registry: whoever gives settings to a dialect hands the keys
+        on as written, and the dialect, which has the plugins, asks here.
+        `group` leaves the entries of another group's settings alone. An
+        entry that is not text is a `SettingError`.
+        """
+        filed: dict[str, t.Any] = {}
+        entries: list[tuple[str, str, str, t.Any]] = []
+        for key, value in values.items():
+            form = None if key in self.settings else self.entry_setting(key)
+            if form is None or (
+                group is not None and self.settings[form[0]].group != group
+            ):
+                filed[key] = value
+            else:
+                entries.append((key, *form, value))
+        for key, name, entry, value in entries:
+            if not isinstance(value, str):
+                raise SettingError(
+                    f"{key} (the entry `{entry}` of `{name}`): expected text, "
+                    f"got {value!r}"
+                )
+            mapping = filed.get(name)
+            if mapping is None:
+                mapping = self.settings[name].default or {}
+            if not isinstance(mapping, dict):
+                filed[key] = value  # a bad value for the mapping: reported as that
+                continue
+            filed[name] = {**mapping, entry: value}
+        return filed
 
     def entry_setting(self, key: str) -> tuple[str, str] | None:
         """`count_alias_prefix` → `("alias_prefixes", "count")`: the mapping
