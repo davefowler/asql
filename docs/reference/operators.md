@@ -68,6 +68,7 @@ where (status = "active" or status = "pending")
 | `*` | Multiplication | `quantity * price` |
 | `/` | Division | `total / count` |
 | `%` | Modulo | `id % 100` |
+| `div` | Integer division, truncated toward zero | `months div 12` |
 
 ---
 

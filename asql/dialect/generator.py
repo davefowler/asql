@@ -352,6 +352,10 @@ class ASQLGenerator(Generator):
     # as `(DAY_OF_WEEK(d) + 1)`.
     DAYOFWEEK_ZERO_BASED = True
 
+    # Integer division is `a div b`. Without it sqlglot writes a division and
+    # a cast, `(a / b)::BIGINT`, which rounds where `//` truncates.
+    INT_DIV_OPERATOR = "div"
+
     # The steps, and how each is written; `bind` sets it.
     REGISTRY: t.ClassVar[Registry]
 

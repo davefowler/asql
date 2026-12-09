@@ -133,6 +133,7 @@ Operators are applied in logical order using the pipe (`|`) symbol:
 
 - `+`, `-`, `*`, `/` - standard arithmetic
 - `%` - modulo
+- `div` - integer division, truncated toward zero: `23 div 12` is `1`, `-7 div 2` is `-3`
 
 ### 4.4 String & Date Literals
 
