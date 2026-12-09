@@ -2613,13 +2613,9 @@ KNOWN_POSTGRES_BUGS: dict[str, KnownPostgresBug] = {
         "the query reads `_o` from a join of two tables that both have one",
         lambda steps: _count(steps, _READS_O) > 0 and _count(steps, _JOINS) > 0,
     ),
-    'ORDER BY "_o" is ambiguous': KnownPostgresBug(
-        "without a schema, a helper column the QUALIFY emulation adds is "
-        "named `_o` beside the tables' own `_o`",
-        lambda steps: (
-            _count(steps, _JOINS) > 0 and _count(steps, _QUALIFY_EMULATED) > 0
-        ),
-    ),
+    # `ORDER BY "_o" is ambiguous` is gone: a `*` beside the row number of
+    # an emulated QUALIFY, over a join and without a schema, is refused
+    # (ERR-TARGET-STAR-NEEDS-SCHEMA) and not compiled.
 }
 
 
