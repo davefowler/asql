@@ -16,6 +16,7 @@ rule written out, not the code under test.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import importlib
 import itertools
 import pickle
@@ -260,13 +261,24 @@ def test_the_override_that_writes_an_entry_both_ways_keeps_its_key() -> None:
 
 # -- any sequence of what can be done to a view ---------------------------------
 #
-# The model is the rule: a view is what it was given, side by side. A merge
-# puts the override's sides after the base's; an assignment takes the
-# setting's name out of what was given before and is one more side; a
-# mapping or a list changed in place is the setting assigned what it then
-# holds; a copy and a pickle round trip change nothing; `validate()` files
-# each entry in its mapping, which changes no meaning. Nothing done to a
-# view is lost: it shows in the next compile, or it raised.
+# The oracle holds what a view means and nothing of how the view holds it:
+# the value of each entry of each mapping, `(setting, entry) -> value`, and
+# the plain settings. Whatever is done to a view is one line on that:
+#
+# - settings given together: the entries of their mappings, then each key
+#   of one entry over them (`Meant.of`);
+# - a merge: the override's entries over the base's (`Meant.over`),
+#   whatever was done to either before;
+# - a key assigned: that entry; a plain setting assigned: its value; a
+#   mapping assigned: its entries, and no other entry of that setting
+#   (`Meant.assign`);
+# - an entry set through the mapping read from the view: that entry, and
+#   an entry removed through it: that entry, whichever way it was given
+#   (`Meant.change`);
+# - a list changed through the one read from the view: the list;
+# - a copy, a pickle round trip, `validate()`: nothing.
+#
+# Nothing done to a view is lost: it shows in the next compile, or it raised.
 
 WATCHER = (
     "from asql import Plugin\n"
@@ -295,46 +307,67 @@ def _watched(module: t.Any, settings: dict[str, t.Any]) -> Model:
     return entries, week, marks
 
 
-def _model(sides: list[dict[str, t.Any]], plugin: bool) -> Model:
-    entries: Meaning = {}
-    week = "monday"
-    marks: list[str] = []
-    for side in sides:
-        side = dict(side)
-        week = side.pop("week_start", week)
-        marks = side.pop("marks", marks)
-        entries.update(_meaning(side, plugin))
-    return entries, week, marks
+@dataclasses.dataclass
+class Meant:
+    """What a view means: what a compile pass reads from it."""
 
+    entries: Meaning
+    week: str = "monday"
+    marks: list[str] = dataclasses.field(default_factory=list)
 
-def _filed_form(model: Model) -> dict[str, t.Any]:
-    """The settings `model` is, each entry in its mapping."""
-    entries, week, marks = model
-    one: dict[str, t.Any] = {} if week == "monday" else {"week_start": week}
-    if marks:
-        one["marks"] = list(marks)
-    for (setting, entry), text in entries.items():
-        one.setdefault(setting, {})[entry] = text
-    return one
+    @classmethod
+    def of(cls, given: dict[str, t.Any], plugin: bool) -> Meant:
+        given = dict(given)
+        week = given.pop("week_start", "monday")
+        marks = list(given.pop("marks", []))
+        return cls(_meaning(given, plugin), week, marks)
 
+    def over(self, base: Meant) -> Meant:
+        return Meant(
+            {**base.entries, **self.entries},
+            base.week if self.week == "monday" else self.week,
+            list(self.marks or base.marks),
+        )
 
-def _read(sides: list[dict[str, t.Any]], name: str) -> t.Any:
-    """What the model says reading `name` gives: a mapping entry by entry
-    over the sides, a list from the last side that has it."""
-    if name == "marks":
-        return list(next((s[name] for s in reversed(sides) if name in s), []))
-    mapping: dict[str, str] = {}
-    for side in sides:
-        mapping.update(side.get(name, {}))
-    return mapping
+    def assign(self, name: str, value: t.Any, plugin: bool) -> None:
+        if name == "week_start":
+            self.week = value
+        elif name == "marks":
+            self.marks = list(value)
+        elif isinstance(value, dict):
+            others = {k: v for k, v in self.entries.items() if k[0] != name}
+            self.entries = {**others, **{(name, e): v for e, v in value.items()}}
+        else:
+            self.entries[_entry(name, plugin)] = value
 
+    def change(
+        self, name: str, how: str, entry: str, text: str, shown: t.Collection[str]
+    ) -> None:
+        """A change made through the mapping `name` read from the view,
+        which showed the entries `shown`."""
+        if how in ("item", "update") or (how == "setdefault" and entry not in shown):
+            self.entries[(name, entry)] = text
+        for removed in {"pop": {entry} & set(shown), "clear": shown}.get(how, ()):
+            self.entries.pop((name, removed), None)
 
-def _assigned(
-    sides: list[dict[str, t.Any]], name: str, value: t.Any
-) -> list[dict[str, t.Any]]:
-    return [{k: v for k, v in side.items() if k != name} for side in sides] + [
-        {name: value}
-    ]
+    def mapping(self, name: str) -> dict[str, str]:
+        return {
+            entry: v for (setting, entry), v in self.entries.items() if setting == name
+        }
+
+    def seen(self) -> Model:
+        return self.entries, self.week, self.marks
+
+    def given_together(self) -> dict[str, t.Any]:
+        """Settings that mean this, each entry in its mapping."""
+        one: dict[str, t.Any] = (
+            {} if self.week == "monday" else {"week_start": self.week}
+        )
+        if self.marks:
+            one["marks"] = list(self.marks)
+        for (setting, entry), text in self.entries.items():
+            one.setdefault(setting, {})[entry] = text
+        return one
 
 
 CHANGES: dict[str, t.Callable[[t.Any, str, str], t.Any]] = {
@@ -350,6 +383,7 @@ CHANGES: dict[str, t.Callable[[t.Any, str, str], t.Any]] = {
 }
 MAPPING_CHANGES = ["item", "update", "setdefault", "pop", "clear"]
 LIST_CHANGES = ["append", "extend", "insert", "reverse"]
+DECLARED = ("alias_prefixes", "week_start")
 
 
 def _steps(rng: random.Random, plugin: bool, config: bool) -> list[tuple[str, t.Any]]:
@@ -357,12 +391,15 @@ def _steps(rng: random.Random, plugin: bool, config: bool) -> list[tuple[str, t.
     for at in range(rng.randint(1, 8)):
         kind = rng.choice(
             ["merge", "merge", "under", "set", "set", "change", "change"]
-            + ["held", "held"]
+            + ["held", "held", "earlier", "earlier"]
             + ["copy", "deepcopy", "pickle"]
             + (["validate"] if config else [])
         )
         if kind in ("merge", "under"):
             steps.append((kind, rng.choice(_sides(f"s{at}", plugin))))
+        elif kind == "earlier":
+            # The view as it was after an earlier step, over or under it.
+            steps.append((kind, (rng.random() < 0.5, rng.randrange(8))))
         elif kind == "set":
             name = rng.choice(
                 ["week_start", "alias_prefixes", "count_alias_prefix", "win"]
@@ -391,7 +428,7 @@ def _steps(rng: random.Random, plugin: bool, config: bool) -> list[tuple[str, t.
 
 
 @pytest.mark.parametrize("mode", ["asql's own", "a config that names a plugin"])
-def test_any_sequence_of_steps_means_what_its_sides_mean(
+def test_any_sequence_of_steps_means_what_the_rules_say(
     mode: str, tmp_path: t.Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = mode != "asql's own"
@@ -429,27 +466,95 @@ def test_any_sequence_of_steps_means_what_its_sides_mean(
         return settings
 
     rng = random.Random(60)
-    done = dict.fromkeys(("set", "mapping", "list", "held", "let go"), 0)
-    for number in range(500):
+    done = dict.fromkeys(
+        ("set", "put", "removed", "list", "held", "let go", "read", "beside a key")
+        + ("earlier",),
+        0,
+    )
+
+    def missing(key: str) -> bool:
+        """Whether the view has no attribute `key`."""
+        if key in DECLARED or key in written:
+            return False
+        return not (known and key in ("win", "marks"))
+
+    def sure(key: str, entry: str) -> bool:
+        """Whether the view can know what the entry means: not while a
+        plugin it has not seen may claim `sum_win_alias_prefix`, which
+        reads as ASQL's `sum_win` until then, and never as an entry of a
+        mapping ASQL does not know."""
+        if not config or known:
+            return True
+        return key == "alias_prefixes" and entry != "sum_win"
+
+    def reads(held: t.Any, key: str) -> None:
+        """The mapping read is what the view means, where it can know."""
+        if key == "marks":
+            assert held == meant.marks, told
+            return
+        expected = meant.mapping(key)
+        assert {e: v for e, v in held.items() if sure(key, e)} == {
+            e: v for e, v in expected.items() if sure(key, e)
+        }, (told, held, expected)
+        done["read"] += 1
+
+    def through(held: t.Any, key: str, how: str, entry: str, text: str) -> None:
+        """Change `held`, read from the view now or before: the change is
+        made to the setting as the view has it now."""
+        now = getattr(current, key)
+        reads(now, key)
+        shown = set(now)
+        CHANGES[how](held, entry, text)
+        if key == "marks":
+            CHANGES[how](meant.marks, entry, text)
+            done["list"] += 1
+        else:
+            meant.change(key, how, entry, text, shown)
+            done["removed" if how in ("pop", "clear") else "put"] += 1
+            done["beside a key"] += bool(written)
+        # It then holds what the setting does.
+        reads(held, key)
+        assert held == getattr(current, key), told
+
+    for number in range(1000):
         first = dict(rng.choice(_sides("s", config)))
         if config and rng.random() < 0.5:
             first["marks"] = ["m0"]
-        current, sides = view(first), [dict(first)]
+        current, meant = view(first), Meant.of(first, config)
+        # The names it was given that ASQL does not declare, which are its
+        # attributes until the plugins are known and each is filed.
+        written = set(first) - set(DECLARED)
+        known = False
         steps = _steps(rng, config, config)
-        validated = False
         # What was read from the view as it is now, and kept: changed later,
         # after other things were done to the view.
         kept: dict[str, t.Any] = {}
+        past: list[tuple[CompileSettings, Meant, set[str]]] = []
         for kind, argument in steps:
             told = (number, first, steps, kind, argument)
             if kind not in ("set", "change", "held", "validate"):
                 kept = {}  # another view from here on
             if kind == "merge":
                 current = current.merge_with(view(argument))
-                sides = [*sides, dict(argument)]
+                meant = Meant.of(argument, config).over(meant)
+                written |= set(argument) - set(DECLARED)
             elif kind == "under":
                 current = view(argument).merge_with(current)
-                sides = [dict(argument), *sides]
+                meant = meant.over(Meant.of(argument, config))
+                written |= set(argument) - set(DECLARED)
+            elif kind == "earlier":
+                over, which = argument
+                if not past:
+                    continue
+                was, meant_then, written_then = past[which % len(past)]
+                if over:
+                    current = current.merge_with(was)
+                    meant = copy.deepcopy(meant_then).over(meant)
+                else:
+                    current = was.merge_with(current)
+                    meant = meant.over(meant_then)
+                written |= written_then
+                done["earlier"] += 1
             elif kind == "set":
                 key, value = argument
                 try:
@@ -457,24 +562,20 @@ def test_any_sequence_of_steps_means_what_its_sides_mean(
                 except AttributeError:
                     # Not a setting this view knows, and not given before
                     # (or given and since filed away by `validate()`).
-                    assert validated or not any(key in side for side in sides), told
+                    assert missing(key), told
                     continue
+                assert not missing(key), told
                 done["set"] += 1
-                sides = _assigned(sides, key, value)
+                meant.assign(key, value, config)
             elif kind == "change":
                 key, how, entry, text = argument
                 try:
                     held = getattr(current, key)
                 except AttributeError:
-                    assert not any(key in side for side in sides), told
+                    assert missing(key), told
                     continue
-                expected = _read(sides, key)
-                assert held == expected, told
-                CHANGES[how](held, entry, text)
-                CHANGES[how](expected, entry, text)
-                assert held == expected, told
-                done["list" if key == "marks" else "mapping"] += 1
-                sides = _assigned(sides, key, expected)
+                assert not missing(key), told
+                through(held, key, how, entry, text)
                 kept[key] = held
             elif kind == "held":
                 key, how, entry, text = argument
@@ -486,30 +587,20 @@ def test_any_sequence_of_steps_means_what_its_sides_mean(
                 if key not in kept:
                     continue
                 held = kept[key]
-                own = current._sides[0].get(key) if len(current._sides) == 1 else None
-                if type(held) in (dict, list) and held is not own:
+                if type(held) in (dict, list) and getattr(current, key) is not held:
                     # The view's own mapping when it was read, and since
                     # replaced by an assignment: it is no longer the
                     # view's, as with any attribute that holds a mapping.
                     CHANGES[how](held, entry, text)
                     done["let go"] += 1
                 else:
-                    # Still the view's own, or one that writes through:
-                    # the change is made to the setting as it is now, not
-                    # to what it was when read.
-                    expected = _read(sides, key)
-                    CHANGES[how](held, entry, text)
-                    CHANGES[how](expected, entry, text)
-                    assert held == expected, told
+                    # Still the view's own, or one that writes through.
+                    through(held, key, how, entry, text)
                     done["held"] += 1
-                    sides = _assigned(sides, key, expected)
             elif kind == "validate":
                 holder = ASQLConfig.from_dict({"plugins": listed})
                 holder.compile = current
                 holder.validate()
-                # A view with nothing given has nothing to file, and is not
-                # tied to the config's plugins by being looked at.
-                validated = validated or current._registry is not None
             else:
                 before = current
                 if kind == "copy":
@@ -519,19 +610,26 @@ def test_any_sequence_of_steps_means_what_its_sides_mean(
                 else:
                     current = pickle.loads(pickle.dumps(before))
                 assert current == before, told
-            model = _model(sides, config)
-            if validated:
-                # The view knows its plugins from then on, and files
-                # what it is merged with as it is merged.
-                sides = [_filed_form(model)]
-            assert _watched(module, kwargs(current)) == model, told
+            # A view with nothing given has nothing to file, and is not
+            # tied to the config's plugins by being looked at. One that
+            # knows its plugins files what it is merged with as it is
+            # merged.
+            known = current._registry is not None
+            if known:
+                written = set()
+            assert _watched(module, kwargs(current)) == meant.seen(), (
+                told,
+                current._sides,
+            )
             # No side of a view is empty, but the one side of an empty view.
             assert all(current._sides) or current._sides == [{}], (told, current._sides)
-            # Filed, it is the view made of what the model says it means.
-            fresh = filed(view(_filed_form(model)))
+            # Filed, it is the view made of what the oracle says it means.
+            fresh = filed(view(meant.given_together()))
             assert filed(current) == fresh, (told, current._sides, fresh._sides)
-    assert done["set"] > 100 and done["mapping"] > 100, done
-    assert done["held"] > 50, done
+            past.append((copy.deepcopy(current), copy.deepcopy(meant), set(written)))
+    assert done["set"] > 100 and done["put"] > 100 and done["removed"] > 50, done
+    assert done["held"] > 50 and done["beside a key"] > 100, done
+    assert done["earlier"] > 100, done
     assert not config or done["list"] > 30, done
 
 
@@ -589,15 +687,19 @@ def test_two_sides_are_one_unless_a_later_entry_meets_an_earlier_key(
 class TestAViewThatWasNeverMerged:
     """The cases as reported."""
 
-    def test_its_mapping_is_changed_in_place(self) -> None:
+    def test_a_mapping_assigned_is_the_mapping(self) -> None:
+        """No entry of it is left from a key given before, which a read of
+        the mapping showed as an entry."""
         settings = CompileSettings.from_dict({"count_alias_prefix": "a_"})
+        assert settings.alias_prefixes == {"count": "a_"}
         settings.alias_prefixes = {"avg": "v_"}
         settings.alias_prefixes["sum"] = "s_"
         assert len(settings._sides) == 1
-        assert settings.given() == {
-            "count_alias_prefix": "a_",
-            "alias_prefixes": {"avg": "v_", "sum": "s_"},
-        }
+        assert settings.alias_prefixes == {"avg": "v_", "sum": "s_"}
+        assert settings.given() == {"alias_prefixes": {"avg": "v_", "sum": "s_"}}
+        # The key assigned again is the entry again.
+        settings.count_alias_prefix = "b_"  # type: ignore[attr-defined]
+        assert settings.alias_prefixes == {"avg": "v_", "sum": "s_", "count": "b_"}
 
     def test_an_entry_given_as_a_key_too_is_the_one_changed_last(self) -> None:
         """In one mapping the key would win, and the change would be lost."""
@@ -648,9 +750,151 @@ def test_a_mapping_held_across_an_assignment_changes_the_setting_as_it_is() -> N
     merged.alias_prefixes = {"avg": "v_"}
     held["sum"] = "S_"
     assert held == {"avg": "v_", "sum": "S_"}
-    assert merged._sides == [
-        {"count_alias_prefix": "Q_", "alias_prefixes": {"avg": "v_", "sum": "S_"}}
-    ]
+    assert merged.alias_prefixes == held
+    assert merged.given() == {"alias_prefixes": {"avg": "v_", "sum": "S_"}}
+
+
+QUERY = "from t group by a (count(*), sum(b))"
+
+
+def _compiled(settings: CompileSettings) -> str:
+    return asql.transpile(QUERY, **settings.given())
+
+
+def _key_and_mapping(order: str, shape: str) -> CompileSettings:
+    """A view where `count` is given by its key, `Q_`, and by the mapping,
+    `c_`: together in one mapping of settings, or by a merge and an
+    assignment of the key."""
+    given = [("alias_prefixes", {"count": "c_"}), ("count_alias_prefix", "Q_")]
+    if order == "the key first":
+        given.reverse()
+    if shape == "flat":
+        return CompileSettings.from_dict(dict(given))
+    (first, value), (second, other) = given
+    start = "a_" if first == "count_alias_prefix" else value
+    after = "a_" if second == "count_alias_prefix" else other
+    merged = CompileSettings.from_dict({first: start}).merge_with(
+        CompileSettings.from_dict({second: after})
+    )
+    merged.count_alias_prefix = "Q_"  # type: ignore[attr-defined]
+    return merged
+
+
+@pytest.mark.parametrize("order", ["the mapping first", "the key first"])
+@pytest.mark.parametrize("shape", ["flat", "merged"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda held: held.__setitem__("sum", "S_"),
+        lambda held: held.update(sum="S_"),
+        lambda held: held.setdefault("sum", "S_"),
+        lambda held: held.__ior__({"sum": "S_"}),
+    ],
+    ids=["item", "update", "setdefault", "ior"],
+)
+@pytest.mark.parametrize("kept", [False, True])
+def test_an_entry_set_through_the_mapping_leaves_the_others_as_they_were(
+    order: str, shape: str, change: t.Callable[[t.Any], t.Any], kept: bool
+) -> None:
+    """The case as reported: `count` is its key's `Q_`, and setting `sum`
+    in the mapping read from the view wrote the mapping back whole, with
+    the `c_` it holds for `count`."""
+    settings = _key_and_mapping(order, shape)
+    expected = asql.transpile(QUERY, alias_prefixes={"count": "Q_"})
+    assert _compiled(settings) == expected
+    held = settings.alias_prefixes
+    # The mapping read is what the view means.
+    assert held == {"count": "Q_"}
+    if kept:
+        settings.week_start = "sunday"
+        settings.week_start = "monday"
+    change(held)
+    assert held == settings.alias_prefixes == {"count": "Q_", "sum": "S_"}
+    assert _compiled(settings) == asql.transpile(
+        QUERY, alias_prefixes={"count": "Q_", "sum": "S_"}
+    )
+    # Setting the entry itself is that entry, whichever way it was given.
+    settings.alias_prefixes["count"] = "n_"
+    assert _compiled(settings) == asql.transpile(
+        QUERY, alias_prefixes={"count": "n_", "sum": "S_"}
+    )
+
+
+@pytest.mark.parametrize("order", ["the mapping first", "the key first"])
+@pytest.mark.parametrize("shape", ["flat", "merged"])
+@pytest.mark.parametrize(
+    "remove",
+    [
+        lambda held: held.__delitem__("count"),
+        lambda held: held.pop("count"),
+        lambda held: held.popitem(),
+        lambda held: held.clear(),
+    ],
+    ids=["del", "pop", "popitem", "clear"],
+)
+def test_an_entry_removed_through_the_mapping_is_given_no_longer(
+    order: str, shape: str, remove: t.Callable[[t.Any], t.Any]
+) -> None:
+    """Whichever way it was given: by the mapping, by a key of its own, or
+    both. Nothing under it comes back."""
+    settings = _key_and_mapping(order, shape)
+    assert remove(settings.alias_prefixes) in (None, "Q_", ("count", "Q_"))
+    assert settings.alias_prefixes == {}
+    assert _compiled(settings) == asql.transpile(QUERY)
+    assert "count_alias_prefix" not in settings.given()
+    for other in (
+        copy.copy(settings),
+        copy.deepcopy(settings),
+        pickle.loads(pickle.dumps(settings)),
+        CompileSettings(week_start="sunday").merge_with(settings),
+    ):
+        assert _compiled(other) == asql.transpile(QUERY), other._sides
+    # Under a merge it is a view that gives nothing for the entry.
+    base = CompileSettings.from_dict({"count_alias_prefix": "b_"})
+    for merged in (base.merge_with(settings), settings.merge_with(base)):
+        assert _compiled(merged) == asql.transpile(
+            QUERY, alias_prefixes={"count": "b_"}
+        ), merged._sides
+    # Assigned again, by the key or in the mapping, it is the entry.
+    settings.count_alias_prefix = "k_"  # type: ignore[attr-defined]
+    assert _compiled(settings) == asql.transpile(QUERY, alias_prefixes={"count": "k_"})
+    del settings.alias_prefixes["count"]
+    settings.alias_prefixes["count"] = "m_"
+    assert _compiled(settings) == asql.transpile(QUERY, alias_prefixes={"count": "m_"})
+
+
+def test_a_key_a_plugin_claims_is_not_removed_with_asql_s_entry(
+    tmp_path: t.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`sum_win_alias_prefix` reads as ASQL's `sum_win` until the plugin
+    that claims it for its own `win` is known. Removed as the entry of
+    `alias_prefixes`, it is still the plugin's."""
+    module = _module(tmp_path, monkeypatch, "removed_beside_a_plugin", win=True)
+    listed = ["removed_beside_a_plugin:plugin"]
+    for remove in ("del", "clear", "assign"):
+        config = ASQLConfig.from_dict(
+            {
+                "plugins": listed,
+                "compile": {
+                    "sum_win_alias_prefix": "k_",
+                    "alias_prefixes": {"sum_win": "m_", "avg": "v_"},
+                },
+            }
+        )
+        held = config.compile.alias_prefixes
+        assert held == {"sum_win": "k_", "avg": "v_"}
+        if remove == "del":
+            del held["sum_win"]
+            left = {("alias_prefixes", "avg"): "v_"}
+        elif remove == "clear":
+            held.clear()
+            left = {}
+        else:
+            config.compile.alias_prefixes = {"min": "lo_"}
+            left = {("alias_prefixes", "min"): "lo_"}
+        # With ASQL's settings alone the key is the entry, and went with it.
+        assert "sum_win_alias_prefix" not in config.compile.given()
+        assert _seen(module, config.compile_kwargs()) == {**left, ("win", "sum"): "k_"}
 
 
 def test_a_plain_view_s_mapping_is_let_go_by_an_assignment() -> None:
@@ -663,24 +907,6 @@ def test_a_plain_view_s_mapping_is_let_go_by_an_assignment() -> None:
     held["sum"] = "s_"
     assert settings.alias_prefixes == {"avg": "v_"}
     assert held == {"count": "n_", "sum": "s_"}
-
-
-def test_an_entry_deleted_from_a_merged_view_is_what_is_under_it() -> None:
-    """`del` takes the entry out of the mapping. A key of its own for the
-    entry, given by a side under it, is another thing given, and is then
-    the entry's value: to have the default, assign the key."""
-    merged = CompileSettings.from_dict({"count_alias_prefix": "a_"}).merge_with(
-        CompileSettings.from_dict({"alias_prefixes": {"count": "c_", "sum": "s_"}})
-    )
-    query = "from t group by a (count(*), sum(x))"
-    del merged.alias_prefixes["count"]
-    assert asql.transpile(query, **merged.given()) == asql.transpile(
-        query, alias_prefixes={"count": "a_", "sum": "s_"}
-    )
-    del merged.alias_prefixes["sum"]
-    assert asql.transpile(query, **merged.given()) == asql.transpile(
-        query, alias_prefixes={"count": "a_"}
-    )
 
 
 def test_a_mapping_read_from_several_sides_writes_what_is_done_to_it() -> None:
@@ -696,7 +922,7 @@ def test_a_mapping_read_from_several_sides_writes_what_is_done_to_it() -> None:
     assert merged.alias_prefixes == {"avg": "v_", "sum": "s_", "min": "lo_"}
     query = "from t group by a (count(*), avg(x), sum(x), min(x))"
     assert asql.transpile(query, **merged.given()) == asql.transpile(
-        query, alias_prefixes={"count": "a_", "avg": "v_", "sum": "s_", "min": "lo_"}
+        query, alias_prefixes={"avg": "v_", "sum": "s_", "min": "lo_"}
     )
     # What was read is plain data to whoever copies or stores it.
     assert (
@@ -728,3 +954,20 @@ def test_an_assignment_after_a_merge_is_kept() -> None:
         )
     assert copy.copy(merged) == merged
     assert copy.deepcopy(merged) == merged
+
+
+def test_a_key_taken_back_alone_is_still_filed_for_the_plugin(
+    tmp_path: t.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read by ASQL's settings the view then gives nothing, and it is
+    still filed by `validate()`, which has the plugin."""
+    module = _module(tmp_path, monkeypatch, "taken_back_alone", win=True)
+    config = ASQLConfig.from_dict(
+        {
+            "plugins": ["taken_back_alone:plugin"],
+            "compile": {"sum_win_alias_prefix": "k_"},
+        }
+    )
+    del config.compile.alias_prefixes["sum_win"]
+    assert config.compile.given() == {}
+    assert _seen(module, config.compile_kwargs()) == {("win", "sum"): "k_"}

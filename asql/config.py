@@ -19,6 +19,7 @@ from __future__ import annotations
 import copy
 import functools
 import json
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -71,14 +72,68 @@ def _own(value: Any) -> Any:
 _PLAIN = (str, int, float, bool, dict, list, tuple)
 
 
+@dataclass(frozen=True)
+class _Unless:
+    """The value of an entry key as written (`count_alias_prefix`) that was
+    taken back as the entry of a mapping, before a registry could say
+    which entry the key is: the key has `value` unless it turns out to be
+    an entry named in `of`, `(setting, entry)`, or any entry of the setting
+    for `(setting, None)`. Then it was not given.
+
+    This is how `del settings.alias_prefixes["count"]` and
+    `settings.alias_prefixes = {...}` are kept by a view that holds
+    `count_alias_prefix` as written: the key cannot be dropped, since a
+    plugin not loaded yet may claim it for a setting of its own. Whoever
+    reads the side with a registry (`_read_by`) gets plain values.
+    """
+
+    value: Any
+    of: frozenset[tuple[str, str | None]]
+
+
+def _read_by(registry: Registry, side: dict[str, Any]) -> dict[str, Any]:
+    """`side` as `registry` reads it: each key that was taken back
+    (`_Unless`) left out or with its value. `side` itself when it has none.
+    """
+    if not any(isinstance(value, _Unless) for value in side.values()):
+        return side
+    read: dict[str, Any] = {}
+    for key, value in side.items():
+        if isinstance(value, _Unless):
+            form = None if key in registry.settings else registry.entry_setting(key)
+            if form is not None and not value.of.isdisjoint({form, (form[0], None)}):
+                continue
+            value = value.value
+        read[key] = value
+    return read
+
+
 def _filed(
     registry: Registry, sides: list[dict[str, Any]], group: str
 ) -> dict[str, Any]:
     """`sides`, each filed by `registry`, the later over the earlier."""
     filed: dict[str, Any] = {}
     for side in sides:
-        filed = registry.filed(side, group, onto=filed)
+        filed = registry.filed(_read_by(registry, side), group, onto=filed)
     return {name: _own(value) for name, value in filed.items()}
+
+
+def _may_be(registry: Registry, key: str, name: str, entry: str | None) -> bool:
+    """Whether `key`, which `registry` does not declare (an entry key as
+    written), may be the entry `entry` of the mapping `name`, or any entry
+    of it for None, once the plugins are known.
+
+    Of a mapping `registry` declares: when the key files as that (a
+    plugin's longer suffix may claim it yet, and then it is not). Of a
+    mapping under a name `registry` does not know, a plugin's: when it is
+    the entry and a suffix.
+    """
+    if name not in registry.settings:
+        return key != name and (
+            entry is None or (key.startswith(entry) and key != entry)
+        )
+    form = registry.entry_setting(key)
+    return form is not None and form[0] == name and entry in (None, form[1])
 
 
 def _as_written(sides: list[dict[str, Any]]) -> dict[str, Any]:
@@ -89,15 +144,15 @@ def _as_written(sides: list[dict[str, Any]]) -> dict[str, Any]:
     registry = _registry(None)
     merged: dict[str, Any] = {}
     for side in sides:
+        side = _read_by(registry, side)
         for name, value in side.items():
             if isinstance(value, dict):
                 for key in [key for key in merged if key not in side]:
-                    form = (
-                        None
-                        if key in registry.settings
-                        else registry.entry_setting(key)
-                    )
-                    if form is not None and form[0] == name and form[1] in value:
+                    if (
+                        name in registry.settings
+                        and key not in registry.settings
+                        and any(_may_be(registry, key, name, entry) for entry in value)
+                    ):
                         del merged[key]
                 under = merged.get(name)
                 if isinstance(under, dict):
@@ -110,28 +165,32 @@ def _crosses(
     registry: Registry, earlier: dict[str, Any], later: dict[str, Any]
 ) -> bool:
     """Whether `later` cannot be put in one mapping with `earlier`: `earlier`
-    has a key `registry` does not declare (an entry key as written), `later`
-    does not repeat it, and a mapping of `later` gives an entry the key may
-    be. Given after, the mapping's entry is the value; in one mapping the
-    key would be (`Registry.filed`). Nothing else two sides hold depends on
-    which of them it is in.
+    has a key `registry` does not declare (an entry key as written), and
+    either
 
-    The key may be the entry `e` of a mapping `registry` declares when it
-    files as that (a plugin's longer suffix may claim it yet, and then it
-    is not), and of a mapping under a name `registry` does not know, a
-    plugin's, when it is `e` and a suffix.
+    - `later` does not repeat it, and a mapping of `later` gives an entry
+      the key may be (`_may_be`) and was not taken back as (`_Unless`):
+      given after, the mapping's entry is the value; in one mapping the key
+      would be (`Registry.filed`);
+    - or `later` repeats it taken back: where that one was not given, the
+      earlier one still is.
+
+    Nothing else two sides hold depends on which of them it is in.
     """
-    for key in earlier:
-        if key in later or key in registry.settings:
+    for key, given in earlier.items():
+        if key in registry.settings:
             continue
-        form = registry.entry_setting(key)
+        if key in later:
+            if isinstance(later[key], _Unless):
+                return True
+            continue
+        lifted = given.of if isinstance(given, _Unless) else frozenset()
         for name, value in later.items():
-            if not isinstance(value, dict):
-                continue
-            if name in registry.settings:
-                if form is not None and form[0] == name and form[1] in value:
-                    return True
-            elif any(key.startswith(entry) and key != entry for entry in value):
+            if isinstance(value, dict) and any(
+                _may_be(registry, key, name, entry)
+                and lifted.isdisjoint({(name, entry), (name, None)})
+                for entry in value
+            ):
                 return True
     return False
 
@@ -142,7 +201,8 @@ def _normal(
     """`sides` as a view holds them: none empty (an empty view has its one),
     and neighbours in one mapping wherever that means the same under every
     registry (`_crosses`), a mapping both give entry by entry. A view that
-    has seen no entry key as written is therefore one mapping."""
+    has seen no entry key as written is therefore one mapping. The sides
+    are changed in place: they are the caller's own."""
     registry = _registry(registry)
     normal: list[dict[str, Any]] = []
     for side in sides:
@@ -154,32 +214,60 @@ def _normal(
         for name, value in side.items():
             under = normal[-1].get(name)
             if isinstance(under, dict) and isinstance(value, dict):
-                value = {**under, **value}
-            normal[-1][name] = value
+                under.update(value)
+            else:
+                normal[-1][name] = value
     return normal or [{}]
 
 
 def _live(base: Any, changes: str) -> type:
     """A `base` (dict, list) read from a view whose sides are not it: each
     method of `changes` is done to the setting as the view has it now, and
-    assigned, so that `settings.alias_prefixes["count"] = "n"` is never
-    done to a copy, and one held while the setting was assigned again does
-    not write back what it was when read. It then holds what the setting
-    does. To anything that copies or pickles it, it is a plain `base`."""
+    the view is told exactly what it did (`SettingsView._changed`): the
+    entries it set and the entries it removed, and nothing of the others.
+    So `settings.alias_prefixes["count"] = "n"` is never done to a copy,
+    says nothing about `sum`, and a mapping held while the setting was
+    assigned again does not write back what it was when read. A list has
+    no entries: it is the setting assigned. The object then holds what the
+    setting does. To anything that copies or pickles it, it is a plain
+    `base`."""
 
     def writing(name: str) -> Any:
         inner = getattr(base, name)
 
         @functools.wraps(inner)
-        def method(self: Any, *args: Any, **kwargs: Any) -> Any:
+        def of_list(self: Any, *args: Any, **kwargs: Any) -> Any:
             now = base(getattr(self._view, self._name))
             result = inner(now, *args, **kwargs)
             setattr(self._view, self._name, now)
             base.clear(self)
-            base.__iadd__(self, now) if base is list else base.update(self, now)
-            return self if result is now else result  # `|=`, `+=`
+            base.__iadd__(self, now)
+            return self if result is now else result  # `+=`
 
-        return method
+        @functools.wraps(inner)
+        def of_dict(self: Any, *args: Any, **kwargs: Any) -> Any:
+            before = base(getattr(self._view, self._name))
+            # Done to a stand-in for each entry, to see which the method
+            # set (to the same value, too) and which it left alone.
+            stood = {entry: object() for entry in before}
+            now = base(stood)
+            result = inner(now, *args, **kwargs)
+            was = {id(mark): before[entry] for entry, mark in stood.items()}
+            put = {
+                entry: value
+                for entry, value in now.items()
+                if entry not in stood or stood[entry] is not value
+            }
+            self._view._changed(self._name, put, before.keys() - now.keys())
+            base.clear(self)
+            base.update(self, getattr(self._view, self._name))
+            if result is now:
+                return self  # `|=`
+            if isinstance(result, tuple):  # popitem
+                return tuple(was.get(id(part), part) for part in result)
+            return was.get(id(result), result)
+
+        return of_list if base is list else of_dict
 
     body: dict[str, Any] = {name: writing(name) for name in changes.split()}
     body["__slots__"] = ("_view", "_name")
@@ -230,11 +318,14 @@ class SettingsView:
 
     @property
     def _values(self) -> dict[str, Any]:
-        """The values by name. One side is them, and is written to; several
-        are read as ASQL's own settings read the keys (`_as_written`), into
-        a mapping that is not the view's."""
+        """The values by name. One side is them, and is written to; several,
+        or one with a key taken back (`_Unless`), are read as ASQL's own
+        settings read the keys (`_as_written`), into a mapping that is not
+        the view's."""
         sides = self._sides
-        return sides[0] if len(sides) == 1 else _as_written(sides)
+        if len(sides) == 1:
+            return _read_by(_registry(None), sides[0])
+        return _as_written(sides)
 
     if not TYPE_CHECKING:
         # A type checker reads the generated signature instead, which names
@@ -304,7 +395,8 @@ class SettingsView:
         Such a key is held as written. A view does not file it: the dialect
         the settings are given to does (`Registry.filed`), with the plugins
         the query is compiled with, one of which may claim the key by a
-        longer suffix. So `settings.alias_prefixes` does not show it.
+        longer suffix. `settings.alias_prefixes` read from the view shows
+        it as the entry it is by the registry the view has (`_meant`).
         """
         registry = _registry(self._registry)
         form = None if name in registry.settings else registry.entry_setting(name)
@@ -342,8 +434,9 @@ class SettingsView:
                 # setting, changed in place.
                 return value
             # Among sides, or beside a key that may be an entry of this
-            # mapping: a change to it is the setting assigned.
-            held = live(value)
+            # mapping: what the view means, as far as that is known, and a
+            # change to it is told to the view.
+            held = live(self._meant(name, value))
             held._view, held._name = self, name
             return held
 
@@ -355,9 +448,61 @@ class SettingsView:
                 value = type(value).__mro__[1](value)
             for side in sides:
                 side.pop(name, None)
+            if isinstance(value, dict):
+                # The mapping is what it is assigned: no entry of it is
+                # left from a key given before.
+                self._take_back(name, None)
             # One more side, over everything given before it; in the same
             # mapping wherever that means the same.
             sides[:] = _normal(self._registry, [*sides, {name: value}])
+
+    def _meant(self, name: str, written: Any) -> Any:
+        """The mapping `name` as the view means it, as far as that is known:
+        with the entries given by keys of their own (`count_alias_prefix`)
+        that the view's registry, or ASQL's where it has none, files in it.
+        A key only a plugin not known yet could claim stays where it was
+        written."""
+        if not isinstance(written, dict):
+            return written
+        from asql.core.settings import SettingError
+
+        try:
+            filed = _filed(_registry(self._registry), self._sides, self.GROUP)
+        except SettingError:
+            return written  # a key that is no text: refused when it is filed
+        return filed.get(name, written)
+
+    def _take_back(self, name: str, entry: str | None) -> None:
+        """Every key as written that may be the entry `entry` of the mapping
+        `name` (any entry, for None) is not given where it is that."""
+        registry = _registry(self._registry)
+        for side in self._sides:
+            for key, given in side.items():
+                value, of = (
+                    (given.value, given.of)
+                    if isinstance(given, _Unless)
+                    else (given, frozenset())
+                )
+                if (
+                    key not in registry.settings
+                    and isinstance(value, str)
+                    and _may_be(registry, key, name, entry)
+                ):
+                    side[key] = _Unless(value, of | {(name, entry)})
+
+    def _changed(self, name: str, put: dict[str, Any], gone: Collection[str]) -> None:
+        """Record what was done to the mapping `name` through an object read
+        from this view (`_live`), and no more. The entries `put` are one
+        more side that holds only them: an entry not touched means what it
+        did, by key or by mapping. An entry of `gone` is given no longer,
+        by a mapping or by a key of its own."""
+        sides = self._sides
+        for entry in gone:
+            for side in sides:
+                if isinstance(side.get(name), dict):
+                    side[name].pop(entry, None)
+            self._take_back(name, entry)
+        sides[:] = _normal(self._registry, [*sides, {name: put}] if put else sides)
 
     def given(self) -> dict[str, Any]:
         """What differs from the declared defaults, as it was given."""
@@ -695,7 +840,7 @@ class ASQLConfig:
         where = f"{self.path}: " if self.path else "config: "
         for section in _SECTIONS:
             view: SettingsView = getattr(self, section)
-            if view.given() and registry is None:
+            if any(view._written()) and registry is None:
                 registry = _registry(None).extended(self.load_plugins())
             for name, value in view.given().items():
                 assert registry is not None
@@ -774,6 +919,10 @@ def _write(view: SettingsView, key: str, value: Any) -> None:
     (`Registry.filed`). Filed here, with ASQL's settings alone, a key that a
     plugin's longer suffix claims would be ASQL's.
     """
-    under = getattr(view, key, None) if isinstance(value, dict) else None
     (side,) = view._sides  # a section being read: one mapping, as written
+    under = None
+    if isinstance(value, dict):
+        setting = view._declared(key)
+        # What the mapping is given over: the preset's, or the default.
+        under = side.get(key, setting.default if setting is not None else None)
     side[key] = {**under, **value} if isinstance(under, dict) else value

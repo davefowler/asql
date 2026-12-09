@@ -587,13 +587,25 @@ refused when the plugins are loaded.
 
 Settings objects merged before the plugins are known
 (`base.merge_with(override)`) keep what each was given, and read the later
-over the earlier. A mapping read from such an object writes back what is
-done to it, to the setting as it is at that moment:
-`merged.alias_prefixes["count"] = "n"` is the entry from then on. `del
-merged.alias_prefixes["count"]` takes the entry out of the mapping and
-nothing else: where one of the merged objects gave `count_alias_prefix` as
-a key of its own, that is then the entry's value again, not the default. To
-set an entry back, assign it.
+over the earlier. A mapping read from a settings object is what the object
+means: an entry given as a key of its own (`count_alias_prefix`) is in
+`settings.alias_prefixes` as `count`. A key that only a plugin not loaded
+yet could claim is not shown in that plugin's mapping until the plugin is
+known. What is done to the mapping is done to the setting as it is at that
+moment, and nothing more:
+
+- `settings.alias_prefixes["sum"] = "s"` (or `update`, `setdefault`, `|=`)
+  sets that entry. Every other entry keeps its value, whether a key or the
+  mapping gave it.
+- `del settings.alias_prefixes["count"]` (or `pop`, `popitem`, `clear`)
+  removes the entry however it was given, by the mapping, by
+  `count_alias_prefix`, or both: it then has the default. Nothing given
+  earlier for it comes back.
+- `settings.alias_prefixes = {...}` is the whole mapping: no entry is left
+  from a key given before.
+
+A `count_alias_prefix` removed in one of these ways is still given to a
+plugin that turns out to claim the key for a setting of its own.
 
 For any other rule, give a validator. It raises `ValueError` with the reason,
 which the user sees whichever way the value was given; it may return the
