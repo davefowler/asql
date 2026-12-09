@@ -300,8 +300,11 @@ class TestSemanticErrors:
                 "from transactions & user_profiles group by status ( volume )",
                 "ERR-JOIN-AMBIGUOUS-RELATIONSHIP",
                 'Tables "transactions" and "user_profiles" are related several ways '
-                "(buyer, seller)",
-                "Write the join condition with on, naming the key to follow: `on transactions.<key> = user_profiles.<key>`.",
+                "(buyer, seller), each a different join: `on buyer_id` or "
+                "`on seller_id`",
+                "Say which key to follow: `on buyer_id` or `on seller_id`. The "
+                "condition can also be written in full, "
+                "`on transactions.<key> = user_profiles.<key>`.",
                 id="ambiguous-explicit-join",
             ),
             pytest.param(
@@ -338,6 +341,13 @@ class TestSemanticErrors:
         assert excinfo.value.message == message
         assert excinfo.value.diagnostic is not None
         assert excinfo.value.diagnostic.fix == fix
+
+    @pytest.mark.parametrize("key", ["buyer_id", "seller_id"])
+    def test_each_key_an_ambiguous_join_offers_compiles(self, key: str) -> None:
+        sql = _compile(
+            f"from transactions & user_profiles on {key} group by status ( volume )"
+        )
+        assert f"transactions.{key} = user_profiles." in sql.replace('"', "")
 
 
 class TestFanoutFromGraph:
