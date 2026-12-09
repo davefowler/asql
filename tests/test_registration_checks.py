@@ -297,16 +297,40 @@ class TestMisspellingsThatNeverRan:
         asql.transpile("from t", plugins=[plugin])
         assert ran == [1]
 
-    @pytest.mark.parametrize("suffix", ["_alias_prefix", "_prefix", "my_alias_prefix"])
-    def test_entry_suffix_that_another_setting_reads(self, suffix):
+    def test_entry_suffix_that_another_setting_has(self):
         """`SET count_alias_prefix = 'x'` would be an entry of both."""
         plugin = Plugin("p")
-        plugin.setting("labels", {}, entry_suffix=suffix)
+        plugin.setting("labels", {}, entry_suffix="_alias_prefix")
         with pytest.raises(ValueError, match="an entry of both") as raised:
             asql.transpile("from t", plugins=[plugin])
         said = str(raised.value)
         assert "'labels'" in said and "'alias_prefixes'" in said
-        assert repr(suffix) in said and "'_alias_prefix'" in said
+        assert "'_alias_prefix'" in said
+
+    @pytest.mark.parametrize("suffix", ["_prefix", "_my_alias_prefix"])
+    def test_entry_suffix_that_ends_like_another_is_the_longer_ones(self, suffix):
+        """A key is the entry of the setting whose suffix is the longest it
+        ends with: `count_alias_prefix` stays ASQL's beside a plugin's
+        `_prefix`, and `tax_prefix` is the plugin's."""
+        plugin = Plugin("p")
+        plugin.setting("labels", {}, entry_suffix=suffix)
+        registry = asql.ASQL.with_plugins([plugin]).REGISTRY
+        assert registry.entry_setting(f"tax{suffix}") == ("labels", "tax")
+        assert registry.entry_setting("count_alias_prefix") == (
+            "alias_prefixes",
+            "count",
+        )
+        asql.transpile(f"SET tax{suffix} = 'VAT'; from t", plugins=[plugin])
+
+    @pytest.mark.parametrize("first", ["_label", "_big_label"])
+    def test_the_longest_suffix_whichever_was_registered_first(self, first):
+        second = "_big_label" if first == "_label" else "_label"
+        plugin = Plugin("p")
+        for suffix in (first, second):
+            plugin.setting(suffix.strip("_") + "s", {}, entry_suffix=suffix)
+        registry = asql.ASQL.with_plugins([plugin]).REGISTRY
+        assert registry.entry_setting("tax_big_label") == ("big_labels", "tax")
+        assert registry.entry_setting("tax_label") == ("labels", "tax")
 
     def test_entry_suffix_of_its_own(self):
         plugin = Plugin("p")

@@ -161,15 +161,17 @@ _DATE_SUB_UNITS = frozenset({"SECOND", "MINUTE", "HOUR", "DAY", "WEEK"})
 def build_regexp_replace(args: list[t.Any]) -> exp.Expr:
     """`regexp_replace(text, pattern, replacement[, 'flags'])`: every match
     is replaced. A fourth argument that is text is the flags, as DuckDB and
-    PostgreSQL read it (sqlglot's default reads a start position there), so
-    the `'g'` those two write for "every match" reads back as the plain
-    call; other flags are kept (`'gi'`). A number is a position."""
+    PostgreSQL read it (sqlglot's default reads a start position there).
+    `g`, which those two write for "every match", is what the call means
+    already and is not kept: `'g'` reads back as the plain call and `'gi'`
+    as `'i'` (their generators add the one `g`). A number is a position."""
     flags = args[3] if len(args) == 4 else None
     if not (isinstance(flags, exp.Literal) and flags.is_string):
         return exp.RegexpReplace.from_arg_list(args)
     replaced = exp.RegexpReplace(this=args[0], expression=args[1], replacement=args[2])
-    if flags.name != "g":
-        replaced.set("modifiers", flags)
+    others = flags.name.replace("g", "")
+    if others:
+        replaced.set("modifiers", exp.Literal.string(others))
     return replaced
 
 

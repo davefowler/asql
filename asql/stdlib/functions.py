@@ -477,8 +477,8 @@ plugin.builder(
     args=["text", "pattern", "replacement", "flags?"],
     returns="string",
     doc="Replace every match of a regular expression. A fourth argument of "
-    "text is the flags (`'gi'`: every match, ignoring case), as DuckDB and "
-    "PostgreSQL read it.",
+    "text is flags (`'i'`: ignoring case) on DuckDB and PostgreSQL only; "
+    "for every target write the flag in the pattern (`'(?i)[a-z]+'`).",
     example="from users select regexp_replace(phone, '[^0-9]+', '') as digits",
 )
 plugin.function_parser(

@@ -60,6 +60,29 @@ TARGET_INTERVAL_NEEDS_TYPE = plugin.diagnostic(
     ),
 )
 
+TARGET_REGEXP_FLAGS = plugin.diagnostic(
+    "ERR-TARGET-REGEXP-FLAGS",
+    title="The target's REGEXP_REPLACE takes no flags argument",
+    message=(
+        "`regexp_replace(..., '{flags}')`: {target}'s REGEXP_REPLACE does not "
+        "take flags as its fourth argument"
+    ),
+    fix=(
+        "Write the flag in the pattern, which every engine reads: "
+        "`regexp_replace(name, '(?i)[a-z]+', '')` ignores case."
+    ),
+    doc=(
+        "A fourth argument of text is the flags on DuckDB and PostgreSQL. "
+        "Other engines read that argument as the position to start at "
+        "(Snowflake, MySQL, Oracle), take three arguments (BigQuery), or "
+        "have no flags at all, so the same SQL fails there or runs without "
+        "the flag. A flag at the start of the pattern (`(?i)` to ignore "
+        "case, `(?s)` for a dot that matches a newline) means the same on "
+        "all of them. `'g'` alone is not a flag: `regexp_replace` replaces "
+        "every match on every target."
+    ),
+)
+
 TARGET_NO_DATE_SPINE = plugin.diagnostic(
     "ERR-TARGET-NO-DATE-SPINE",
     title="The target dialect cannot generate a date spine",

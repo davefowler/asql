@@ -580,8 +580,9 @@ mine.setting("labels", {}, entry_suffix="_label")
 
 The value of an entry set this way is text. ASQL's own `count_alias_prefix`
 is the entry `count` of `alias_prefixes` by the same declaration. A key is
-the entry of one setting: a suffix that another setting has, or that ends
-with another's or is the end of it (`_prefix` beside `_alias_prefix`), is
+the entry of one setting: the one whose suffix is the longest the key ends
+with (beside a plugin's `_prefix`, `count_alias_prefix` is still ASQL's and
+`tax_prefix` is the plugin's). A suffix another setting already has is
 refused when the plugins are loaded.
 
 For any other rule, give a validator. It raises `ValueError` with the reason,
@@ -813,7 +814,7 @@ failure raises `PluginCheckError` naming each example and what went wrong.
 
 Two plugins, or a plugin and the standard library, cannot register the same
 function name, step keyword, operator spelling, pass name or setting, nor
-two settings an `entry_suffix` one key would match. The
+two settings the same `entry_suffix`. The
 error names both owners and is raised when the plugins are loaded, not when a
 query happens to hit the clash.
 

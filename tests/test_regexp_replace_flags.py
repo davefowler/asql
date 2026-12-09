@@ -16,6 +16,7 @@ import sqlglot
 from sqlglot import exp
 
 import asql
+from asql.errors import ASQLError
 
 TARGETS = ["duckdb", "postgres", "snowflake", "bigquery", "mysql"]
 
@@ -78,7 +79,8 @@ def test_a_global_flag_is_what_the_call_already_means() -> None:
 def test_other_flags_are_flags_not_a_position() -> None:
     call = _call("from t select regexp_replace(a, 'x', 'y', 'gi') as b")
     assert call.args.get("position") is None
-    assert call.args["modifiers"].name == "gi"
+    # `g` is what the call means already; `i` is the flag.
+    assert call.args["modifiers"].name == "i"
     (sql,) = asql.transpile("from t select regexp_replace(a, 'x', 'y', 'gi') as b")
     con = duckdb.connect()
     con.sql("create table t as select 'XxX' as a")
@@ -89,3 +91,106 @@ def test_a_number_is_still_a_position() -> None:
     call = _call("from t select regexp_replace(a, 'x', 'y', 2) as b")
     assert call.args["position"].name == "2"
     assert call.args.get("modifiers") is None
+
+
+# -- flags, by target ----------------------------------------------------------
+#
+# The rule: `g` says what the call already means and is never a flag of its
+# own. Any other flag is written where the target takes flags in that
+# argument (DuckDB, PostgreSQL), with one `g`. Every other target reads a
+# fourth argument as a position, or has no flags: the query is refused, and
+# the fix (the flag written in the pattern) compiles everywhere.
+
+TAKE_FLAGS = ["duckdb", "postgres"]
+OTHERS = [
+    "snowflake",
+    "mysql",
+    "bigquery",
+    "sqlite",
+    "redshift",
+    "trino",
+    "spark",
+    "databricks",
+    "tsql",
+    "oracle",
+    "clickhouse",
+]
+FLAGS = ["i", "gi", "ig", "m", "gim"]
+
+
+def _flags(sql: str, target: str) -> str | None:
+    call = sqlglot.parse_one(sql, read=target).find(exp.RegexpReplace)
+    assert call is not None
+    assert len(call.expressions) == 0 and call.args.get("position") is None, sql
+    modifiers = call.args.get("modifiers")
+    return modifiers.name if modifiers is not None else None
+
+
+@pytest.mark.parametrize("target", [*TAKE_FLAGS, *OTHERS])
+def test_the_global_flag_alone_compiles_everywhere_as_the_plain_call(
+    target: str,
+) -> None:
+    assert asql.transpile(
+        "from t select regexp_replace(a, 'x', 'y', 'g') as b", write=target
+    ) == asql.transpile("from t select regexp_replace(a, 'x', 'y') as b", write=target)
+
+
+@pytest.mark.parametrize("flags", FLAGS)
+@pytest.mark.parametrize("target", TAKE_FLAGS)
+def test_flags_are_written_once_where_the_target_takes_them(
+    target: str, flags: str
+) -> None:
+    (sql,) = asql.transpile(
+        f"from t select regexp_replace(a, 'x', 'y', '{flags}') as b", write=target
+    )
+    written = _flags(sql, target)
+    assert written is not None
+    assert sorted(written) == sorted(set(flags) | {"g"}), sql
+
+
+@pytest.mark.parametrize("flags", FLAGS)
+@pytest.mark.parametrize("target", OTHERS)
+def test_flags_are_refused_where_the_argument_is_not_flags(
+    target: str, flags: str
+) -> None:
+    with pytest.raises(ASQLError) as refused:
+        asql.transpile(
+            f"from t select regexp_replace(a, 'x', 'y', '{flags}') as b", write=target
+        )
+    assert refused.value.code == "ERR-TARGET-REGEXP-FLAGS"
+    diagnostic = refused.value.diagnostic
+    assert diagnostic is not None and diagnostic.fix is not None
+    assert target in diagnostic.message
+    assert "(?i)" in diagnostic.fix
+
+
+@pytest.mark.parametrize("target", [*TAKE_FLAGS, *OTHERS])
+def test_the_flag_in_the_pattern_compiles_everywhere(target: str) -> None:
+    (sql,) = asql.transpile(
+        "from t select regexp_replace(a, '(?i)x', 'y') as b", write=target
+    )
+    assert "(?i)x" in sql
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "regexp_replace(a, 'x', 'y', 'i')",
+        "regexp_replace(a, 'x', 'y', 'gi')",
+        "regexp_replace(a, '(?i)x', 'y')",
+    ],
+)
+def test_ignoring_case_replaces_every_match_on_duckdb_and_postgres(call: str) -> None:
+    from asql.testing.executors import EXECUTORS, get_available_executors
+
+    for target in TAKE_FLAGS:
+        if target not in get_available_executors():
+            continue
+        executor = EXECUTORS[target]()
+        executor.setup()
+        try:
+            executor.create_table("t", {"a": "TEXT"}, [("XxAx",)])
+            (sql,) = asql.transpile(f"from t select {call} as b", write=target)
+            assert executor.execute(sql) == [("yyAy",)], sql
+        finally:
+            executor.teardown()

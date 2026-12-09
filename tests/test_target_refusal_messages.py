@@ -84,3 +84,44 @@ def test_the_casts_the_interval_message_shows_compile(
 def test_another_refusal_keeps_the_general_code() -> None:
     diagnostic = _refused("from orders sample 10%", "mysql")
     assert diagnostic.code == "ERR-TARGET-UNSUPPORTED"
+
+
+class TestSeveralRefusalsInOneQuery:
+    """sqlglot reports everything it could not write at once. One kind of
+    refusal has its own code; several kinds are all named, under the general
+    code, each with what ASQL says about it."""
+
+    def test_the_same_refusal_twice_is_that_refusal(self) -> None:
+        diagnostic = _refused(
+            "from orders select order_date + 7 days as due, shipped + 2 days as s",
+            "sqlite",
+        )
+        assert diagnostic.code == "ERR-TARGET-INTERVAL-NEEDS-TYPE"
+
+    @pytest.mark.parametrize(
+        ("query", "also"),
+        [
+            ("from orders select order_date + 7 days as due sample 10%", "TABLESAMPLE"),
+            (
+                "from orders pivot sum(amount) by region values ('a', 'b') "
+                "select *, d + 7 days as due",
+                "PIVOT",
+            ),
+        ],
+    )
+    def test_an_interval_beside_another_refusal_hides_neither(
+        self, query: str, also: str
+    ) -> None:
+        diagnostic = _refused(query, "sqlite")
+        assert diagnostic.code == "ERR-TARGET-UNSUPPORTED"
+        assert also in diagnostic.message
+        assert "::date" in diagnostic.message
+        assert "annotate_types" not in diagnostic.message
+
+    def test_a_pivot_beside_an_interval_names_the_rewrite_of_both(self) -> None:
+        diagnostic = _refused(
+            "from orders pivot sum(amount) by region values ('a', 'b') "
+            "select *, d + 7 days as due",
+            "sqlite",
+        )
+        assert "case when" in diagnostic.message

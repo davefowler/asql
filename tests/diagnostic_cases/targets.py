@@ -17,6 +17,10 @@ CASES: dict[str, dict[str, object]] = {
         "sql": "from orders select order_date + 7 days as due",
         "write": "sqlite",
     },
+    "ERR-TARGET-REGEXP-FLAGS": {
+        "sql": "from users select regexp_replace(name, 'a', 'b', 'i') as n",
+        "write": "snowflake",
+    },
     "ERR-TARGET-NO-DATE-SPINE": {
         "sql": "from orders spine by month(created_at) (count(*) as n)",
         "write": "mysql",

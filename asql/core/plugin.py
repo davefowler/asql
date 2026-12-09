@@ -1247,12 +1247,17 @@ class Registry:
     def entry_setting(self, key: str) -> tuple[str, str] | None:
         """`count_alias_prefix` → `("alias_prefixes", "count")`: the mapping
         setting `key` is the flat spelling of one entry of, and the entry
-        (`Setting.entry_suffix`). None for any other key."""
+        (`Setting.entry_suffix`). Where the key ends with the suffix of
+        several (`_prefix` and `_alias_prefix`), it is the entry of the
+        longest. None for any other key."""
+        found: tuple[str, str] | None = None
+        longest = 0
         for name, setting in self.settings.items():
             suffix = setting.entry_suffix
-            if suffix and key.endswith(suffix) and len(key) > len(suffix):
-                return name, key[: -len(suffix)]
-        return None
+            if suffix and key.endswith(suffix) and len(suffix) > longest:
+                if len(key) > len(suffix):
+                    found, longest = (name, key[: -len(suffix)]), len(suffix)
+        return found
 
 
 def _check_operator_spelling(words: str) -> None:
@@ -1297,20 +1302,20 @@ def _check_function_name(written: str, function: FunctionDef, plugin: str) -> No
 def _check_entry_suffixes(
     setting: Setting, plugin: str, seen: list[tuple[Setting, str]]
 ) -> None:
-    """One key cannot be the entry of two settings: a suffix that is, or
-    ends with, another's would read every key of the longer one twice."""
+    """One key cannot be the entry of two settings. Two that have the same
+    suffix would both read every key; one whose suffix ends with another's
+    is no clash, as a key is the entry of the longest suffix it ends with
+    (`Registry.entry_setting`)."""
     suffix = setting.entry_suffix
     if not suffix:
         return
     for other, owner in seen:
-        if suffix.endswith(other.entry_suffix) or other.entry_suffix.endswith(suffix):
-            longer = max(suffix, other.entry_suffix, key=len)
+        if suffix == other.entry_suffix:
             raise ValueError(
-                f"setting {setting.name!r} (plugin {plugin!r}) has "
-                f"entry_suffix={suffix!r} and setting {other.name!r} (plugin "
-                f"{owner!r}) has entry_suffix={other.entry_suffix!r}: a key "
-                f"such as `x{longer}` would be an entry of both. Give "
-                f"{setting.name!r} a suffix of its own."
+                f"setting {setting.name!r} (plugin {plugin!r}) and setting "
+                f"{other.name!r} (plugin {owner!r}) both have "
+                f"entry_suffix={suffix!r}: a key such as `x{suffix}` would be "
+                f"an entry of both. Give {setting.name!r} a suffix of its own."
             )
     seen.append((setting, plugin))
 

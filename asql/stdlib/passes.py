@@ -52,6 +52,7 @@ from asql.stdlib.targets import (
     date_parts,
     distinct_on,
     qualify,
+    regexp_flags,
     row_number_helper,
     unnest,
 )
@@ -238,6 +239,12 @@ _compile(
     "try_cast",
     lambda ast, ctx: casts.reject_try_cast(ast, ctx.target or ""),
     targets=list(casts.NO_TRY_CAST),
+)
+# Flags as REGEXP_REPLACE's fourth argument are DuckDB's and PostgreSQL's.
+_compile(
+    "regexp_flags",
+    lambda ast, ctx: regexp_flags.reject_regexp_flags(ast, ctx.target or ""),
+    skip_targets=list(regexp_flags.TAKE_FLAGS),
 )
 # After spine, whose COUNT rewrite must not look like an alias reference.
 _compile(

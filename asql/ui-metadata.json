@@ -692,7 +692,7 @@
     "string": {
       "regexp_replace": {
         "label": "regexp replace",
-        "description": "Replace every match of a regular expression. A fourth argument of text is the flags (`'gi'`: every match, ignoring case), as DuckDB and PostgreSQL read it.",
+        "description": "Replace every match of a regular expression. A fourth argument of text is flags (`'i'`: ignoring case) on DuckDB and PostgreSQL only; for every target write the flag in the pattern (`'(?i)[a-z]+'`).",
         "args": [
           "text",
           "pattern",

@@ -755,6 +755,13 @@ An ordering carried through a stage on a dialect without `* EXCLUDE`. A step tha
 - Message: The rows are sorted by `{key}`, which the rows of the next step do not have under that name, so it is carried in a column of its own; {target} cannot leave that column out of `*` without a schema
 - Fix: Pass `schema=`, or list the columns in a `select` before the step, or sort by a column the rows keep (`select ..., customers.name as customer order by customer`).
 
+### ERR-TARGET-REGEXP-FLAGS
+
+The target's REGEXP_REPLACE takes no flags argument. A fourth argument of text is the flags on DuckDB and PostgreSQL. Other engines read that argument as the position to start at (Snowflake, MySQL, Oracle), take three arguments (BigQuery), or have no flags at all, so the same SQL fails there or runs without the flag. A flag at the start of the pattern (`(?i)` to ignore case, `(?s)` for a dot that matches a newline) means the same on all of them. `'g'` alone is not a flag: `regexp_replace` replaces every match on every target.
+
+- Message: `regexp_replace(..., '{flags}')`: {target}'s REGEXP_REPLACE does not take flags as its fourth argument
+- Fix: Write the flag in the pattern, which every engine reads: `regexp_replace(name, '(?i)[a-z]+', '')` ignores case.
+
 ### ERR-TARGET-STAR-DUPLICATE-COLUMN
 
 Two columns of one name under a `*` the dialect has to list. A dialect without `QUALIFY` (PostgreSQL, MySQL, SQLite) computes the row number of `per ... first by`, `deduplicate by` and `sample ... per` in a column of a subquery, and one without `DISTINCT ON` does the same for `distinct on`. The query around it lists the columns to return by name, so that the row number is not one of them. After a join, `*` can hold two columns of one name (`orders.id` and `customers.id`), and a name that means two columns cannot be read from the subquery.
