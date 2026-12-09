@@ -57,67 +57,6 @@ from asql.stdlib.targets.qualify import has_qualify
 _QUALIFY_STEPS = "`per ... first by`, `deduplicate by`, `sample ... per` or `qualify`"
 _STAR_MODIFIERS = ("except_", "except", "rename", "replace")
 _LOWER_CASE_NAME = re.compile(r"[a-z_][a-z0-9_]*")
-# Words no target that raises unquoted names takes as a bare column: those
-# reserved by both Oracle and Snowflake (their documented lists). A target
-# whose generator has a list of its own (`RESERVED_KEYWORDS`) adds it.
-_RESERVED = frozenset(
-    [
-        "all",
-        "alter",
-        "and",
-        "any",
-        "as",
-        "between",
-        "by",
-        "check",
-        "column",
-        "connect",
-        "create",
-        "current",
-        "delete",
-        "distinct",
-        "drop",
-        "else",
-        "exists",
-        "for",
-        "from",
-        "grant",
-        "group",
-        "having",
-        "in",
-        "increment",
-        "insert",
-        "intersect",
-        "into",
-        "is",
-        "like",
-        "minus",
-        "not",
-        "null",
-        "of",
-        "on",
-        "or",
-        "order",
-        "revoke",
-        "row",
-        "rows",
-        "select",
-        "set",
-        "start",
-        "table",
-        "then",
-        "to",
-        "trigger",
-        "union",
-        "unique",
-        "update",
-        "values",
-        "view",
-        "whenever",
-        "where",
-        "with",
-    ]
-)
 
 
 @lru_cache(maxsize=64)
@@ -140,36 +79,40 @@ def _raises_case(target: str) -> bool:
     return strategy is NormalizationStrategy.UPPERCASE
 
 
-@lru_cache(maxsize=64)
-def _reserved(target: str) -> frozenset[str]:
-    """The words `target` does not read as a bare column name."""
-    try:
-        own = Dialect.get_or_raise(target).generator_class.RESERVED_KEYWORDS
-    except ValueError:
-        own = set()
-    return _RESERVED | {word.lower() for word in own}
-
-
 def schema_column(spelling: str, target: str) -> exp.Identifier:
-    r"""The identifier of a column the schema spells `spelling`, for
-    `target`: the name as spelled, quoted, so that a reserved word
-    (`group`), capitals (`CreatedAt`) and a space (`some col`) all name the
-    column the database has.
+    """The identifier of a column the schema spells `spelling` and the
+    query does not name, for `target`: the name as spelled, quoted, so that
+    a reserved word (`group`), capitals (`CreatedAt`) and a space (`some
+    col`) all name the column the database has.
 
     A target that reads unquoted names in upper case is the exception for a
-    name written in lower case: `id` there is the column `ID`, which the
-    quoted `"id"` is not, so it is quoted as the target reads it. Not a
-    reserved word (`group`): that is a column there only if it was created
-    quoted, so the schema's spelling is its name, and it is what the query's
-    own reference to the column (`per \`group\``, written `"group"`) reads.
+    name written in lower case. Whether the database has `id` as `ID`
+    (created unquoted) or as `id` (created quoted) a lower-case spelling
+    cannot say; it is taken as what an unquoted `id` reads there, `ID`, and
+    quoted, so that a reserved word is a name as well. A column that was
+    created quoted in lower case is named by the query (`_as_written`), or
+    spelled in the schema with what tells it apart.
     """
-    if (
-        _raises_case(target)
-        and _LOWER_CASE_NAME.fullmatch(spelling)
-        and spelling not in _reserved(target)
-    ):
+    if _raises_case(target) and _LOWER_CASE_NAME.fullmatch(spelling):
         spelling = spelling.upper()
     return exp.to_identifier(spelling, quoted=True)
+
+
+def _as_written(root: exp.Expr) -> dict[str, exp.Identifier]:
+    """The identifier each column the statement names is written with, by
+    its name in lower case: the first reference to it.
+
+    A list of columns the pass writes names a column the query names with
+    this identifier, text and quoting, and not with one made here: the
+    generator then prints both the same way, so a statement cannot name one
+    column two ways (`"DATE"` in the list beside `PARTITION BY "date"`).
+    """
+    written: dict[str, exp.Identifier] = {}
+    for column in root.find_all(exp.Column):
+        identifier = column.this
+        if isinstance(identifier, exp.Identifier):
+            written.setdefault(identifier.name.lower(), identifier)
+    return written
 
 
 def _step(select: exp.Select, target: str) -> str | None:
@@ -227,8 +170,9 @@ def _returned(select: exp.Expr, root: exp.Expr) -> bool:
     and a scalar subquery take one column, and a helper would be a second.
     Only `exists (...)` reads no column of its subquery."""
     node = select
-    while isinstance(node.parent, exp.SetOperation):
-        node = node.parent
+    if isinstance(node.parent, exp.SetOperation):
+        # The other side of a UNION has to have as many columns.
+        return True
     parent = node.parent
     if parent is None:
         return True
@@ -289,7 +233,12 @@ def _sources(select: exp.Select, table: str | None) -> list[exp.Expr] | None:
     return sources
 
 
-def _listed(select: exp.Select, target: str, schema: t.Any) -> list[exp.Expr] | None:
+def _listed(
+    select: exp.Select,
+    target: str,
+    schema: t.Any,
+    written: dict[str, exp.Identifier],
+) -> list[exp.Expr] | None:
     """The projections of `select` with each `*` written as the columns it
     returns; None when the schema and the statement do not say what they
     are."""
@@ -310,7 +259,10 @@ def _listed(select: exp.Select, target: str, schema: t.Any) -> list[exp.Expr] | 
                 select,
                 relation,
                 schema,
-                named=lambda column: schema_column(column.spelling, target),
+                named=lambda column: (
+                    written.get(column.spelling.lower())
+                    or schema_column(column.spelling, target)
+                ),
             )
             if names is None:
                 return None
@@ -333,8 +285,11 @@ def list_columns_beside_row_number(
     if not target or supports_column_exclude(target):
         return ast
     known = schema if hasattr(schema, "get_table") else None
+    written: dict[str, exp.Identifier] | None = None
     for select, step in _numbered(ast, target):
-        listed = _listed(select, target, known)
+        if written is None:
+            written = _as_written(ast)
+        listed = _listed(select, target, known, written)
         if listed is None:
             raise ASQLDialectError.from_code(
                 TARGET_STAR_NEEDS_SCHEMA,

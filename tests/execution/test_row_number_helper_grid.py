@@ -126,6 +126,18 @@ QUERIES: dict[str, tuple[str, str | None]] = {
         "(from (from ev select id where id = 3) as s per id first by -id) as three",
         "named",
     ),
+    # One side of a UNION has as many columns as the other, whoever reads
+    # the union and however.
+    "per in one side of a union that is read by name": (
+        "from (from ev per user_id first by -id union all from ev) as u "
+        "select u.id, u.`some col`",
+        "qualify",
+    ),
+    "per in one side of a union in an exists": (
+        "from ev where exists "
+        "(from ev as a per user_id first by -id union all from ev as b)",
+        "qualify",
+    ),
     "per in a subquery read through a star": (
         "from (from ev per user_id first by -id) as latest where id > 1",
         "qualify",
@@ -233,21 +245,22 @@ def test_a_query_that_gets_no_helper_is_compiled_as_without_this_pass(
 
 
 def test_a_target_that_raises_unquoted_names_gets_them_raised() -> None:
-    """`id` in a schema for Oracle is the column an unquoted `id` reads,
-    `ID`; a name the schema spells with capitals is that name."""
+    """A column the query names is listed as the query names it (`id`,
+    `user_id`: bare). One it does not name, spelled in lower case, is the
+    column an unquoted name reads on Oracle, quoted: `"GROUP"`. A name the
+    schema spells with capitals is that name. The property over names and
+    targets is `tests/test_row_number_helper_names.py`."""
     (sql,) = asql.transpile(
         "from ev per user_id first by -id", write="oracle", schema=SCHEMA
     )
     assert sql.startswith(
-        'SELECT "ID", "USER_ID", "group", "CreatedAt", "some col", "order" FROM'
+        'SELECT id, user_id, "GROUP", "CreatedAt", "some col", "ORDER" FROM'
     )
 
 
 def test_a_reserved_word_is_listed_as_the_query_itself_writes_it() -> None:
-    r"""`group` cannot be a column there unless it was created quoted, so
-    the schema's lower case is the name; and the query's own reference to
-    it (`per \`group\``) is written `"group"`, which the list has to agree
-    with."""
+    r"""The query's own reference to the column (`per \`group\``) is written
+    `"group"`, and the list writes the same identifier."""
     (sql,) = asql.transpile(
         "from ev per `group` first by -`order`, -id", write="oracle", schema=SCHEMA
     )
