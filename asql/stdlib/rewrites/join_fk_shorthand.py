@@ -8,7 +8,7 @@ Handles two cases:
 from __future__ import annotations
 
 import typing as t
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from sqlglot import exp
@@ -56,22 +56,33 @@ def transform_fk_shorthand(
 
 @dataclass(frozen=True)
 class _Source:
-    """A table in a select's FROM/JOIN chain.
+    r"""A table in a select's FROM/JOIN chain.
 
     `table` is the name the schema knows it by; `alias` is the name the query
-    refers to it by (the same when the table is not aliased).
+    refers to it by (the same when the table is not aliased), and `name`
+    that name as the query wrote it: the identifier a condition names the
+    table with, so that `users as \`Buyer\`` is `"Buyer"` there too.
     """
 
     alias: str
     table: str
+    name: exp.Identifier | None = field(default=None, compare=False)
 
 
 def _source(node: exp.Expr) -> _Source | None:
+    given = node.args.get("alias")
+    name = given.this if isinstance(given, exp.TableAlias) else given
     if isinstance(node, exp.Table):
-        return _Source(alias=node.alias_or_name, table=node.name) if node.name else None
+        if not node.name:
+            return None
+        if not isinstance(name, exp.Identifier):
+            name = node.this if isinstance(node.this, exp.Identifier) else None
+        return _Source(alias=node.alias_or_name, table=node.name, name=name)
     # A subquery has no schema table: its alias is the only name it has.
     alias = node.alias_or_name
-    return _Source(alias=alias, table=alias) if alias else None
+    if not isinstance(name, exp.Identifier):
+        name = None
+    return _Source(alias=alias, table=alias, name=name) if alias else None
 
 
 def _resolve_select_joins(
@@ -363,10 +374,22 @@ def _hinted_by_role(
     return None
 
 
-def _on_clause(condition: JoinCondition) -> exp.EQ:
+def _on_clause(condition: JoinCondition, sources: list[_Source]) -> exp.EQ:
+    """`condition` as an expression, each table named by the identifier the
+    query gave it (`_Source.name`), quoting and all."""
+
+    def column(name: str, table: str) -> exp.Column:
+        written = next(
+            (source.name for source in sources if source.alias == table), None
+        )
+        return exp.Column(
+            this=exp.to_identifier(name),
+            table=written.copy() if written is not None else exp.to_identifier(table),
+        )
+
     return exp.EQ(
-        this=exp.column(condition.left_column, condition.left_table),
-        expression=exp.column(condition.right_column, condition.right_table),
+        this=column(condition.left_column, condition.left_table),
+        expression=column(condition.right_column, condition.right_table),
     )
 
 
@@ -388,13 +411,25 @@ def _expand_fk_shorthand(
     owner_id` points `owner_id` at `owner.id`.
     """
     condition = None
-    if any(_same(left.table, right.table) for left in scope) and (
-        schema or infer_join_keys
+    if (
+        any(_same(left.table, right.table) for left in scope)
+        and fk_col.lower() == f"{_role(right)}_id"
+        and (schema or infer_join_keys)
     ):
-        # A table that is in the query already: the column named after its
-        # role is the role's, before any table in the chain is asked whose
-        # key it could be (`_auto_infer_join_condition` says why).
-        condition = _hinted_by_role(scope, right, schema, fk_col)
+        # A table that is in the query already, and the column named after
+        # the role it was given: the role's, before any table in the chain
+        # is asked whose key it could be (`_auto_infer_join_condition` says
+        # why). Not where the schema says the column refers elsewhere.
+        condition = _hinted_by_role(
+            [
+                left
+                for left in scope
+                if not _points_elsewhere(schema, left.table, fk_col, right.table)
+            ],
+            right,
+            schema,
+            fk_col,
+        )
     if condition is None and schema:
         condition = _from_schema(
             scope, right, schema, fk_col, (*_RELATIONSHIPS, "column_detection")
@@ -410,7 +445,7 @@ def _expand_fk_shorthand(
             left=left.alias,
             right=right.alias,
         )
-    join.set("on", _on_clause(condition))
+    join.set("on", _on_clause(condition, [*scope, right]))
 
 
 def _auto_infer_join_condition(
@@ -422,25 +457,30 @@ def _auto_infer_join_condition(
 ) -> None:
     """Infer the join condition when no ON clause is provided.
 
-    Asked in this order, and the first answer is the condition:
+    Without a role alias the rule is one:
 
-    1. a relationship of the schema on the key the alias names (`& users as
-       buyer` → `buyer_id`);
-    2. a relationship the schema declares between the tables, which no
-       guess replaces;
-    3. with `infer_join_keys`, the column `<role>_id` (`_role_key`);
-    4. a relationship the schema inferred from its column names;
-    5. with `infer_join_keys`, the column `<table>_id` (`_table_key`).
+    - a relationship of the schema, declared or inferred alike, with the
+      previous table in the chain; when it has none, with an earlier table,
+      and two earlier tables having one is an error, not a choice
+      (`_from_schema`);
+    - then, with `infer_join_keys`, the column `<table>_id` of the nearest
+      table that has one (`_table_key`).
+
+    A role alias (`& users as buyer`) adds its own column on top of that:
+
+    - a relationship of the schema on `buyer_id`, or under the role's name,
+      is the condition, before the rule above is asked;
+    - with `infer_join_keys`, the column `buyer_id` is a guess: it never
+      replaces a relationship the schema declares, and comes before one the
+      schema only inferred, or an ambiguity.
 
     A table that is in the query already (`& users & users as manager`) is
-    asked 1 and 3 only, the role's column: a relationship to the table, or a
+    asked for the role's column only: a relationship to the table, or a
     `<table>_id` column, of whichever table in the chain, is what its first
     copy joined on, and a second join on it would return the first again.
 
     Anything else is an error: a join with no condition would silently
-    become a cross join. Several declared relationships and no role to
-    choose one by is an error too, unless the role names a column of its
-    own.
+    become a cross join.
     """
     copy_of = next((left for left in scope if _same(left.table, right.table)), None)
     condition = _declared_on_role(scope, right, schema) if schema else None
@@ -449,26 +489,29 @@ def _auto_infer_join_condition(
             condition = _guessed(scope, right, schema, _role_key)
         if condition is None:
             raise _no_relationship(join, copy_of, right, schema, infer_join_keys)
-        join.set("on", _on_clause(condition))
+        join.set("on", _on_clause(condition, [*scope, right]))
         return
+    related: JoinCondition | None = None
     ambiguous: ASQLResolutionError | None = None
     if condition is None and schema:
         try:
-            condition = _from_schema(scope, right, schema, None, ("explicit",))
+            related = _from_schema(scope, right, schema, None, _RELATIONSHIPS)
         except ASQLResolutionError as error:
             ambiguous = error
+        if related is not None and related.source == "explicit":
+            condition = related
     if condition is None and infer_join_keys:
         condition = _guessed(scope, right, schema, _role_key)
     if condition is None and ambiguous:
         raise ambiguous
-    if condition is None and schema:
-        condition = _from_schema(scope, right, schema, None, ("inferred",))
+    if condition is None:
+        condition = related
     if condition is None and infer_join_keys:
         condition = _guessed(scope, right, schema, _table_key)
 
     if condition is None:
         raise _no_relationship(join, scope[0], right, schema, infer_join_keys)
-    join.set("on", _on_clause(condition))
+    join.set("on", _on_clause(condition, [*scope, right]))
 
 
 def _no_relationship(
@@ -496,13 +539,18 @@ def _no_relationship(
         )
     elif keys:
         example = f"{left.alias}.{keys[0]} = {right.alias}.id"
+        # The key the convention would give is the role's or the table's.
+        convention = (
+            f"`{keys[0]}`, after the role `{right.alias}`"
+            if role and keys[0] == f"{role}_id"
+            else "the `<table>_id` naming convention"
+        )
         reason = f"the naming convention would give `{example}`"
         if not infer_join_keys:
             reason += ", and `infer_join_keys` is off"
             setting = (
-                " To guess keys from the `<table>_id` naming convention "
-                "instead, enable `infer_join_keys` "
-                "(`SET infer_join_keys = true`)."
+                f" To guess the key from the name instead ({convention}), "
+                "enable `infer_join_keys` (`SET infer_join_keys = true`)."
             )
     elif _same(left.table, right.table):
         example = f"{left.alias}.<column> = {right.alias}.id"

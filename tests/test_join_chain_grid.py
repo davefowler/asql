@@ -3,9 +3,14 @@ already in the query, case by case.
 
 What the spec says (§7.3, and ERR-JOIN-AMBIGUOUS-LEFT):
 
-- In `from a & b & c` the new table joins the previous one when something
-  relates them; when nothing does, the earlier tables are asked, and two of
-  them with a declared relationship is refused, not guessed between.
+- In `from a & b & c` the new table joins the previous one when the schema
+  relates them, by a relationship it declares or one it inferred from the
+  column names alike. Only when it does not are the earlier tables asked,
+  and two of them related to the new table is refused, not guessed between.
+  A relationship of an earlier table never replaces one of the previous
+  table, whichever kind each is.
+- With `infer_join_keys` and nothing in the schema, the `<table>_id` column
+  of the nearest table that has one.
 - A table that is already in the query (`& users & users as manager`) joins
   on the role's column only: a relationship or a `<table>_id` column of any
   table in the chain is to the table, which the first copy of it already
@@ -73,6 +78,43 @@ THREE: tuple[Tables, Declared] = (
         ("tickets", "order_id", "orders"),
         ("notes", "ticket_id", "tickets"),
     ],
+)
+# The same shapes with the relationships `Schema.infer_relationships` adds
+# from the column names (loading a schema file runs it): `notes.user_id`
+# is then an inferred relationship to `users`.
+NOTES: Tables = {
+    "orders": ["id", "user_id"],
+    "notes": ["id", "order_id", "user_id"],
+    "users": ["id", "name"],
+}
+DECLARED_EARLIER_INFERRED_PREVIOUS: tuple[Tables, Declared] = (
+    NOTES,
+    [("orders", "user_id", "users"), ("notes", "order_id", "orders")],
+)
+DECLARED_PREVIOUS_INFERRED_EARLIER: tuple[Tables, Declared] = (
+    NOTES,
+    [("notes", "user_id", "users"), ("notes", "order_id", "orders")],
+)
+INFERRED_BOTH: tuple[Tables, Declared] = (NOTES, [("notes", "order_id", "orders")])
+INFERRED_EARLIER_ONLY: tuple[Tables, Declared] = (
+    {**NOTES, "notes": ["id", "order_id"]},
+    [("notes", "order_id", "orders")],
+)
+THREE_AND_AN_INFERRED: tuple[Tables, Declared] = (
+    {**THREE[0], "notes": ["id", "ticket_id", "user_id"]},
+    THREE[1],
+)
+INFERRED = (
+    DECLARED_EARLIER_INFERRED_PREVIOUS,
+    DECLARED_PREVIOUS_INFERRED_EARLIER,
+    INFERRED_BOTH,
+    INFERRED_EARLIER_ONLY,
+    THREE_AND_AN_INFERRED,
+)
+NOTES_CHAIN = "from orders & notes & users select orders.id as o, users.id as m"
+NOTES_SQL = (
+    "SELECT orders.id, users.id FROM orders JOIN notes ON notes.order_id = orders.id "
+    "JOIN users ON {on}"
 )
 NONE = None
 
@@ -256,6 +298,72 @@ CASES = [
         False,
         "orders.manager_id = manager.id",
     ),
+    Case(
+        "the column named is another copy's role, and declared to another table",
+        (
+            {
+                "users": ["id", "note_id"],
+                "notes": ["id", "owner_id", "manager_id"],
+            },
+            [("users", "note_id", "notes"), ("notes", "manager_id", "users")],
+        ),
+        "from users & notes as manager & notes as owner on manager_id "
+        "select users.id as o, owner.id as m",
+        False,
+        "owner.manager_id = users.id",
+    ),
+    # -- declared and inferred relationships in one chain -------------------------
+    Case(
+        "inferred of the previous table, declared of an earlier one",
+        DECLARED_EARLIER_INFERRED_PREVIOUS,
+        NOTES_CHAIN,
+        False,
+        "notes.user_id = users.id",
+        NOTES_SQL.format(on="notes.user_id = users.id"),
+    ),
+    Case(
+        "the same, with the setting",
+        DECLARED_EARLIER_INFERRED_PREVIOUS,
+        NOTES_CHAIN,
+        True,
+        "notes.user_id = users.id",
+    ),
+    Case(
+        "declared of the previous table, inferred of an earlier one",
+        DECLARED_PREVIOUS_INFERRED_EARLIER,
+        NOTES_CHAIN,
+        False,
+        "notes.user_id = users.id",
+    ),
+    Case(
+        "inferred of both: the previous table's",
+        INFERRED_BOTH,
+        NOTES_CHAIN,
+        False,
+        "notes.user_id = users.id",
+    ),
+    Case(
+        "inferred of the earlier table only",
+        INFERRED_EARLIER_ONLY,
+        NOTES_CHAIN,
+        False,
+        "orders.user_id = users.id",
+        NOTES_SQL.format(on="orders.user_id = users.id"),
+    ),
+    Case(
+        "four tables: the previous one's inferred, not an ambiguity of the earlier",
+        THREE_AND_AN_INFERRED,
+        "from orders & tickets & notes & users select orders.id as o, users.id as m",
+        False,
+        "notes.user_id = users.id",
+    ),
+    Case(
+        "four tables, with the setting",
+        THREE_AND_AN_INFERRED,
+        "from orders & tickets & notes & users select orders.id as o, users.id as m",
+        True,
+        "notes.user_id = users.id",
+    ),
     # -- tables that are not copies --------------------------------------------
     Case(
         "the previous table, when both earlier ones are related",
@@ -324,6 +432,8 @@ def _settings(case: Case) -> dict[str, t.Any]:
                 ],
             }
         )
+        if case.schema in INFERRED:
+            settings["schema"].infer_relationships()
     return settings
 
 
@@ -336,7 +446,7 @@ def con() -> t.Iterator[duckdb.DuckDBPyConnection]:
         "orders": ["user_id", "manager_id", "owner_id"],
         "users": ["manager_id", "mentor_id"],
         "tickets": ["order_id", "user_id"],
-        "notes": ["ticket_id"],
+        "notes": ["ticket_id", "order_id", "user_id"],
     }
     seed = 0
     for table, keys in columns.items():

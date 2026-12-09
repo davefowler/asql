@@ -289,3 +289,28 @@ class TestAnAliasThatOnlyTellsTablesApart:
         assert conditions(
             "from orders & order_items as items", infer_join_keys=True
         ) == ["orders.order_item_id = items.id"]
+
+
+class TestTheRefusalNamesTheConventionItMeans:
+    def test_a_role_key_is_not_called_the_table_s(self) -> None:
+        schema = {
+            "tables": {
+                "orders": {"columns": ["id", "user_id"]},
+                "users": {"columns": ["id", "manager_id"]},
+            },
+            "relationships": [
+                {"from_table": "orders", "from_column": "user_id", "to_table": "users"}
+            ],
+        }
+        diagnostic = no_relationship(
+            "from orders & users & users as manager", schema=schema
+        )
+        assert diagnostic.fix is not None
+        assert "users.manager_id = manager.id" in diagnostic.fix
+        assert "<table>_id" not in diagnostic.fix
+        assert "after the role `manager`" in diagnostic.fix
+
+    def test_a_table_key_is(self) -> None:
+        diagnostic = no_relationship("from orders & users")
+        assert diagnostic.fix is not None
+        assert "<table>_id" in diagnostic.fix

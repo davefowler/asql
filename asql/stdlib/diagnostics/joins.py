@@ -44,9 +44,13 @@ JOIN_AMBIGUOUS_LEFT = plugin.diagnostic(
     fix="Write the condition you mean after '{table}': {options}.",
     doc=(
         "In `from a & b & c` the new table is joined to the previous one when "
-        "the schema relates them. When it does not, the earlier tables are "
-        "tried; if two of them qualify, ASQL does not pick one, because the two "
-        "joins return different rows."
+        "the schema relates them, by a relationship it declares or one it "
+        "inferred from the column names alike; a relationship of an earlier "
+        "table never replaces it. When the previous table has none, the "
+        "earlier tables are tried; if two of them qualify, ASQL does not pick "
+        "one, because the two joins return different rows. A role alias "
+        "with a column of its own (`& users as owner`, `owner_id`) says "
+        "which."
     ),
 )
 

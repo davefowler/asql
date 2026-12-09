@@ -1,7 +1,9 @@
 """The key a join without a condition is given, over every combination of
 what can decide it.
 
-The rules, in the order they are asked:
+One earlier table and the table joined, so the chain rule (the previous
+table first, `tests/test_join_chain_grid.py`) has one table to ask. What
+is asked of it, in this order:
 
 1. A relationship the schema declares on `<role>_id` to the joined table,
    where the role is the singular of the alias the table was given.
@@ -15,7 +17,7 @@ The rules, in the order they are asked:
 4. A relationship the schema infers from the names of its columns
    (`Schema.infer_relationships`, which loading a file runs).
 5. With `infer_join_keys`, `<table>_id`. Never for a table joined to
-   itself, which would join each row to itself.
+   itself, which is asked 1 and 3 only.
 
 Each case is compiled and its condition compared with the one the rules
 give. Chains of more than two tables, and the rows a join returns, are in

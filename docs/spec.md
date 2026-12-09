@@ -1111,23 +1111,31 @@ from opportunities &? users as owner
   select opportunities.amount, owner.name, owner.email
 ```
 
-An alias can say which role the table plays, and then names the key of a
-join written without `on`: `users as owner` joins on
-`opportunities.owner_id = owner.id`. What decides, in this order:
+A join written without `on` takes its condition from the tables already in
+the query, the nearest first. In `from a & b & c`, `c` joins `b` when the
+schema relates them, by a relationship it declares or one it inferred from
+the column names alike. Only when it does not are the earlier tables asked
+(`a`); two of them related to `c` is an error (`ERR-JOIN-AMBIGUOUS-LEFT`),
+not a choice. A relationship of an earlier table never replaces one of the
+previous table. With `infer_join_keys` and nothing in the schema, the join
+is on the column `<table>_id` of the nearest table that has one.
 
-1. A relationship in the schema on `owner_id` to `users` is used as it is,
-   with no setting.
-2. Any other relationship the schema declares between the two tables is
-   used. A guess from a name never replaces it.
-3. With `infer_join_keys`, the column `owner_id` is a guess from the name.
-   A schema that lists the columns of `opportunities` has to have it, and
-   must not say it refers to another table (`users as customer` does not
-   join on a `customer_id` that points at `customers`). Without such a
-   schema the alias is read as a role when it is a word of three letters or
-   more, without digits, that does not shorten the table's name: `owner`
-   and `manager` are, `u`, `usr`, `c` and `u2` are not.
-4. Otherwise the join is the table's own: a relationship the schema inferred
-   from its column names, or with `infer_join_keys` the column `user_id`.
+An alias can say which role the table plays, and then names a key of its
+own: `users as owner` joins on `opportunities.owner_id = owner.id`. On top
+of the rule above:
+
+1. A relationship in the schema on `owner_id` to `users`, or under the name
+   `owner`, is used as it is, with no setting, from the nearest table that
+   has one.
+2. With `infer_join_keys`, the column `owner_id` is a guess from the name.
+   It never replaces a relationship the schema declares for the join; it
+   comes before one the schema only inferred. A schema that lists the
+   columns of `opportunities` has to have the column, and must not say it
+   refers to another table (`users as customer` does not join on a
+   `customer_id` that points at `customers`). Without such a schema the
+   alias is read as a role when it is a word of three letters or more,
+   without digits, that does not shorten the table's name: `owner` and
+   `manager` are, `u`, `usr`, `c` and `u2` are not.
 
 A table joined to itself (`from users & users as manager`) joins on the
 role's column only, `users.manager_id = manager.id`; `user_id` there would
@@ -1136,7 +1144,7 @@ The same holds for a table that is in the query already, wherever it is in
 the chain: in `from orders & users & users as manager` the second `users`
 is not joined on `orders.user_id`, which the first one took, but on
 `manager_id`, asked of the nearest table that has it (`users`, then
-`orders`), and by rules 1 and 3 only.
+`orders`).
 
 ### 7.4 Explicit Join Conditions
 
