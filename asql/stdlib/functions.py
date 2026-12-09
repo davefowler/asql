@@ -478,7 +478,8 @@ plugin.builder(
     returns="string",
     doc="Replace every match of a regular expression. A fourth argument of "
     "text is flags (`'i'`: ignoring case) on DuckDB and PostgreSQL only; "
-    "for every target write the flag in the pattern (`'(?i)[a-z]+'`).",
+    "elsewhere spell the cases out in the pattern (`'[A-Za-z]+'`), or put "
+    "the flag in it (`'(?i)[a-z]+'`) where the engine documents that.",
     example="from users select regexp_replace(phone, '[^0-9]+', '') as digits",
 )
 plugin.function_parser(

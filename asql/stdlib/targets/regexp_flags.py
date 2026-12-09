@@ -5,8 +5,10 @@ DuckDB and PostgreSQL take flags as the fourth argument. sqlglot prints the
 flags there for every target, and most read that argument as the position to
 start at (Snowflake, MySQL, Oracle), take three arguments only, or have the
 flags dropped (Spark): SQL that fails when it is run, or runs without the
-flag. Those are refused, with the form every engine reads: the flag inside
-the pattern, `(?i)`.
+flag. Those are refused. The advice is a pattern that says what the flag
+would (`[A-Za-z]`), which any regular expression reads; a flag inside the
+pattern (`(?i)`) only for the engines that document one, which Snowflake,
+Oracle and Redshift do not.
 """
 
 from __future__ import annotations

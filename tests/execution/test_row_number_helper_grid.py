@@ -44,7 +44,8 @@ SCHEMA: dict[str, t.Any] = {"tables": {"ev": {"columns": NAMES}}}
 _ROW_NUMBER = "row_number() over (partition by user_id order by -id)"
 
 # The step, the query, and what the helper is for: "qualify" (a QUALIFY
-# with a window), "distinct" (a DISTINCT ON) or None (no helper).
+# with a window), "distinct" (a DISTINCT ON), "named" (either, over a source
+# that names its columns: listed with no schema) or None (no helper).
 QUERIES: dict[str, tuple[str, str | None]] = {
     "per first by": ("from ev per user_id first by -id", "qualify"),
     "per last by": ("from ev per user_id last by id", "qualify"),
@@ -86,6 +87,44 @@ QUERIES: dict[str, tuple[str, str | None]] = {
     "distinct on in an exists": (
         "from ev where exists (from ev as e order by -id distinct on (user_id))",
         None,
+    ),
+    # A subquery that is compared with a value has one column, and the
+    # helper would be a second: it is listed away, from the columns the
+    # subquery's own source names, with no schema.
+    "per in an in (...)": (
+        "from ev where id in "
+        "(from (from ev select `some col` as c) as s per c first by -c)",
+        "named",
+    ),
+    "distinct on in an in (...)": (
+        "from ev where id in "
+        "(from (from ev select `some col` as c) as s order by -c distinct on (c))",
+        "named",
+    ),
+    "per in a not in (...)": (
+        "from ev where id not in "
+        "(from (from ev select `some col` as c) as s per c first by -c)",
+        "named",
+    ),
+    "per over a stage, in an in (...)": (
+        "from ev select `some col` as c stash as cs\n"
+        "from ev where id in (from cs per c first by -c)",
+        "named",
+    ),
+    "a stage with per, read through a star in an in (...)": (
+        "from ev select `some col` as c per c first by -c stash as firsts\n"
+        "from ev where id in (from firsts)",
+        "named",
+    ),
+    "per in a scalar subquery": (
+        "from ev where id = "
+        "(from (from ev select id where id = 3) as s per id first by -id)",
+        "named",
+    ),
+    "per in a scalar subquery of the select": (
+        "from ev select id, "
+        "(from (from ev select id where id = 3) as s per id first by -id) as three",
+        "named",
     ),
     "per in a subquery read through a star": (
         "from (from ev per user_id first by -id) as latest where id > 1",
@@ -163,7 +202,7 @@ def test_the_columns_and_rows_of_duckdb_or_a_refusal_for_a_schema(
 ) -> None:
     query, helper = QUERIES[name]
     settings = {"schema": SCHEMA} if with_schema else {}
-    needs_schema = helper is not None and database.dialect in LACKS[helper]
+    needs_schema = database.dialect in LACKS.get(helper or "", ())
     if needs_schema and not with_schema:
         with pytest.raises(ASQLDialectError) as refused:
             asql.transpile(query, write=database.dialect, **settings)
@@ -200,8 +239,21 @@ def test_a_target_that_raises_unquoted_names_gets_them_raised() -> None:
         "from ev per user_id first by -id", write="oracle", schema=SCHEMA
     )
     assert sql.startswith(
-        'SELECT "ID", "USER_ID", "GROUP", "CreatedAt", "some col", "ORDER" FROM'
+        'SELECT "ID", "USER_ID", "group", "CreatedAt", "some col", "order" FROM'
     )
+
+
+def test_a_reserved_word_is_listed_as_the_query_itself_writes_it() -> None:
+    r"""`group` cannot be a column there unless it was created quoted, so
+    the schema's lower case is the name; and the query's own reference to
+    it (`per \`group\``) is written `"group"`, which the list has to agree
+    with."""
+    (sql,) = asql.transpile(
+        "from ev per `group` first by -`order`, -id", write="oracle", schema=SCHEMA
+    )
+    assert 'PARTITION BY "group"' in sql
+    assert '"GROUP"' not in sql and '"ORDER"' not in sql
+    assert sql.count('"group"') >= 2
 
 
 def test_a_schema_object_keeps_the_spelling_through_a_dict() -> None:

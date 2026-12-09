@@ -61,7 +61,7 @@ def refusal(ast: exp.Expr, target: str | None, feature: str) -> ASQLDialectError
         if error.code == TARGET_UNSUPPORTED.code or diagnostic is None:
             said.append(part)
         else:
-            said.append(f"{diagnostic.message}. {diagnostic.fix}")
+            said.append(f"{diagnostic.message}. {diagnostic.fix}".rstrip(". "))
     return ASQLDialectError.from_code(
         TARGET_UNSUPPORTED,
         target=name,

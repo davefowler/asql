@@ -117,6 +117,8 @@ class TestSeveralRefusalsInOneQuery:
         assert also in diagnostic.message
         assert "::date" in diagnostic.message
         assert "annotate_types" not in diagnostic.message
+        assert ".;" not in diagnostic.message
+        assert not diagnostic.message.rstrip().endswith("..")
 
     def test_a_pivot_beside_an_interval_names_the_rewrite_of_both(self) -> None:
         diagnostic = _refused(

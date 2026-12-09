@@ -757,10 +757,10 @@ An ordering carried through a stage on a dialect without `* EXCLUDE`. A step tha
 
 ### ERR-TARGET-REGEXP-FLAGS
 
-The target's REGEXP_REPLACE takes no flags argument. A fourth argument of text is the flags on DuckDB and PostgreSQL. Other engines read that argument as the position to start at (Snowflake, MySQL, Oracle), take three arguments (BigQuery), or have no flags at all, so the same SQL fails there or runs without the flag. A flag at the start of the pattern (`(?i)` to ignore case, `(?s)` for a dot that matches a newline) means the same on all of them. `'g'` alone is not a flag: `regexp_replace` replaces every match on every target.
+The target's REGEXP_REPLACE takes no flags argument. A fourth argument of text is the flags on DuckDB and PostgreSQL. Other engines read that argument as the position to start at (Snowflake, MySQL, Oracle), take three arguments (BigQuery), or have no flags at all, so the same SQL fails there or runs without the flag. A pattern that spells out what the flag would say (`[A-Za-z]` for ignoring case) is read the same by all of their regular expressions. A flag at the start of the pattern (`(?i)` to ignore case, `(?s)` for a dot that matches a newline) is documented for DuckDB, PostgreSQL, BigQuery, MySQL 8, Spark, Databricks, Trino and ClickHouse. It is not for Snowflake, Oracle or Redshift, which take case-insensitivity only as a parameter after the position and occurrence: ASQL writes `(?i)` there as part of the pattern, unchanged, and what the engine makes of it has not been checked. `'g'` alone is not a flag: `regexp_replace` replaces every match on every target.
 
 - Message: `regexp_replace(..., '{flags}')`: {target}'s REGEXP_REPLACE does not take flags as its fourth argument
-- Fix: Write the flag in the pattern, which every engine reads: `regexp_replace(name, '(?i)[a-z]+', '')` ignores case.
+- Fix: To ignore case, write both cases in the pattern, which every regular expression reads: `regexp_replace(name, '[A-Za-z]+', '')`. Where the engine's documentation has a flag inside the pattern (BigQuery, MySQL 8, Spark, Databricks, Trino, ClickHouse), `'(?i)[a-z]+'` says the same.
 
 ### ERR-TARGET-STAR-DUPLICATE-COLUMN
 

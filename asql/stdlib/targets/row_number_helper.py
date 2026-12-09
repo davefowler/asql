@@ -27,8 +27,10 @@ Only a SELECT sqlglot will add a column to is touched (`_step`): a QUALIFY
 on a column, or on the alias of a window the SELECT names, is wrapped
 without one. And only one whose columns reach the result: one read through
 `*` all the way to the statement's own SELECT. Where a later step names its
-columns (`per g first by k select id, amount`), or the SELECT is a subquery
-of an expression (`exists (...)`), the helper is in a stage nothing returns.
+columns (`per g first by k select id, amount`), or the SELECT is the
+subquery of an `exists (...)`, the helper is in a stage nothing reads. Any
+other subquery of an expression (`x in (...)`, a scalar subquery) has its
+columns counted, and is listed like the statement's own.
 Nothing else of the statement is rewritten.
 """
 
@@ -55,6 +57,67 @@ from asql.stdlib.targets.qualify import has_qualify
 _QUALIFY_STEPS = "`per ... first by`, `deduplicate by`, `sample ... per` or `qualify`"
 _STAR_MODIFIERS = ("except_", "except", "rename", "replace")
 _LOWER_CASE_NAME = re.compile(r"[a-z_][a-z0-9_]*")
+# Words no target that raises unquoted names takes as a bare column: those
+# reserved by both Oracle and Snowflake (their documented lists). A target
+# whose generator has a list of its own (`RESERVED_KEYWORDS`) adds it.
+_RESERVED = frozenset(
+    [
+        "all",
+        "alter",
+        "and",
+        "any",
+        "as",
+        "between",
+        "by",
+        "check",
+        "column",
+        "connect",
+        "create",
+        "current",
+        "delete",
+        "distinct",
+        "drop",
+        "else",
+        "exists",
+        "for",
+        "from",
+        "grant",
+        "group",
+        "having",
+        "in",
+        "increment",
+        "insert",
+        "intersect",
+        "into",
+        "is",
+        "like",
+        "minus",
+        "not",
+        "null",
+        "of",
+        "on",
+        "or",
+        "order",
+        "revoke",
+        "row",
+        "rows",
+        "select",
+        "set",
+        "start",
+        "table",
+        "then",
+        "to",
+        "trigger",
+        "union",
+        "unique",
+        "update",
+        "values",
+        "view",
+        "whenever",
+        "where",
+        "with",
+    ]
+)
 
 
 @lru_cache(maxsize=64)
@@ -77,17 +140,34 @@ def _raises_case(target: str) -> bool:
     return strategy is NormalizationStrategy.UPPERCASE
 
 
+@lru_cache(maxsize=64)
+def _reserved(target: str) -> frozenset[str]:
+    """The words `target` does not read as a bare column name."""
+    try:
+        own = Dialect.get_or_raise(target).generator_class.RESERVED_KEYWORDS
+    except ValueError:
+        own = set()
+    return _RESERVED | {word.lower() for word in own}
+
+
 def schema_column(spelling: str, target: str) -> exp.Identifier:
-    """The identifier of a column the schema spells `spelling`, for
+    r"""The identifier of a column the schema spells `spelling`, for
     `target`: the name as spelled, quoted, so that a reserved word
     (`group`), capitals (`CreatedAt`) and a space (`some col`) all name the
     column the database has.
 
     A target that reads unquoted names in upper case is the exception for a
     name written in lower case: `id` there is the column `ID`, which the
-    quoted `"id"` is not, so it is quoted as the target reads it.
+    quoted `"id"` is not, so it is quoted as the target reads it. Not a
+    reserved word (`group`): that is a column there only if it was created
+    quoted, so the schema's spelling is its name, and it is what the query's
+    own reference to the column (`per \`group\``, written `"group"`) reads.
     """
-    if _raises_case(target) and _LOWER_CASE_NAME.fullmatch(spelling):
+    if (
+        _raises_case(target)
+        and _LOWER_CASE_NAME.fullmatch(spelling)
+        and spelling not in _reserved(target)
+    ):
         spelling = spelling.upper()
     return exp.to_identifier(spelling, quoted=True)
 
@@ -143,8 +223,9 @@ def _reads_all(reader: exp.Select, name: str) -> bool:
 def _returned(select: exp.Expr, root: exp.Expr) -> bool:
     """Whether every column of `select` is a column of the statement's
     result: it is the statement's SELECT, or is read through `*` by one
-    that is. The subquery of an expression (`exists (...)`, `x in (...)`,
-    a scalar subquery) returns no columns of its own to the result."""
+    that is, or it is a subquery whose columns are counted: `x in (...)`
+    and a scalar subquery take one column, and a helper would be a second.
+    Only `exists (...)` reads no column of its subquery."""
     node = select
     while isinstance(node.parent, exp.SetOperation):
         node = node.parent
@@ -154,7 +235,7 @@ def _returned(select: exp.Expr, root: exp.Expr) -> bool:
     if isinstance(parent, exp.Subquery):
         holder = parent.parent
         if not isinstance(holder, (exp.From, exp.Join)):
-            return False
+            return not isinstance(holder, exp.Exists)
         reader = holder.parent
         if not isinstance(reader, exp.Select):
             return True
@@ -173,8 +254,9 @@ def _returned(select: exp.Expr, root: exp.Expr) -> bool:
                 return True
         return False
     # A statement that keeps the rows (`CREATE TABLE ... AS`, `INSERT`)
-    # keeps their columns; a predicate (`EXISTS`, `IN`, `ANY`) keeps none.
-    return not isinstance(parent, (exp.Predicate, exp.SubqueryPredicate))
+    # keeps their columns, and `IN`, `ANY` and `ALL` count them; `EXISTS`
+    # alone reads none.
+    return not isinstance(parent, exp.Exists)
 
 
 def _numbered(ast: exp.Expr, target: str) -> list[tuple[exp.Select, str]]:

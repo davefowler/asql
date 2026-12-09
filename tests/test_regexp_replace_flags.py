@@ -161,7 +161,26 @@ def test_flags_are_refused_where_the_argument_is_not_flags(
     diagnostic = refused.value.diagnostic
     assert diagnostic is not None and diagnostic.fix is not None
     assert target in diagnostic.message
-    assert "(?i)" in diagnostic.fix
+    # What works on every engine is said first; `(?i)` only for the
+    # engines whose documentation has it.
+    assert diagnostic.fix.index("[A-Za-z]") < diagnostic.fix.index("(?i)")
+    assert "every engine" not in diagnostic.fix
+
+
+def test_the_advice_claims_only_what_the_engines_document() -> None:
+    """`(?i)` is not in the documentation of Snowflake, Oracle or Redshift:
+    the page says so, and the function's own description does not promise it
+    for every target."""
+    from asql.stdlib import REGISTRY
+    from asql.stdlib.diagnostics.targets import TARGET_REGEXP_FLAGS
+
+    doc = TARGET_REGEXP_FLAGS.doc
+    for engine in ("Snowflake", "Oracle", "Redshift"):
+        assert engine in doc[doc.index("(?i)") :]
+    assert "all of them" not in doc
+    described = REGISTRY.functions["REGEXP_REPLACE"].doc
+    assert "every target" not in described
+    assert "[A-Za-z]" in described
 
 
 @pytest.mark.parametrize("target", [*TAKE_FLAGS, *OTHERS])
