@@ -228,12 +228,27 @@ LONGER = (
 )
 
 
-def test_the_constructor_keeps_an_entry_key_as_written(
+def test_the_constructor_takes_declared_settings_only() -> None:
+    """Its signature, generated from the registry for type checkers, names
+    each setting and no entry key; the constructor agrees with it. An entry
+    key goes to the dialect, or through `from_dict`."""
+    with pytest.raises(TypeError, match="count_alias_prefix"):
+        CompileSettings(count_alias_prefix="n_")  # type: ignore[call-arg]
+    with pytest.raises(TypeError, match="week_strat"):
+        CompileSettings(week_strat="sunday")  # type: ignore[call-arg]
+    assert CompileSettings(alias_prefixes={"count": "n_"}).given() == {
+        "alias_prefixes": {"count": "n_"}
+    }
+
+
+def test_from_dict_without_a_registry_keeps_an_entry_key_as_written(
     tmp_path: t.Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`CompileSettings(...)` has no plugins to ask, so it files nothing: the
-    dialect the settings are given to does, with the plugins it has."""
-    settings = CompileSettings(sum_win_alias_prefix="v_", count_alias_prefix="n_")
+    """It has no plugins to ask, so it files nothing: the dialect the
+    settings are given to does, with the plugins it has."""
+    settings = CompileSettings.from_dict(
+        {"sum_win_alias_prefix": "v_", "count_alias_prefix": "n_"}
+    )
     assert settings.given() == {
         "sum_win_alias_prefix": "v_",
         "count_alias_prefix": "n_",
@@ -248,10 +263,6 @@ def test_the_constructor_keeps_an_entry_key_as_written(
     assert asql.transpile(query, **settings.given()) == asql.transpile(
         query, alias_prefixes={"sum_win": "v_", "count": "n_"}
     )
-    with pytest.raises(TypeError, match="count_alias_prefx"):
-        CompileSettings(count_alias_prefx="n_")
-    with pytest.raises(TypeError, match="week_strat"):
-        CompileSettings(week_strat="sunday")
 
 
 def test_from_dict_files_with_the_registry_it_is_given_and_not_without() -> None:
@@ -272,7 +283,37 @@ MERGES = [
     ({"count_alias_prefix": "a_"}, {"alias_prefixes": {"sum": "s_"}}, "a_"),
     ({"alias_prefixes": {"count": "a_"}}, {"sum_alias_prefix": "s_"}, "a_"),
     ({"count_alias_prefix": "a_"}, {}, "a_"),
+    # A base that writes the entry both ways means the key, whichever it
+    # wrote first, and an override that does not name the entry leaves it.
+    (
+        {"count_alias_prefix": "a_", "alias_prefixes": {"count": "m_"}},
+        {"alias_prefixes": {"sum": "s_"}},
+        "a_",
+    ),
+    (
+        {"alias_prefixes": {"count": "m_"}, "count_alias_prefix": "a_"},
+        {"alias_prefixes": {"sum": "s_"}},
+        "a_",
+    ),
+    (
+        {"alias_prefixes": {"count": "m_"}, "count_alias_prefix": "a_"},
+        {"sum_alias_prefix": "s_"},
+        "a_",
+    ),
+    (
+        {"alias_prefixes": {"count": "m_"}, "count_alias_prefix": "a_"},
+        {"alias_prefixes": {"count": "b_"}},
+        "b_",
+    ),
 ]
+
+
+def _views(
+    compile_: dict[str, t.Any], listed: list[str]
+) -> tuple[CompileSettings, CompileSettings]:
+    """The same settings as a config's view and as a plain one."""
+    config = ASQLConfig.from_dict({"plugins": listed, "compile": compile_})
+    return config.compile, CompileSettings.from_dict(compile_)
 
 
 @pytest.mark.parametrize("plugins", [False, True], ids=["no plugins", "plugins"])
@@ -292,29 +333,42 @@ def test_the_override_wins_in_a_merge_however_each_side_wrote_the_entry(
         (tmp_path / "merge_entry_plugin.py").write_text(LONGER)
         monkeypatch.syspath_prepend(str(tmp_path))
         listed = ["merge_entry_plugin:plugin"]
-
-    def config(compile_: dict[str, t.Any]) -> ASQLConfig:
-        return ASQLConfig.from_dict({"plugins": listed, "compile": compile_})
-
-    merged = config(base).compile.merge_with(config(override).compile)
     query = "from t group by a (count(*))"
-    assert asql.transpile(query, **merged.given()) == asql.transpile(
-        query, alias_prefixes={"count": expected}
-    )
-    # And as plain views.
-    merged = CompileSettings(**base).merge_with(CompileSettings(**override))
-    assert asql.transpile(query, **merged.given()) == asql.transpile(
-        query, alias_prefixes={"count": expected}
-    )
+    for one, other in zip(_views(base, listed), _views(override, listed), strict=True):
+        merged = one.merge_with(other)
+        assert asql.transpile(query, **merged.given()) == asql.transpile(
+            query, alias_prefixes={"count": expected}
+        )
 
 
-def test_given_together_the_later_one_wins() -> None:
+def test_given_together_the_entry_key_is_the_entry_in_either_order() -> None:
+    """Order says nothing: two settings objects that are equal compile the
+    same."""
     query = "from t group by a (count(*))"
-    first = asql.transpile(
-        query, count_alias_prefix="n_", alias_prefixes={"count": "c_"}
+    expected = asql.transpile(query, alias_prefixes={"count": "n_"})
+    one = {"count_alias_prefix": "n_", "alias_prefixes": {"count": "c_"}}
+    other = {"alias_prefixes": {"count": "c_"}, "count_alias_prefix": "n_"}
+    assert asql.transpile(query, **one) == expected
+    assert asql.transpile(query, **other) == expected
+    assert CompileSettings.from_dict(one) == CompileSettings.from_dict(other)
+    assert asql.transpile(
+        query, **CompileSettings.from_dict(one).given()
+    ) == asql.transpile(query, **CompileSettings.from_dict(other).given())
+
+
+def test_the_visual_dialect_takes_an_entry_key_as_the_asql_dialect_does() -> None:
+    """It keeps its settings as given and hands them to the ASQL dialect,
+    which files them; a name that is no setting is refused as before."""
+    from asql.visual_dialect import VisualASQL
+
+    visual = VisualASQL(count_alias_prefix="n_", week_start="sunday")
+    assert visual.settings == {"count_alias_prefix": "n_", "week_start": "sunday"}
+    read_with = VisualASQL.ASQL_DIALECT(**visual.settings)
+    assert read_with.settings["alias_prefixes"] == {"count": "n_"}
+    query = "from t group by a (count(*))"
+    (as_json,) = asql.transpile(query, write=VisualASQL)
+    assert asql.transpile(as_json, read=visual, write="duckdb") == asql.transpile(
+        as_json, read=VisualASQL(alias_prefixes={"count": "n_"}), write="duckdb"
     )
-    assert first == asql.transpile(query, alias_prefixes={"count": "c_"})
-    second = asql.transpile(
-        query, alias_prefixes={"count": "c_"}, count_alias_prefix="n_"
-    )
-    assert second == asql.transpile(query, alias_prefixes={"count": "n_"})
+    with pytest.raises(ValueError, match="count_alias_prefx"):
+        VisualASQL(count_alias_prefx="n_")

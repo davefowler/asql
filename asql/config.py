@@ -83,7 +83,8 @@ class SettingsView:
     `CompileSettings(week_start="sunday")` is over ASQL's own settings;
     `CompileSettings.from_dict(values, registry=...)` over a registry with
     plugins in it. The key of one entry of a mapping (`count_alias_prefix`)
-    is filed in the mapping by `from_dict` when it is given the registry,
+    is no argument of the constructor, which takes settings by name; it is
+    filed in the mapping by `from_dict` when that is given the registry,
     and held as written otherwise (`_entry`).
 
     The attributes a type checker sees are the annotations generated from
@@ -103,7 +104,10 @@ class SettingsView:
             object.__setattr__(self, "_registry", None)
             object.__setattr__(self, "_values", {})
             for name, value in values.items():
-                if self._declared(name) is None and not self._entry(name):
+                if self._declared(name) is None:
+                    # As the generated signature has it: a setting by its
+                    # name. The key of one entry (`count_alias_prefix`)
+                    # goes to the dialect, or through `from_dict`.
                     raise TypeError(
                         f"{type(self).__name__}() got {name!r}, which is no "
                         f"{self.GROUP} setting; they are {', '.join(self.names())}"
@@ -212,20 +216,28 @@ class SettingsView:
     def merge_with(self, overrides: Self) -> Self:
         """New settings with `overrides` applied: its values that differ from
         the defaults take precedence, and mappings are merged."""
-        merged = {name: _own(value) for name, value in self.given().items()}
-        for name, value in overrides.given().items():
-            # After everything of this side: where an entry is written both
-            # ways (`count_alias_prefix`, `alias_prefixes: {count: ...}`),
-            # the later one is its value when the keys are filed.
-            base = merged.pop(name, None)
-            if isinstance(base, dict) and isinstance(value, dict):
-                value = {**base, **value}
-            merged[name] = _own(value)
         # Over the registry that knows a plugin's settings, whichever side
         # has it; the override's when both do.
         registry = (
             self._registry if overrides._registry is None else overrides._registry
         )
+        known = _registry(registry)
+        merged = {name: _own(value) for name, value in self.given().items()}
+        for name, value in overrides.given().items():
+            if isinstance(value, dict):
+                # An entry the override gives in the mapping is its value:
+                # this side's key for the same entry (`count_alias_prefix`
+                # beside the override's `alias_prefixes: {count: ...}`),
+                # which would be the entry when the keys are filed, gives
+                # way. Read with the registry the views have.
+                for key in list(merged):
+                    form = None if key in known.settings else known.entry_setting(key)
+                    if form is not None and form[0] == name and form[1] in value:
+                        del merged[key]
+            base = merged.get(name)
+            if isinstance(base, dict) and isinstance(value, dict):
+                value = {**base, **value}
+            merged[name] = _own(value)
         return self._over(registry, merged)
 
     def __eq__(self, other: object) -> bool:

@@ -84,6 +84,21 @@ class VisualASQL(Dialect):
             Dialect._classes.pop(name.lower(), None)
         return cls._extended[key]
 
+    def __init__(self, **kwargs: t.Any) -> None:
+        """The settings, kept as given. The key of one entry of a mapping
+        (`count_alias_prefix`) is one the ASQL dialect takes and files, so
+        it is taken here too; sqlglot's check of the names sees the rest."""
+        registry = self.ASQL_DIALECT.REGISTRY
+        entries = {
+            key: value
+            for key, value in kwargs.items()
+            if key not in registry.settings and registry.entry_setting(key)
+        }
+        super().__init__(
+            **{key: value for key, value in kwargs.items() if key not in entries}
+        )
+        self.settings = kwargs
+
     def parse(self, sql: str, **opts: t.Any) -> list[exp.Expr | None]:
         """Intercept JSON input before tokenization.
 

@@ -1258,24 +1258,21 @@ class Registry:
         entry that is not text is a `SettingError`.
 
         Where an entry is given both ways (`count_alias_prefix` and `count`
-        in `alias_prefixes`), the one given later is its value: `values` is
-        read in order, as a merge of settings puts the override last.
+        in `alias_prefixes`), the key is its value, in whichever order they
+        were given: the key is the more particular of the two, and the order
+        of keyword arguments or of a file's keys says nothing.
         """
         filed: dict[str, t.Any] = {}
-        # The entries given by key so far, by setting: a mapping given whole
-        # after them goes on top of these, and of nothing else.
-        by_key: dict[str, dict[str, str]] = {}
+        entries: list[tuple[str, str, str, t.Any]] = []
         for key, value in values.items():
             form = None if key in self.settings else self.entry_setting(key)
             if form is None or (
                 group is not None and self.settings[form[0]].group != group
             ):
-                before = by_key.get(key)
-                if before and isinstance(value, dict):
-                    value = {**before, **value}
                 filed[key] = value
-                continue
-            name, entry = form
+            else:
+                entries.append((key, *form, value))
+        for key, name, entry, value in entries:
             if not isinstance(value, str):
                 raise SettingError(
                     f"{key} (the entry `{entry}` of `{name}`): expected text, "
@@ -1287,7 +1284,6 @@ class Registry:
             if not isinstance(mapping, dict):
                 filed[key] = value  # a bad value for the mapping: reported as that
                 continue
-            by_key.setdefault(name, {})[entry] = value
             filed[name] = {**mapping, entry: value}
         return filed
 
