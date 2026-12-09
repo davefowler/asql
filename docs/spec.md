@@ -1120,6 +1120,17 @@ not a choice. A relationship of an earlier table never replaces one of the
 previous table. With `infer_join_keys` and nothing in the schema, the join
 is on the column `<table>_id` of the nearest table that has one.
 
+Two tables can have more than one relationship read off the column names:
+`user_id`, `owner_user_id` and `created_by_user_id` all point at `users`.
+Where the schema declares none between them and no role alias picks one
+(below), the key named for the joined table alone is the join: `user_id`
+(or `users_id`), whatever keys named for a role there are beside it. Two
+keys named for the table alone (`data_id` and `datum_id`, both singulars of
+`data`) are an error, `ERR-JOIN-AMBIGUOUS-RELATIONSHIP`. With no such key,
+a single role key is the join, and several are the same error: which of
+them comes first among the table's columns says nothing. The error offers
+each key as `on <column>`.
+
 An alias can say which role the table plays, and then names a key of its
 own: `users as owner` joins on `opportunities.owner_id = owner.id`. On top
 of the rule above:
