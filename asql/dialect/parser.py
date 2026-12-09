@@ -1596,8 +1596,8 @@ class ASQLParser(Parser):
             result = step.parse(self, query, **(operands or {}))
         except PASSES_THROUGH:
             raise
-        except Exception as error:
-            raise self.REGISTRY.hook(step).raised(error) from error
+        except Exception as error:  # noqa: BLE001 (`fail` raises)
+            self.REGISTRY.hook(step).fail(error)
         if not isinstance(result, exp.Query):
             self.REGISTRY.hook(step).query(result)
         if transform_name in self.REGISTRY.steps:
@@ -2347,8 +2347,8 @@ class ASQLParser(Parser):
                 )
         except PASSES_THROUGH:
             raise
-        except Exception as error:
-            raise self.REGISTRY.hook(operator).raised(error) from error
+        except Exception as error:  # noqa: BLE001 (`fail` raises)
+            self.REGISTRY.hook(operator).fail(error)
         if not isinstance(built, exp.Expr):
             self.REGISTRY.hook(operator).expression(built)
         checked: exp.Expr = built
@@ -2668,7 +2668,7 @@ def _layer(
                 if traceback.tb_frame.f_code is below:
                     raise
                 traceback = traceback.tb_next
-            raise hook.raised(error) from error
+            hook.fail(error)
         if checks_result and result is not None and not isinstance(result, exp.Expr):
             raise hook.wrong(result, "a sqlglot expression or None")
         return result

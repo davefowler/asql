@@ -18,6 +18,12 @@ What a hook raises on purpose passes through as it is: an ASQL error
 step reads its operands with sqlglot's parser methods, and the parser
 backtracks on their `ParseError`), and the few exceptions the framework
 itself raises through a hook to its own caller (`PASSES_THROUGH`).
+
+ASQL's own features are registered through the same hooks, by plugins named
+`asql` and `asql.*`. A hook of one of those that misbehaves is a fault in
+ASQL, not in a plugin and not in the query: what it raises is raised as it
+is, a wrong result is a `TypeError`, and the caller reports an internal
+error (the command line exits 70 and says where to report it).
 """
 
 from __future__ import annotations
@@ -69,6 +75,12 @@ class Hook:
     detail: str = ""
     part: str = ""
 
+    @property
+    def own(self) -> bool:
+        """Whether the hook is ASQL's own: registered by the standard
+        library or the dialect (`asql`, `asql.passes`, ...)."""
+        return self.plugin == "asql" or self.plugin.startswith("asql.")
+
     def of(self, part: str) -> Hook:
         """This hook's function `part`: "`print` hook"."""
         return Hook(self.plugin, self.kind, self.name, self.detail, part)
@@ -96,6 +108,15 @@ class Hook:
             HOOK_RAISED, None, error=said, **self._fields()
         )
 
+    def fail(self, error: BaseException) -> t.NoReturn:
+        """Raise what stands for `error`, an exception the hook raised that
+        is none of `PASSES_THROUGH` (call it in the `except` that caught
+        it): the plugin's mistake, or for a hook of ASQL's own the
+        exception itself, which is a fault in ASQL."""
+        if self.own:
+            raise error
+        raise self.raised(error) from error
+
     def call(self, fn: t.Callable[..., t.Any], *args: t.Any, **kwargs: t.Any) -> t.Any:
         """`fn(*args, **kwargs)`; an exception that is not ASQL's or
         sqlglot's own is the hook's mistake, and is reported as that."""
@@ -103,10 +124,17 @@ class Hook:
             return fn(*args, **kwargs)
         except PASSES_THROUGH:
             raise
-        except Exception as error:
-            raise self.raised(error) from error
+        except Exception as error:  # noqa: BLE001 (`fail` raises)
+            self.fail(error)
 
-    def wrong(self, result: t.Any, wanted: str) -> ASQLCompilationError:
+    def wrong(self, result: t.Any, wanted: str) -> Exception:
+        """The error for a result the hook may not return: the plugin's
+        mistake, or for a hook of ASQL's own a `TypeError`."""
+        if self.own:
+            return TypeError(
+                f"the {self.described} of `{self.plugin}` returned "
+                f"{_a(result)}, not {wanted}"
+            )
         return ASQLCompilationError.from_code(
             HOOK_RESULT, None, returned=_a(result), wanted=wanted, **self._fields()
         )

@@ -49,7 +49,7 @@ imports both, so the dialect always has its language.
 | `plugin.py` | `Plugin` (a bundle of registrations) and `Registry` (an ordered, conflict-checked set of plugins) |
 | `context.py` | `Context`: settings, schema, target and scratch state for one statement |
 | `passes.py` | Ordering passes by their `after` / `before` constraints, and running them |
-| `checked.py` | `Hook`: how a registration is named in an error, and the one way a hook's function is called: what it returns is checked, and an exception that is not ASQL's or sqlglot's is reported as the plugin's (`ERR-PLUGIN-HOOK-RESULT`, `ERR-PLUGIN-HOOK-RAISED`) |
+| `checked.py` | `Hook`: how a registration is named in an error, and the one way a hook's function is called: what it returns is checked, and an exception that is not ASQL's or sqlglot's is reported as the plugin's (`ERR-PLUGIN-HOOK-RESULT`, `ERR-PLUGIN-HOOK-RAISED`); from a hook of ASQL's own (`asql.*`) it is raised as it is, a fault in ASQL |
 | `macros.py` | Template functions: `def` and `plugin.macro` |
 | `provenance.py` | `Origin`: what the user wrote, recorded on the node it expanded to; `StepOrigin`: the step that filled a part of a `SELECT` |
 | `steps.py` | `Stage`: one `SELECT` as the slots its steps filled, in the order of SQL's clauses, for the writers. Records a `StepOrigin` after each step runs, and finds the step that writes a slot |

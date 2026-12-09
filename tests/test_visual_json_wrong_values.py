@@ -320,17 +320,17 @@ class TestAReaderThatRaises:
             json_to_asql(document, self._registry(from_json))
         assert "`[0].transforms[0].a`" in str(raised.value)
 
-    def test_a_bug_in_a_reader_of_the_language_is_reported_the_same(
+    def test_a_bug_in_a_reader_of_the_language_surfaces_as_itself(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        # A fault in ASQL, not in a plugin: see tests/test_own_hook_faults.py.
         def broken(name: t.Any) -> str:
             return name.no_such_attribute  # type: ignore[no-any-return]
 
         monkeypatch.setattr("asql.json_schema._alias_sql", broken)
         transform = {"type": "explode", "column": "tags", "alias": "tag"}
-        error = self._bug([{"from": {"table": "t"}, "transforms": [transform]}])
-        assert isinstance(error.__cause__, AttributeError)
-        assert "step `explode` of the plugin `asql.steps`" in str(error)
+        with pytest.raises(AttributeError, match="no_such_attribute"):
+            json_to_asql([{"from": {"table": "t"}, "transforms": [transform]}])
 
 
 @pytest.mark.parametrize("wrong", WRONG[1:], ids=repr)

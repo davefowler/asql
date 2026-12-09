@@ -4,7 +4,8 @@ raised, is reported as the plugin's mistake, by plugin and hook name.
 `ERR-PLUGIN-HOOK-RESULT` for a hook that returned something it may not (a
 column from a step, text from a function), `ERR-PLUGIN-HOOK-RAISED` for one
 that raised anything but an ASQL or sqlglot error. The standard library's
-hooks go through the same checks.
+hooks are called the same way, and a fault in one is ASQL's own
+(tests/test_own_hook_faults.py).
 """
 
 from __future__ import annotations

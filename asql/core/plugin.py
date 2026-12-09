@@ -1240,9 +1240,9 @@ class Registry:
             raise  # a value the setting does not take (`SettingError`)
         except PASSES_THROUGH:
             raise
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 (`fail` raises)
             hook = self.hook(setting).of("`validate` hook")
-            raise hook.raised(error) from error
+            hook.fail(error)
 
     def entry_setting(self, key: str) -> tuple[str, str] | None:
         """`count_alias_prefix` → `("alias_prefixes", "count")`: the mapping
@@ -1343,8 +1343,8 @@ def _checked_parser(
             parsed: t.Any = parse(p)
         except PASSES_THROUGH:
             raise
-        except Exception as error:
-            raise hook.raised(error) from error
+        except Exception as error:  # noqa: BLE001 (`fail` raises)
+            hook.fail(error)
         if parsed is not None and not isinstance(parsed, exp.Expr):
             hook.expression(parsed, optional=True)
         checked: exp.Expr | None = parsed
@@ -1438,8 +1438,8 @@ def _remembering(written: str, function: FunctionDef, hook: Hook) -> Builder:
                 built = build(args)
         except PASSES_THROUGH:
             raise
-        except Exception as error:
-            raise hook.raised(error) from error
+        except Exception as error:  # noqa: BLE001 (`fail` raises)
+            hook.fail(error)
         if built is None and not function.checks_arguments:
             raise ASQLCompilationError.from_code(
                 ARGUMENTS_REFUSED, name=written.lower()

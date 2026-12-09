@@ -496,7 +496,7 @@ class ASQLConfig:
                     # Checked here, handed on as written: the compile it is
                     # given to applies the declaration (and a validator may
                     # return another value, which it must do once).
-                    declared.normalize(value)
+                    registry.normalize_setting(name, value)
                 except SettingError as error:
                     raise ValueError(f"{where}{section}.{name}: {error}") from None
 

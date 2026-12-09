@@ -651,9 +651,9 @@ the names from the query, and put what to write in the fix.
 
 #### When a hook misbehaves
 
-Every hook is called through one check (`asql/core/checked.py`), ASQL's own
-hooks included, so a mistake in a plugin is reported as the plugin's and not
-as something wrong with the query:
+Every hook is called through one check (`asql/core/checked.py`), so a
+mistake in a plugin is reported as the plugin's and not as something wrong
+with the query:
 
 ```text
 error[ERR-PLUGIN-HOOK-RESULT]: The step `top` of the plugin `acme` returned a Column, not a query (a sqlglot SELECT or set operation)
@@ -689,6 +689,11 @@ its `__cause__`, unless it is one a hook raises on purpose:
 
 So a hook never needs a `try` of its own to keep an exception from looking
 like a crash of the compiler, and should not catch what it cannot handle.
+
+ASQL's own hooks (the plugins named `asql` and `asql.*`) are called the same
+way, and a fault in one is not a plugin's: the exception is raised as it is,
+and `asql compile` reports an internal error (exit status 70, with where to
+report it). Do not name a plugin of yours `asql.<something>`.
 
 ### Saying what a hook adds: `doc=` and `example=`
 
