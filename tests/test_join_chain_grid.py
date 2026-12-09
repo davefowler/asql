@@ -225,6 +225,37 @@ CASES = [
         True,
         "manager.mentor_id = mentor.id",
     ),
+    # -- the same, with the column named: `on manager_id` -----------------------
+    Case(
+        "the column named is the role's: of the copy, to the role",
+        PLAIN,
+        CHAIN.replace(" select", " on manager_id select"),
+        False,
+        "users.manager_id = manager.id",
+        CHAIN_SQL.format(on="users.manager_id = manager.id"),
+    ),
+    Case(
+        "the column named is the role's, with the setting",
+        PLAIN,
+        CHAIN.replace(" select", " on manager_id select"),
+        True,
+        "users.manager_id = manager.id",
+    ),
+    Case(
+        "the column named is the role's, the copy first in the chain",
+        PLAIN,
+        "from users & orders & users as manager on manager_id "
+        "select orders.id as o, manager.id as m",
+        False,
+        "users.manager_id = manager.id",
+    ),
+    Case(
+        "the column named is the role's, and only the order has it",
+        ONLY_ORDERS_HAVE_THE_ROLE,
+        CHAIN.replace(" select", " on manager_id select"),
+        False,
+        "orders.manager_id = manager.id",
+    ),
     # -- tables that are not copies --------------------------------------------
     Case(
         "the previous table, when both earlier ones are related",

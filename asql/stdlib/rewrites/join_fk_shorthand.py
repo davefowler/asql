@@ -342,6 +342,14 @@ def _hinted_by_convention(
         condition = _resolve(left, right, schema, fk_col)
         if condition:
             return condition
+    return _hinted_by_role(scope, right, schema, fk_col)
+
+
+def _hinted_by_role(
+    scope: list[_Source], right: _Source, schema: Schema | None, fk_col: str
+) -> JoinCondition | None:
+    """`on manager_id` where a table has the role `manager`: the column of
+    the nearest other table that has it, to that table's `id`."""
     prefix = fk_col.lower().removesuffix("_id")
     for left in scope:
         right_is_target = prefix == _role(right)
@@ -380,7 +388,14 @@ def _expand_fk_shorthand(
     owner_id` points `owner_id` at `owner.id`.
     """
     condition = None
-    if schema:
+    if any(_same(left.table, right.table) for left in scope) and (
+        schema or infer_join_keys
+    ):
+        # A table that is in the query already: the column named after its
+        # role is the role's, before any table in the chain is asked whose
+        # key it could be (`_auto_infer_join_condition` says why).
+        condition = _hinted_by_role(scope, right, schema, fk_col)
+    if condition is None and schema:
         condition = _from_schema(
             scope, right, schema, fk_col, (*_RELATIONSHIPS, "column_detection")
         )
