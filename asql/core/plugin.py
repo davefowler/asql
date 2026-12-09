@@ -1276,7 +1276,7 @@ class Registry:
             if form is None or (
                 group is not None and self.settings[form[0]].group != group
             ):
-                under = filed.get(key) if onto is not None else None
+                under = filed.get(key)
                 if isinstance(under, dict) and isinstance(value, dict):
                     value = {**under, **value}
                 filed[key] = value

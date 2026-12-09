@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import copy
 import json
+import types
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -56,10 +57,10 @@ def _registry(registry: Registry | None) -> Registry:
 
 
 def _restore(
-    cls: type[SettingsView], plugins: tuple[Any, ...], values: dict[str, Any]
+    cls: type[SettingsView], plugins: tuple[Any, ...], sides: list[dict[str, Any]]
 ) -> SettingsView:
     registry = _registry(None).extended(plugins) if plugins else None
-    return cls._over(registry, values)
+    return cls._of(registry, sides)
 
 
 def _own(value: Any) -> Any:
@@ -71,7 +72,7 @@ _PLAIN = (str, int, float, bool, dict, list, tuple)
 
 
 def _filed(
-    registry: Registry, sides: tuple[dict[str, Any], ...], group: str
+    registry: Registry, sides: list[dict[str, Any]], group: str
 ) -> dict[str, Any]:
     """`sides`, each filed by `registry`, the later over the earlier."""
     filed: dict[str, Any] = {}
@@ -80,7 +81,7 @@ def _filed(
     return {name: _own(value) for name, value in filed.items()}
 
 
-def _as_written(sides: tuple[dict[str, Any], ...], group: str) -> dict[str, Any]:
+def _as_written(sides: list[dict[str, Any]]) -> dict[str, Any]:
     """`sides` in one mapping with the keys as each wrote them, that files
     by ASQL's own registry to what `_filed` gives: a later side's mapping
     entry removes an earlier side's key for that entry (the key would beat
@@ -103,6 +104,20 @@ def _as_written(sides: tuple[dict[str, Any], ...], group: str) -> dict[str, Any]
                     value = {**under, **value}
             merged[name] = _own(value)
     return merged
+
+
+def _joined(sides: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`sides` with neighbours made one where that needs no plugin: both
+    hold nothing but settings ASQL itself declares, by name, which read the
+    same under every registry."""
+    registry = _registry(None)
+    joined: list[dict[str, Any]] = [{}]
+    for side in sides:
+        if all(name in registry.settings for name in (*joined[-1], *side)):
+            joined[-1] = registry.filed(side, onto=joined[-1])
+        else:
+            joined.append(side)
+    return joined if joined[0] or len(joined) == 1 else joined[1:]
 
 
 class SettingsView:
@@ -129,9 +144,18 @@ class SettingsView:
 
     GROUP: ClassVar[Group]
     _registry: Registry | None
-    _values: dict[str, Any]
-    # The sides of a merge that could not be filed yet, base first.
-    _sides: tuple[dict[str, Any], ...] = ()
+    # What the view was given, as written, and all it holds: one mapping,
+    # or one for each side of a merge that could not be filed yet (and for
+    # each assignment over them), the earliest first.
+    _sides: list[dict[str, Any]]
+
+    @property
+    def _values(self) -> dict[str, Any]:
+        """The values by name. One side is them, and is written to; several
+        are read as ASQL's own settings read the keys (`_as_written`), into
+        a mapping that is not the view's."""
+        sides = self._sides
+        return sides[0] if len(sides) == 1 else _as_written(sides)
 
     if not TYPE_CHECKING:
         # A type checker reads the generated signature instead, which names
@@ -139,7 +163,7 @@ class SettingsView:
 
         def __init__(self, **values: Any) -> None:
             object.__setattr__(self, "_registry", None)
-            object.__setattr__(self, "_values", {})
+            object.__setattr__(self, "_sides", [{}])
             for name, value in values.items():
                 if self._declared(name) is None:
                     # As the generated signature has it: a setting by its
@@ -169,11 +193,16 @@ class SettingsView:
     def _over(cls, registry: Registry | None, values: dict[str, Any]) -> Self:
         """A view holding `values` as they are, names unchecked: a config
         file is read before the plugins that declare some of its keys."""
-        view = cls.__new__(cls)
         if registry is not None and registry is _registry(None):
             registry = None  # the standard one is the default, by name
+        return cls._of(registry, [values])
+
+    @classmethod
+    def _of(cls, registry: Registry | None, sides: list[dict[str, Any]]) -> Self:
+        """A view of `sides`, which become its own."""
+        view = cls.__new__(cls)
         object.__setattr__(view, "_registry", registry)
-        object.__setattr__(view, "_values", values)
+        object.__setattr__(view, "_sides", sides)
         return view
 
     @classmethod
@@ -215,20 +244,43 @@ class SettingsView:
                 raise AttributeError(name)
             values = self._values
             if name in values:
-                return values[name]
-            setting = self._declared(name)
-            if setting is None:
-                raise self._missing(name)
-            default = setting.default
-            if isinstance(default, (dict, list)):
-                # The declaration's own mapping is not handed out to be changed.
-                default = values[name] = copy.copy(default)
-            return default
+                value = values[name]
+            else:
+                setting = self._declared(name)
+                if setting is None:
+                    raise self._missing(name)
+                value = setting.default
+                if isinstance(value, (dict, list)):
+                    # The declaration's own mapping is not handed out to be
+                    # changed.
+                    value = values[name] = copy.copy(value)
+            if len(self._sides) > 1 and isinstance(value, dict):
+                # Read out of several sides: a change to it would be a
+                # change to nothing, so it takes none. Assign the setting.
+                return types.MappingProxyType(value)
+            return value
 
         def __setattr__(self, name: str, value: Any) -> None:
-            if name not in self._values and self._declared(name) is None:
+            sides = self._sides
+            if self._declared(name) is None and not any(name in side for side in sides):
                 raise self._missing(name)
-            self._values[name] = value
+            for side in sides:
+                side.pop(name, None)
+            declared = all(
+                self._declared(key) is not None for key in (*sides[-1], name)
+            )
+            if not isinstance(value, dict) and self._declared(name) is not None:
+                # No entry of a mapping: nothing given can be read as it.
+                sides[-1][name] = value
+            elif len(sides) == 1 and declared:
+                sides[0][name] = value
+            else:
+                # Among keys as written, one of which may be an entry of
+                # this very mapping (or this the key of one): the assignment
+                # is one more side, over everything given before it.
+                sides.append({name: value})
+                if self._registry is not None:
+                    self.filed_by(self._registry)
 
     def given(self) -> dict[str, Any]:
         """What differs from the declared defaults, as it was given."""
@@ -241,11 +293,13 @@ class SettingsView:
     def to_dict(self) -> dict[str, Any]:
         """Every setting that has a plain value, for JSON. One that is unset
         (None, an empty mapping) or holds an object (`schema`) is left out."""
-        names = dict.fromkeys((*self.names(self._registry), *self._values))
+        values = self._values
+        names = dict.fromkeys((*self.names(self._registry), *values))
         return {
             name: value
             for name in names
-            if (value := getattr(self, name)) is not None
+            if (value := values[name] if name in values else getattr(self, name))
+            is not None
             and value != {}
             and isinstance(value, _PLAIN)
         }
@@ -260,43 +314,43 @@ class SettingsView:
         With a registry that has the plugins, whichever side has it (the
         override's when both do), that is done here. Without one the keys
         cannot be filed yet, since a plugin may claim one by a longer
-        suffix: each side is kept as written (`_sides`), to be filed in this
-        order by whoever has the registry (`filed_by`, which
-        `ASQLConfig.validate` calls). What the view itself holds is then the
-        keys as written, less a base's key for an entry the override gives
-        in the mapping, as ASQL's own settings read the key: given to a
-        dialect without plugins it files to the same.
+        suffix: the new view holds each side as written, to be filed in
+        this order by whoever has the registry (`filed_by`, which
+        `ASQLConfig.validate` calls). Read meanwhile, it shows the keys as
+        written, less a base's key for an entry the override gives in the
+        mapping, as ASQL's own settings read the key: given to a dialect
+        without plugins that files to the same.
         """
         registry = (
             self._registry if overrides._registry is None else overrides._registry
         )
-        sides = (*self._written(), *overrides._written())
+        sides = [*self._written(), *overrides._written()]
         if registry is not None:
             return self._over(registry, _filed(registry, sides, self.GROUP))
-        merged = self._over(None, _as_written(sides, self.GROUP))
-        object.__setattr__(merged, "_sides", sides)
-        return merged
+        return self._of(None, _joined(sides))
 
-    def _written(self) -> tuple[dict[str, Any], ...]:
-        """What this view was given, side by side: one side, or those of
-        the merge it came from when they could not be filed."""
-        if self._sides:
-            return self._sides
-        return ({name: _own(value) for name, value in self.given().items()},)
+    def _written(self) -> list[dict[str, Any]]:
+        """A copy of what this view was given and that differs from the
+        declared defaults, side by side."""
+        return [
+            {
+                name: _own(value)
+                for name, value in side.items()
+                if (setting := self._declared(name)) is None or value != setting.default
+            }
+            for side in self._sides
+        ]
 
     def filed_by(self, registry: Registry) -> None:
         """File the entry keys in their mappings, in place, now that
         `registry` has the plugins: the same filing a dialect does, side by
         side for a view that came from a merge."""
-        filed = _filed(registry, self._written(), self.GROUP)
-        self._values.clear()
-        self._values.update(filed)
-        object.__setattr__(self, "_sides", ())
+        self._sides[:] = [_filed(registry, self._written(), self.GROUP)]
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, SettingsView) or type(other) is not type(self):
             return NotImplemented
-        return self.given() == other.given() and self._sides == other._sides
+        return self._written() == other._written()
 
     __hash__ = None  # type: ignore[assignment]
 
@@ -313,15 +367,16 @@ class SettingsView:
         if self._registry is not None:
             standard = _registry(None).plugins
             plugins = tuple(p for p in self._registry.plugins if p not in standard)
-        return _restore, (type(self), plugins, self._values)
+        return _restore, (type(self), plugins, self._sides)
 
     def __copy__(self) -> Self:
-        return self._over(
-            self._registry, {name: _own(v) for name, v in self._values.items()}
+        return self._of(
+            self._registry,
+            [{name: _own(v) for name, v in side.items()} for side in self._sides],
         )
 
     def __deepcopy__(self, memo: dict[int, Any]) -> Self:
-        return self._over(self._registry, copy.deepcopy(self._values, memo))
+        return self._of(self._registry, copy.deepcopy(self._sides, memo))
 
 
 class CompileSettings(SettingsView, CompileFields):
