@@ -110,6 +110,10 @@ the [context](#the-context) instead of an argument.
 `natural=True` also accepts the paren-free spellings every built-in aggregate
 has: `half amount`, `half of amount` and `half_amount`.
 
+A function cannot be named after a SQL keyword that starts no call (`show`,
+`set`, `values`, `not`): the tokenizer reads the keyword before any function
+is looked for. Such a name is refused when the plugins are loaded.
+
 `mine.macro(signature, body)` is the template form: the body is ASQL, and it
 is what `def` uses.
 
@@ -414,7 +418,7 @@ def recent(p, query):
 | `print(stage, node, w)` | the step as ASQL: a line, a list of lines, or `None` to leave the node to the next step that may have written it. `w.sql(x)` prints an expression |
 | `to_json(stage, node, g)` | the step as a transform (a dict), several, or `None`. Without it a step with `print` is a `{"type": "raw", "asql": ...}` transform holding the printed text |
 | `json`, `from_json(transform, r)` | the transform type the step reads back, and the ASQL text for one. Give both or neither. `raw` is taken: it is the transform that holds ASQL text |
-| `slot` | the part of a `SELECT` the step writes when nothing says which step wrote it (SQL read as ASQL): `where`, `group`, `having`, `expressions`, `distinct`, `qualify`, `order`, `limit`, `offset`, `joins`, `sample`, `pivots`. One step owns a slot; a second step for it needs `recognise` |
+| `slot` | the part of a `SELECT` the step writes when nothing says which step wrote it (SQL read as ASQL): `where`, `group`, `having`, `expressions`, `distinct`, `qualify`, `order`, `limit`, `offset`, `joins`, `sample`, `pivots`. One step owns a slot; a second step for it needs `recognise`. Any other name (`"wherre"`) is refused when the step is registered |
 | `recognise(stage, node)` | whether `node` is this step's. `stage.written_as(slot, keyword)` says that the parser recorded that step there, and no other |
 
 `node` is what fills the slot (the `Where`, the `Limit`; the `Select` itself
@@ -519,7 +523,9 @@ def absolute(operand):                  # absolute delta
 Infix operators bind at comparison precedence. When two spellings share a
 first word, the longer one is tried first. An operator cannot start with a SQL
 keyword (`is`, `in`, `not`, ...): the tokenizer claims those before an
-operator can match, so registering one is refused.
+operator can match, so registering one is refused. So is a word the
+tokenizer does not read as one token (`like-ish` is `like`, `-`, `ish`):
+write an operator's words in letters, digits and underscores.
 
 ### Passes
 
@@ -541,10 +547,13 @@ A pass takes the statement and the context and returns the statement, or
   and the visual editor see their effect.
 - `stage="compile"` passes (the default) run in `asql.transpile()` and know
   the target as `ctx.target`. `targets=["bigquery"]` limits a pass to some
-  targets.
-- `after=` and `before=` order a pass against others by name. The built-in
-  names are in `asql/stdlib/passes.py`. A cycle or an unknown name is an error
-  when the plugins are loaded.
+  targets and `skip_targets=` leaves some out, named as `write=` names them;
+  a name that is no dialect (`"bigquerry"`) is refused when the pass is
+  registered.
+- `after=` and `before=` order a pass against others of its stage by name.
+  The built-in names are in `asql/stdlib/passes.py`. A cycle, an unknown name
+  or a pass of the other stage (every parse-stage pass runs before any
+  compile-stage one) is an error when the plugins are loaded.
 
 ### Settings
 
@@ -570,7 +579,10 @@ mine.setting("labels", {}, entry_suffix="_label")
 ```
 
 The value of an entry set this way is text. ASQL's own `count_alias_prefix`
-is the entry `count` of `alias_prefixes` by the same declaration.
+is the entry `count` of `alias_prefixes` by the same declaration. A key is
+the entry of one setting: a suffix that another setting has, or that ends
+with another's or is the end of it (`_prefix` beside `_alias_prefix`), is
+refused when the plugins are loaded.
 
 For any other rule, give a validator. It raises `ValueError` with the reason,
 which the user sees whichever way the value was given; it may return the
@@ -658,7 +670,7 @@ What each hook returns:
 | a step | a query: the `SELECT` it was given, another, or a set operation | refused. A word that is not always the step says so with `guard=`, before the step is called |
 | a pass | a query when it was given one (any expression for a statement that is not a query) | the statement stays as it is |
 | a syntax layer around a parser method that returns an expression | a sqlglot expression | nothing was read there, as the method itself says it |
-| a spelling | text | the node is printed the default way |
+| a spelling | text | the node is left to the spelling registered before it, or printed the default way |
 
 Anything else is `ERR-PLUGIN-HOOK-RESULT`, with the plugin, the hook and what
 it returned.
@@ -795,9 +807,15 @@ failure raises `PluginCheckError` naming each example and what went wrong.
 ## Conflicts
 
 Two plugins, or a plugin and the standard library, cannot register the same
-function name, step keyword, operator spelling, pass name or setting. The
+function name, step keyword, operator spelling, pass name or setting, nor
+two settings an `entry_suffix` one key would match. The
 error names both owners and is raised when the plugins are loaded, not when a
 query happens to hit the clash.
+
+A registration that could never run is refused the same way, when it is made
+or when the plugins are loaded: a target or a `slot` that does not exist, an
+operator word that is not one token, a function named after a keyword, a pass
+ordered against one of the other stage.
 
 ### Spellings
 
@@ -809,7 +827,11 @@ def root(node, gen):
 
 A spelling says how a node type is printed wherever ASQL text is written:
 SQL → ASQL, and the text the visual editor's JSON carries. Return `None` to
-print a node the default way. Function calls and word operators need none;
+leave a node alone. Several spellings may be registered for one node type
+(ASQL has its own for `exp.Paren`, `exp.DateTrunc` and the date parts): the
+last registered is asked first, one that returns `None` leaves the node to
+the one before it, and when none answers the node is printed the default
+way. Function calls and word operators need none;
 see [Round trips](#round-trips).
 
 ### Escape hatches

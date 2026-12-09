@@ -18,8 +18,10 @@ def order_passes(passes: t.Sequence[PassDef]) -> list[PassDef]:
     """Sort passes so every `after` / `before` constraint holds.
 
     Registration order breaks ties, so a set of passes with no constraints
-    runs exactly as registered. Raises ValueError for an unknown name or a
-    cycle: both are mistakes in a plugin, found when the registry is built.
+    runs exactly as registered. Raises ValueError for an unknown name, a
+    pass of the other stage (the stages run one after the other, so such a
+    constraint could not hold or says nothing) or a cycle: all are mistakes
+    in a plugin, found when the registry is built.
     """
     by_name = {p.name: p for p in passes}
     index = {p.name: i for i, p in enumerate(passes)}
@@ -31,6 +33,15 @@ def order_passes(passes: t.Sequence[PassDef]) -> list[PassDef]:
                 raise ValueError(
                     f"pass {declared_by!r} is ordered against unknown pass {name!r}"
                 )
+        if by_name[first].stage != by_name[then].stage:
+            other = then if first == declared_by else first
+            raise ValueError(
+                f"pass {declared_by!r} is a {by_name[declared_by].stage}-stage "
+                f"pass, ordered against {other!r}, a {by_name[other].stage}-stage "
+                "pass: every parse-stage pass runs before any compile-stage "
+                "pass, so `after` and `before` order the passes of one stage. "
+                f"Register {declared_by!r} with the stage it should run in."
+            )
         must_follow[then].add(first)
 
     for p in passes:

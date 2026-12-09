@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 
 from sqlglot import exp
 
+from asql.core.steps import NAME_SLOT, SLOTS
+
 if t.TYPE_CHECKING:
     from asql.core.context import Context
     from asql.core.shapes import Shape
@@ -217,6 +219,11 @@ WRITES: t.Final = frozenset(
 )
 
 
+# The parts of a stage a step can be found in when a query is written back
+# (`StepDef.slot`): the slots of a SELECT, and the name of the stage.
+STEP_SLOTS: t.Final = (*SLOTS, NAME_SLOT)
+
+
 @dataclass(frozen=True)
 class StepDef:
     """A pipeline step: `keyword ...` after a source.
@@ -289,7 +296,10 @@ class StepDef:
     - `json` and `from_json(transform, reader)`: the transform type this
       step reads back, and the ASQL text for one.
     - `slot`: the part of a stage the step's result is found in when
-      nothing says which step wrote it (SQL read from another dialect).
+      nothing says which step wrote it (SQL read from another dialect):
+      one of `asql.core.steps.SLOTS` ("where", "joins", "expressions" for
+      the projection, ...) or "name", or several. Any other name is
+      refused.
       With `recognise(stage, node)`, the step is asked whether what is
       there is its own; without, it is the slot's own step (`where` for a
       WHERE), and a registry holds one such step per slot.
@@ -305,16 +315,23 @@ class StepDef:
 
     def __post_init__(self) -> None:
         writes: t.Any = self.writes
-        if writes is None:
-            return
         # A str would be read as its letters.
-        if isinstance(writes, str) or not all(
-            isinstance(part, str) and part in WRITES for part in writes
+        if writes is not None and (
+            isinstance(writes, str)
+            or not all(isinstance(part, str) and part in WRITES for part in writes)
         ):
             names = ", ".join(repr(name) for name in sorted(WRITES))
             raise ValueError(
                 f"step {self.keyword.lower()!r}: writes={writes!r} is not a "
                 f"tuple of the parts of a SELECT a step can write: {names}"
+            )
+        # A slot no stage has is a step that is never found when a query is
+        # written back, whatever its `print` hook says.
+        if not all(at in STEP_SLOTS for at in self.slots):
+            names = ", ".join(repr(name) for name in STEP_SLOTS)
+            raise ValueError(
+                f"step {self.keyword.lower()!r}: slot={self.slot!r} is not a "
+                f"part of a stage a step is found in: {names}"
             )
 
     reads_output: bool = True
@@ -455,8 +472,10 @@ class SyntaxDef:
 @dataclass(frozen=True)
 class SpellingDef:
     """How to print one node type back as ASQL: `fn(node, generator) -> str`,
-    or None to print it the default way. Used wherever ASQL text is written:
-    SQL → ASQL and the text carried in the visual editor's JSON.
+    or None to leave the node to the spelling registered for the type before
+    this one, and at last to the default way of printing it. Used wherever
+    ASQL text is written: SQL → ASQL and the text carried in the visual
+    editor's JSON.
 
     Function calls and word operators need none: their written form is
     recorded when they are parsed (`asql.core.provenance`).

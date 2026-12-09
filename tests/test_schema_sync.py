@@ -519,7 +519,7 @@ class TestRegistryIsTheSourceOfTruth:
         plugin = asql.Plugin("words")
         plugin.macro("safe_divide(a, b)", "a / nullif(b, 0)")
 
-        @plugin.function(aliases=["percent"])
+        @plugin.function(aliases=["share"])
         def pct(num, den):
             """Share of a total, in percent."""
             return num / den
@@ -542,7 +542,7 @@ class TestRegistryIsTheSourceOfTruth:
             "args": ["num", "den"],
             "returns": "any",
             "asql_only": True,
-            "aliases": ["percent"],
+            "aliases": ["share"],
         }
         assert added["safe_divide"]["description"] == (
             "safe_divide(a, b) = a / nullif(b, 0)"

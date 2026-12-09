@@ -15,6 +15,8 @@ from pathlib import Path
 from types import MappingProxyType
 
 from sqlglot import exp
+from sqlglot.errors import TokenError
+from sqlglot.parser import Parser
 from sqlglot.tokens import Tokenizer, TokenType
 
 from asql.core import macros
@@ -46,6 +48,7 @@ from asql.core.targets import (
     building,
     named_targets,
     normalize_targets,
+    target_name,
 )
 from asql.errors import ASQLCompilationError
 
@@ -579,6 +582,7 @@ class Plugin:
             raise ValueError(f"position must be 'infix' or 'prefix', not {position!r}")
         if not words.split():
             raise ValueError("an operator needs at least one word")
+        _check_operator_spelling(words)
         targets = named_targets(targets)
 
         def register(func: F) -> F:
@@ -611,9 +615,11 @@ class Plugin:
             def absolute(node, gen):
                 return f"absolute {gen.sql(node, 'this')}"
 
-        Return None to print that node the default way. `doc` (default: the
-        first line of the docstring) and `example` are shown by
-        `asql skill --plugin`.
+        Return None to leave that node to the spelling registered for its
+        type before this one (the standard library's, another plugin's), or,
+        when there is none, to the default way of printing it. `doc`
+        (default: the first line of the docstring) and `example` are shown
+        by `asql skill --plugin`.
         """
 
         def register(func: F) -> F:
@@ -671,7 +677,12 @@ class Plugin:
         targets: t.Sequence[str] = (),
         skip_targets: t.Sequence[str] = (),
     ) -> t.Callable[[F], F]:
-        """Register an AST pass `fn(ast, ctx) -> ast | None`."""
+        """Register an AST pass `fn(ast, ctx) -> ast | None`.
+
+        `targets` / `skip_targets` name dialects as `write=` does
+        (`"bigquery"`, `"postgresql"`); a name that is no dialect is refused.
+        `after` / `before` name passes of the same stage (checked when the
+        plugins are loaded, where every pass is known)."""
         if stage not in ("parse", "compile"):
             raise ValueError(f"stage must be 'parse' or 'compile', not {stage!r}")
         if stage == "parse" and (targets or skip_targets):
@@ -680,7 +691,10 @@ class Plugin:
                 "use stage='compile' with targets"
             )
         after, before = _names(after), _names(before)
-        targets, skip_targets = _names(targets), _names(skip_targets)
+        # Checked and resolved as a function's `targets` are: a name that is
+        # no dialect would be a pass that never runs.
+        targets = tuple(target_name(name) for name in _names(targets))
+        skip_targets = tuple(target_name(name) for name in _names(skip_targets))
 
         def register(func: F) -> F:
             self.passes.append(
@@ -827,6 +841,7 @@ class Registry:
             self._hooks[id(record)] = Hook(plugin.name, kind, name)
 
         all_passes: list[PassDef] = []
+        suffixed: list[tuple[Setting, str]] = []
         for plugin in self.plugins:
             for layer in plugin.syntax_layers:
                 self._hooks[id(layer)] = Hook(
@@ -839,6 +854,7 @@ class Registry:
                 named(spelling, plugin, "spelling", spelling.node.__name__)
             for setting in plugin.settings:
                 claim("setting", setting.name, plugin)
+                _check_entry_suffixes(setting, plugin.name, suffixed)
                 named(setting, plugin, "setting", setting.name)
                 self.settings[setting.name] = setting
             for diagnostic in plugin.diagnostics:
@@ -848,6 +864,7 @@ class Registry:
                 named(function, plugin, "function", function.name.lower())
                 for written in function.names:
                     claim("function", written.upper(), plugin)
+                    _check_function_name(written, function, plugin.name)
                     self.functions[written.upper()] = function
             for step in plugin.steps:
                 claim("step", step.keyword, plugin)
@@ -996,12 +1013,17 @@ class Registry:
         )
 
     def spellings(self) -> dict[type[exp.Expr], t.Callable[[t.Any, t.Any], str | None]]:
-        """Node type → how to print it as ASQL; a later plugin's entry wins."""
-        return {
-            spelling.node: _checked_spelling(spelling.fn, self.hook(spelling))
-            for plugin in self.plugins
-            for spelling in plugin.spellings
-        }
+        """Node type → how to print it as ASQL. Where several spellings are
+        registered for one type, the last registered is asked first, and one
+        that returns None leaves the node to the one before it (and the
+        first, to the default way of printing it)."""
+        found: dict[type[exp.Expr], list[t.Callable[[t.Any, t.Any], str | None]]] = {}
+        for plugin in self.plugins:
+            for spelling in plugin.spellings:
+                found.setdefault(spelling.node, []).insert(
+                    0, _checked_spelling(spelling.fn, self.hook(spelling))
+                )
+        return {node: _first_spelling(fns) for node, fns in found.items()}
 
     def definitions(self) -> list[tuple[str, str]]:
         """(plugin name, ASQL source) for each block of `def` statements."""
@@ -1233,6 +1255,66 @@ class Registry:
         return None
 
 
+def _check_operator_spelling(words: str) -> None:
+    """Each word of an operator is matched against one token of the query,
+    so a word the tokenizer splits (`like-ish` is `like`, `-`, `ish`) is an
+    operator that could never match."""
+    for word in words.split():
+        try:
+            tokens = [token.text for token in Tokenizer().tokenize(word)]
+        except TokenError:
+            tokens = []
+        if len(tokens) != 1 or tokens[0].upper() != word.upper():
+            read = (
+                "reads it as " + ", ".join(f"`{text}`" for text in tokens)
+                if tokens
+                else "cannot read it"
+            )
+            raise ValueError(
+                f"operator {words!r}: {word!r} is not one word (the tokenizer "
+                f"{read}), so the operator could never match. Write its words "
+                "in letters, digits and underscores, with spaces between them."
+            )
+
+
+def _check_function_name(written: str, function: FunctionDef, plugin: str) -> None:
+    """A function is called where a name can be: one named after a SQL
+    keyword that starts no call (`show`, `set`, `values`) is read as the
+    keyword, and the call fails as a syntax error about something else."""
+    if not function.call and function.parse is None:
+        return  # only the paren-free spellings: no call to make
+    token = Tokenizer.KEYWORDS.get(written.upper())
+    if token is None or token is TokenType.VAR or token in Parser.FUNC_TOKENS:
+        return
+    raise ValueError(
+        f"function {written.lower()!r} (plugin {plugin!r}) could never be "
+        f"called: `{written.lower()}` is a SQL keyword, and the tokenizer "
+        "reads it as that keyword before any function is looked for. Give "
+        "the function another name."
+    )
+
+
+def _check_entry_suffixes(
+    setting: Setting, plugin: str, seen: list[tuple[Setting, str]]
+) -> None:
+    """One key cannot be the entry of two settings: a suffix that is, or
+    ends with, another's would read every key of the longer one twice."""
+    suffix = setting.entry_suffix
+    if not suffix:
+        return
+    for other, owner in seen:
+        if suffix.endswith(other.entry_suffix) or other.entry_suffix.endswith(suffix):
+            longer = max(suffix, other.entry_suffix, key=len)
+            raise ValueError(
+                f"setting {setting.name!r} (plugin {plugin!r}) has "
+                f"entry_suffix={suffix!r} and setting {other.name!r} (plugin "
+                f"{owner!r}) has entry_suffix={other.entry_suffix!r}: a key "
+                f"such as `x{longer}` would be an entry of both. Give "
+                f"{setting.name!r} a suffix of its own."
+            )
+    seen.append((setting, plugin))
+
+
 def _check_operator_words(operator: OperatorDef, plugin: str) -> None:
     """An operator is recognized where a plain word can appear, so its first
     word cannot be one the tokenizer already reads as a SQL keyword."""
@@ -1290,6 +1372,23 @@ def _checked_spelling(
     def spell(node: t.Any, generator: t.Any) -> str | None:
         written: str | None = hook.text(hook.call(fn, node, generator), optional=True)
         return written
+
+    return spell
+
+
+def _first_spelling(
+    spellings: list[t.Callable[[t.Any, t.Any], str | None]],
+) -> t.Callable[[t.Any, t.Any], str | None]:
+    """The spellings of one node type as one: the first that answers."""
+    if len(spellings) == 1:
+        return spellings[0]
+
+    def spell(node: t.Any, generator: t.Any) -> str | None:
+        for spelling in spellings:
+            written = spelling(node, generator)
+            if written is not None:
+                return written
+        return None
 
     return spell
 

@@ -178,6 +178,202 @@ class TestRegistrationsThatCouldNeverRun:
             Plugin("p").rewrite(stage="parse", targets=["postgres"])
 
 
+class TestMisspellingsThatNeverRan:
+    """A registration that named something that does not exist was taken,
+    and then never ran (or failed where it was used, about something else)."""
+
+    @pytest.mark.parametrize("argument", ["targets", "skip_targets"])
+    def test_pass_target_that_is_no_dialect(self, argument):
+        with pytest.raises(ValueError, match="'bigquerry' is not a dialect"):
+            Plugin("p").rewrite(**{argument: ["bigquerry"]})
+        with pytest.raises(ValueError, match="'bigquerry' is not a dialect"):
+            Plugin("p").check(**{argument: "bigquerry"})
+
+    def test_pass_target_is_named_as_write_names_it(self):
+        plugin, seen = Plugin("targets"), []
+
+        @plugin.rewrite(targets=["postgresql", "BigQuery"])
+        def mark(ast, ctx):
+            seen.append(ctx.target)
+
+        for write in ("postgres", "bigquery", "duckdb"):
+            asql.transpile("from t", write=write, plugins=[plugin])
+        assert seen == ["postgres", "bigquery"]
+
+    @pytest.mark.parametrize(
+        "slot", ["wherre", ("where", "limitt"), "projection", ""], ids=repr
+    )
+    @pytest.mark.parametrize("printed", [False, True])
+    def test_slot_that_is_no_part_of_a_stage(self, slot, printed):
+        hooks = {"print": lambda stage, node, w: "zap"} if printed else {}
+        with pytest.raises(ValueError, match="step 'zap': slot=.* 'expressions'"):
+            Plugin("p").step("zap", slot=slot, **hooks)(lambda p, query: query)
+
+    @pytest.mark.parametrize("slot", ["where", ("order", "limit"), "name"], ids=repr)
+    def test_slot_that_is_one(self, slot):
+        Plugin("p").step("zap", slot=slot, recognise=lambda s, n: False)(
+            lambda p, query: query
+        )
+
+    @pytest.mark.parametrize(
+        ("words", "word"),
+        [("like-ish", "like-ish"), ("is.close", "is.close"), ("near to?", "to?")],
+    )
+    def test_operator_word_that_is_not_one_token(self, words, word):
+        with pytest.raises(ValueError, match="not one word") as raised:
+            Plugin("p").operator(words)
+        assert f"operator {words!r}" in str(raised.value)
+        assert repr(word) in str(raised.value)
+
+    def test_operator_words_that_are_tokens(self):
+        plugin = Plugin("p")
+        for words in ("within", "close_to", "starts2 with", "marked not in"):
+            plugin.operator(words)(
+                lambda left, right: exp.EQ(this=left, expression=right)
+            )
+        asql.transpile("from t where a close_to b", plugins=[plugin])
+
+    @pytest.mark.parametrize("name", ["show", "set", "values", "not", "distinct"])
+    @pytest.mark.parametrize("how", ["function", "alias", "builder", "parser"])
+    def test_function_named_after_a_keyword(self, name, how):
+        plugin = Plugin("p")
+        if how == "function":
+            plugin.function(name=name)(lambda x: exp.Abs(this=x))
+        elif how == "alias":
+            plugin.function(name="fine", aliases=[name])(lambda x: exp.Abs(this=x))
+        elif how == "builder":
+            plugin.builder(name.upper(), lambda args: exp.Abs(this=args[0]))
+        else:
+            plugin.function_parser(name.upper(), lambda p: None)
+        with pytest.raises(ValueError, match="could never be called") as raised:
+            asql.transpile("from t", plugins=[plugin])
+        assert f"function {name!r}" in str(raised.value)
+        assert "plugin 'p'" in str(raised.value)
+        assert "keyword" in str(raised.value)
+
+    def test_function_named_after_a_word_sql_calls(self):
+        """`replace(...)`, `format(...)`: keywords the parser reads a call of."""
+        plugin = Plugin("p")
+        plugin.function(name="format")(lambda x: exp.Abs(this=x))
+        assert asql.transpile("from t select format(a) as b", plugins=[plugin]) == [
+            "SELECT ABS(a) AS b FROM t"
+        ]
+
+    def test_paren_free_spellings_of_a_keyword_are_not_calls(self):
+        """`call=False` registers no call, so there is none to refuse."""
+        plugin = Plugin("p")
+        plugin.builder("SHOW", lambda args: exp.Abs(this=args[0]), call=False)
+        asql.transpile("from t", plugins=[plugin])
+
+    @pytest.mark.parametrize(
+        ("stage", "argument", "other"),
+        [
+            ("parse", "after", "alias_reuse"),
+            ("parse", "before", "alias_reuse"),
+            ("compile", "after", "auto_alias"),
+            ("compile", "before", "auto_alias"),
+        ],
+    )
+    def test_pass_ordered_against_a_pass_of_the_other_stage(
+        self, stage, argument, other
+    ):
+        from asql.stdlib import REGISTRY
+
+        (found,) = [p for p in REGISTRY.passes if p.name == other]
+        assert found.stage != stage
+        plugin = Plugin("p")
+        plugin.rewrite("mine", stage=stage, **{argument: [other]})(
+            lambda ast, ctx: None
+        )
+        with pytest.raises(ValueError, match="passes of one stage") as raised:
+            asql.transpile("from t", plugins=[plugin])
+        said = str(raised.value)
+        assert "'mine'" in said and repr(other) in said
+        assert f"{stage}-stage" in said and f"{found.stage}-stage" in said
+
+    def test_pass_ordered_within_its_stage(self):
+        plugin, ran = Plugin("p"), []
+        plugin.rewrite("mine", after=["alias_reuse"])(lambda ast, ctx: ran.append(1))
+        asql.transpile("from t", plugins=[plugin])
+        assert ran == [1]
+
+    @pytest.mark.parametrize("suffix", ["_alias_prefix", "_prefix", "my_alias_prefix"])
+    def test_entry_suffix_that_another_setting_reads(self, suffix):
+        """`SET count_alias_prefix = 'x'` would be an entry of both."""
+        plugin = Plugin("p")
+        plugin.setting("labels", {}, entry_suffix=suffix)
+        with pytest.raises(ValueError, match="an entry of both") as raised:
+            asql.transpile("from t", plugins=[plugin])
+        said = str(raised.value)
+        assert "'labels'" in said and "'alias_prefixes'" in said
+        assert repr(suffix) in said and "'_alias_prefix'" in said
+
+    def test_entry_suffix_of_its_own(self):
+        plugin = Plugin("p")
+        plugin.setting("labels", {}, entry_suffix="_label")
+        asql.transpile("SET tax_label = 'VAT'; from t", plugins=[plugin])
+
+
+class TestSpellingsOfOneNodeType:
+    """A later spelling that returns None leaves the node to the one before."""
+
+    QUERY = "from t select week(d) as w"
+
+    @staticmethod
+    def _written(plugin: Plugin) -> str:
+        dialect = asql.ASQL.with_plugins([plugin])
+        (text,) = sqlglot.transpile(
+            TestSpellingsOfOneNodeType.QUERY,
+            read=dialect(week_start="sunday"),
+            write=dialect(week_start="sunday"),
+        )
+        return text
+
+    def test_declining_falls_through_to_the_earlier_spelling(self):
+        (expected,) = sqlglot.transpile(
+            self.QUERY,
+            read=asql.ASQL(week_start="sunday"),
+            write=asql.ASQL(week_start="sunday"),
+        )
+        assert "week(d)" in expected
+        plugin, asked = Plugin("parens"), []
+
+        @plugin.spelling(exp.Paren)
+        def paren(node, gen):
+            asked.append(node)
+            return None
+
+        assert self._written(plugin) == expected
+        assert asked
+
+    def test_the_later_spelling_wins_when_it_answers(self):
+        plugin = Plugin("parens")
+        plugin.spelling(exp.Paren)(lambda node, gen: "parens()")
+        assert "parens()" in self._written(plugin)
+
+    def test_every_spelling_declining_prints_the_default_way(self):
+        first, second = Plugin("first"), Plugin("second")
+        first.spelling(exp.Sqrt)(lambda node, gen: None)
+        second.spelling(exp.Sqrt)(lambda node, gen: None)
+        dialect = asql.ASQL.with_plugins([first, second])
+        (text,) = sqlglot.transpile(
+            "SELECT SQRT(x) AS r FROM t", read="duckdb", write=dialect()
+        )
+        assert "SQRT(x)" in text
+
+    def test_two_spellings_in_one_plugin(self):
+        plugin = Plugin("roots")
+        plugin.spelling(exp.Sqrt)(lambda node, gen: f"root({gen.sql(node, 'this')})")
+        plugin.spelling(exp.Sqrt)(
+            lambda node, gen: "root_of_y" if node.this.name == "y" else None
+        )
+        dialect = asql.ASQL.with_plugins([plugin])
+        (text,) = sqlglot.transpile(
+            "SELECT SQRT(x) AS r, SQRT(y) AS s FROM t", read="duckdb", write=dialect()
+        )
+        assert "root(x)" in text and "root_of_y" in text
+
+
 class TestSettings:
     def test_unknown_inline_setting_raises(self):
         """F9: a typo was stored and ignored."""
