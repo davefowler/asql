@@ -159,25 +159,30 @@ def _normal(
     return normal or [{}]
 
 
-def _live(base: type, changes: str) -> type:
+def _live(base: Any, changes: str) -> type:
     """A `base` (dict, list) read from a view whose sides are not it: each
-    method of `changes` assigns what it then holds to the setting, so that
-    `settings.alias_prefixes["count"] = "n"` is never done to a copy. To
-    anything that copies or pickles it, it is a plain `base`."""
+    method of `changes` is done to the setting as the view has it now, and
+    assigned, so that `settings.alias_prefixes["count"] = "n"` is never
+    done to a copy, and one held while the setting was assigned again does
+    not write back what it was when read. It then holds what the setting
+    does. To anything that copies or pickles it, it is a plain `base`."""
 
     def writing(name: str) -> Any:
         inner = getattr(base, name)
 
         @functools.wraps(inner)
         def method(self: Any, *args: Any, **kwargs: Any) -> Any:
-            result = inner(self, *args, **kwargs)
-            self._assign(base(self))
-            return result
+            now = base(getattr(self._view, self._name))
+            result = inner(now, *args, **kwargs)
+            setattr(self._view, self._name, now)
+            base.clear(self)
+            base.__iadd__(self, now) if base is list else base.update(self, now)
+            return self if result is now else result  # `|=`, `+=`
 
         return method
 
     body: dict[str, Any] = {name: writing(name) for name in changes.split()}
-    body["__slots__"] = ("_assign",)
+    body["__slots__"] = ("_view", "_name")
     body["__reduce__"] = lambda self: (base, (base(self),))
     return type(f"Live{base.__name__.title()}", (base,), body)
 
@@ -339,7 +344,7 @@ class SettingsView:
             # Among sides, or beside a key that may be an entry of this
             # mapping: a change to it is the setting assigned.
             held = live(value)
-            held._assign = functools.partial(setattr, self, name)
+            held._view, held._name = self, name
             return held
 
         def __setattr__(self, name: str, value: Any) -> None:

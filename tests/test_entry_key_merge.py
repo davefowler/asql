@@ -354,9 +354,10 @@ LIST_CHANGES = ["append", "extend", "insert", "reverse"]
 
 def _steps(rng: random.Random, plugin: bool, config: bool) -> list[tuple[str, t.Any]]:
     steps: list[tuple[str, t.Any]] = []
-    for at in range(rng.randint(1, 6)):
+    for at in range(rng.randint(1, 8)):
         kind = rng.choice(
             ["merge", "merge", "under", "set", "set", "change", "change"]
+            + ["held", "held"]
             + ["copy", "deepcopy", "pickle"]
             + (["validate"] if config else [])
         )
@@ -377,7 +378,7 @@ def _steps(rng: random.Random, plugin: bool, config: bool) -> list[tuple[str, t.
             elif name == "marks":
                 value = [f"v{at}_"]
             steps.append((kind, (name, value)))
-        elif kind == "change":
+        elif kind in ("change", "held"):
             name = rng.choice(["alias_prefixes", "alias_prefixes", "win", "marks"])
             how = rng.choice(LIST_CHANGES if name == "marks" else MAPPING_CHANGES)
             entry = rng.choice(
@@ -428,7 +429,7 @@ def test_any_sequence_of_steps_means_what_its_sides_mean(
         return settings
 
     rng = random.Random(60)
-    done = dict.fromkeys(("set", "mapping", "list"), 0)
+    done = dict.fromkeys(("set", "mapping", "list", "held", "let go"), 0)
     for number in range(500):
         first = dict(rng.choice(_sides("s", config)))
         if config and rng.random() < 0.5:
@@ -436,8 +437,13 @@ def test_any_sequence_of_steps_means_what_its_sides_mean(
         current, sides = view(first), [dict(first)]
         steps = _steps(rng, config, config)
         validated = False
+        # What was read from the view as it is now, and kept: changed later,
+        # after other things were done to the view.
+        kept: dict[str, t.Any] = {}
         for kind, argument in steps:
             told = (number, first, steps, kind, argument)
+            if kind not in ("set", "change", "held", "validate"):
+                kept = {}  # another view from here on
             if kind == "merge":
                 current = current.merge_with(view(argument))
                 sides = [*sides, dict(argument)]
@@ -469,11 +475,41 @@ def test_any_sequence_of_steps_means_what_its_sides_mean(
                 assert held == expected, told
                 done["list" if key == "marks" else "mapping"] += 1
                 sides = _assigned(sides, key, expected)
+                kept[key] = held
+            elif kind == "held":
+                key, how, entry, text = argument
+                if key not in kept and kept:
+                    # Whichever was kept, changed the plainest way.
+                    key = next(iter(kept))
+                    how = "append" if key == "marks" else "item"
+                    entry = "sum" if key == "win" else entry
+                if key not in kept:
+                    continue
+                held = kept[key]
+                own = current._sides[0].get(key) if len(current._sides) == 1 else None
+                if type(held) in (dict, list) and held is not own:
+                    # The view's own mapping when it was read, and since
+                    # replaced by an assignment: it is no longer the
+                    # view's, as with any attribute that holds a mapping.
+                    CHANGES[how](held, entry, text)
+                    done["let go"] += 1
+                else:
+                    # Still the view's own, or one that writes through:
+                    # the change is made to the setting as it is now, not
+                    # to what it was when read.
+                    expected = _read(sides, key)
+                    CHANGES[how](held, entry, text)
+                    CHANGES[how](expected, entry, text)
+                    assert held == expected, told
+                    done["held"] += 1
+                    sides = _assigned(sides, key, expected)
             elif kind == "validate":
                 holder = ASQLConfig.from_dict({"plugins": listed})
                 holder.compile = current
                 holder.validate()
-                validated = True
+                # A view with nothing given has nothing to file, and is not
+                # tied to the config's plugins by being looked at.
+                validated = validated or current._registry is not None
             else:
                 before = current
                 if kind == "copy":
@@ -495,6 +531,7 @@ def test_any_sequence_of_steps_means_what_its_sides_mean(
             fresh = filed(view(_filed_form(model)))
             assert filed(current) == fresh, (told, current._sides, fresh._sides)
     assert done["set"] > 100 and done["mapping"] > 100, done
+    assert done["held"] > 50, done
     assert not config or done["list"] > 30, done
 
 
@@ -598,6 +635,51 @@ def test_a_merged_view_equals_the_flat_one_of_the_same_settings() -> None:
     assert merged == flat
     assert CompileSettings(week_start="sunday").merge_with(merged) == flat.merge_with(
         CompileSettings(week_start="sunday")
+    )
+
+
+def test_a_mapping_held_across_an_assignment_changes_the_setting_as_it_is() -> None:
+    """The case as reported: what was read is not written back whole."""
+    merged = CompileSettings.from_dict({"count_alias_prefix": "a_"}).merge_with(
+        CompileSettings.from_dict({"alias_prefixes": {"count": "c_"}})
+    )
+    held = merged.alias_prefixes
+    merged.count_alias_prefix = "Q_"  # type: ignore[attr-defined]
+    merged.alias_prefixes = {"avg": "v_"}
+    held["sum"] = "S_"
+    assert held == {"avg": "v_", "sum": "S_"}
+    assert merged._sides == [
+        {"count_alias_prefix": "Q_", "alias_prefixes": {"avg": "v_", "sum": "S_"}}
+    ]
+
+
+def test_a_plain_view_s_mapping_is_let_go_by_an_assignment() -> None:
+    """One mapping of settings by name holds its mappings themselves, as
+    any object does its attributes: assigned another, the one read before
+    is no longer the view's, and a change to it changes nothing."""
+    settings = CompileSettings(alias_prefixes={"count": "n_"})
+    held = settings.alias_prefixes
+    settings.alias_prefixes = {"avg": "v_"}
+    held["sum"] = "s_"
+    assert settings.alias_prefixes == {"avg": "v_"}
+    assert held == {"count": "n_", "sum": "s_"}
+
+
+def test_an_entry_deleted_from_a_merged_view_is_what_is_under_it() -> None:
+    """`del` takes the entry out of the mapping. A key of its own for the
+    entry, given by a side under it, is another thing given, and is then
+    the entry's value: to have the default, assign the key."""
+    merged = CompileSettings.from_dict({"count_alias_prefix": "a_"}).merge_with(
+        CompileSettings.from_dict({"alias_prefixes": {"count": "c_", "sum": "s_"}})
+    )
+    query = "from t group by a (count(*), sum(x))"
+    del merged.alias_prefixes["count"]
+    assert asql.transpile(query, **merged.given()) == asql.transpile(
+        query, alias_prefixes={"count": "a_", "sum": "s_"}
+    )
+    del merged.alias_prefixes["sum"]
+    assert asql.transpile(query, **merged.given()) == asql.transpile(
+        query, alias_prefixes={"count": "a_"}
     )
 
 

@@ -585,6 +585,16 @@ with (beside a plugin's `_prefix`, `count_alias_prefix` is still ASQL's and
 `tax_prefix` is the plugin's). A suffix another setting already has is
 refused when the plugins are loaded.
 
+Settings objects merged before the plugins are known
+(`base.merge_with(override)`) keep what each was given, and read the later
+over the earlier. A mapping read from such an object writes back what is
+done to it, to the setting as it is at that moment:
+`merged.alias_prefixes["count"] = "n"` is the entry from then on. `del
+merged.alias_prefixes["count"]` takes the entry out of the mapping and
+nothing else: where one of the merged objects gave `count_alias_prefix` as
+a key of its own, that is then the entry's value again, not the default. To
+set an entry back, assign it.
+
 For any other rule, give a validator. It raises `ValueError` with the reason,
 which the user sees whichever way the value was given; it may return the
 value to keep in place of the one given. It runs once for each value given,
