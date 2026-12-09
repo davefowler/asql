@@ -109,3 +109,33 @@ def test_the_columns_and_rows_of_duckdb(
     expected = duck.run(reference)
     assert expected[1], reference
     assert database.run(sql) == expected, sql
+
+
+# A later step gives a projection of its own the name of one of `ev`'s
+# columns and reads it back. The alias is the step's: `ev`'s column is
+# listed as the schema spells it (`"CreatedAt"`; PostgreSQL has no
+# `createdat`). DuckDB is not the reference here: it names a second column
+# of one name in a way of its own.
+READ_BACK = {
+    "the next step, order by": "from ev per user_id first by -id "
+    "select *, id * 2 as createdat order by createdat",
+    "a later stage, where": "from ev per user_id first by -id where id > 0 "
+    "select *, id * 2 as createdat where id > 1",
+    "a named stash": "from ev per user_id first by -id stash as e\n"
+    "from e select *, id * 2 as createdat order by createdat",
+    "deduplicate": "from ev deduplicate by user_id order by -id "
+    "select *, id * 2 as createdat order by createdat",
+    "a quoted alias": "from ev per user_id first by -id "
+    "select *, id * 2 as `Date` order by `Date`",
+}
+
+
+@pytest.mark.parametrize("name", READ_BACK)
+def test_a_later_step_s_alias_is_not_the_spelling_of_a_column(
+    database: Database, name: str
+) -> None:
+    (sql,) = asql.transpile(READ_BACK[name], write=database.dialect, schema=SCHEMA)
+    columns, rows = database.run(sql)
+    assert columns[:4] == ["id", "user_id", "CreatedAt", "date"], sql
+    assert len(columns) == 5 and columns[4].lower()[:4] in ("crea", "date"), sql
+    assert [(row[0], row[4]) for row in rows] == [(2, 4), (4, 8), (5, 10)], sql

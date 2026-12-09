@@ -98,141 +98,71 @@ def schema_column(spelling: str, target: str) -> exp.Identifier:
     return exp.to_identifier(spelling, quoted=True)
 
 
-def _source_names(select: exp.Select) -> list[str]:
-    """The names the sources of `select` are read by, in lower case."""
+def _from_and_joins(select: exp.Select) -> list[exp.Expr]:
+    """The sources of `select`: what its FROM and its joins read."""
     from_ = select.args.get("from_")
     sources = [from_.this] if from_ is not None else []
-    sources += [join.this for join in select.args.get("joins") or []]
-    return [each.alias_or_name.lower() for each in sources]
+    return sources + [join.this for join in select.args.get("joins") or []]
 
 
-def _scope_of(column: exp.Column) -> exp.Select | None:
-    """The SELECT whose sources `column` is first read against."""
-    scope = column.find_ancestor(exp.Select)
-    return scope if isinstance(scope, exp.Select) else None
-
-
-def _only_here(
-    name: str, select: exp.Select, relation: exp.Expr, schema: t.Any
+def _resolves_here(
+    column: exp.Column, select: exp.Select, relation: exp.Expr, schema: t.Any
 ) -> bool:
-    """Whether an unqualified `name` in `select` can only be a column of
-    `relation`: it is the only source, or the schema lists the columns of
-    every other one and none has the name. A source the schema does not
-    know (or a subquery) could have it, so the reference says nothing."""
-    from_ = select.args.get("from_")
-    sources = [from_.this] if from_ is not None else []
-    sources += [join.this for join in select.args.get("joins") or []]
-    for source in sources:
-        if source is relation:
-            continue
-        names = staging.relation_names(select, source, schema)
-        if names is None or name in {each.lower() for each in names}:
-            return False
-    return True
+    """Whether `column`, somewhere under `select`, is a column of
+    `relation`, a source of `select`:
 
-
-def _alias_columns(source: exp.Expr) -> bool:
-    """Whether `source` is read under column names of its alias (`ev as e
-    (a, b)`, `WITH s (a, b) AS`): its columns are then not the ones its
-    table or its SELECT names."""
-    given = source.args.get("alias")
-    return isinstance(given, exp.TableAlias) and bool(given.args.get("columns"))
-
-
-def _readers(select: exp.Select, root: exp.Expr) -> t.Iterator[exp.Select]:
-    """The SELECTs that read `select` alone, by `*` or by name, each of
-    whose unqualified columns is therefore a column `select` returns: the
-    SELECT of a `FROM (select)`, or of a `FROM stage` when `select` is that
-    stage, and theirs in turn."""
-    parent = select.parent
-    readers: list[exp.Select] = []
-    if isinstance(parent, exp.Subquery) and isinstance(parent.parent, exp.From):
-        reader = parent.parent.parent
-        if isinstance(reader, exp.Select) and not _alias_columns(parent):
-            readers.append(reader)
-    elif isinstance(parent, exp.CTE) and not _alias_columns(parent):
-        for table in root.find_all(exp.Table):
-            if table.name.lower() != parent.alias.lower() or table.args.get("db"):
+    - in `select`'s own scope, qualified with the name the relation is read
+      by, or unqualified where no other source can have a column of that
+      name: the relation is the only source, or the schema lists every other
+      one's columns and none has it;
+    - in a subquery of `select`, qualified with that name, where no scope on
+      the way has a source of the same name (a correlated reference).
+    """
+    read_by = relation.alias_or_name.lower()
+    scope = column.find_ancestor(exp.Select)
+    if scope is select and not column.table:
+        name = column.name.lower()
+        for source in _from_and_joins(select):
+            if source is relation:
                 continue
-            reader = table.parent.parent if isinstance(table.parent, exp.From) else None
-            if (
-                isinstance(reader, exp.Select)
-                and reader is not select
-                and not _alias_columns(table)
-                # The stage of that name nearest the reader is this one.
-                and staging.find_stage(reader, table.name) is select
-            ):
-                readers.append(reader)
-    for reader in readers:
-        if len(_source_names(reader)) == 1:
-            yield reader
-            yield from _readers(reader, root)
+            names = staging.relation_names(select, source, schema)
+            if names is None or name in {each.lower() for each in names}:
+                return False
+        return True
+    if not read_by or column.table.lower() != read_by or column.args.get("db"):
+        return False
+    while scope is not None and scope is not select:
+        if read_by in {each.alias_or_name.lower() for each in _from_and_joins(scope)}:
+            return False
+        scope = scope.parent.find_ancestor(exp.Select) if scope.parent else None
+    return scope is select
 
 
 def _as_written(
-    select: exp.Select, relation: exp.Expr, root: exp.Expr, schema: t.Any
+    select: exp.Select, relation: exp.Expr, schema: t.Any
 ) -> dict[str, exp.Identifier]:
     """The identifier the query names each column of `relation`, a source
-    of `select`, with: its name in lower case → the first reference that
-    resolves to it.
+    of `select`, with: its name in lower case → the first reference under
+    `select` that resolves to it (`_resolves_here`).
 
     A list of columns the pass writes names a column the query names with
     this identifier, text and quoting, and not with one made here: the
-    generator then prints both the same way, so a statement cannot name one
+    generator then prints both the same way, so the SELECT cannot name one
     column two ways (`"DATE"` in the list beside `PARTITION BY "date"`).
 
-    A reference resolves to `relation` when it is
-
-    - in `select`'s own scope and qualified with the name the relation is
-      read by, or unqualified where no other source can have a column of
-      that name (`_only_here`);
-    - in a subquery of `select`, qualified with that name, where no scope
-      on the way has a source of the same name (a correlated reference);
-    - unqualified, in a SELECT that reads `select` alone (`_readers`), when
-      `relation` is `select`'s only source: a column of the stage is one of
-      the relation's.
-
-    A column of the same name in another table, another stage, a subquery's
-    own table or the other side of a union is another column: it says
-    nothing here, and the schema's spelling is used.
+    Nothing outside `select` is asked. A column of the same name in another
+    table, a subquery's own table or the other side of a union is another
+    column; a later step that reads this one names what this one returns,
+    its own aliases among them, and the `*` it used to read returned the
+    database's spelling, which is what the schema has.
     """
-    read_by = relation.alias_or_name.lower()
     written: dict[str, exp.Identifier] = {}
     for column in select.find_all(exp.Column):
         identifier = column.this
-        if not isinstance(identifier, exp.Identifier):
-            continue
-        name = identifier.name.lower()
-        scope = _scope_of(column)
-        if scope is select:
-            if column.table:
-                here = column.table.lower() == read_by and not column.args.get("db")
-            else:
-                here = _only_here(name, select, relation, schema)
-        else:
-            # An unqualified column of a subquery is its own source's.
-            here = (
-                bool(read_by)
-                and column.table.lower() == read_by
-                and not column.args.get("db")
-            )
-            while here and scope is not None and scope is not select:
-                here = read_by not in _source_names(scope)
-                parent = scope.parent
-                scope = parent.find_ancestor(exp.Select) if parent is not None else None
-            here = here and scope is select
-        if here:
-            written.setdefault(name, identifier)
-    if len(_source_names(select)) == 1:
-        for reader in _readers(select, root):
-            for column in reader.find_all(exp.Column):
-                identifier = column.this
-                if (
-                    isinstance(identifier, exp.Identifier)
-                    and not column.table
-                    and _scope_of(column) is reader
-                ):
-                    written.setdefault(identifier.name.lower(), identifier)
+        if isinstance(identifier, exp.Identifier) and _resolves_here(
+            column, select, relation, schema
+        ):
+            written.setdefault(identifier.name.lower(), identifier)
     return written
 
 
@@ -315,6 +245,19 @@ def _sides(operation: exp.Expr) -> t.Iterator[exp.Expr]:
             yield side
 
 
+def _stage_of(table: exp.Table) -> exp.CTE | None:
+    """The stage `table` reads: the nearest one of its name above it, which
+    is not always the only one of that name in the statement."""
+    scope = None if table.args.get("db") else table.parent
+    while scope is not None:
+        with_ = scope.args.get("with_") if isinstance(scope, exp.Query) else None
+        for cte in with_.expressions if with_ is not None else ():
+            if cte.alias.lower() == table.name.lower():
+                return t.cast(exp.CTE, cte)
+        scope = scope.parent
+    return None
+
+
 def _returned(select: exp.Expr, root: exp.Expr, target: str) -> bool:
     """Whether every column of `select` is a column of the statement's
     result: it is the statement's SELECT, or is read through `*` by one
@@ -347,12 +290,11 @@ def _returned(select: exp.Expr, root: exp.Expr, target: str) -> bool:
         return _reads_all(reader, parent.alias) and _returned(reader, root, target)
     if isinstance(parent, exp.CTE):
         for table in root.find_all(exp.Table):
-            if table.name.lower() != parent.alias.lower() or table.args.get("db"):
-                continue
             reader = table.find_ancestor(exp.Select)
             if (
                 reader is not None
                 and reader is not node
+                and _stage_of(table) is parent
                 and _reads_all(reader, table.alias_or_name)
                 and _returned(reader, root, target)
             ):
@@ -379,13 +321,9 @@ def _numbered(ast: exp.Expr, target: str) -> list[tuple[exp.Select, str]]:
 def _sources(select: exp.Select, table: str | None) -> list[exp.Expr] | None:
     """The sources of `select` whose columns `*` (`table` None) or
     `table.*` returns; None where that is not every column of each."""
-    from_ = select.args.get("from_")
-    if from_ is None:
-        return None
     if table is not None:
         relation = staging.relation_of(select, table)
         return None if relation is None else [relation]
-    sources = [from_.this]
     for join in select.args.get("joins") or []:
         if (
             join.args.get("using")
@@ -395,8 +333,14 @@ def _sources(select: exp.Select, table: str | None) -> list[exp.Expr] | None:
             # A USING column (a NATURAL join's shared one) is returned once,
             # a semi join's table not at all.
             return None
-        sources.append(join.this)
-    return sources
+    return _from_and_joins(select) or None
+
+
+def _alias_columns(source: exp.Expr) -> bool:
+    """Whether `source` is read under column names of its alias (`ev as e
+    (a, b)`, `WITH s (a, b) AS`)."""
+    given = source.args.get("alias")
+    return isinstance(given, exp.TableAlias) and bool(given.args.get("columns"))
 
 
 def _renames_columns(
@@ -410,7 +354,9 @@ def _renames_columns(
         if _alias_columns(source):
             return True
         if isinstance(source, exp.Table) and not source.db:
-            stage = staging.find_stage(select, source.name)
+            # Asked where the table is read: a subquery has stages of its own.
+            scope = source.find_ancestor(exp.Select) or select
+            stage = staging.find_stage(scope, source.name)
             if stage is not None and id(stage) not in seen:
                 if stage.parent is not None and _alias_columns(stage.parent):
                     return True  # WITH s (a, b) AS (...)
@@ -419,9 +365,7 @@ def _renames_columns(
     return False
 
 
-def _listed(
-    select: exp.Select, target: str, schema: t.Any, root: exp.Expr
-) -> list[exp.Expr] | None:
+def _listed(select: exp.Select, target: str, schema: t.Any) -> list[exp.Expr] | None:
     """The projections of `select` with each `*` written as the columns it
     returns; None when the schema and the statement do not say what they
     are."""
@@ -440,7 +384,7 @@ def _listed(
         for relation in sources:
             if _renames_columns(select, relation):
                 return None
-            written = _as_written(select, relation, root, schema)
+            written = _as_written(select, relation, schema)
             names = staging.relation_identifiers(
                 select,
                 relation,
@@ -474,7 +418,7 @@ def list_columns_beside_row_number(
         return ast
     known = schema if hasattr(schema, "get_table") else None
     for select, step in _numbered(ast, target):
-        listed = _listed(select, target, known, ast)
+        listed = _listed(select, target, known)
         if listed is None:
             raise ASQLDialectError.from_code(
                 TARGET_STAR_NEEDS_SCHEMA,

@@ -11,6 +11,11 @@ statement that says both fails whichever the table has.
 The property, over names (plain, reserved somewhere, capitals, a space),
 written in the query with backticks or bare, by target: in the SQL, every
 reference to a column of the table is the identical identifier.
+
+A step after the listed one (`per ... where date is not null`) reads what the
+list returns and is not asked: the list is then what it is when nothing
+names the column, the schema's spelling, as the `*` it replaces returned the
+database's.
 """
 
 from __future__ import annotations
@@ -55,6 +60,10 @@ QUERIES = {
     "qualified": "from ev per ev.{name} first by -id",
     "not named": "from ev per user_id first by -id",
 }
+
+
+# The column is named by a step after the listed one only.
+READ_AFTER = {"per, filtered after"}
 
 
 class Case(t.NamedTuple):
@@ -113,7 +122,19 @@ def test_every_reference_to_a_column_is_the_same_identifier(case: Case) -> None:
         if case.written == "bare" or case.target == "tsql":
             return
         raise
-    for name, written in _identifiers(sql, case.target).items():
+    found = _identifiers(sql, case.target)
+    if case.query in READ_AFTER:
+        (unnamed,) = asql.transpile(
+            QUERIES["not named"], write=case.target, schema=SCHEMA
+        )
+        # The reader's own reference, as written or as the generator
+        # quotes a reserved word, beside the list's.
+        its_own = {(case.name, case.written == "backticked"), (case.name, True)}
+        listed = _identifiers(unnamed, case.target).get(case.name.lower(), set())
+        here = found.get(case.name.lower(), set())
+        assert listed <= here and here - listed <= its_own, sql
+        found.pop(case.name.lower(), None)
+    for name, written in found.items():
         assert len(written) == 1, (name, sorted(written), sql)
 
 

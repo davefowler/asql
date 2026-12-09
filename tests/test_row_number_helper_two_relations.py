@@ -163,10 +163,6 @@ REFERENCES = {
         "per user_id first by -id",
         True,
     ),
-    "by a later stage": (
-        "from ev per user_id first by -id where {c} is not null",
-        True,
-    ),
 }
 
 
@@ -195,6 +191,64 @@ def test_a_reference_that_resolves_to_the_relation_is_its_spelling(
     # and the list follows the first reference in the scope it lists.
     assert (name, written.startswith("`")) in spellings, sql
     assert len(spellings) <= 2, sql
+
+
+# A step that reads the listed SELECT and gives a projection of its own the
+# name of one of `ev`'s columns: the alias is the reader's, and says nothing
+# of how the database spells `ev`'s column.
+HELPERS = {
+    "per": "from ev per user_id first by -id",
+    "deduplicate": "from ev deduplicate by user_id order by -id",
+    "sample n per": "from ev sample 2 per user_id",
+    "distinct on": "from ev order by -id distinct on (user_id)",
+}
+READERS = {
+    "the next step, order by": "{h} select *, id * 2 as {a} order by {a}",
+    "the next step, where after": "{h} select *, id * 2 as {a} where {a} > 1",
+    "a later stage": "{h} where id > 0 select *, id * 2 as {a} order by {a}",
+    "a named stash": "{h} stash as e\nfrom e select *, id * 2 as {a} order by {a}",
+    "a named stash, twice removed": "{h} stash as e\nfrom e stash as f\n"
+    "from f select *, id * 2 as {a} order by {a}",
+    "no alias, the column itself": "{h} where id > 0 order by {a}",
+}
+ALIASES = [
+    "z",
+    "createdat",
+    "`createdat`",
+    "`CreatedAt`",
+    "CREATEDAT",
+    "Date",
+    "`date`",
+]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize("helper", HELPERS)
+@pytest.mark.parametrize("reader", READERS)
+@pytest.mark.parametrize("alias", ALIASES[1:])
+def test_a_reader_s_name_does_not_spell_a_listed_column(
+    target: str, helper: str, reader: str, alias: str
+) -> None:
+    """Neither its own alias nor its reference to the stage's column: the
+    list is the schema's spelling, as the `*` it replaces was the
+    database's."""
+
+    def compiled(name: str) -> str:
+        query = READERS[reader].format(h=HELPERS[helper], a=name)
+        try:
+            (sql,) = asql.transpile(query, write=target, schema=SCHEMA)
+        except ASQLError as error:
+            return f"refused: {error.code}"
+        return sql
+
+    sql, reference = compiled(alias), compiled("id" if "no alias" in reader else "z")
+    if reference.startswith("refused"):
+        assert sql == reference
+        return
+    assert not sql.startswith("refused"), sql
+    written, plain = _spellings(sql, target), _spellings(reference, target)
+    assert not plain - written, sql
+    assert set(written - plain) <= {(alias.strip("`"), alias.startswith("`"))}, sql
 
 
 class TestTreesASQLDoesNotWriteItself:
@@ -240,6 +294,33 @@ class TestTreesASQLDoesNotWriteItself:
         with pytest.raises(ASQLDialectError) as refused:
             self._listed(
                 "WITH s (a, b, c, d) AS (SELECT * FROM ev) SELECT * FROM s "
+                "QUALIFY ROW_NUMBER() OVER (PARTITION BY a ORDER BY b) = 1"
+            )
+        assert refused.value.code == "ERR-TARGET-STAR-NEEDS-SCHEMA"
+
+    def test_a_stage_is_read_by_the_tables_that_resolve_to_it(self) -> None:
+        """A table of the stage's name under a nearer stage of that name
+        reads the nearer one: the helper's stage is read by nothing, its
+        `*` stays, and no schema is asked for."""
+        from asql.stdlib.targets import row_number_helper
+
+        sql = (
+            "WITH s AS (SELECT * FROM ev QUALIFY ROW_NUMBER() OVER "
+            "(PARTITION BY user_id ORDER BY id) = 1) "
+            "SELECT * FROM (WITH s AS (SELECT * FROM other) SELECT * FROM s) AS q"
+        )
+        tree = sqlglot.parse_one(sql, read="duckdb")
+        before = tree.sql()
+        assert (
+            row_number_helper.list_columns_beside_row_number(tree, "sqlite").sql()
+            == before
+        )
+
+    def test_a_renamed_stage_inside_a_subquery_is_found_from_there(self) -> None:
+        with pytest.raises(ASQLDialectError) as refused:
+            self._listed(
+                "SELECT * FROM (WITH s2 (a, b, c, d) AS (SELECT * FROM ev) "
+                "SELECT * FROM s2) AS q "
                 "QUALIFY ROW_NUMBER() OVER (PARTITION BY a ORDER BY b) = 1"
             )
         assert refused.value.code == "ERR-TARGET-STAR-NEEDS-SCHEMA"
