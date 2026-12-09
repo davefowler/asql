@@ -519,7 +519,7 @@ class ASQLParser(Parser):
         """`<table> * <table>` is ASQL's CROSS JOIN operator.
 
         SQLGlot's ``_parse_table`` consumes a ``*`` right after a table name as
-        Postgres's no-op wildcard suffix. Refusing a star that a bare name
+        Postgres's no-op wildcard suffix. Refusing a star that a name (bare or in backticks)
         follows leaves it for the join parser; no other sqlglot ``_match(STAR)``
         site (``SELECT *`` and ``a * b`` go through ``_match_set``) can see
         that token pair. ASQL's own ``#*`` shorthand steps past its star with
@@ -529,7 +529,7 @@ class ASQLParser(Parser):
         if (
             token_type == TokenType.STAR
             and self._curr.token_type == TokenType.STAR
-            and self._next.token_type == TokenType.VAR
+            and self._next.token_type in (TokenType.VAR, TokenType.IDENTIFIER)
         ):
             return False
         return super()._match(token_type, advance, expression)

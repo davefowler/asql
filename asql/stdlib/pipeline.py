@@ -491,9 +491,11 @@ _clause(
     TokenType.STAR,
     lambda p, q: joins.join(p, q, kind="CROSS"),
     **_SYMBOL,
-    # `*` starts a cross join only before a table name; else it is `select *`
+    # `*` starts a cross join only before a table name, bare or quoted; else it is `select *`
     # or multiplication.
-    guard=lambda p: bool(p._next and p._next.token_type == TokenType.VAR),
+    guard=lambda p: bool(
+        p._next and p._next.token_type in (TokenType.VAR, TokenType.IDENTIFIER)
+    ),
 )
 
 # -- naming a stage -----------------------------------------------------------
