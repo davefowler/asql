@@ -304,6 +304,12 @@ from stg_orders
 - **Simplified variables** — `{{ start_date }}` instead of `{{ var('start_date') }}`
 - **Native config** — `SET materialized = table;` instead of `{{ config(...) }}`
 
+This is a dbt-asql model file, not a query for `asql.compile`: dbt-asql takes
+the `SET` lines out and turns them into `{{ config(...) }}`, and renders the
+Jinja, before ASQL sees the query. `materialized` and `unique_key` are dbt's
+settings, not ASQL's: given to `asql.compile` as they are, they are refused
+with `ERR-UNKNOWN-SETTING`.
+
 See the [dbt-asql README](https://github.com/davefowler/asql/tree/main/integrations/dbt-asql) for more details.
 
 #### Manual Integration Options
