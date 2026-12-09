@@ -146,9 +146,9 @@ def test_a_group_key_through_fanout_protection_stays_quoted(target: str) -> None
 
 
 class TestAQuotedNameWhereAStageIsReadInOrder:
-    """PR 52 x PR 54: the functions both changed. PR 52 builds each node
-    from the identifier as written; PR 54 has the same functions keep the
-    order of a stage's rows (a helper column the stage is sorted by, left
+    """A quoted name in the functions that also keep the order of a
+    stage's rows: each node is built from the identifier as written, and
+    the stage is still read in order (a helper column it is sorted by, left
     out of what it returns, and the ORDER BY written where it is read)."""
 
     @staticmethod
@@ -168,8 +168,8 @@ class TestAQuotedNameWhereAStageIsReadInOrder:
         return result.columns, result.fetchall()
 
     def test_stash_as_a_quoted_name_of_rows_sorted_by_a_column_they_lose(self) -> None:
-        # `stash` (asql/stdlib/pipeline.py): the name is PR 52's, the stage
-        # the name hides the helper of is PR 54's.
+        # `stash` (asql/stdlib/pipeline.py): the stage keeps the name as
+        # written, and hides the helper column it is sorted by.
         query = "from t order by x select -x as x, y stash as `My S` where y > 10"
         assert self._rows(query) == (["x", "y"], [(-2, 20), (-3, 30)])
         (sql,) = asql.transpile(query, write="postgres")
@@ -192,9 +192,9 @@ class TestAQuotedNameWhereAStageIsReadInOrder:
         assert self._rows(query)[1] == [(-2, 20), (-3, 30)]
 
     def test_a_star_less_a_quoted_column_under_a_limit(self) -> None:
-        # The star override of the parser: PR 52 compares names as the
-        # target folds them and keeps the exclusions written; PR 54 reads
-        # the SELECT in the order of the rows before it.
+        # The star override of the parser: names are compared as the
+        # target folds them and the exclusions kept as written, and the
+        # SELECT is read in the order of the rows before it.
         query = (
             "from t order by x limit 2 select * except (`Y`), x + 1 as x where x > 2"
         )
@@ -208,8 +208,8 @@ class TestAQuotedNameWhereAStageIsReadInOrder:
         assert self._rows(query) == (["x"], [(3,)])
 
     def test_a_quoted_table_on_both_sides_of_a_set_operation(self) -> None:
-        # `parse_set_operation`: each side's order ends there (PR 54), and
-        # the sides keep the names they wrote (PR 52).
+        # `parse_set_operation`: each side's order ends there, and the
+        # sides keep the names they wrote.
         query = "from `My T` order by x limit 2 union all from `My T` where x > 2"
         columns, rows = self._rows(query)
         assert columns == ["x", "y"] and sorted(rows) == [(1, 10), (2, 20), (3, 30)]
@@ -218,7 +218,7 @@ class TestAQuotedNameWhereAStageIsReadInOrder:
 
     def test_a_where_before_a_join_to_a_quoted_subquery_in_order(self) -> None:
         # `auto_qualify._collect_joined_tables`: the source's name as the
-        # query reads it (PR 52), for a source that is a subquery (PR 54).
+        # query reads it, for a source that is a subquery.
         query = (
             "from (from t order by x limit 2) as `My S` where y > 10 "
             "& u on `My S`.x = u.x select `My S`.x, label"

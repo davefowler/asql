@@ -344,7 +344,7 @@ def _written_as_itself_or_refused(
 # Written as a query that returns the same rows and is not the same SQL.
 # Strict: one that is written as itself again fails.
 #
-# PR 53 x PR 54. The step samples the table of a FROM that already has a
+# The step samples the table of a FROM that already has a
 # join. The plain clauses for that (`from t TABLESAMPLE ... & u on ...`) read
 # the sampled table as a stage the join reads (the step-folding contract: a
 # sample is read before what follows it), and the step's text is held to the

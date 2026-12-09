@@ -181,7 +181,7 @@ class TestAStepWithNoHook:
     @pytest.mark.parametrize(
         "query",
         [
-            # PR 53 x PR 54. A step that declares no `writes` is staged
+            # A step that declares no `writes` is staged
             # after an ORDER BY, and a second ordering replaces the first:
             # each step has a SELECT of its own, and its text is all it did.
             "from orders order by region newest created_at",
@@ -626,7 +626,7 @@ class TestALaterStepChangedWhatAHooklessStepBuilt:
         assert "a later step changed" in str(raised.value)
 
     def test_an_ordering_after_it_is_another_stage(self) -> None:
-        # PR 53 x PR 54. A second ordering replaces the first, in a stage of
+        # A second ordering replaces the first, in a stage of
         # its own: what `bw` built stays `bw`'s, and its text is written.
         text, _ = _both_ways("from orders bw order by b", self._plugin())
         assert text == "from orders\nbw stash as __tmp1\n\nfrom __tmp1\norder by b"

@@ -1441,10 +1441,10 @@ class TestFunctionsPerTarget:
         check_plugin(PER_TARGET, [query, "from t select probe(shout(d)) as p"])
 
     def test_asql_s_own_day_of_week_is_sqlglots_zero_based_node(self):
-        # PR 50 spelled day of week per target with `targets=`; full-stack
-        # builds sqlglot's DayOfWeek with zero_based=True, whose generators
-        # spell it on every target. The node wins: with the per-target
-        # EXTRACT(DAYOFWEEK ...) BigQuery counted from 1.
+        # Day of week is not registered with `targets=`: it is sqlglot's
+        # DayOfWeek with zero_based=True, which each target's generator
+        # spells so that it counts from 0. A per-target
+        # EXTRACT(DAYOFWEEK ...) counted from 1 on BigQuery.
         from asql.stdlib import REGISTRY
 
         names = {p.name for p in REGISTRY.passes}

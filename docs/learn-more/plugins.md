@@ -150,11 +150,17 @@ the function's own expansion and the call as written, so a query round-trips
 the same whatever it is compiled to next.
 
 `targets=` is also accepted by `mine.builder` (the builders take the argument
-list) and `mine.operator` (they take the operands). ASQL's `day of week d`
-and `day_of_week(d)` are registered this way: `DAYOFWEEK(d)` by default,
-`EXTRACT(DOW FROM d)` on PostgreSQL and Redshift, `EXTRACT(DAYOFWEEK FROM d)`
-on BigQuery. Not supported on `mine.macro` or an in-query `def`, whose bodies
-are ASQL and the same for every target.
+list) and `mine.operator` (they take the operands). Not supported on
+`mine.macro` or an in-query `def`, whose bodies are ASQL and the same for
+every target.
+
+Reach for it when no sqlglot node means the same thing on every target. Where
+one does, build that node and let each target's generator spell it: ASQL's own
+`day of week d` and `day_of_week(d)` are registered with no `targets=`, as
+`exp.DayOfWeek(zero_based=True)`, which counts from 0 (Sunday) everywhere
+(`DAYOFWEEK(d)` on DuckDB, `EXTRACT(DOW FROM d)` on PostgreSQL,
+`(EXTRACT(DAYOFWEEK FROM d) - 1)` on BigQuery, whose own function counts
+from 1).
 
 #### Aggregates
 

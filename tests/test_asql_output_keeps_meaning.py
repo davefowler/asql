@@ -227,8 +227,7 @@ _WRONG: dict[str, list[tuple[str, str]]] = {
         ("docs:syntax/window-functions.md#5", "sql_as_asql"),
         ("docs:window_functions.md#1", "asql_as_asql"),
         ("docs:window_functions.md#1", "sql_as_asql"),
-        # PR 53 x PR 54: the DISTINCT ON of PR 54's corpus case, read as SQL
-        # by PR 53's writer.
+        # A DISTINCT ON over rows sorted by a carried key, read as SQL.
         ("carried_order_distinct_on", "sql_as_asql"),
     ],
     "`first(x order by y)` compiles to ARG_MAX; ARG_MAX read back is printed as a call that compiles to FIRST_VALUE() OVER": [
@@ -271,7 +270,7 @@ _WRONG: dict[str, list[tuple[str, str]]] = {
         ("sql_join_using", "asql_as_asql"),
         ("sql_join_using", "sql_as_asql"),
     ],
-    # PR 49 x PR 53: DuckDB's DATE_DIFF counts unit boundaries; read as SQL
+    # DuckDB's DATE_DIFF counts unit boundaries; read as SQL
     # it is printed as the difference of the truncated values, which ASQL
     # compiles to its whole-unit SQL over them. The numbers are the same
     # (test_a_boundary_count_printed_back_counts_the_same runs both).
@@ -468,7 +467,7 @@ _INSTANTS = [
 )
 def test_a_boundary_count_printed_back_counts_the_same(unit):
     """DuckDB's DATE_DIFF, printed as ASQL (`DATEDIFF(month(e), month(s),
-    MONTH)`, PR 49) and compiled again, gives the numbers DuckDB's own did,
+    MONTH)`) and compiled again, gives the numbers DuckDB's own did,
     in both directions and across month ends, year ends and a leap day."""
     import duckdb
 

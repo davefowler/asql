@@ -141,8 +141,8 @@ class TestExceptOperatorWithoutSchema:
     @pytest.mark.parametrize(
         ("query", "columns"),
         [
-            # PR 52 x PR 54. The listed columns are named as the stage wrote
-            # them: `"Foo"` unquoted is PostgreSQL's `foo`, another column.
+            # The listed columns are named as the stage wrote them:
+            # `"Foo"` unquoted is PostgreSQL's `foo`, another column.
             (
                 "from t select `Foo`, foo, z stash as s\nfrom s except foo",
                 'SELECT "Foo", z FROM s',

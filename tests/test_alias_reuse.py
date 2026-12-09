@@ -295,7 +295,7 @@ def test_a_star_after_an_alias_is_no_reference_to_it(query: str) -> None:
 def test_a_name_a_star_leaves_out_is_a_column_of_the_source(
     sql: str, z: int, target: str
 ) -> None:
-    # PR 52 x PR 54. `* EXCLUDE (c)` is no reference to an alias `c` (the
+    # `* EXCLUDE (c)` is no reference to an alias `c` (the
     # test above), and it says the source has a column `c`: an alias of
     # that name shadows it, so `c AS z` after it reads the alias on every
     # target. Left as one SELECT, DuckDB reads the table's `c` there.
