@@ -138,6 +138,22 @@ QUERIES: dict[str, tuple[str, str | None]] = {
         "(from ev as a per user_id first by -id union all from ev as b)",
         "qualify",
     ),
+    # Both sides get the helper: as many columns each, and nothing reads
+    # them here, so nothing is listed and no schema is needed.
+    "per in both sides of a union whose columns nothing reads": (
+        "from (from ev per user_id first by -id union all "
+        "from ev per `group` first by -id) as u select count(*) as n",
+        None,
+    ),
+    "per in both sides of a union in an exists": (
+        "from ev where exists (from ev as a per user_id first by -id "
+        "union all from ev as b per `group` first by -id)",
+        None,
+    ),
+    "per in both sides of a union that is returned": (
+        "from ev per user_id first by -id union all from ev per `group` first by -id",
+        "qualify",
+    ),
     "per in a subquery read through a star": (
         "from (from ev per user_id first by -id) as latest where id > 1",
         "qualify",
@@ -277,3 +293,30 @@ def test_a_schema_object_keeps_the_spelling_through_a_dict() -> None:
     assert table is not None
     assert [column.spelling for column in table.columns.values()] == NAMES
     assert table.has_column("createdat")
+
+
+@pytest.mark.parametrize(
+    ("query", "schema"),
+    [
+        # A table the schema knows by name and lists no column of.
+        ("from ev per user_id first by -id", {"tables": {"ev": {}}}),
+        # Columns renamed by the alias: neither the schema's names nor the
+        # subquery's are the columns the `*` returns.
+        ("from ev as e (a, b, c, d, f, g) per a first by -b", SCHEMA),
+        ("from (from ev) as e (a, b, c, d, f, g) per a first by -b", SCHEMA),
+        ("from (from ev as e (a, b, c, d, f, g)) as s per a first by -b", SCHEMA),
+        (
+            "from ev as e (a, b, c, d, f, g) stash as s\nfrom s per a first by -b",
+            SCHEMA,
+        ),
+        # A table of another schema is not the one the schema lists.
+        ("from s.ev per user_id first by -id", SCHEMA),
+    ],
+)
+def test_what_the_columns_cannot_be_known_of_is_refused(
+    query: str, schema: dict[str, t.Any]
+) -> None:
+    """Not written as the columns of something else, or as no columns."""
+    with pytest.raises(ASQLDialectError) as refused:
+        asql.transpile(query, write="postgres", schema=schema)
+    assert refused.value.code == "ERR-TARGET-STAR-NEEDS-SCHEMA"
