@@ -253,10 +253,10 @@ The `on <column>` shorthand names a key ASQL cannot place. `& users on user_id` 
 
 ### ERR-JOIN-NO-RELATIONSHIP
 
-A join has no condition and the schema has no relationship. A join written without `on` takes its condition from a relationship declared in the schema. Guessing the key from column names is off by default, because a wrong guess compiles to a query that runs and returns the wrong rows.
+A join has no condition and the schema has no relationship. A join written without `on` takes its condition from a relationship declared in the schema. Guessing the key from column names is off by default, because a wrong guess compiles to a query that runs and returns the wrong rows. With `infer_join_keys` on, the key is `<table>_id` on the earlier table (`orders.user_id = users.id`), or `<alias>_id` when the joined table is given a name that is not a short form of its own (`& users as owner` joins on `owner_id`); a schema that lists the earlier table's columns must have the column. The message says which of these failed.
 
-- Message: Cannot infer how to join '{left}' to '{right}': no `on` clause, and no relationship between the tables in the schema (the naming convention would give `{example}`, and `infer_join_keys` is off)
-- Fix: Add one, e.g. `join {right} on {example}`, or define the relationship in your schema. To guess keys from the `<table>_id` naming convention instead, enable `infer_join_keys` (`SET infer_join_keys = true`). For a cartesian product use `* {right}`.
+- Message: Cannot infer how to join '{left}' to '{right}': no `on` clause, and no relationship between the tables in the schema ({reason})
+- Fix: Add one, e.g. `join {right} on {example}`, or define the relationship in your schema.{setting} For a cartesian product use `* {right}`.
 
 ### ERR-JOIN-OUTER-AFTER-WHERE
 

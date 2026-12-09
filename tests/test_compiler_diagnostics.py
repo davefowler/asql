@@ -313,8 +313,10 @@ def _fields(template: str) -> set[str]:
 # and the try_cast refusal (the cast and the test to write, from the argument).
 # An aggregate in GROUP BY is fixed one way after SELECT and another after
 # `from`. What lets the rows be read in their order again depends on why
-# they cannot be.
+# they cannot be. A join with no relationship: the example condition and
+# whether `infer_join_keys` would help depend on why the convention gave none.
 _FIX_HAS_ITS_OWN_FIELDS = {
+    "ERR-JOIN-NO-RELATIONSHIP",
     "ERR-TARGET-NO-TRY-CAST",
     "ERR-ORDER-NOT-KEPT",
     "ERR-AGGREGATE-IN-GROUP-BY",

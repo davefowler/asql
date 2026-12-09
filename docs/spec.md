@@ -1110,6 +1110,14 @@ from opportunities &? users as owner
   select opportunities.amount, owner.name, owner.email
 ```
 
+An alias that is not a short form of the table's name says which role the
+table plays, and names the key of a join written without `on`: `users as
+owner` joins on `opportunities.owner_id = owner.id`. A relationship in the
+schema on that column is used as it is; without one the column is a guess
+from the name and needs `infer_join_keys`, and a schema that lists the
+columns of `opportunities` has to have it. An alias that only shortens the
+name (`users as u`) joins as the table does, on `user_id`.
+
 ### 7.4 Explicit Join Conditions
 
 ASQL offers three levels of explicitness for join conditions:
@@ -1924,11 +1932,14 @@ star, `select users.* replace (upper(name) as name), orders.*`, or as the
 
 ```asql
 from users
-  & orders on users.id = orders.user_id
   except password_hash, internal_notes
-  rename users.id as user_id
+  rename id as user_id
   replace name with upper(name)
 ```
+
+After a join, name the table in the first of them (`rename users.id as
+user_id`); a later step reads the result of the one before it, where
+`users.id` is no longer a name (`ERR-CLOSED-STAGE-REFERENCE`).
 
 ### 13.2 Deduplicate
 

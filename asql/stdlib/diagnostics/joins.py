@@ -79,20 +79,22 @@ JOIN_NO_RELATIONSHIP = plugin.diagnostic(
     title="A join has no condition and the schema has no relationship",
     message=(
         "Cannot infer how to join '{left}' to '{right}': no `on` clause, and no "
-        "relationship between the tables in the schema (the naming convention "
-        "would give `{example}`, and `infer_join_keys` is off)"
+        "relationship between the tables in the schema ({reason})"
     ),
     fix=(
         "Add one, e.g. `join {right} on {example}`, or define the relationship "
-        "in your schema. To guess keys from the `<table>_id` naming convention "
-        "instead, enable `infer_join_keys` (`SET infer_join_keys = true`). For "
-        "a cartesian product use `* {right}`."
+        "in your schema.{setting} For a cartesian product use `* {right}`."
     ),
     doc=(
         "A join written without `on` takes its condition from a relationship "
         "declared in the schema. Guessing the key from column names is off by "
         "default, because a wrong guess compiles to a query that runs and "
-        "returns the wrong rows."
+        "returns the wrong rows. With `infer_join_keys` on, the key is "
+        "`<table>_id` on the earlier table (`orders.user_id = users.id`), or "
+        "`<alias>_id` when the joined table is given a name that is not a "
+        "short form of its own (`& users as owner` joins on `owner_id`); a "
+        "schema that lists the earlier table's columns must have the column. "
+        "The message says which of these failed."
     ),
 )
 
