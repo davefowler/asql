@@ -8,6 +8,15 @@ CASES: dict[str, dict[str, object]] = {
         "sql": "from orders sample 10%",
         "write": "mysql",
     },
+    # Two of its refusals that ASQL says more about.
+    "ERR-TARGET-NO-PIVOT": {
+        "sql": "from sales pivot sum(amount) by region values ('east', 'west')",
+        "write": "postgres",
+    },
+    "ERR-TARGET-INTERVAL-NEEDS-TYPE": {
+        "sql": "from orders select order_date + 7 days as due",
+        "write": "sqlite",
+    },
     "ERR-TARGET-NO-DATE-SPINE": {
         "sql": "from orders spine by month(created_at) (count(*) as n)",
         "write": "mysql",

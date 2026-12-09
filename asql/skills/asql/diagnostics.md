@@ -692,6 +692,13 @@ A `distinct on` sorted by a key PostgreSQL cannot sort by again. PostgreSQL want
 - Message: The rows of `distinct on` are sorted by `{key}`, and PostgreSQL sorts them by the `on` keys first: the rows are sorted again after, by `{key}` read from the rows, where its name could be another column of theirs
 - Fix: Select the key under a name of its own and sort by that (`select ..., t.id as tid order by tid desc distinct on (g)`), or pass `schema=`.
 
+### ERR-TARGET-INTERVAL-NEEDS-TYPE
+
+An interval added to a value SQLite cannot tell is a date or a timestamp. SQLite has no interval type. `d + 7 days` compiles to `DATE(d, '7 DAY')` when `d` is a date and to `DATETIME(d, '7 DAY')` when it is a timestamp; the first returns a date, so on a timestamp it would drop the time, and the second would add a time to a date. A column says neither, so the cast has to. An interval subtracted from `now()`, as in `created_at >= 7 days ago`, needs none.
+
+- Message: {target} adds an interval with DATE() or DATETIME(), and the type of the value it is added to or subtracted from is not written: DATE() would drop the time of a timestamp
+- Fix: Cast the value: `order_date::date + 7 days` for a date, `created_at::timestamp + 7 days` for a timestamp.
+
 ### ERR-TARGET-NO-ARG-MAX
 
 The target dialect has no arg_max / arg_min. `first(x order by k)` and `last(...)` in an aggregate block are `ARG_MIN` / `ARG_MAX`: the value of one column on the row where another is smallest or largest. Dialects without the function and without an ordered `ARRAY_AGG` to take the first element of have no aggregate that does this.
@@ -712,6 +719,13 @@ The target dialect cannot generate a date spine. `spine by month(created_at)` bu
 
 - Message: A date spine needs a series generator, which {target} does not have
 - Fix: Join a calendar table instead, or spine a column whose values exist in the data (`spine by region`).
+
+### ERR-TARGET-NO-PIVOT
+
+The target dialect has no PIVOT. `pivot sum(amount) by region values ('east', 'west')` compiles to the `PIVOT` clause of DuckDB, BigQuery and Snowflake. PostgreSQL, MySQL and SQLite have no such clause. What it computes is one aggregate per listed value, grouped by the remaining columns, and that can be written out on any dialect.
+
+- Message: {target} has no PIVOT: `pivot` cannot be compiled for it
+- Fix: Write one aggregate per value in a `group by` block, each over the rows of its value: `group by day (sum(case when region = 'east' then amount end) as east, sum(case when region = 'west' then amount end) as west)`.
 
 ### ERR-TARGET-NO-TRY-CAST
 

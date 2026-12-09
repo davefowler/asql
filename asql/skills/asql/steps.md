@@ -33,7 +33,7 @@ target refuses, with the error.
 | `group by` | Aggregate: `group by key, ... ( aggregate, ... )`; the keys are output columns already. | `from orders group by region (sum(amount) as revenue, # as orders)` |
 | `having` | Filter the groups of the `group by` it follows (a `where` there does the same). | `from orders group by region (sum(amount) as revenue) having revenue > 1000` |
 | `spine` | `spine by key ( aggregate, ... )`: a `group by` that fills gaps, so every period in the range gets a row. | `from orders spine by month(created_at) (sum(amount) as revenue)` |
-| `pivot` | Rows to columns, one per listed value: `pivot aggregate by col values ('a', 'b')`, then `group by` the columns that stay as rows. (postgres: `ERR-TARGET-UNSUPPORTED`) | `from sales pivot sum(amount) by channel values ('web', 'store') group by region` |
+| `pivot` | Rows to columns, one per listed value: `pivot aggregate by col values ('a', 'b')`, then `group by` the columns that stay as rows. (postgres: `ERR-TARGET-NO-PIVOT`) | `from sales pivot sum(amount) by channel values ('web', 'store') group by region` |
 | `unpivot` | Columns to rows: `unpivot jan, feb into month, amount`. (postgres: `ERR-TARGET-UNSUPPORTED`) | `from quarterly_metrics unpivot q1, q2, q3, q4 into quarter, value` |
 | `explode` | One row per element of an array column: `explode tags as tag`. | `from posts explode tags as tag` |
 

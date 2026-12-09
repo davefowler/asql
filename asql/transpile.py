@@ -25,7 +25,7 @@ from asql.core.macros import nested_too_deeply
 from asql.core.passes import run_passes
 from asql.core.targets import TARGET_ALIASES
 from asql.date_differences import mark_source_differences
-from asql.errors import ASQLDialectError, ASQLSyntaxError
+from asql.errors import ASQLSyntaxError
 
 if t.TYPE_CHECKING:
     from asql.schema import Schema
@@ -289,11 +289,9 @@ def _compile(
         except UnsupportedError as error:
             # sqlglot would log this and print the query without the part the
             # target cannot express.
-            from asql.stdlib.diagnostics.targets import TARGET_UNSUPPORTED
+            from asql.stdlib.targets.unsupported import refusal
 
-            raise ASQLDialectError.from_code(
-                TARGET_UNSUPPORTED, target=ctx_target, feature=str(error)
-            ) from error
+            raise refusal(ast, ctx_target, str(error)) from error
 
     return CompileResult(results, list(getattr(asql_dialect, "diagnostics", ())))
 

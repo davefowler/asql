@@ -19,6 +19,47 @@ TARGET_UNSUPPORTED = plugin.diagnostic(
     ),
 )
 
+TARGET_NO_PIVOT = plugin.diagnostic(
+    "ERR-TARGET-NO-PIVOT",
+    title="The target dialect has no PIVOT",
+    message="{target} has no PIVOT: `pivot` cannot be compiled for it",
+    fix=(
+        "Write one aggregate per value in a `group by` block, each over the "
+        "rows of its value: `group by day (sum(case when region = 'east' "
+        "then amount end) as east, sum(case when region = 'west' then "
+        "amount end) as west)`."
+    ),
+    doc=(
+        "`pivot sum(amount) by region values ('east', 'west')` compiles to "
+        "the `PIVOT` clause of DuckDB, BigQuery and Snowflake. PostgreSQL, "
+        "MySQL and SQLite have no such clause. What it computes is one "
+        "aggregate per listed value, grouped by the remaining columns, and "
+        "that can be written out on any dialect."
+    ),
+)
+
+TARGET_INTERVAL_NEEDS_TYPE = plugin.diagnostic(
+    "ERR-TARGET-INTERVAL-NEEDS-TYPE",
+    title="An interval added to a value SQLite cannot tell is a date or a timestamp",
+    message=(
+        "{target} adds an interval with DATE() or DATETIME(), and the type "
+        "of the value it is added to or subtracted from is not written: "
+        "DATE() would drop the time of a timestamp"
+    ),
+    fix=(
+        "Cast the value: `order_date::date + 7 days` for a date, "
+        "`created_at::timestamp + 7 days` for a timestamp."
+    ),
+    doc=(
+        "SQLite has no interval type. `d + 7 days` compiles to `DATE(d, '7 "
+        "DAY')` when `d` is a date and to `DATETIME(d, '7 DAY')` when it is "
+        "a timestamp; the first returns a date, so on a timestamp it would "
+        "drop the time, and the second would add a time to a date. A column "
+        "says neither, so the cast has to. An interval subtracted from "
+        "`now()`, as in `created_at >= 7 days ago`, needs none."
+    ),
+)
+
 TARGET_NO_DATE_SPINE = plugin.diagnostic(
     "ERR-TARGET-NO-DATE-SPINE",
     title="The target dialect cannot generate a date spine",

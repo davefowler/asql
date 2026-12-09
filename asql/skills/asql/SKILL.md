@@ -54,7 +54,7 @@ from orders
 | `join` | Inner join: `join t on condition`, or `& t on condition`; with a schema that relates the tables, `on` can be left out. |
 | `left` | Left join, `left join t on ...` or `&? t on ...`: keeps unmatched left rows. |
 | `per` | Within each group of rows: `per keys first by -col, -id` keeps one row per group (the second column breaks ties); `per keys number by col` (or `rank by`) numbers them. (postgres: `ERR-TARGET-STAR-NEEDS-SCHEMA`) |
-| `pivot` | Rows to columns, one per listed value: `pivot aggregate by col values ('a', 'b')`, then `group by` the columns that stay as rows. (postgres: `ERR-TARGET-UNSUPPORTED`) |
+| `pivot` | Rows to columns, one per listed value: `pivot aggregate by col values ('a', 'b')`, then `group by` the columns that stay as rows. (postgres: `ERR-TARGET-NO-PIVOT`) |
 | `stash` | `stash as name`: name the query so far as a CTE, to read it again later. |
 
 Each with an example in `asql skill steps`: `distinct`, `except`, `rename`, `replace`, `having`, `qualify`, `offset`, `sample`, `right`, `full`, `cross`, `deduplicate`, `number`, `rank`, `dense`, `unpivot`, `explode`, `recurse`.
