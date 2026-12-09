@@ -276,8 +276,8 @@ Join to a FROM subquery that has no alias. A join without `on`, or with the `on 
 
 A joined subquery has no condition. ASQL infers a join condition from the schema's relationships or from column names, and both are known per table. A subquery is not a table of the schema, so a join to one has to say how its rows match.
 
-- Message: Cannot infer the join condition for a subquery: {why}
-- Fix: Write the condition, e.g. `& (from users ...) as u on u.id = orders.user_id`.
+- Message: Cannot infer the join condition for a subquery: {why} (a condition names a column of each side, as in `{example}`)
+- Fix: Write the condition, e.g. `{example}`.
 
 ### ERR-JSON-MISSING-OPERAND
 
@@ -761,6 +761,13 @@ The target's REGEXP_REPLACE takes no flags argument. A fourth argument of text i
 
 - Message: `regexp_replace(..., '{flags}')`: {target}'s REGEXP_REPLACE does not take flags as its fourth argument
 - Fix: Say in the pattern what the flag would, which any regular expression reads: for `i`, both cases (`'[A-Za-z]+'`); for `s`, `[\s\S]` where `.` should match a newline. Where the engine's documentation has flags inside the pattern (BigQuery, MySQL 8, Spark, Databricks, Trino, ClickHouse), put them at its start: `'(?{flags})...'`.
+
+### ERR-TARGET-STAR-COLUMN-CASE
+
+A quoted name differs by case from a column a `*` is listed as. A dialect that reads an unquoted name in upper case (Oracle) has `"date"` and `"DATE"` as two columns. Where ASQL writes a `*` as its columns there, a column the step itself does not name is listed from the schema, and a schema's lower-case `date` cannot say which of the two the table has: it is taken as what an unquoted name reads, `"DATE"`. A quoted name elsewhere in the query that differs from it by case alone (a later step's `` `date` ``) would then name a column the list does not return, so the query is refused instead. ASQL does not work out whether that name refers to this column: the same name quoted for another table's column is refused too, and naming the columns in the step always compiles.
+
+- Message: The rows of {step} are chosen by a row-number column on {target}, so their `*` is written as its columns, with the schema's `{column}` as {listed}, which is what an unquoted name reads on {target}; the query also names {written}, which is another column there
+- Fix: Name the columns in the step instead of `*`, {written} among them, or spell the column in the schema in the case the database has it.
 
 ### ERR-TARGET-STAR-DUPLICATE-COLUMN
 

@@ -412,6 +412,30 @@ OFFERS: dict[str, tuple[str, dict[str, t.Any], list[tuple[str, str]]]] = {
 }
 
 
+def _identity(identifier: exp.Expr | None) -> tuple[str, bool]:
+    assert isinstance(identifier, exp.Identifier)
+    return identifier.name, bool(identifier.args.get("quoted"))
+
+
+def _sources(tree: exp.Expr) -> set[tuple[str, bool]]:
+    """The names the sources of the last join's SELECT are read by, each as
+    written: text and whether it is quoted."""
+    select = list(tree.find_all(exp.Join))[-1].parent
+    relations = [select.args["from_"].this, *(j.this for j in select.args["joins"])]
+    return {
+        _identity(each.args["alias"].this if each.args.get("alias") else each.this)
+        for each in relations
+    }
+
+
+def _qualifiers(tree: exp.Expr) -> set[tuple[str, bool]]:
+    """The table each column of the last join's condition is qualified
+    with, as written."""
+    on = list(tree.find_all(exp.Join))[-1].args.get("on")
+    columns = on.find_all(exp.Column) if on is not None else ()
+    return {_identity(column.args.get("table")) for column in columns}
+
+
 class TestWhatARefusalOffersCanBeWritten:
     """Every join refusal, for a table with no alias, a plain one and a
     quoted one on either side: each condition or join its fix offers
@@ -448,6 +472,54 @@ class TestWhatARefusalOffersCanBeWritten:
             joined = [join.this for join in tree.find_all(exp.Join)]
             assert joined[-1].name == "users", (written, sql)
             assert joined[-1].alias_or_name == said.strip("`"), (written, sql)
+            assert _qualifiers(tree) <= _sources(tree), (written, sql)
+
+    def test_a_table_of_another_schema_is_offered_as_that_table(self) -> None:
+        diagnostic = no_relationship("from orders & analytics.users as buyer")
+        assert diagnostic.fix is not None
+        assert "`join analytics.users as buyer on " in diagnostic.fix
+        assert "`* analytics.users as buyer`" in diagnostic.fix
+        with pytest.raises(ASQLResolutionError) as refused:
+            asql.transpile("from (from orders) & analytics.users as buyer")
+        assert refused.value.code == "ERR-JOIN-SOURCE-NEEDS-ALIAS"
+        assert "& analytics.users as buyer on" in str(refused.value.diagnostic.fix)  # type: ignore[union-attr]
+
+    def test_a_key_named_after_a_table_with_a_space_is_quoted(self) -> None:
+        import re
+
+        diagnostic = no_relationship("from orders & `my users` as b")
+        assert diagnostic.fix is not None
+        found = re.search(r"e\.g\. `(join .+? on .+?)`, or define", diagnostic.fix)
+        assert found is not None, diagnostic.fix
+        assert found.group(1) == "join `my users` as b on orders.`my user_id` = b.id"
+        (sql,) = asql.transpile(f"from orders {found.group(1)}")
+        assert 'orders."my user_id" = b.id' in sql
+        with pytest.raises(ASQLResolutionError) as refused:
+            asql.transpile("from orders & users on `foo id`")
+        fix = refused.value.diagnostic.fix  # type: ignore[union-attr]
+        assert "`on orders.`foo id` = users.id`" in str(fix)
+
+    def test_a_subquery_s_fix_names_the_query_s_tables(self) -> None:
+        for query, example in (
+            (
+                "from accounts as `My Accounts` & (from users) as `The Owner`",
+                "on `My Accounts`.<column> = `The Owner`.<column>",
+            ),
+            (
+                "from accounts & (from users) as o on owner_id",
+                "on accounts.<column> = o.<column>",
+            ),
+        ):
+            with pytest.raises(ASQLResolutionError) as refused:
+                asql.transpile(query)
+            diagnostic = refused.value.diagnostic
+            assert diagnostic is not None and diagnostic.fix is not None
+            assert diagnostic.code == "ERR-JOIN-SUBQUERY-NEEDS-ON"
+            assert f"`{example}`" in diagnostic.fix
+            head = query.split(" on ")[0]
+            (sql,) = asql.transpile(f"{head} {example.replace('<column>', 'id')}")
+            tree = sqlglot.parse_one(sql, dialect="duckdb")
+            assert _qualifiers(tree) <= _sources(tree), sql
 
     def test_the_message_names_them_the_same_way(self) -> None:
         diagnostic = no_relationship(

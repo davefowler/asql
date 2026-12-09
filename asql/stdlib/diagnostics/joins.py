@@ -5,10 +5,11 @@ from asql.stdlib.diagnostics import plugin
 JOIN_SUBQUERY_NEEDS_ON = plugin.diagnostic(
     "ERR-JOIN-SUBQUERY-NEEDS-ON",
     title="A joined subquery has no condition",
-    message="Cannot infer the join condition for a subquery: {why}",
-    fix=(
-        "Write the condition, e.g. `& (from users ...) as u on u.id = orders.user_id`."
+    message=(
+        "Cannot infer the join condition for a subquery: {why} (a condition "
+        "names a column of each side, as in `{example}`)"
     ),
+    fix="Write the condition, e.g. `{example}`.",
     doc=(
         "ASQL infers a join condition from the schema's relationships or from "
         "column names, and both are known per table. A subquery is not a table "

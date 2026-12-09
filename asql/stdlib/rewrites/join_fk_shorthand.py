@@ -7,6 +7,7 @@ Handles two cases:
 
 from __future__ import annotations
 
+import re
 import typing as t
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -72,13 +73,17 @@ class _Source:
     written: str = field(default="", compare=False)
 
 
-def _ticked(text: str, identifier: exp.Expr | None) -> str:
-    """`text`, the name of a table or an alias, as ASQL has to write it:
-    in backticks where the query wrote it so. Every name a join message
-    prints as code goes through here, so that what it offers can be
-    written."""
+_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _ticked(text: str, identifier: exp.Expr | None = None) -> str:
+    """`text`, the name of a table, an alias or a column, as ASQL has to
+    write it: in backticks where the query wrote it so, or where it is not
+    one word (a key named after `my users` is `my user_id`). Every name a
+    join message prints as code goes through here, so that what it offers
+    can be written."""
     quoted = isinstance(identifier, exp.Identifier) and identifier.args.get("quoted")
-    return f"`{text}`" if quoted else text
+    return f"`{text}`" if quoted or not _WORD.fullmatch(text) else text
 
 
 def _said(source: _Source) -> str:
@@ -92,7 +97,8 @@ def _source(node: exp.Expr) -> _Source | None:
     if isinstance(node, exp.Table):
         if not node.name:
             return None
-        written = _ticked(node.name, node.this)
+        # With its schema: `analytics.users` is not the table `users`.
+        written = ".".join(_ticked(part.name, part) for part in node.parts)
         if isinstance(name, exp.Identifier):
             written += f" as {_ticked(name.name, name)}"
         else:
@@ -105,6 +111,17 @@ def _source(node: exp.Expr) -> _Source | None:
     if not alias:
         return None
     return _Source(alias, alias, name, _ticked(alias, name))
+
+
+def _subquery_condition(scope: list[_Source], join: exp.Join) -> str:
+    """A condition for a joined subquery, in the names the query has: the
+    nearest table's and the subquery's alias (`s`, to be given, where it
+    has none)."""
+    right = _source(join.this)
+    left = _said(scope[0]) if scope else "<table>"
+    if right is None:
+        return f"& (...) as s on {left}.<column> = s.<column>"
+    return f"on {left}.<column> = {_said(right)}.<column>"
 
 
 def _resolve_select_joins(
@@ -141,7 +158,10 @@ def _resolve_select_joins(
         if not right:
             if join.kind and on_cond is None and not join.args.get("using"):
                 raise ASQLResolutionError.from_code(
-                    JOIN_SUBQUERY_NEEDS_ON, node=join, why="it has no `on`"
+                    JOIN_SUBQUERY_NEEDS_ON,
+                    node=join,
+                    why="it has no `on`",
+                    example=_subquery_condition(scope, join),
                 )
             if isinstance(on_cond, exp.Column) and not on_cond.table:
                 # `on user_id`: the shorthand of a key, which is found per
@@ -151,9 +171,11 @@ def _resolve_select_joins(
                     JOIN_SUBQUERY_NEEDS_ON,
                     node=join,
                     why=(
-                        f"`on {on_cond.name}` names a key, and which table has "
-                        "it is known for a table of the schema only"
+                        f"`on {_ticked(on_cond.name, on_cond.this)}` names a "
+                        "key, and which table has it is known for a table of "
+                        "the schema only"
                     ),
+                    example=_subquery_condition(scope, join),
                 )
             continue
 
@@ -352,8 +374,12 @@ def _table_key(left: _Source, right: _Source, schema: Schema | None) -> str | No
     read as each row's own id."""
     if _same(left.table, right.table):
         return None
-    key = f"{singularize(right.table.lower())}_id"
-    return None if _lacks(schema, left.table, key) else key
+    # Each singular the name has (`data`: `data`, `datum`), the usual one
+    # first: a schema that lists the columns says which there is.
+    for singular in singular_forms(right.table.lower()):
+        if not _lacks(schema, left.table, f"{singular}_id"):
+            return f"{singular}_id"
+    return None
 
 
 def _guessed(
@@ -492,7 +518,7 @@ def _expand_fk_shorthand(
         raise ASQLResolutionError.from_code(
             JOIN_KEY_NOT_FOUND,
             node=join,
-            column=fk_col,
+            column=_ticked(fk_col),
             left=_said(left),
             right=_said(right),
         )
@@ -589,10 +615,10 @@ def _no_relationship(
             f"'{right.table}' has no `id` column"
         )
     elif keys:
-        example = f"{_said(left)}.{keys[0]} = {_said(right)}.id"
+        example = f"{_said(left)}.{_ticked(keys[0])} = {_said(right)}.id"
         # The key the convention would give is the role's or the table's.
         convention = (
-            f"`{keys[0]}`, after the role '{_said(right)}'"
+            f"`{_ticked(keys[0])}`, after the role '{_said(right)}'"
             if role and keys[0] == f"{role}_id"
             else "the `<table>_id` naming convention"
         )
@@ -612,7 +638,7 @@ def _no_relationship(
     else:
         example = f"{_said(left)}.<column> = {_said(right)}.id"
         tried = [f"{role}_id"] if role else []
-        tried.append(f"{singularize(right.table.lower())}_id")
+        tried += [f"{each}_id" for each in singular_forms(right.table.lower())]
         tried = list(dict.fromkeys(tried))
         elsewhere = [
             key

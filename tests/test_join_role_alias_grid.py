@@ -245,3 +245,38 @@ def test_the_key_shorthand_is_refused_for_a_subquery(
         each.args["on"].sql() for each in sqlglot.parse_one(sql).find_all(exp.Join)
     ]
     assert on == "orders.user_id = u.id"
+
+
+@pytest.mark.parametrize(
+    ("table", "key", "alias"),
+    [
+        ("data", "datum_id", "datum"),
+        ("data", "datum_id", ""),
+        ("data", "data_id", ""),
+        ("indices", "index_id", ""),
+        ("people", "person_id", "person"),
+    ],
+)
+@pytest.mark.parametrize("related", [False, True])
+def test_the_table_s_key_is_any_singular_of_its_name(
+    table: str, key: str, alias: str, related: bool
+) -> None:
+    """`<table>_id` with the table in the singular; a name with more than
+    one singular (`data`: `data`, `datum`) is asked each, and the schema
+    says which column there is."""
+    schema = Schema.from_dict(
+        {"tables": {"orders": {"columns": ["id", key]}, table: {"columns": ["id"]}}}
+    )
+    if related:
+        schema.infer_relationships()
+    named = f" as {alias}" if alias else ""
+    (sql,) = asql.transpile(
+        f"from orders & {table}{named} select orders.id as l",
+        schema=schema,
+        infer_join_keys=True,
+    )
+    (join,) = sqlglot.parse_one(sql, read="duckdb").find_all(exp.Join)
+    assert (
+        join.args["on"].sql().replace(chr(34), "")
+        == f"orders.{key} = {alias or table}.id"
+    )
