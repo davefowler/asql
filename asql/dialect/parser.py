@@ -2452,11 +2452,21 @@ class ASQLParser(Parser):
         A step word is one too (`max sample`, `month extend`: columns may be
         named so) unless a step starts there: `order by month` and then
         `extend revenue * 2 as doubled` is the column `month` and a step.
+        `nulls first` / `nulls last` is how the column before it is sorted:
+        `order by month nulls last` is the column `month`.
         """
         token = self._curr
         if not token or token.token_type in (TokenType.IDENTIFIER, TokenType.STRING):
             return False
         word = token.text.upper()
+        if (
+            word == "NULLS"
+            and not of
+            and self._next
+            and self._next.token_type != TokenType.IDENTIFIER
+            and self._next.text.upper() in ("FIRST", "LAST")
+        ):
+            return False
         if word not in self.WORD_STEPS:
             return (
                 token.token_type == TokenType.VAR
