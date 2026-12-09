@@ -232,7 +232,7 @@ A date literal that is not a date. `@2025-01-10` is a date and `@2025-01-10T09:3
 
 ### ERR-JOIN-AMBIGUOUS-LEFT
 
-A join could attach to more than one earlier table. In `from a & b & c` the new table is joined to the previous one when the schema relates them. When it does not, the earlier tables are tried; if two of them qualify, ASQL does not pick one, because the two joins return different rows.
+A join could attach to more than one earlier table. In `from a & b & c` the new table is joined to the previous one when the schema relates them, by a relationship it declares or one it inferred from the column names alike; a relationship of an earlier table never replaces it. When the previous table has none, the earlier tables are tried; if two of them qualify, ASQL does not pick one, because the two joins return different rows. A role alias with a column of its own (`& users as owner`, `owner_id`) says which.
 
 - Message: Cannot tell which table '{table}' joins to: the schema relates it to more than one table already in the query, which allows {options}
 - Fix: Write the condition you mean after '{table}': {options}.
@@ -760,7 +760,7 @@ An ordering carried through a stage on a dialect without `* EXCLUDE`. A step tha
 The target's REGEXP_REPLACE takes no flags argument. A fourth argument of text is the flags on DuckDB and PostgreSQL. Other engines read that argument as the position to start at (Snowflake, MySQL, Oracle), take three arguments (BigQuery), or have no flags at all, so the same SQL fails there or runs without the flag. A pattern that spells out what the flag would say (`[A-Za-z]` for ignoring case) is read the same by all of their regular expressions. A flag at the start of the pattern (`(?i)` to ignore case, `(?s)` for a dot that matches a newline) is documented for DuckDB, PostgreSQL, BigQuery, MySQL 8, Spark, Databricks, Trino and ClickHouse. It is not for Snowflake, Oracle or Redshift, which take case-insensitivity only as a parameter after the position and occurrence: ASQL writes `(?i)` there as part of the pattern, unchanged, and what the engine makes of it has not been checked. `'g'` alone is not a flag: `regexp_replace` replaces every match on every target.
 
 - Message: `regexp_replace(..., '{flags}')`: {target}'s REGEXP_REPLACE does not take flags as its fourth argument
-- Fix: To ignore case, write both cases in the pattern, which every regular expression reads: `regexp_replace(name, '[A-Za-z]+', '')`. Where the engine's documentation has a flag inside the pattern (BigQuery, MySQL 8, Spark, Databricks, Trino, ClickHouse), `'(?i)[a-z]+'` says the same.
+- Fix: Say in the pattern what the flag would, which any regular expression reads: for `i`, both cases (`'[A-Za-z]+'`); for `s`, `[\s\S]` where `.` should match a newline. Where the engine's documentation has flags inside the pattern (BigQuery, MySQL 8, Spark, Databricks, Trino, ClickHouse), put them at its start: `'(?{flags})...'`.
 
 ### ERR-TARGET-STAR-DUPLICATE-COLUMN
 

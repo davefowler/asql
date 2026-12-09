@@ -161,9 +161,12 @@ def test_flags_are_refused_where_the_argument_is_not_flags(
     diagnostic = refused.value.diagnostic
     assert diagnostic is not None and diagnostic.fix is not None
     assert target in diagnostic.message
-    # What works on every engine is said first; `(?i)` only for the
-    # engines whose documentation has it.
-    assert diagnostic.fix.index("[A-Za-z]") < diagnostic.fix.index("(?i)")
+    # What any regular expression reads is said first, for the flags it can
+    # be said for; then the flags the query gave, inside the pattern, for
+    # the engines whose documentation has that.
+    kept = flags.replace("g", "")
+    assert diagnostic.fix.index("[A-Za-z]") < diagnostic.fix.index(f"(?{kept})")
+    assert "[\\s\\S]" in diagnostic.fix
     assert "every engine" not in diagnostic.fix
 
 

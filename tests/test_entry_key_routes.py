@@ -6,7 +6,9 @@ The rule: a key is the entry of the setting whose `entry_suffix` is the
 longest it ends with, as `Registry.entry_setting` of the registry in force
 (the plugins loaded) says, and every route asks that: an inline `SET`, a
 keyword argument, a dialect instance, a dialect string, a config file,
-`CompileSettings`. No route files a key before the plugins are known.
+`CompileSettings.from_dict` with a registry. A route that has no plugins to
+ask (the `CompileSettings(...)` constructor, a config file before its
+plugins are loaded) keeps the key as written for the one that has.
 
 Each case gives one key by one route and reads, in a compile pass, every
 mapping the query was compiled with: the key's own setting has the entry
@@ -212,3 +214,107 @@ def test_an_entry_key_goes_on_top_of_what_an_instance_has() -> None:
     only = asql.transpile(query, alias_prefixes={"sum": "s_"})
     read = asql.ASQL(count_alias_prefix="n_")
     assert asql.transpile(query, read=read, alias_prefixes={"sum": "s_"}) == only
+
+
+LONGER = (
+    "from asql import Plugin\n"
+    "plugin = Plugin('acme')\n"
+    "SEEN = []\n"
+    "plugin.setting('win', {}, entry_suffix='_win_alias_prefix')\n"
+    "@plugin.rewrite('seen', stage='compile')\n"
+    "def seen(ast, ctx):\n"
+    "    SEEN.append((dict(ctx.settings.get('win') or {}),"
+    " dict(ctx.settings.get('alias_prefixes') or {})))\n"
+)
+
+
+def test_the_constructor_keeps_an_entry_key_as_written(
+    tmp_path: t.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`CompileSettings(...)` has no plugins to ask, so it files nothing: the
+    dialect the settings are given to does, with the plugins it has."""
+    settings = CompileSettings(sum_win_alias_prefix="v_", count_alias_prefix="n_")
+    assert settings.given() == {
+        "sum_win_alias_prefix": "v_",
+        "count_alias_prefix": "n_",
+    }
+    (tmp_path / "ctor_entry_plugin.py").write_text(LONGER)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    module = importlib.import_module("ctor_entry_plugin")
+    asql.compile("from t", plugins=[module.plugin], **settings.given())
+    assert module.SEEN == [({"sum": "v_"}, {"count": "n_"})]
+    # Without the plugin the same key is ASQL's.
+    query = "from t group by a (count(*))"
+    assert asql.transpile(query, **settings.given()) == asql.transpile(
+        query, alias_prefixes={"sum_win": "v_", "count": "n_"}
+    )
+    with pytest.raises(TypeError, match="count_alias_prefx"):
+        CompileSettings(count_alias_prefx="n_")
+    with pytest.raises(TypeError, match="week_strat"):
+        CompileSettings(week_strat="sunday")
+
+
+def test_from_dict_files_with_the_registry_it_is_given_and_not_without() -> None:
+    assert CompileSettings.from_dict({"count_alias_prefix": "n_"}).given() == {
+        "count_alias_prefix": "n_"
+    }
+    registry = asql.ASQL.with_plugins([asql.Plugin("none")]).REGISTRY
+    assert CompileSettings.from_dict(
+        {"count_alias_prefix": "n_"}, registry=registry
+    ).given() == {"alias_prefixes": {"count": "n_"}}
+
+
+MERGES = [
+    # base, override, the prefix of `count` after the merge
+    ({"count_alias_prefix": "a_"}, {"alias_prefixes": {"count": "b_"}}, "b_"),
+    ({"alias_prefixes": {"count": "a_"}}, {"count_alias_prefix": "b_"}, "b_"),
+    ({"count_alias_prefix": "a_"}, {"count_alias_prefix": "b_"}, "b_"),
+    ({"count_alias_prefix": "a_"}, {"alias_prefixes": {"sum": "s_"}}, "a_"),
+    ({"alias_prefixes": {"count": "a_"}}, {"sum_alias_prefix": "s_"}, "a_"),
+    ({"count_alias_prefix": "a_"}, {}, "a_"),
+]
+
+
+@pytest.mark.parametrize("plugins", [False, True], ids=["no plugins", "plugins"])
+@pytest.mark.parametrize(("base", "override", "expected"), MERGES)
+def test_the_override_wins_in_a_merge_however_each_side_wrote_the_entry(
+    base: dict[str, t.Any],
+    override: dict[str, t.Any],
+    expected: str,
+    plugins: bool,
+    tmp_path: t.Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With plugins named, a config's keys are not filed until it is
+    validated: the merge is of keys as written."""
+    listed: list[str] = []
+    if plugins:
+        (tmp_path / "merge_entry_plugin.py").write_text(LONGER)
+        monkeypatch.syspath_prepend(str(tmp_path))
+        listed = ["merge_entry_plugin:plugin"]
+
+    def config(compile_: dict[str, t.Any]) -> ASQLConfig:
+        return ASQLConfig.from_dict({"plugins": listed, "compile": compile_})
+
+    merged = config(base).compile.merge_with(config(override).compile)
+    query = "from t group by a (count(*))"
+    assert asql.transpile(query, **merged.given()) == asql.transpile(
+        query, alias_prefixes={"count": expected}
+    )
+    # And as plain views.
+    merged = CompileSettings(**base).merge_with(CompileSettings(**override))
+    assert asql.transpile(query, **merged.given()) == asql.transpile(
+        query, alias_prefixes={"count": expected}
+    )
+
+
+def test_given_together_the_later_one_wins() -> None:
+    query = "from t group by a (count(*))"
+    first = asql.transpile(
+        query, count_alias_prefix="n_", alias_prefixes={"count": "c_"}
+    )
+    assert first == asql.transpile(query, alias_prefixes={"count": "c_"})
+    second = asql.transpile(
+        query, alias_prefixes={"count": "c_"}, count_alias_prefix="n_"
+    )
+    assert second == asql.transpile(query, alias_prefixes={"count": "n_"})

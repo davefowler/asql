@@ -68,11 +68,12 @@ TARGET_REGEXP_FLAGS = plugin.diagnostic(
         "take flags as its fourth argument"
     ),
     fix=(
-        "To ignore case, write both cases in the pattern, which every "
-        "regular expression reads: `regexp_replace(name, '[A-Za-z]+', '')`. "
-        "Where the engine's documentation has a flag inside the pattern "
-        "(BigQuery, MySQL 8, Spark, Databricks, Trino, ClickHouse), "
-        "`'(?i)[a-z]+'` says the same."
+        "Say in the pattern what the flag would, which any regular "
+        "expression reads: for `i`, both cases (`'[A-Za-z]+'`); for `s`, "
+        "`[\\s\\S]` where `.` should match a newline. Where the engine's "
+        "documentation has flags inside the pattern (BigQuery, MySQL 8, "
+        "Spark, Databricks, Trino, ClickHouse), put them at its start: "
+        "`'(?{flags})...'`."
     ),
     doc=(
         "A fourth argument of text is the flags on DuckDB and PostgreSQL. "

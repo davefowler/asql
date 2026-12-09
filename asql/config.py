@@ -82,7 +82,9 @@ class SettingsView:
 
     `CompileSettings(week_start="sunday")` is over ASQL's own settings;
     `CompileSettings.from_dict(values, registry=...)` over a registry with
-    plugins in it.
+    plugins in it. The key of one entry of a mapping (`count_alias_prefix`)
+    is filed in the mapping by `from_dict` when it is given the registry,
+    and held as written otherwise (`_entry`).
 
     The attributes a type checker sees are the annotations generated from
     the registry (`asql/_settings_fields.py`), which is why the lookups
@@ -100,9 +102,8 @@ class SettingsView:
         def __init__(self, **values: Any) -> None:
             object.__setattr__(self, "_registry", None)
             object.__setattr__(self, "_values", {})
-            values = _registry(None).filed(values, self.GROUP)
             for name, value in values.items():
-                if self._declared(name) is None:
+                if self._declared(name) is None and not self._entry(name):
                     raise TypeError(
                         f"{type(self).__name__}() got {name!r}, which is no "
                         f"{self.GROUP} setting; they are {', '.join(self.names())}"
@@ -113,10 +114,13 @@ class SettingsView:
     def from_dict(cls, data: dict[str, Any], registry: Registry | None = None) -> Self:
         """The settings of this group that `data` holds; other keys are left."""
         view = cls._over(registry, {})
+        if registry is not None:
+            # The registry in force is known: entry keys are filed by it.
+            data = registry.filed(data, cls.GROUP)
         view._values.update(
             (name, value)
-            for name, value in _registry(registry).filed(data, cls.GROUP).items()
-            if view._declared(name) is not None
+            for name, value in data.items()
+            if view._declared(name) is not None or view._entry(name)
         )
         return view
 
@@ -143,6 +147,19 @@ class SettingsView:
     def _declared(self, name: str) -> Setting | None:
         setting = _registry(self._registry).settings.get(name)
         return setting if setting is not None and setting.group == self.GROUP else None
+
+    def _entry(self, name: str) -> bool:
+        """Whether `name` is the key of one entry of a mapping setting of
+        this group (`count_alias_prefix`), as this view's registry reads it.
+
+        Such a key is held as written. A view does not file it: the dialect
+        the settings are given to does (`Registry.filed`), with the plugins
+        the query is compiled with, one of which may claim the key by a
+        longer suffix. So `settings.alias_prefixes` does not show it.
+        """
+        registry = _registry(self._registry)
+        form = None if name in registry.settings else registry.entry_setting(name)
+        return form is not None and registry.settings[form[0]].group == self.GROUP
 
     def _missing(self, name: str) -> AttributeError:
         return AttributeError(
@@ -197,7 +214,10 @@ class SettingsView:
         the defaults take precedence, and mappings are merged."""
         merged = {name: _own(value) for name, value in self.given().items()}
         for name, value in overrides.given().items():
-            base = merged.get(name)
+            # After everything of this side: where an entry is written both
+            # ways (`count_alias_prefix`, `alias_prefixes: {count: ...}`),
+            # the later one is its value when the keys are filed.
+            base = merged.pop(name, None)
             if isinstance(base, dict) and isinstance(value, dict):
                 value = {**base, **value}
             merged[name] = _own(value)
