@@ -112,11 +112,31 @@ def test_the_set_is_large_enough() -> None:
     assert len(CASES) > 800
 
 
+CASE = "ERR-TARGET-STAR-COLUMN-CASE"
+# The targets that read an unquoted name in upper case and list the columns
+# (Snowflake reads it so too, and has QUALIFY: nothing is listed there).
+RAISES_CASE = {"oracle"}
+
+
+def _columns(identifiers: set[tuple[str, bool]], target: str) -> set[str]:
+    """The columns `identifiers` name on `target`: a quoted one as it is,
+    an unquoted one as the target reads it."""
+    if target not in RAISES_CASE:
+        return {text.lower() for text, _ in identifiers}
+    return {text if quoted else text.upper() for text, quoted in identifiers}
+
+
 @pytest.mark.parametrize("case", CASES, ids=lambda case: " | ".join(case))
 def test_every_reference_to_a_column_is_the_same_identifier(case: Case) -> None:
     try:
         (sql,) = asql.transpile(case.asql, write=case.target, schema=SCHEMA)
-    except ASQLError:
+    except ASQLError as error:
+        if error.code == CASE:
+            # Refused, not written two ways: a later step names, quoted, a
+            # column the list has in the case an unquoted name reads.
+            assert case.target in RAISES_CASE and case.query in READ_AFTER
+            assert case.written == "backticked" and case.name == case.name.lower()
+            return
         # A name ASQL does not read bare (`group`), or a step the target
         # has no form for: no SQL, nothing to disagree.
         if case.written == "bare" or case.target == "tsql":
@@ -127,15 +147,39 @@ def test_every_reference_to_a_column_is_the_same_identifier(case: Case) -> None:
         (unnamed,) = asql.transpile(
             QUERIES["not named"], write=case.target, schema=SCHEMA
         )
-        # The reader's own reference, as written or as the generator
-        # quotes a reserved word, beside the list's.
+        # The list is what it is when nothing names the column, and the
+        # reader's own reference, as written or as the generator quotes a
+        # reserved word, is beside it.
         its_own = {(case.name, case.written == "backticked"), (case.name, True)}
         listed = _identifiers(unnamed, case.target).get(case.name.lower(), set())
-        here = found.get(case.name.lower(), set())
+        here = found.pop(case.name.lower(), set())
         assert listed <= here and here - listed <= its_own, sql
-        found.pop(case.name.lower(), None)
+        # Across the scopes, one column: but for a bare name in capitals on
+        # a target that raises it, which names another column than the
+        # schema's (`CreatedAt` is `CREATEDAT` there) whatever is listed.
+        if not (case.written == "bare" and case.name != case.name.lower()):
+            assert len(_columns(here, case.target)) <= 1, sql
     for name, written in found.items():
         assert len(written) == 1, (name, sorted(written), sql)
+
+
+def test_the_refusal_is_reached() -> None:
+    refused = [
+        case
+        for case in CASES
+        if case.target == "oracle"
+        and case.query in READ_AFTER
+        and case.written == "backticked"
+        and case.name == case.name.lower()
+        and case.name.isidentifier()
+    ]
+    assert len(refused) >= 8
+    for case in refused:
+        with pytest.raises(ASQLError) as error:
+            asql.transpile(case.asql, write="oracle", schema=SCHEMA)
+        assert error.value.code == CASE, case
+        assert f'"{case.name}"' in str(error.value)
+        assert f'"{case.name.upper()}"' in str(error.value)
 
 
 @pytest.mark.parametrize("target", ["oracle", "postgres", "mysql", "sqlite"])

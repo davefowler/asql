@@ -45,6 +45,11 @@ CASES: dict[str, dict[str, object]] = {
         ),
         "write": "postgres",
     },
+    "ERR-TARGET-STAR-COLUMN-CASE": {
+        "sql": "from ev per user_id first by -id where `date` is not null",
+        "write": "oracle",
+        "schema": {"tables": {"ev": {"columns": ["id", "user_id", "date"]}}},
+    },
     "ERR-TARGET-NO-TRY-CAST": {
         "sql": "from orders select try_cast(note as integer) as n",
         "write": "postgres",

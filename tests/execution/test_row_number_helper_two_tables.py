@@ -4,6 +4,14 @@ and `Date`. PostgreSQL keeps a quoted name's case, so a column of `ev`
 listed under the spelling of `other`'s is a column that does not exist.
 Run on SQLite and PostgreSQL against DuckDB's columns and rows; the
 property over targets is `tests/test_row_number_helper_two_relations.py`.
+
+What each database can tell apart: PostgreSQL fails on the other table's
+spelling (no such column). SQLite matches names without regard to case,
+so its rows are the same either way, and nothing run on it could make
+them differ; it names a result column as the list spells it, though
+(`createdat` for `"createdat"`), so the comparison of column names is
+what fails there. `test_sqlite_names_a_column_as_the_list_spells_it`
+holds SQLite to that, since the cases depend on it.
 """
 
 from __future__ import annotations
@@ -139,3 +147,16 @@ def test_a_later_step_s_alias_is_not_the_spelling_of_a_column(
     assert columns[:4] == ["id", "user_id", "CreatedAt", "date"], sql
     assert len(columns) == 5 and columns[4].lower()[:4] in ("crea", "date"), sql
     assert [(row[0], row[4]) for row in rows] == [(2, 4), (4, 8), (5, 10)], sql
+
+
+def test_sqlite_names_a_column_as_the_list_spells_it() -> None:
+    """What the SQLite cases above rest on: the other table's spelling in
+    the list runs, returns the same rows, and is the result column's name."""
+    database = Database("sqlite")
+    (sql,) = asql.transpile(QUERIES["in (...), bare"], write="sqlite", schema=SCHEMA)
+    assert '"CreatedAt"' in sql
+    other = sql.replace('"CreatedAt"', '"createdat"')
+    right, wrong = database.run(sql), database.run(other)
+    database.close()
+    assert right[1] == wrong[1]
+    assert right[0][2] == "CreatedAt" and wrong[0][2] == "createdat"

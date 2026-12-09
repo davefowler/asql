@@ -49,6 +49,7 @@ from asql.dialect import staging
 from asql.dialect_features import supports_column_exclude
 from asql.errors import ASQLDialectError
 from asql.stdlib.diagnostics.targets import (
+    TARGET_STAR_COLUMN_CASE,
     TARGET_STAR_DUPLICATE_COLUMN,
     TARGET_STAR_NEEDS_SCHEMA,
 )
@@ -248,13 +249,28 @@ def _sides(operation: exp.Expr) -> t.Iterator[exp.Expr]:
 def _stage_of(table: exp.Table) -> exp.CTE | None:
     """The stage `table` reads: the nearest one of its name above it, which
     is not always the only one of that name in the statement."""
+    below: exp.Expr = table
     scope = None if table.args.get("db") else table.parent
     while scope is not None:
+        if isinstance(scope, exp.With):
+            # From inside one of its stages: those before it are in sight,
+            # and itself only where the WITH is recursive.
+            seen = scope.expressions[: scope.expressions.index(below)]
+            if scope.args.get("recursive"):
+                seen = [*seen, below]
+            for cte in seen:
+                if cte.alias.lower() == table.name.lower():
+                    return t.cast(exp.CTE, cte)
+            owner = scope.parent  # the query the WITH belongs to
+            if owner is None:
+                return None
+            below, scope = owner, owner.parent
+            continue
         with_ = scope.args.get("with_") if isinstance(scope, exp.Query) else None
         for cte in with_.expressions if with_ is not None else ():
             if cte.alias.lower() == table.name.lower():
                 return t.cast(exp.CTE, cte)
-        scope = scope.parent
+        below, scope = scope, scope.parent
     return None
 
 
@@ -409,6 +425,37 @@ def _listed(select: exp.Select, target: str, schema: t.Any) -> list[exp.Expr] | 
     return listed
 
 
+def _other_case(
+    select: exp.Select, listed: list[exp.Expr], root: exp.Expr
+) -> tuple[exp.Identifier, exp.Identifier] | None:
+    """A column of `listed` and a quoted identifier of the statement,
+    outside `select`, that names it in another case: `"DATE"` in the list
+    and `"date"` in a later step, which are two columns on a target that
+    reads unquoted names in upper case.
+
+    This is a name matched across scopes, on purpose, where the rest of
+    this module resolves references: nothing is written from it, a query
+    is only refused. So it may match too much (another table's column, an
+    alias of a later step) and the cost is a refusal that says what to
+    write; matching too little would be SQL that names a column the list
+    does not return.
+    """
+    names: dict[str, exp.Identifier] = {}
+    for column in listed:
+        identifier = column.this if isinstance(column, exp.Column) else None
+        if isinstance(identifier, exp.Identifier):
+            names[identifier.name.lower()] = identifier
+    inside = {id(each) for each in select.find_all(exp.Identifier)}
+    for written in root.find_all(exp.Identifier):
+        mine = names.get(written.name.lower())
+        if mine is None or not written.args.get("quoted") or id(written) in inside:
+            continue
+        reads = mine.name if mine.args.get("quoted") else mine.name.upper()
+        if written.name != reads:
+            return mine, written
+    return None
+
+
 def list_columns_beside_row_number(
     ast: exp.Expr, target: str, schema: t.Any = None
 ) -> exp.Expr:
@@ -433,6 +480,17 @@ def list_columns_beside_row_number(
         if twice is not None:
             raise ASQLDialectError.from_code(
                 TARGET_STAR_DUPLICATE_COLUMN, target=target, step=step, name=twice
+            )
+        other = _other_case(select, listed, ast) if _raises_case(target) else None
+        if other is not None:
+            mine, written = other
+            raise ASQLDialectError.from_code(
+                TARGET_STAR_COLUMN_CASE,
+                target=target,
+                step=step,
+                column=written.name.lower(),
+                listed=f'"{mine.name if mine.args.get("quoted") else mine.name.upper()}"',
+                written=f'"{written.name}"',
             )
         select.set("expressions", listed)
     return ast
