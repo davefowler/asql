@@ -167,10 +167,17 @@ def test_a_join_whose_tables_share_no_name_lists_both(database: t.Any) -> None:
 
 
 def _returns_a_star(sql: str, dialect: str) -> bool:
+    """Whether a SELECT that filters on the row number (it reads the
+    subquery sqlglot names `_t`) returns `*`, and the number with it."""
     tree = sqlglot.parse_one(sql, read=dialect)
-    select = tree if isinstance(tree, exp.Select) else tree.find(exp.Select)
-    assert select is not None
-    return any(each.is_star for each in select.expressions)
+    around = [
+        select
+        for select in tree.find_all(exp.Select)
+        if (source := select.args.get("from_")) is not None
+        and source.this.alias == "_t"
+    ]
+    assert around, sql
+    return any(each.is_star for select in around for each in select.expressions)
 
 
 def _leaks(step: str, dialect: str) -> bool:

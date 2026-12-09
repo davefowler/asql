@@ -12,31 +12,38 @@ around it:
 It lists the columns outside by name when the SELECT names them; for a `*`
 it writes `*`, which returns `_w` too: one column more than the same query
 returns on DuckDB. A target with `* EXCLUDE` could leave it out; these have
-none, so the columns are listed here, before sqlglot wraps the SELECT:
+none, so the `*` is written as its columns here, before sqlglot wraps the
+SELECT:
 
-- from the schema, or from a subquery or stage that names its columns;
+- from the schema, named as the schema spells them and quoted, or from a
+  subquery or stage that names its columns, as it wrote them;
 - where neither says what the columns are, the query is refused
   (`ERR-TARGET-STAR-NEEDS-SCHEMA`): pass `schema=` or select the columns;
 - two columns of one name (`orders.id` and `customers.id` under a join's
   `*`) cannot both be read by name from the subquery, and are refused
   (`ERR-TARGET-STAR-DUPLICATE-COLUMN`).
 
-Only a SELECT whose columns reach the result is touched: one read through
+Only a SELECT sqlglot will add a column to is touched (`_step`): a QUALIFY
+on a column, or on the alias of a window the SELECT names, is wrapped
+without one. And only one whose columns reach the result: one read through
 `*` all the way to the statement's own SELECT. Where a later step names its
-columns (`per g first by k select id, amount`), the helper is in a stage
-nothing returns, and the query is as it was.
+columns (`per g first by k select id, amount`), or the SELECT is a subquery
+of an expression (`exists (...)`), the helper is in a stage nothing returns.
+Nothing else of the statement is rewritten.
 """
 
 from __future__ import annotations
 
+import re
 import typing as t
 from functools import lru_cache
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.dialects.dialect import Dialect, NormalizationStrategy
 from sqlglot.errors import SqlglotError
-from sqlglot.optimizer.qualify_columns import qualify_columns
 
+from asql.dialect import staging
 from asql.dialect_features import supports_column_exclude
 from asql.errors import ASQLDialectError
 from asql.stdlib.diagnostics.targets import (
@@ -44,9 +51,10 @@ from asql.stdlib.diagnostics.targets import (
     TARGET_STAR_NEEDS_SCHEMA,
 )
 from asql.stdlib.targets.qualify import has_qualify
-from asql.stdlib.targets.sqlglot_schema_adapter import to_sqlglot_schema
 
 _QUALIFY_STEPS = "`per ... first by`, `deduplicate by`, `sample ... per` or `qualify`"
+_STAR_MODIFIERS = ("except_", "except", "rename", "replace")
+_LOWER_CASE_NAME = re.compile(r"[a-z_][a-z0-9_]*")
 
 
 @lru_cache(maxsize=64)
@@ -59,10 +67,45 @@ def has_distinct_on(target: str) -> bool:
         return True  # an unknown target: leave the query to its generator
 
 
+@lru_cache(maxsize=64)
+def _raises_case(target: str) -> bool:
+    """Whether `target` reads an unquoted name in upper case."""
+    try:
+        strategy = Dialect.get_or_raise(target).NORMALIZATION_STRATEGY
+    except ValueError:
+        return False
+    return strategy is NormalizationStrategy.UPPERCASE
+
+
+def schema_column(spelling: str, target: str) -> exp.Identifier:
+    """The identifier of a column the schema spells `spelling`, for
+    `target`: the name as spelled, quoted, so that a reserved word
+    (`group`), capitals (`CreatedAt`) and a space (`some col`) all name the
+    column the database has.
+
+    A target that reads unquoted names in upper case is the exception for a
+    name written in lower case: `id` there is the column `ID`, which the
+    quoted `"id"` is not, so it is quoted as the target reads it.
+    """
+    if _raises_case(target) and _LOWER_CASE_NAME.fullmatch(spelling):
+        spelling = spelling.upper()
+    return exp.to_identifier(spelling, quoted=True)
+
+
 def _step(select: exp.Select, target: str) -> str | None:
-    """The step `target` will compute a row-number column for on `select`,
-    as the message names it."""
-    if select.args.get("qualify") is not None and not has_qualify(target):
+    """The step `target`'s generator will add a row-number column to
+    `select` for, as the message names it; None when it adds none.
+
+    sqlglot's `eliminate_qualify` adds one for each window of the QUALIFY's
+    condition (a condition on columns is moved to a WHERE as it is), and its
+    `eliminate_distinct_on` always adds one.
+    """
+    qualify = select.args.get("qualify")
+    if (
+        qualify is not None
+        and not has_qualify(target)
+        and qualify.find(exp.Window) is not None
+    ):
         return _QUALIFY_STEPS
     distinct = select.args.get("distinct")
     if (
@@ -74,8 +117,16 @@ def _step(select: exp.Select, target: str) -> str | None:
     return None
 
 
+def _star_of(projection: exp.Expr) -> exp.Star | None:
+    if isinstance(projection, exp.Star):
+        return projection
+    if isinstance(projection, exp.Column) and isinstance(projection.this, exp.Star):
+        return projection.this
+    return None
+
+
 def _has_star(select: exp.Select) -> bool:
-    return any(each.is_star for each in select.expressions)
+    return any(_star_of(each) is not None for each in select.expressions)
 
 
 def _reads_all(reader: exp.Select, name: str) -> bool:
@@ -92,7 +143,8 @@ def _reads_all(reader: exp.Select, name: str) -> bool:
 def _returned(select: exp.Expr, root: exp.Expr) -> bool:
     """Whether every column of `select` is a column of the statement's
     result: it is the statement's SELECT, or is read through `*` by one
-    that is. A subquery in an expression is counted as returned."""
+    that is. The subquery of an expression (`exists (...)`, `x in (...)`,
+    a scalar subquery) returns no columns of its own to the result."""
     node = select
     while isinstance(node.parent, exp.SetOperation):
         node = node.parent
@@ -102,7 +154,7 @@ def _returned(select: exp.Expr, root: exp.Expr) -> bool:
     if isinstance(parent, exp.Subquery):
         holder = parent.parent
         if not isinstance(holder, (exp.From, exp.Join)):
-            return True
+            return False
         reader = holder.parent
         if not isinstance(reader, exp.Select):
             return True
@@ -120,71 +172,101 @@ def _returned(select: exp.Expr, root: exp.Expr) -> bool:
             ):
                 return True
         return False
-    return True
+    # A statement that keeps the rows (`CREATE TABLE ... AS`, `INSERT`)
+    # keeps their columns; a predicate (`EXISTS`, `IN`, `ANY`) keeps none.
+    return not isinstance(parent, (exp.Predicate, exp.SubqueryPredicate))
 
 
 def _numbered(ast: exp.Expr, target: str) -> list[tuple[exp.Select, str]]:
     """Each SELECT of `ast` that `target` will wrap around a row-number
-    column and whose columns are returned, with the step it is for."""
+    column, that has a `*` and whose columns are returned, with the step it
+    is for."""
     found = []
     for select in ast.find_all(exp.Select):
         step = _step(select, target)
-        if step is not None and _returned(select, ast):
+        if step is not None and _has_star(select) and _returned(select, ast):
             found.append((select, step))
     return found
 
 
-def _listed(ast: exp.Expr, target: str, schema: t.Any) -> exp.Expr | None:
-    """`ast` with each `*` written as its columns, where the schema and the
-    statement say what they are; None when sqlglot cannot read the query."""
-    known = to_sqlglot_schema(schema, dialect=target) if schema else None
-    tree = ast.copy()
-    for alias in tree.find_all(exp.Alias):
-        # sqlglot's own `exp.alias_` may leave the name as text, which its
-        # optimizer reads as an identifier (`.copy()`).
-        name = alias.args.get("alias")
-        if isinstance(name, str):
-            alias.set("alias", exp.to_identifier(name))
-    try:
-        return qualify_columns(
-            tree,
-            schema=known or {},
-            expand_alias_refs=False,
-            expand_stars=True,
-            allow_partial_qualification=True,
-            dialect=target,
-        )
-    except SqlglotError:
+def _sources(select: exp.Select, table: str | None) -> list[exp.Expr] | None:
+    """The sources of `select` whose columns `*` (`table` None) or
+    `table.*` returns; None where that is not every column of each."""
+    from_ = select.args.get("from_")
+    if from_ is None:
         return None
+    if table is not None:
+        relation = staging.relation_of(select, table)
+        return None if relation is None else [relation]
+    sources = [from_.this]
+    for join in select.args.get("joins") or []:
+        if join.args.get("using") or join.kind in ("SEMI", "ANTI"):
+            # A USING column is returned once, a semi join's table not at all.
+            return None
+        sources.append(join.this)
+    return sources
+
+
+def _listed(select: exp.Select, target: str, schema: t.Any) -> list[exp.Expr] | None:
+    """The projections of `select` with each `*` written as the columns it
+    returns; None when the schema and the statement do not say what they
+    are."""
+    listed: list[exp.Expr] = []
+    for projection in select.expressions:
+        star = _star_of(projection)
+        if star is None:
+            listed.append(projection)
+            continue
+        if any(star.args.get(each) for each in _STAR_MODIFIERS):
+            return None
+        table = projection.table if isinstance(projection, exp.Column) else None
+        sources = _sources(select, table or None)
+        if sources is None:
+            return None
+        for relation in sources:
+            names = staging.relation_identifiers(
+                select,
+                relation,
+                schema,
+                named=lambda column: schema_column(column.spelling, target),
+            )
+            if names is None:
+                return None
+            read_by = staging.read_by(relation)
+            listed.extend(
+                exp.Column(
+                    this=name.copy(),
+                    table=read_by.copy() if read_by is not None else None,
+                )
+                for name in names
+            )
+    return listed
 
 
 def list_columns_beside_row_number(
     ast: exp.Expr, target: str, schema: t.Any = None
 ) -> exp.Expr:
-    """List the columns of each `*` that would return a row-number helper
-    on `target`, or refuse the query; `ast` as it is where there is none."""
+    """Write each `*` that would return a row-number helper on `target` as
+    its columns, or refuse the query; `ast` as it is where there is none."""
     if not target or supports_column_exclude(target):
         return ast
-    starred = [step for select, step in _numbered(ast, target) if _has_star(select)]
-    if not starred:
-        return ast
-    listed = _listed(ast, target, schema)
-    if listed is None or any(
-        _has_star(select) for select, _ in _numbered(listed, target)
-    ):
-        raise ASQLDialectError.from_code(
-            TARGET_STAR_NEEDS_SCHEMA,
-            target=target,
-            what=(
-                f"The rows of {starred[0]} are chosen by a row-number column, "
-                "which `*` would return with them; leaving it out requires"
-            ),
-        )
-    for select, step in _numbered(listed, target):
-        names = [each.alias_or_name.lower() for each in select.expressions]
+    known = schema if hasattr(schema, "get_table") else None
+    for select, step in _numbered(ast, target):
+        listed = _listed(select, target, known)
+        if listed is None:
+            raise ASQLDialectError.from_code(
+                TARGET_STAR_NEEDS_SCHEMA,
+                target=target,
+                what=(
+                    f"The rows of {step} are chosen by a row-number column, "
+                    "which `*` would return with them; leaving it out requires"
+                ),
+            )
+        names = [each.alias_or_name.lower() for each in listed]
         twice = next((name for name in names if names.count(name) > 1), None)
         if twice is not None:
             raise ASQLDialectError.from_code(
                 TARGET_STAR_DUPLICATE_COLUMN, target=target, step=step, name=twice
             )
-    return listed
+        select.set("expressions", listed)
+    return ast

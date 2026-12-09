@@ -908,6 +908,7 @@ def output_identifiers(
     select: exp.Select,
     schema: t.Any = None,
     key: t.Callable[[exp.Identifier], str] = _by_name,
+    named: t.Callable[[t.Any], exp.Identifier] | None = None,
 ) -> list[exp.Identifier] | None:
     """`output_names` as the identifiers the query wrote, quoted where it
     quoted them. `key` says which names are one column to a star's
@@ -942,7 +943,7 @@ def output_identifiers(
         table = projection.table if isinstance(projection, exp.Column) else None
         relation = relation_of(select, table)
         inner = (
-            relation_identifiers(select, relation, schema, key)
+            relation_identifiers(select, relation, schema, key, named)
             if relation is not None
             else None
         )
@@ -995,17 +996,22 @@ def relation_identifiers(
     relation: exp.Expr,
     schema: t.Any = None,
     key: t.Callable[[exp.Identifier], str] = _by_name,
+    named: t.Callable[[t.Any], exp.Identifier] | None = None,
 ) -> list[exp.Identifier] | None:
-    """`relation_names` as the identifiers the query wrote."""
+    """`relation_names` as the identifiers the query wrote. `named` writes
+    the identifier of a column the schema has (by default its name, in
+    lower case and unquoted)."""
     if isinstance(relation, exp.Subquery) and isinstance(relation.this, exp.Select):
-        return output_identifiers(relation.this, schema, key)
+        return output_identifiers(relation.this, schema, key, named)
     if isinstance(relation, exp.Table) and not relation.args.get("pivots"):
         stage = find_stage(select, relation.name) if not relation.db else None
         if stage is not None:
-            return output_identifiers(stage, schema, key)
+            return output_identifiers(stage, schema, key, named)
         # `s.t` is the table the schema has by that name, not `t`.
         name = ".".join(part.name for part in relation.parts)
         known = schema.get_table(name) if schema is not None else None
+        if known is not None and named is not None:
+            return [named(column) for column in known.columns.values()]
         if known is not None:
             return [exp.to_identifier(column) for column in known.columns]
     return None

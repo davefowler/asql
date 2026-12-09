@@ -14,7 +14,7 @@ target refuses, with the error.
 | `limit` | Keep the first N rows; a second `limit` keeps rows of those. | `from orders order by -amount limit 10` |
 | `offset` | Skip the first N rows. | `from orders order by id limit 10 offset 20` |
 | `sample` | Random rows: `sample 100` for a count, `sample 10%` for a share. | `from events sample 100` |
-| `qualify` | Filter on the result of a window function. (postgres: `ERR-TARGET-STAR-NEEDS-SCHEMA`) | `from orders select *, row_number() over (partition by customer_id order by -created_at) as nth qualify nth = 1` |
+| `qualify` | Filter on the result of a window function. | `from orders select *, row_number() over (partition by customer_id order by -created_at) as nth qualify nth = 1` |
 
 ## Columns
 

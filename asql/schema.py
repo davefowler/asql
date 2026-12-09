@@ -159,9 +159,13 @@ class Column:
     primary_key: bool = False
     unique: bool = False  # declared-unique; a primary key is implicitly unique
     distinct_values: list[str] | None = None  # For dynamic pivot support
+    # The name as the schema spells it (`CreatedAt`): what a query that
+    # lists the column has to write, quoted, for the database to find it.
+    spelling: str = ""
 
     def __post_init__(self) -> None:
         # Normalize column name to lowercase for case-insensitive matching
+        self.spelling = self.spelling or self.name
         self.name = self.name.lower()
 
 
@@ -1057,7 +1061,7 @@ class Schema:
             table_dict: dict[str, Any] = {
                 "columns": [
                     {
-                        "name": col.name,
+                        "name": col.spelling,
                         "type": col.type,
                         "primary_key": col.primary_key,
                         "unique": col.unique,

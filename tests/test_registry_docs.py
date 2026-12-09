@@ -107,7 +107,6 @@ def test_examples_that_a_target_refuses_are_the_known_ones():
         # `*` beside the row number PostgreSQL filters on, with no schema
         "PER": star,
         "DEDUPLICATE": star,
-        "QUALIFY": star,
         "FILL_FORWARD": nulls,
         "FILL_BACKWARD": nulls,
         "PIVOT": {"postgres": "ERR-TARGET-NO-PIVOT"},
