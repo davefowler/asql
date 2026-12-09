@@ -1021,10 +1021,18 @@ class VisualASQLGenerator(Generator):
                 )
                 if part is not None
             ]
-            return ".".join(
+            names = [
                 (isinstance(part, exp.Identifier) and _name_part(part)) or part.name
                 for part in parts
-            )
+            ]
+            if any("`" in name for name in names):
+                # One part is written quoted, and json_to_asql pastes a name
+                # with a backtick in it as it is: the others are quoted here
+                # too where they need it (`my db`.`b`, not my db.`b`).
+                names = [
+                    name if "`" in name else quote_identifier(name) for name in names
+                ]
+            return ".".join(names)
         if hasattr(table_expr, "name"):
             return str(table_expr.name)
         return str(table_expr)

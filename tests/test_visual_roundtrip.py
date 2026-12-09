@@ -44,6 +44,16 @@ CASES: list[tuple[str, str]] = [
         "from main.opportunities & main.accounts on opportunities.account_id = accounts.id",
     ),
     ("quoted_column_where", "from users where `Last Name` = 'x'"),
+    ("cross_join", "from a * b"),
+    ("cross_join_quoted", "from a * `my table`"),
+    ("cross_join_quoted_alias", "from a * `my table` as `m t` select a.x, `m t`.y"),
+    ("cross_join_quoted_schema", "from a * `my db`.b as c select a.x, c.y"),
+    ("cross_join_schema", "from main.a * main.`b c`"),
+    ("cross_join_next_line", "from a\n* `b`\nwhere a.x > 1"),
+    (
+        "inner_join_quoted_schema",
+        "from a & `my db`.`b` as `c d` on a.id = `c d`.id",
+    ),
     ("quoted_table", "from `my schema`.`my table`"),
     (
         "quoted_group_by",
