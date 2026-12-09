@@ -239,10 +239,12 @@ A join could attach to more than one earlier table. In `from a & b & c` the new 
 
 ### ERR-JOIN-AMBIGUOUS-RELATIONSHIP
 
-Two tables are related in more than one way. The schema declares several relationships between the same two tables, such as a buyer and a seller that both reference users. Each gives a different join, so ASQL asks which one is meant instead of taking the first. The same holds where the naming convention finds two keys: a table with both `data_id` and `datum_id` beside a table `data`, whose name has both singulars.
+Two tables are related in more than one way. The schema declares several relationships between the same two tables, such as a buyer and a seller that both reference users. Each gives a different join, so ASQL asks which one is meant instead of taking the first.
 
-- Message: Tables "{from_table}" and "{to_table}" are related several ways ({names})
-- Fix: Write the join condition with on, naming the key to follow: `on {from_table}.<key> = {to_table}.<key>`.
+Relationships read off the column names (`Schema.infer_relationships`, which loading a schema from YAML or dbt runs) are weighed this way, where the schema declares none between the two tables and no role alias picks one: a key named for the joined table alone (`user_id`, or `users_id`, to `users`) is the join, whatever keys named for a role as well there are (`owner_user_id`). Two keys named for the table alone (`data_id` and `datum_id` to `data`, whose name has both singulars) are refused, and so are two or more keys that all name a role (`created_by_user_id` and `assigned_to_user_id`) with none for the table alone: which of them comes first among the table's columns is not a reason to join on it. `on <column>` says which, and so does an alias that is the role (`users as owner` joins on `owner_user_id`).
+
+- Message: Tables "{from_table}" and "{to_table}" are related several ways ({names}), each a different join: {options}
+- Fix: Say which key to follow: {options}. The condition can also be written in full, `on {from_table}.<key> = {to_table}.<key>`.
 
 ### ERR-JOIN-KEY-NOT-FOUND
 

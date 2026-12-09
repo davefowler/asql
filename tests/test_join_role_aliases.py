@@ -401,7 +401,11 @@ OFFERS: dict[str, tuple[str, dict[str, t.Any], list[tuple[str, str]]]] = {
     "ERR-JOIN-AMBIGUOUS-RELATIONSHIP": (
         "from {left} & {right}",
         {"schema": TWO_WAYS},
-        [(r"`(on .+ = .+)`\.$", "from {left} & {right} {offer}")],
+        [
+            (r"follow: `(on \w+)` or ", "from {left} & {right} {offer}"),
+            (r" or `(on \w+)`\. The", "from {left} & {right} {offer}"),
+            (r"in full, `(on .+ = .+)`\.$", "from {left} & {right} {offer}"),
+        ],
     ),
     "ERR-JOIN-SOURCE-NEEDS-ALIAS": (
         "from (from orders) & {right}",

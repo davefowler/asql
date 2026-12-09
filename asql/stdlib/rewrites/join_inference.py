@@ -12,6 +12,7 @@ and to infer the condition when no ON clause is written.
 
 from __future__ import annotations
 
+import typing as t
 from dataclasses import dataclass
 
 from asql.errors import ASQLResolutionError
@@ -85,6 +86,42 @@ def resolve_join_condition(
     return _resolve_from_convention(left_table, right_table, hint_column)
 
 
+def ambiguous_keys(
+    from_table: str, to_table: str, names: t.Iterable[str], keys: t.Iterable[str]
+) -> ASQLResolutionError:
+    """The refusal of a join `keys` each give a condition for, the tables
+    named as the query names them: each key is offered as `on <key>`."""
+    options = " or ".join(
+        f"`on {key if key.isidentifier() else f'`{key}`'}`" for key in sorted(keys)
+    )
+    return ASQLResolutionError.from_code(
+        JOIN_AMBIGUOUS_RELATIONSHIP,
+        from_table=from_table,
+        to_table=to_table,
+        names=", ".join(sorted(names)),
+        options=options,
+    )
+
+
+def _own_keys(table: str) -> set[str]:
+    """The names of a key to `table` that say nothing but the table:
+    `<singular>_id` for each singular its name has, and `<table>_id`."""
+    table = table.lower()
+    return {f"{form}_id" for form in (*singular_forms(table), table)}
+
+
+def _inferred(rels: list[t.Any], to_table: str) -> list[t.Any]:
+    """The relationships among `rels`, all read off column names, that may
+    be the join to `to_table`, one for each column: the ones on the table's
+    own key (`user_id`), whatever others there are, since a column named
+    for a role as well (`owner_user_id`) is the join only when asked for;
+    all of them when none is on an own key. More than one is no answer:
+    the order of a table's columns is not a meaning."""
+    by_column = {rel.from_column.lower(): rel for rel in reversed(rels)}
+    own = [rel for column, rel in by_column.items() if column in _own_keys(to_table)]
+    return own or list(by_column.values())
+
+
 def _resolve_from_relationships(
     left: str,
     right: str,
@@ -96,6 +133,8 @@ def _resolve_from_relationships(
 
     Several distinct explicit relationships between the same tables (e.g. buyer and
     seller both pointing at users) are ambiguous without a hint, so they raise.
+    So do several inferred ones, with none declared, unless exactly one is on
+    the joined table's own key (`_inferred`).
     """
     for from_table, to_table in ((left, right), (right, left)):
         rels = schema.find_all_relationships(from_table, to_table)
@@ -104,26 +143,22 @@ def _resolve_from_relationships(
         explicit = [rel for rel in rels if rel.source == "explicit"]
         distinct_pairs = {(rel.from_column, rel.to_column) for rel in explicit}
         if len(distinct_pairs) > 1:
-            names = ", ".join(
-                sorted({rel.alias or rel.from_column for rel in explicit})
+            raise ambiguous_keys(
+                said.get(from_table, from_table),
+                said.get(to_table, to_table),
+                {rel.alias or rel.from_column for rel in explicit},
+                {rel.from_column for rel in explicit},
             )
-            raise ASQLResolutionError.from_code(
-                JOIN_AMBIGUOUS_RELATIONSHIP,
-                from_table=said.get(from_table, from_table),
-                to_table=said.get(to_table, to_table),
-                names=names,
+        candidates = explicit[:1] or _inferred(rels, to_table)
+        if len(candidates) > 1:
+            keys = {rel.from_column for rel in candidates}
+            raise ambiguous_keys(
+                said.get(from_table, from_table),
+                said.get(to_table, to_table),
+                keys,
+                keys,
             )
-        inferred = {(rel.from_column, rel.to_column) for rel in rels}
-        if not explicit and len(inferred) > 1:
-            # Read off the column names: a key under each singular of the
-            # table's name (`data_id`, `datum_id`). Neither is the one.
-            raise ASQLResolutionError.from_code(
-                JOIN_AMBIGUOUS_RELATIONSHIP,
-                from_table=said.get(from_table, from_table),
-                to_table=said.get(to_table, to_table),
-                names=", ".join(sorted({rel.from_column for rel in rels})),
-            )
-        rel = explicit[0] if explicit else (rels[0] if rels else None)
+        rel = candidates[0] if candidates else None
         if rel:
             return JoinCondition(
                 left_table=rel.from_table,

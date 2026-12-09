@@ -18,7 +18,6 @@ from asql.errors import ASQLResolutionError
 from asql.inflection import plural_forms, singular_forms, singularize
 from asql.stdlib.diagnostics.joins import (
     JOIN_AMBIGUOUS_LEFT,
-    JOIN_AMBIGUOUS_RELATIONSHIP,
     JOIN_KEY_NOT_FOUND,
     JOIN_NO_RELATIONSHIP,
     JOIN_SOURCE_NEEDS_ALIAS,
@@ -26,6 +25,7 @@ from asql.stdlib.diagnostics.joins import (
 )
 from asql.stdlib.rewrites.join_inference import (
     JoinCondition,
+    ambiguous_keys,
     resolve_join_condition,
 )
 
@@ -397,12 +397,7 @@ def _table_key(left: _Source, right: _Source, schema: Schema | None) -> str | No
     (`data_id` and `datum_id`) are two ways to join, and neither is taken."""
     keys = _table_keys(left, right, schema)
     if len(keys) > 1:
-        raise ASQLResolutionError.from_code(
-            JOIN_AMBIGUOUS_RELATIONSHIP,
-            from_table=_said(left),
-            to_table=_said(right),
-            names=", ".join(keys),
-        )
+        raise ambiguous_keys(_said(left), _said(right), keys, keys)
     return keys[0] if keys else None
 
 
