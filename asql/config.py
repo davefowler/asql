@@ -17,8 +17,8 @@ ASQL always accepts all valid syntaxes on input.
 from __future__ import annotations
 
 import copy
+import functools
 import json
-import types
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -106,18 +106,92 @@ def _as_written(sides: list[dict[str, Any]]) -> dict[str, Any]:
     return merged
 
 
-def _joined(sides: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """`sides` with neighbours made one where that needs no plugin: both
-    hold nothing but settings ASQL itself declares, by name, which read the
-    same under every registry."""
-    registry = _registry(None)
-    joined: list[dict[str, Any]] = [{}]
+def _crosses(
+    registry: Registry, earlier: dict[str, Any], later: dict[str, Any]
+) -> bool:
+    """Whether `later` cannot be put in one mapping with `earlier`: `earlier`
+    has a key `registry` does not declare (an entry key as written), `later`
+    does not repeat it, and a mapping of `later` gives an entry the key may
+    be. Given after, the mapping's entry is the value; in one mapping the
+    key would be (`Registry.filed`). Nothing else two sides hold depends on
+    which of them it is in.
+
+    The key may be the entry `e` of a mapping `registry` declares when it
+    files as that (a plugin's longer suffix may claim it yet, and then it
+    is not), and of a mapping under a name `registry` does not know, a
+    plugin's, when it is `e` and a suffix.
+    """
+    for key in earlier:
+        if key in later or key in registry.settings:
+            continue
+        form = registry.entry_setting(key)
+        for name, value in later.items():
+            if not isinstance(value, dict):
+                continue
+            if name in registry.settings:
+                if form is not None and form[0] == name and form[1] in value:
+                    return True
+            elif any(key.startswith(entry) and key != entry for entry in value):
+                return True
+    return False
+
+
+def _normal(
+    registry: Registry | None, sides: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """`sides` as a view holds them: none empty (an empty view has its one),
+    and neighbours in one mapping wherever that means the same under every
+    registry (`_crosses`), a mapping both give entry by entry. A view that
+    has seen no entry key as written is therefore one mapping."""
+    registry = _registry(registry)
+    normal: list[dict[str, Any]] = []
     for side in sides:
-        if all(name in registry.settings for name in (*joined[-1], *side)):
-            joined[-1] = registry.filed(side, onto=joined[-1])
-        else:
-            joined.append(side)
-    return joined if joined[0] or len(joined) == 1 else joined[1:]
+        if not side:
+            continue
+        if not normal or _crosses(registry, normal[-1], side):
+            normal.append(side)
+            continue
+        for name, value in side.items():
+            under = normal[-1].get(name)
+            if isinstance(under, dict) and isinstance(value, dict):
+                value = {**under, **value}
+            normal[-1][name] = value
+    return normal or [{}]
+
+
+def _live(base: type, changes: str) -> type:
+    """A `base` (dict, list) read from a view whose sides are not it: each
+    method of `changes` assigns what it then holds to the setting, so that
+    `settings.alias_prefixes["count"] = "n"` is never done to a copy. To
+    anything that copies or pickles it, it is a plain `base`."""
+
+    def writing(name: str) -> Any:
+        inner = getattr(base, name)
+
+        @functools.wraps(inner)
+        def method(self: Any, *args: Any, **kwargs: Any) -> Any:
+            result = inner(self, *args, **kwargs)
+            self._assign(base(self))
+            return result
+
+        return method
+
+    body: dict[str, Any] = {name: writing(name) for name in changes.split()}
+    body["__slots__"] = ("_assign",)
+    body["__reduce__"] = lambda self: (base, (base(self),))
+    return type(f"Live{base.__name__.title()}", (base,), body)
+
+
+_LIVE: dict[type, type] = {
+    dict: _live(
+        dict, "__setitem__ __delitem__ __ior__ clear pop popitem setdefault update"
+    ),
+    list: _live(
+        list,
+        "__setitem__ __delitem__ __iadd__ __imul__ append clear extend insert "
+        "pop remove reverse sort",
+    ),
+}
 
 
 class SettingsView:
@@ -254,33 +328,31 @@ class SettingsView:
                     # The declaration's own mapping is not handed out to be
                     # changed.
                     value = values[name] = copy.copy(value)
-            if len(self._sides) > 1 and isinstance(value, dict):
-                # Read out of several sides: a change to it would be a
-                # change to nothing, so it takes none. Assign the setting.
-                return types.MappingProxyType(value)
-            return value
+            live = _LIVE.get(type(value))
+            if live is None or (
+                len(self._sides) == 1
+                and all(self._declared(key) is not None for key in self._sides[0])
+            ):
+                # One mapping of settings by name: what it holds is the
+                # setting, changed in place.
+                return value
+            # Among sides, or beside a key that may be an entry of this
+            # mapping: a change to it is the setting assigned.
+            held = live(value)
+            held._assign = functools.partial(setattr, self, name)
+            return held
 
         def __setattr__(self, name: str, value: Any) -> None:
             sides = self._sides
             if self._declared(name) is None and not any(name in side for side in sides):
                 raise self._missing(name)
+            if type(value) in _LIVE.values():
+                value = type(value).__mro__[1](value)
             for side in sides:
                 side.pop(name, None)
-            declared = all(
-                self._declared(key) is not None for key in (*sides[-1], name)
-            )
-            if not isinstance(value, dict) and self._declared(name) is not None:
-                # No entry of a mapping: nothing given can be read as it.
-                sides[-1][name] = value
-            elif len(sides) == 1 and declared:
-                sides[0][name] = value
-            else:
-                # Among keys as written, one of which may be an entry of
-                # this very mapping (or this the key of one): the assignment
-                # is one more side, over everything given before it.
-                sides.append({name: value})
-                if self._registry is not None:
-                    self.filed_by(self._registry)
+            # One more side, over everything given before it; in the same
+            # mapping wherever that means the same.
+            sides[:] = _normal(self._registry, [*sides, {name: value}])
 
     def given(self) -> dict[str, Any]:
         """What differs from the declared defaults, as it was given."""
@@ -327,30 +399,45 @@ class SettingsView:
         sides = [*self._written(), *overrides._written()]
         if registry is not None:
             return self._over(registry, _filed(registry, sides, self.GROUP))
-        return self._of(None, _joined(sides))
+        return self._of(None, _normal(None, sides))
 
     def _written(self) -> list[dict[str, Any]]:
         """A copy of what this view was given and that differs from the
         declared defaults, side by side."""
-        return [
-            {
-                name: _own(value)
-                for name, value in side.items()
-                if (setting := self._declared(name)) is None or value != setting.default
-            }
-            for side in self._sides
-        ]
+        return _normal(
+            self._registry,
+            [
+                {
+                    name: _own(value)
+                    for name, value in side.items()
+                    if (setting := self._declared(name)) is None
+                    or value != setting.default
+                }
+                for side in self._sides
+            ],
+        )
 
     def filed_by(self, registry: Registry) -> None:
         """File the entry keys in their mappings, in place, now that
         `registry` has the plugins: the same filing a dialect does, side by
-        side for a view that came from a merge."""
+        side for a view that came from a merge. The view is of that
+        registry from here on: it knows the plugins' settings by name."""
         self._sides[:] = [_filed(registry, self._written(), self.GROUP)]
+        if registry is not _registry(None):
+            object.__setattr__(self, "_registry", registry)
+        self._sides[:] = self._written()
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, SettingsView) or type(other) is not type(self):
             return NotImplemented
-        return self._written() == other._written()
+        registry = self._registry or other._registry
+        if registry is None:
+            # Not filed yet: what each holds as written, which a plugin
+            # neither has heard of may still read its own way.
+            return self._written() == other._written()
+        return _filed(
+            self._registry or registry, self._written(), self.GROUP
+        ) == _filed(other._registry or registry, other._written(), self.GROUP)
 
     __hash__ = None  # type: ignore[assignment]
 
@@ -682,7 +769,6 @@ def _write(view: SettingsView, key: str, value: Any) -> None:
     (`Registry.filed`). Filed here, with ASQL's settings alone, a key that a
     plugin's longer suffix claims would be ASQL's.
     """
-    if isinstance(value, dict) and isinstance(getattr(view, key, None), dict):
-        getattr(view, key).update(value)
-    else:
-        view._values[key] = value
+    under = getattr(view, key, None) if isinstance(value, dict) else None
+    (side,) = view._sides  # a section being read: one mapping, as written
+    side[key] = {**under, **value} if isinstance(under, dict) else value

@@ -262,9 +262,11 @@ def test_the_override_that_writes_an_entry_both_ways_keeps_its_key() -> None:
 #
 # The model is the rule: a view is what it was given, side by side. A merge
 # puts the override's sides after the base's; an assignment takes the
-# setting's name out of what was given before and is one more side; a copy,
-# and a pickle round trip change nothing; `validate()` files each entry in
-# its mapping, which changes no meaning.
+# setting's name out of what was given before and is one more side; a
+# mapping or a list changed in place is the setting assigned what it then
+# holds; a copy and a pickle round trip change nothing; `validate()` files
+# each entry in its mapping, which changes no meaning. Nothing done to a
+# view is lost: it shows in the next compile, or it raised.
 
 WATCHER = (
     "from asql import Plugin\n"
@@ -274,37 +276,88 @@ WATCHER = (
     "@plugin.rewrite('seen', stage='compile')\n"
     "def seen(ast, ctx):\n"
     "    SEEN.append(({{name: dict(ctx.settings.get(name) or {{}})"
-    " for name in ('win', 'alias_prefixes')}}, ctx.settings.get('week_start')))\n"
+    " for name in ('win', 'alias_prefixes')}}, ctx.settings.get('week_start'),"
+    " list(ctx.settings.get('marks') or [])))\n"
 )
+MARKS = "plugin.setting('marks', [])\n"
+Model = tuple[Meaning, str, list[str]]
 
 
-def _watched(module: t.Any, settings: dict[str, t.Any]) -> tuple[Meaning, str]:
+def _watched(module: t.Any, settings: dict[str, t.Any]) -> Model:
     module.SEEN.clear()
     asql.compile("from t", plugins=[module.plugin], **settings)
-    ((seen, week),) = module.SEEN
+    ((seen, week, marks),) = module.SEEN
     entries = {
         (name, entry): text
         for name, mapping in seen.items()
         for entry, text in mapping.items()
     }
-    return entries, week
+    return entries, week, marks
 
 
-def _model(sides: list[dict[str, t.Any]], plugin: bool) -> tuple[Meaning, str]:
+def _model(sides: list[dict[str, t.Any]], plugin: bool) -> Model:
     entries: Meaning = {}
     week = "monday"
+    marks: list[str] = []
     for side in sides:
         side = dict(side)
         week = side.pop("week_start", week)
+        marks = side.pop("marks", marks)
         entries.update(_meaning(side, plugin))
-    return entries, week
+    return entries, week, marks
+
+
+def _filed_form(model: Model) -> dict[str, t.Any]:
+    """The settings `model` is, each entry in its mapping."""
+    entries, week, marks = model
+    one: dict[str, t.Any] = {} if week == "monday" else {"week_start": week}
+    if marks:
+        one["marks"] = list(marks)
+    for (setting, entry), text in entries.items():
+        one.setdefault(setting, {})[entry] = text
+    return one
+
+
+def _read(sides: list[dict[str, t.Any]], name: str) -> t.Any:
+    """What the model says reading `name` gives: a mapping entry by entry
+    over the sides, a list from the last side that has it."""
+    if name == "marks":
+        return list(next((s[name] for s in reversed(sides) if name in s), []))
+    mapping: dict[str, str] = {}
+    for side in sides:
+        mapping.update(side.get(name, {}))
+    return mapping
+
+
+def _assigned(
+    sides: list[dict[str, t.Any]], name: str, value: t.Any
+) -> list[dict[str, t.Any]]:
+    return [{k: v for k, v in side.items() if k != name} for side in sides] + [
+        {name: value}
+    ]
+
+
+CHANGES: dict[str, t.Callable[[t.Any, str, str], t.Any]] = {
+    "item": lambda held, entry, text: held.__setitem__(entry, text),
+    "update": lambda held, entry, text: held.update({entry: text}),
+    "setdefault": lambda held, entry, text: held.setdefault(entry, text),
+    "pop": lambda held, entry, text: held.pop(entry, None),
+    "clear": lambda held, entry, text: held.clear(),
+    "append": lambda held, entry, text: held.append(text),
+    "extend": lambda held, entry, text: held.extend([text, entry]),
+    "insert": lambda held, entry, text: held.insert(0, text),
+    "reverse": lambda held, entry, text: held.reverse(),
+}
+MAPPING_CHANGES = ["item", "update", "setdefault", "pop", "clear"]
+LIST_CHANGES = ["append", "extend", "insert", "reverse"]
 
 
 def _steps(rng: random.Random, plugin: bool, config: bool) -> list[tuple[str, t.Any]]:
     steps: list[tuple[str, t.Any]] = []
     for at in range(rng.randint(1, 6)):
         kind = rng.choice(
-            ["merge", "merge", "under", "set", "set", "copy", "deepcopy", "pickle"]
+            ["merge", "merge", "under", "set", "set", "change", "change"]
+            + ["copy", "deepcopy", "pickle"]
             + (["validate"] if config else [])
         )
         if kind in ("merge", "under"):
@@ -312,7 +365,7 @@ def _steps(rng: random.Random, plugin: bool, config: bool) -> list[tuple[str, t.
         elif kind == "set":
             name = rng.choice(
                 ["week_start", "alias_prefixes", "count_alias_prefix", "win"]
-                + (["sum_win_alias_prefix"])
+                + ["sum_win_alias_prefix", "marks"]
             )
             value: t.Any = f"v{at}_"
             if name == "week_start":
@@ -321,7 +374,16 @@ def _steps(rng: random.Random, plugin: bool, config: bool) -> list[tuple[str, t.
                 value = {rng.choice(["count", "sum_win", "avg"]): f"v{at}_"}
             elif name == "win":
                 value = {"sum": f"v{at}_"}
+            elif name == "marks":
+                value = [f"v{at}_"]
             steps.append((kind, (name, value)))
+        elif kind == "change":
+            name = rng.choice(["alias_prefixes", "alias_prefixes", "win", "marks"])
+            how = rng.choice(LIST_CHANGES if name == "marks" else MAPPING_CHANGES)
+            entry = rng.choice(
+                ["sum"] if name == "win" else ["count", "sum_win", "avg"]
+            )
+            steps.append((kind, (name, how, entry, f"c{at}_")))
         else:
             steps.append((kind, None))
     return steps
@@ -333,7 +395,9 @@ def test_any_sequence_of_steps_means_what_its_sides_mean(
 ) -> None:
     config = mode != "asql's own"
     name = "merge_steps_config" if config else "merge_steps_plain"
-    (tmp_path / f"{name}.py").write_text(WATCHER.format(setting=WIN if config else ""))
+    (tmp_path / f"{name}.py").write_text(
+        WATCHER.format(setting=WIN + MARKS if config else "")
+    )
     monkeypatch.syspath_prepend(str(tmp_path))
     module = importlib.import_module(name)
     listed = [f"{name}:plugin"]
@@ -350,14 +414,30 @@ def test_any_sequence_of_steps_means_what_its_sides_mean(
         holder.compile = copy.deepcopy(settings)
         return holder.compile_kwargs()
 
+    def filed(settings: CompileSettings) -> CompileSettings:
+        """A copy of `settings` with each entry in its mapping."""
+        settings = copy.deepcopy(settings)
+        if config:
+            holder = ASQLConfig.from_dict({"plugins": listed})
+            holder.compile = settings
+            holder.validate()
+        else:
+            from asql.stdlib import REGISTRY
+
+            settings.filed_by(REGISTRY)
+        return settings
+
     rng = random.Random(60)
-    assigned = 0
-    for number in range(400):
-        first = rng.choice(_sides("s", config))
+    done = dict.fromkeys(("set", "mapping", "list"), 0)
+    for number in range(500):
+        first = dict(rng.choice(_sides("s", config)))
+        if config and rng.random() < 0.5:
+            first["marks"] = ["m0"]
         current, sides = view(first), [dict(first)]
         steps = _steps(rng, config, config)
-        filed = False
+        validated = False
         for kind, argument in steps:
+            told = (number, first, steps, kind, argument)
             if kind == "merge":
                 current = current.merge_with(view(argument))
                 sides = [*sides, dict(argument)]
@@ -367,27 +447,33 @@ def test_any_sequence_of_steps_means_what_its_sides_mean(
             elif kind == "set":
                 key, value = argument
                 try:
-                    setattr(current, key, value)
+                    setattr(current, key, copy.copy(value))
                 except AttributeError:
                     # Not a setting this view knows, and not given before
                     # (or given and since filed away by `validate()`).
-                    assert filed or not any(key in side for side in sides)
+                    assert validated or not any(key in side for side in sides), told
                     continue
-                assigned += 1
-                sides = [
-                    {k: v for k, v in side.items() if k != key} for side in sides
-                ] + [{key: value}]
+                done["set"] += 1
+                sides = _assigned(sides, key, value)
+            elif kind == "change":
+                key, how, entry, text = argument
+                try:
+                    held = getattr(current, key)
+                except AttributeError:
+                    assert not any(key in side for side in sides), told
+                    continue
+                expected = _read(sides, key)
+                assert held == expected, told
+                CHANGES[how](held, entry, text)
+                CHANGES[how](expected, entry, text)
+                assert held == expected, told
+                done["list" if key == "marks" else "mapping"] += 1
+                sides = _assigned(sides, key, expected)
             elif kind == "validate":
                 holder = ASQLConfig.from_dict({"plugins": listed})
                 holder.compile = current
                 holder.validate()
-                filed = True
-                # Filed: each entry is in its mapping from here on.
-                entries, week = _model(sides, config)
-                one: dict[str, t.Any] = {} if week == "monday" else {"week_start": week}
-                for (setting, entry), text in entries.items():
-                    one.setdefault(setting, {})[entry] = text
-                sides = [one]
+                validated = True
             else:
                 before = current
                 if kind == "copy":
@@ -396,14 +482,147 @@ def test_any_sequence_of_steps_means_what_its_sides_mean(
                     current = copy.deepcopy(before)
                 else:
                     current = pickle.loads(pickle.dumps(before))
-                assert current == before, (number, first, steps)
-            assert _watched(module, kwargs(current)) == _model(sides, config), (
-                number,
-                first,
-                steps,
-                kind,
-            )
-    assert assigned > 100
+                assert current == before, told
+            model = _model(sides, config)
+            if validated:
+                # The view knows its plugins from then on, and files
+                # what it is merged with as it is merged.
+                sides = [_filed_form(model)]
+            assert _watched(module, kwargs(current)) == model, told
+            # No side of a view is empty, but the one side of an empty view.
+            assert all(current._sides) or current._sides == [{}], (told, current._sides)
+            # Filed, it is the view made of what the model says it means.
+            fresh = filed(view(_filed_form(model)))
+            assert filed(current) == fresh, (told, current._sides, fresh._sides)
+    assert done["set"] > 100 and done["mapping"] > 100, done
+    assert not config or done["list"] > 30, done
+
+
+def _crosses(earlier: dict[str, t.Any], later: dict[str, t.Any]) -> bool:
+    """The rule, written out for the keys of `_sides`: the two cannot be
+    one side when the earlier has a key the later does not repeat, and the
+    later gives, in a mapping, an entry the key may be: in one mapping the
+    key would win, and given later the mapping's entry does."""
+
+    def given(name: str, entry: str) -> bool:
+        return entry in later.get(name, {})
+
+    return any(
+        key in earlier and key not in later and may_be
+        for key, may_be in (
+            ("count_alias_prefix", given("alias_prefixes", "count")),
+            (
+                "sum_win_alias_prefix",
+                given("alias_prefixes", "sum_win") or given("win", "sum"),
+            ),
+        )
+    )
+
+
+@pytest.mark.parametrize("plugin", [False, True])
+def test_two_sides_are_one_unless_a_later_entry_meets_an_earlier_key(
+    plugin: bool,
+) -> None:
+    """Without a registry, `win` is no setting ASQL knows: a mapping under
+    that name may have `sum_win_alias_prefix` as the key of its `sum`."""
+    counts = {1: 0, 2: 0}
+    for one, other in itertools.product(_sides("a", plugin), _sides("b", plugin)):
+        # A config keeps a name it does not know yet (`win`) for the
+        # plugins it lists, which are not loaded before it is validated.
+        first, second = (
+            ASQLConfig.from_dict(
+                {"plugins": ["not_loaded:yet"], "compile": side}
+            ).compile
+            if plugin
+            else CompileSettings.from_dict(side)
+            for side in (one, other)
+        )
+        merged = first.merge_with(second)
+        expected = 2 if _crosses(one, other) else 1
+        if not (one or other):
+            assert merged._sides == [{}]
+        elif not one or not other:
+            assert merged._sides == [one or other]
+        else:
+            assert len(merged._sides) == expected, (one, other, merged._sides)
+            counts[expected] += 1
+    assert counts[1] > 100 and counts[2] > 50, counts
+
+
+class TestAViewThatWasNeverMerged:
+    """The cases as reported."""
+
+    def test_its_mapping_is_changed_in_place(self) -> None:
+        settings = CompileSettings.from_dict({"count_alias_prefix": "a_"})
+        settings.alias_prefixes = {"avg": "v_"}
+        settings.alias_prefixes["sum"] = "s_"
+        assert len(settings._sides) == 1
+        assert settings.given() == {
+            "count_alias_prefix": "a_",
+            "alias_prefixes": {"avg": "v_", "sum": "s_"},
+        }
+
+    def test_an_entry_given_as_a_key_too_is_the_one_changed_last(self) -> None:
+        """In one mapping the key would win, and the change would be lost."""
+        settings = CompileSettings.from_dict({"count_alias_prefix": "a_"})
+        settings.alias_prefixes["count"] = "c_"
+        query = "from t group by a (count(*))"
+        assert asql.transpile(query, **settings.given()) == asql.transpile(
+            query, alias_prefixes={"count": "c_"}
+        )
+
+    def test_an_assignment_leaves_no_empty_side(self) -> None:
+        settings = CompileSettings.from_dict({"count_alias_prefix": "a_"})
+        for text in ("b_", "c_", "d_"):
+            settings.count_alias_prefix = text  # type: ignore[attr-defined]
+        assert settings._sides == [{"count_alias_prefix": "d_"}]
+        assert settings == CompileSettings.from_dict({"count_alias_prefix": "d_"})
+
+    def test_plain_settings_are_one_mapping_changed_in_place(self) -> None:
+        settings = CompileSettings(week_start="sunday")
+        held = settings.alias_prefixes
+        held["count"] = "n_"
+        assert type(held) is dict and settings.alias_prefixes is held
+        assert settings._sides == [
+            {"week_start": "sunday", "alias_prefixes": {"count": "n_"}}
+        ]
+
+
+def test_a_merged_view_equals_the_flat_one_of_the_same_settings() -> None:
+    merged = CompileSettings.from_dict({"count_alias_prefix": "a_"}).merge_with(
+        CompileSettings.from_dict({"alias_prefixes": {"sum": "s_"}})
+    )
+    flat = CompileSettings.from_dict(
+        {"count_alias_prefix": "a_", "alias_prefixes": {"sum": "s_"}}
+    )
+    assert merged == flat
+    assert CompileSettings(week_start="sunday").merge_with(merged) == flat.merge_with(
+        CompileSettings(week_start="sunday")
+    )
+
+
+def test_a_mapping_read_from_several_sides_writes_what_is_done_to_it() -> None:
+    merged = CompileSettings.from_dict({"count_alias_prefix": "a_"}).merge_with(
+        CompileSettings.from_dict({"alias_prefixes": {"count": "m_"}})
+    )
+    assert len(merged._sides) == 2
+    held = merged.alias_prefixes
+    held["avg"] = "v_"
+    held.update(sum="s_")
+    del held["count"]
+    held |= {"min": "lo_"}
+    assert merged.alias_prefixes == {"avg": "v_", "sum": "s_", "min": "lo_"}
+    query = "from t group by a (count(*), avg(x), sum(x), min(x))"
+    assert asql.transpile(query, **merged.given()) == asql.transpile(
+        query, alias_prefixes={"count": "a_", "avg": "v_", "sum": "s_", "min": "lo_"}
+    )
+    # What was read is plain data to whoever copies or stores it.
+    assert (
+        type(copy.copy(held)) is dict and type(pickle.loads(pickle.dumps(held))) is dict
+    )
+    other = CompileSettings()
+    other.alias_prefixes = held
+    assert type(other._sides[0]["alias_prefixes"]) is dict
 
 
 def test_an_assignment_after_a_merge_is_kept() -> None:
