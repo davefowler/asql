@@ -181,7 +181,9 @@ def test_a_key_under_each_singular_is_two_own_keys(columns: list[str]) -> None:
     with pytest.raises(ASQLResolutionError) as refused:
         asql.transpile("from orders & data", schema=schema)
     assert refused.value.code == AMBIGUOUS
-    fix = str(refused.value.diagnostic.fix)  # type: ignore[union-attr]
+    diagnostic = refused.value.diagnostic
+    assert diagnostic is not None and diagnostic.fix is not None
+    fix = diagnostic.fix
     assert sorted(re.findall(r"`on (\w+)`", fix)) == ["data_id", "datum_id"]
 
 
@@ -206,3 +208,15 @@ def test_a_declared_relationship_is_not_weighed_against_inferred_ones() -> None:
     )
     schema.infer_relationships()
     assert _key("from orders & users", schema=schema) == "created_by_user_id"
+
+
+@pytest.mark.parametrize(
+    "table", ["users", "analytics.users", "warehouse.analytics.Users", "USERS"]
+)
+def test_the_own_key_is_named_for_the_table_not_for_where_it_is(table: str) -> None:
+    """A schema-qualified name has the keys of its last part. No join gets
+    here with one today (`infer_relationships` reads no relationship
+    between qualified tables), so this is the function itself."""
+    from asql.stdlib.rewrites.join_inference import _own_keys
+
+    assert _own_keys(table) == {"user_id", "users_id"}

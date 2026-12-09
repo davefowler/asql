@@ -105,8 +105,10 @@ def ambiguous_keys(
 
 def _own_keys(table: str) -> set[str]:
     """The names of a key to `table` that say nothing but the table:
-    `<singular>_id` for each singular its name has, and `<table>_id`."""
-    table = table.lower()
+    `<singular>_id` for each singular its name has, and `<table>_id`. The
+    name is the table's own, the last part of a schema-qualified one: a key
+    to `analytics.users` is `user_id`."""
+    table = table.lower().rpartition(".")[2]
     return {f"{form}_id" for form in (*singular_forms(table), table)}
 
 
