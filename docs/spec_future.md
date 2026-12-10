@@ -188,7 +188,7 @@ These are broader ideas that may or may not be implemented:
 ASQL may add “safe cast” syntax that returns `NULL` on cast failure.
 
 ### Why it exists
-- Dialects differ (`TRY_CAST`, `SAFE_CAST`, etc.)
+- Dialects differ (`TRY_CAST`, `SAFE_CAST`, none at all on PostgreSQL, MySQL and SQLite)
 - Real data often contains non-castable values (`\"N/A\"`, empty strings, mixed types)
 
 ### Proposed syntax
@@ -199,7 +199,7 @@ select value::integer? ?? 0 as value_int
 ```
 
 ### Current
-Use strict casts (`value::integer`) and/or dialect-specific SQL (`TRY_CAST`, `SAFE_CAST`) directly.
+Use `try_cast(value as integer)`, which ASQL compiles to the target's own form (`TRY_CAST`, BigQuery's `SAFE_CAST`) and which raises `ERR-TARGET-NO-TRY-CAST` on PostgreSQL, MySQL and SQLite, where no such cast exists (see [Dialect Limitations](dialect-limitations.md)). There, use a strict cast (`value::integer`) behind a guard.
 
 ---
 

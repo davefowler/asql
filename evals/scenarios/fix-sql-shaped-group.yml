@@ -1,0 +1,15 @@
+id: fix-sql-shaped-group
+tags: [diagnostic, fix-query, group-by, sql-habits]
+task: >
+  The query in given.asql does not compile. Fix it so that it returns the
+  number of customers in each region. Columns: region, customers.
+given: |
+  select region
+  from customers
+  group by region (# as customers)
+expect_diagnostics: [ERR-AGGREGATE-IN-GROUP-BY]
+reference:
+  sql: SELECT region, COUNT(*) AS customers FROM customers GROUP BY region
+solution: |
+  from customers
+    group by region (# as customers)

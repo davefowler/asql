@@ -47,6 +47,6 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/asql-lang/asql"
+    "url": "https://github.com/davefowler/asql"
   }
 }

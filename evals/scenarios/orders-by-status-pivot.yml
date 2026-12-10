@@ -1,0 +1,19 @@
+id: orders-by-status-pivot
+tags: [pivot, reshape]
+task: >
+  One row per customer who has orders, with the number of their orders in
+  each status as a column of its own (0 when they have none in that status).
+  Columns: customer id, paid orders, pending orders, refunded orders.
+requires: ['\bpivot\b']
+reference:
+  sql: |
+    SELECT customer_id,
+           COUNT(*) FILTER (WHERE status = 'paid'),
+           COUNT(*) FILTER (WHERE status = 'pending'),
+           COUNT(*) FILTER (WHERE status = 'refunded')
+    FROM orders
+    GROUP BY customer_id
+solution: |
+  from orders
+    pivot # by status values ('paid', 'pending', 'refunded')
+    group by customer_id

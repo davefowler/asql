@@ -9,14 +9,22 @@ from pathlib import Path
 import sqlglot
 import sqlglot.errors
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlglot.dialects import Dialects
+from sqlglot.schema import MappingSchema
 
 import asql
-from asql.errors import ASQLCompilationError, ASQLSyntaxError
+from asql.core.diagnostics import DiagnosticDef
+from asql.core.macros import EXPANSION_LIMIT_SETTING, nested_too_deeply
+from asql.dialect import ASQL
+from asql.errors import ASQLCompilationError, ASQLError, ASQLSyntaxError
 from asql.json_schema import json_to_asql
+from asql.schema import Schema
+from asql.stdlib.diagnostics.syntax import coded, coded_token_error
+from asql.transpile import transpile_sql
+from asql.visual_dialect import VisualASQLGenerator
 
 from .examples import (
     COHORT_EXAMPLES,
@@ -37,6 +45,7 @@ from .schema import (
     get_table_names,
     playground_schema,
 )
+from .settings_schema import settings_schema
 
 
 def get_dialect_options(panel: str = "from") -> list[dict[str, t.Any]]:
@@ -102,9 +111,10 @@ def get_dialect_options(panel: str = "from") -> list[dict[str, t.Any]]:
     # Sort SQLGlot dialects alphabetically by label
     sqlglot_dialects.sort(key=lambda x: x["label"].lower())
 
-    # Add SQL option - "Auto-detect" for input, "ANSI" for output
+    # No dialect: sqlglot's generic SQL parser on input, ANSI on output.
+    # (Nothing detects the dialect of the input.)
     if panel == "from":
-        dialects.append({"value": "", "label": "SQL (Auto-detect)", "editor": "text"})
+        dialects.append({"value": "", "label": "SQL (generic)", "editor": "text"})
     else:
         dialects.append({"value": "", "label": "SQL (ANSI)", "editor": "text"})
 
@@ -168,13 +178,221 @@ class ReverseCompileRequest(BaseModel):
     settings: dict[str, t.Any] = {}  # StyleConfig overrides
 
 
-class DetectDialectRequest(BaseModel):
-    sql: str
-
-
 class NormalizeRequest(BaseModel):
     asql: str
     style: dict[str, t.Any] = {}
+
+
+Tables = dict[str, dict[str, t.Any]]  # {table: {column: type}}
+VisualQuery = dict[str, t.Any] | list[dict[str, t.Any]]
+
+
+class VisualParseRequest(BaseModel):
+    asql: str = ""
+    # The tables to parse against; the playground's own when absent.
+    tables: Tables | None = Field(default=None, alias="schema")
+    settings: dict[str, t.Any] = {}
+
+
+class VisualParseSQLRequest(BaseModel):
+    sql: str = ""
+    dialect: str = ""
+    tables: Tables | None = Field(default=None, alias="schema")
+
+
+class VisualCompileRequest(BaseModel):
+    query: VisualQuery | None = None
+
+
+class VisualTranspileRequest(BaseModel):
+    query: VisualQuery | None = None
+    target_dialect: str = "duckdb"
+    tables: Tables | None = Field(default=None, alias="schema")
+    settings: dict[str, t.Any] = {}
+
+
+# --- Errors, statements, schema: what every endpoint shares ---
+
+# The endpoints that parse or compile are plain functions, not coroutines:
+# the work is CPU-bound, and FastAPI runs a plain function in a worker thread,
+# so one slow query does not hold up every other request on the event loop.
+
+# Limits that protect the server; a request cannot change them.
+_SERVER_SETTINGS = frozenset({EXPANSION_LIMIT_SETTING})
+
+# What the playground refuses in a request before any compiling. They are
+# the playground's own codes, not the language's: no query fires them.
+SERVER_SETTING = DiagnosticDef(
+    code="ERR-REQUEST-SERVER-SETTING",
+    title="A setting the server sets",
+    message="The setting '{setting}' is set by the server",
+    fix="Leave '{setting}' out of the request's `settings`.",
+    doc=(
+        "The playground sets the limits that protect it, and a request "
+        "cannot change them."
+    ),
+)
+DIALECT_NAME = DiagnosticDef(
+    code="ERR-REQUEST-DIALECT-NAME",
+    title="A dialect given with settings after its name",
+    message=(
+        "'{dialect}' is not a dialect name; settings go in `settings`, "
+        "not after the name"
+    ),
+    fix="Give the dialect's name alone, and its settings in `settings`.",
+    doc=(
+        'A dialect string may carry settings (`"asql, name=value"`), which '
+        "would go around the check on the request's `settings`."
+    ),
+)
+
+
+class RequestRefused(ValueError):
+    """A request the playground refuses, with a code."""
+
+    def __init__(self, definition: DiagnosticDef, **fields: t.Any) -> None:
+        self.diagnostic = definition.format(**fields)
+        super().__init__(self.diagnostic.message)
+
+    def __str__(self) -> str:
+        return self.diagnostic.render()
+
+
+# What a query that cannot be read or compiled raises (ValueError: a setting's
+# value, an unknown dialect). Only these are reported as the user's error;
+# anything else is a bug in ASQL and is answered 500 by `unexpected_error`.
+QUERY_ERRORS = (ASQLError, sqlglot.errors.SqlglotError, ValueError)
+_SYNTAX_ERRORS = (ASQLSyntaxError, sqlglot.errors.ParseError, sqlglot.errors.TokenError)
+_ANSI_CODES = re.compile(r"\x1b\[[0-9;]*m")
+# Between the statements of a multi-statement result. ASQL and SQL both read it.
+STATEMENT_SEPARATOR = ";\n\n"
+
+
+def error_text(error: Exception, limit: int | None = None) -> str:
+    """An error's message without sqlglot's terminal underlining."""
+    text = _ANSI_CODES.sub("", str(error))
+    return text[:limit] + "..." if limit and len(text) > limit else text
+
+
+def labelled_error(error: Exception, syntax: str = "Syntax Error") -> str:
+    if getattr(error, "diagnostic", None) is not None:
+        return error_text(error)  # already `error[CODE]: ...`
+    if isinstance(error, _SYNTAX_ERRORS):
+        return f"{syntax}: {error_text(error)}"
+    if isinstance(error, ASQLCompilationError):
+        return f"Compilation Error: {error_text(error)}"
+    return f"Error: {error_text(error)}"
+
+
+def error_response(
+    error: Exception,
+    label: str | None = None,
+    limit: int | None = None,
+    query: str = "",
+    **also: t.Any,
+) -> dict[str, t.Any]:
+    """`error` as the text every client shows, with the coded form beside it
+    when the error has a code.
+
+    `label` replaces the default prefix (`Syntax Error`, `Compilation Error`,
+    `Error`) and `limit` cuts the text short; `also` is what the endpoint's
+    responses carry besides (`success=False`). A parse error from an
+    endpoint that parses without `asql.compile()` gets the code `compile()`
+    would have given it; so does a tokenizer error, given the `query` text it
+    is about.
+    """
+    text = (
+        f"{label}: {error_text(error, limit=limit)}" if label else labelled_error(error)
+    )
+    response: dict[str, t.Any] = {**also, "error": text}
+    diagnostic = getattr(error, "diagnostic", None)
+    if diagnostic is None and isinstance(error, sqlglot.errors.ParseError):
+        diagnostic = coded(error).diagnostic
+    elif diagnostic is None and isinstance(error, sqlglot.errors.TokenError):
+        diagnostic = coded_token_error(error, query).diagnostic
+    if diagnostic is not None:
+        response["diagnostic"] = diagnostic.to_dict()
+    return response
+
+
+@app.exception_handler(Exception)
+async def unexpected_error(request: Request, error: Exception) -> JSONResponse:
+    """A bug in ASQL, said as one: not dressed up as an error in the query.
+
+    Starlette re-raises after this response, so the traceback reaches the
+    server log.
+    """
+    return JSONResponse(
+        status_code=500,
+        content={
+            "success": False,
+            "error": f"Internal error ({type(error).__name__}). "
+            "This is a bug in ASQL, not a problem with your query.",
+        },
+    )
+
+
+def join_statements(statements: t.Iterable[str]) -> str:
+    """Every statement of a result, as `asql.transpile` returns them, in one text."""
+    return STATEMENT_SEPARATOR.join(s for s in statements if s.strip())
+
+
+def checked_settings(settings: dict[str, t.Any]) -> dict[str, t.Any]:
+    """Request settings, refused unless every name is a declared setting.
+
+    They are passed on as keyword arguments, where an unknown name would
+    collide with a parameter (`write`, `schema`) or be a TypeError.
+    """
+    for name in settings:
+        declared = name in ASQL.REGISTRY.settings
+        # `count_alias_prefix`: one entry of `alias_prefixes`, filed by the
+        # dialect the settings are given to.
+        if name == "schema" or not (declared or ASQL.REGISTRY.entry_setting(name)):
+            raise ValueError(f"Unknown setting '{name}'")
+        if name in _SERVER_SETTINGS:
+            raise RequestRefused(SERVER_SETTING, setting=name)
+    return dict(settings)
+
+
+_DIALECT_NAME = re.compile(r"[A-Za-z0-9_]*")
+
+
+def checked_dialect(name: str) -> str:
+    """A request's dialect, refused unless it is a bare name (or none).
+
+    sqlglot reads settings out of a dialect string (`"asql, name=value"`),
+    which would pass `checked_settings` by: the limits the server sets
+    (`_SERVER_SETTINGS`) included.
+    """
+    if not _DIALECT_NAME.fullmatch(name):
+        raise RequestRefused(DIALECT_NAME, dialect=name)
+    return name
+
+
+def schemas_for(tables: Tables | None) -> tuple[Schema, Tables]:
+    """The schema to compile against, and its tables as column tracking reads
+    them: the request's, or the playground's."""
+    if not tables:
+        return playground_schema(), PLAYGROUND_SCHEMA
+    return (
+        Schema.from_dict(
+            {"tables": {name: {"columns": cols} for name, cols in tables.items()}}
+        ),
+        tables,
+    )
+
+
+def single_statement(statements: list[t.Any], what: str) -> t.Any:
+    """The one query the visual editor can show; ValueError for none or several."""
+    statements = [statement for statement in statements if statement is not None]
+    if not statements:
+        raise ValueError(f"Empty {what} query")
+    if len(statements) > 1:
+        raise ValueError(
+            f"The visual editor shows one query, and this text has "
+            f"{len(statements)} statements. Convert them one at a time."
+        )
+    return statements[0]
 
 
 # --- Routes ---
@@ -248,7 +466,7 @@ async def index() -> HTMLResponse:
 
 
 @app.post("/api/compile")
-async def api_compile(request: CompileRequest) -> dict[str, t.Any]:
+def api_compile(request: CompileRequest) -> dict[str, t.Any]:
     """API endpoint to compile ASQL to SQL.
 
     Uses asql.transpile() to apply full ASQL transforms including:
@@ -256,271 +474,111 @@ async def api_compile(request: CompileRequest) -> dict[str, t.Any]:
     - Alias reuse (column references in same SELECT)
     - List comprehensions (dialect-specific conversion)
     - Column operators (EXCEPT expansion for non-native dialects)
+
+    Every statement of the input is compiled; `sql` holds them all,
+    separated by `;` and a blank line. `diagnostics` lists the compiler's
+    warnings when there are any; a failed compile has `error`, and
+    `diagnostic` when the error has a code.
     """
+    if not request.asql.strip():
+        return {"error": "Empty ASQL query"}
     try:
-        if not request.asql.strip():
-            return {"error": "Empty ASQL query"}
-
-        # Build settings from request
-        compile_settings = {}
-        if request.settings:
-            compile_settings.update(request.settings)
-
-        # Use asql.transpile() for full transform support
-        import asql
-
-        results = asql.transpile(
+        result = asql.compile(
             request.asql,
-            write=request.dialect,
+            write=checked_dialect(request.dialect),
             pretty=True,
             schema=playground_schema(),
-            **compile_settings,
+            **checked_settings(request.settings),
         )
-        sql = results[0] if results else ""
-
-        return {"sql": sql}
-
-    except ASQLSyntaxError as e:
-        return {"error": f"Syntax Error: {str(e)}"}
-    except ASQLCompilationError as e:
-        return {"error": f"Compilation Error: {str(e)}"}
-    except sqlglot.errors.ParseError as e:
-        return {"error": f"Syntax Error: {str(e)}"}
-    except Exception as e:  # noqa: BLE001
-        return {"error": f"Error: {str(e)}"}
+    except QUERY_ERRORS as e:
+        return error_response(e)
+    response: dict[str, t.Any] = {"sql": join_statements(result.sql)}
+    if result.diagnostics:
+        response["diagnostics"] = [d.to_dict() for d in result.diagnostics]
+    return response
 
 
 @app.post("/api/reverse-compile")
-async def api_reverse_compile(request: ReverseCompileRequest) -> dict[str, t.Any]:
+def api_reverse_compile(request: ReverseCompileRequest) -> dict[str, t.Any]:
     """API endpoint to compile SQL to ASQL using sqlglot.transpile().
 
     Style settings (equality, count, coalesce, etc.) flow through dialect.settings.
+    Every statement of the input is converted.
     """
+    if not request.sql.strip():
+        return {"error": "Empty SQL query"}
     try:
-        if not request.sql.strip():
-            return {"error": "Empty SQL query"}
-
-        # Build ASQL dialect with style settings
-        from asql.dialect import ASQL
-
-        style_settings = request.settings if request.settings else {}
-        asql_dialect = ASQL(**style_settings)
-
-        # Use sqlglot.transpile to convert SQL to ASQL
-        source_dialect = request.source_dialect if request.source_dialect else None
-        results = sqlglot.transpile(
+        results = transpile_sql(
             request.sql,
-            read=source_dialect,
-            write=asql_dialect,
+            read=checked_dialect(request.source_dialect) or None,
+            write=ASQL(**checked_settings(request.settings)),
         )
-
-        if not results or not results[0]:
-            return {"error": "Failed to convert SQL to ASQL"}
-
-        asql = results[0]
-        return {"asql": asql}
-
+    except RecursionError:
+        # sqlglot's own parsers, too, work on the Python stack.
+        return error_response(nested_too_deeply())
     except sqlglot.errors.ParseError as e:
-        error_msg = str(e)
-        error_msg = re.sub(r"\x1b\[[0-9;]*m", "", error_msg)
-        if len(error_msg) > 500:
-            error_msg = error_msg[:500] + "..."
-        return {"error": f"Parse Error: {error_msg}"}
-    except Exception as e:  # noqa: BLE001
-        error_msg = str(e)
-        error_msg = re.sub(r"\x1b\[[0-9;]*m", "", error_msg)
-        if len(error_msg) > 500:
-            error_msg = error_msg[:500] + "..."
-        return {"error": f"Error: {error_msg}"}
+        return error_response(e, "Parse Error", limit=500)
+    except QUERY_ERRORS as e:
+        return error_response(e, "Error", limit=500, query=request.sql)
+
+    converted = join_statements(results)
+    if not converted:
+        return {"error": "Failed to convert SQL to ASQL"}
+    return {"asql": converted}
 
 
-@app.post("/api/detect-dialect")
-async def api_detect_dialect(request: DetectDialectRequest) -> dict[str, t.Any]:
-    """API endpoint to detect SQL dialect.
-
-    Note: Dialect detection is heuristic-based. Returns None if unable to
-    determine a specific dialect (the SQL is generic enough to work in multiple).
-    """
-    try:
-        if not request.sql.strip():
-            return {"dialect": None}
-
-        # Try parsing with common dialects and see which one works best
-        # For now, return None since dialect detection is complex and
-        # sqlglot.transpile works without specifying a source dialect
-        return {"dialect": None}
-    except Exception as e:  # noqa: BLE001
-        return {"dialect": None, "error": str(e)}
+def _set_statement(name: str, value: t.Any) -> str:
+    if isinstance(value, bool):
+        return f"SET {name} = {str(value).lower()};"
+    if isinstance(value, str):
+        return f"SET {name} = '{value}';"
+    return f"SET {name} = {value};"
 
 
 @app.post("/api/normalize")
-async def api_normalize(request: NormalizeRequest) -> dict[str, t.Any]:
-    """Normalize ASQL to configured style using sqlglot.transpile().
+def api_normalize(request: NormalizeRequest) -> dict[str, t.Any]:
+    """Normalize ASQL to the generator's standard formatting.
 
-    Note: Style configuration is currently limited - use transpile's built-in
-    normalization. Full style options will be added to the ASQL generator.
+    Every statement is printed. An inline `SET` changes what the query after
+    it means, so it is printed back ahead of the query.
     """
+    if not request.asql.strip():
+        return {"error": "Empty ASQL query"}
     try:
-        if not request.asql.strip():
-            return {"error": "Empty ASQL query"}
+        # Inline SET statements are read into this dialect instance.
+        dialect = ASQL()
+        defaults = dict(dialect.settings)
+        statements = [
+            statement.sql(dialect=dialect)
+            for statement in sqlglot.parse(request.asql, dialect=dialect)
+            if statement is not None
+        ]
+    except QUERY_ERRORS as e:
+        return error_response(e, query=request.asql)
 
-        # Use sqlglot.transpile for ASQL → ASQL normalization
-        # This applies the ASQL generator's standard formatting
-        results = sqlglot.transpile(request.asql, read="asql", write="asql")
-
-        if not results or not results[0]:
-            return {"error": "Failed to normalize ASQL"}
-
-        normalized = results[0]
-        return {"normalized": normalized}
-
-    except ASQLSyntaxError as e:
-        return {"error": f"Syntax Error: {str(e)}"}
-    except sqlglot.errors.ParseError as e:
-        return {"error": f"Parse Error: {str(e)}"}
-    except Exception as e:  # noqa: BLE001
-        return {"error": f"Error: {str(e)}"}
+    statements = [statement for statement in statements if statement.strip()]
+    if not statements:
+        return {"error": "Failed to normalize ASQL"}
+    changed = {
+        name: value
+        for name, value in dialect.settings.items()
+        if defaults.get(name) != value
+    }
+    if changed and len(statements) > 1:
+        # Where each SET stood among the queries is not recorded.
+        return {
+            "error": "Error: cannot normalize SET statements together with "
+            "several queries; normalize one query at a time."
+        }
+    sets = [_set_statement(name, value) for name, value in changed.items()]
+    return {"normalized": "\n".join([*sets, join_statements(statements)])}
 
 
 @app.get("/api/settings-schema")
 async def api_settings_schema() -> dict[str, t.Any]:
-    """Get the settings schema for the playground settings modal."""
-    return {
-        "compile": {
-            "title": "Compile Settings",
-            "description": "Settings that affect how ASQL is compiled to SQL",
-            "fields": [
-                {
-                    "name": "week_start",
-                    "label": "Week Start",
-                    "type": "select",
-                    "options": ["monday", "sunday"],
-                    "default": "monday",
-                    "description": "Which day the week() function starts on",
-                },
-                {
-                    "name": "relative_date_type",
-                    "label": "Relative Date Type",
-                    "type": "select",
-                    "options": ["timestamp", "date"],
-                    "default": "timestamp",
-                    "description": "What type '7 days ago' compiles to",
-                },
-                {
-                    "name": "infer_join_keys",
-                    "label": "Infer Join Keys",
-                    "type": "boolean",
-                    "default": False,
-                    "description": "Infer join keys using {table}_id convention when no schema is available",
-                },
-                {
-                    "name": "passthrough_comments",
-                    "label": "Passthrough Comments",
-                    "type": "boolean",
-                    "default": True,
-                    "description": "Preserve ASQL source comments in the generated SQL output",
-                },
-                {
-                    "name": "include_transpilation_comments",
-                    "label": "Transpilation Comments",
-                    "type": "boolean",
-                    "default": True,
-                    "description": "Add explanatory comments about ASQL transformations (auto-spine, cohort, etc.)",
-                },
-            ],
-        },
-        "style": {
-            "title": "Style Settings",
-            "description": "Settings that affect ASQL output style (for SQL → ASQL)",
-            "fields": [
-                {
-                    "name": "equality",
-                    "label": "Equality Operator",
-                    "type": "select",
-                    "options": [
-                        {"value": "single", "label": "= (SQL style)"},
-                        {"value": "double", "label": "== (Python style)"},
-                    ],
-                    "default": "single",
-                    "description": "Which equality operator to use",
-                },
-                {
-                    "name": "count",
-                    "label": "Count Notation",
-                    "type": "select",
-                    "options": [
-                        {"value": "hash", "label": "# (shorthand)"},
-                        {"value": "function", "label": "count(*) (function)"},
-                    ],
-                    "default": "hash",
-                    "description": "How to write count expressions",
-                },
-                {
-                    "name": "coalesce",
-                    "label": "Null Coalescing",
-                    "type": "select",
-                    "options": [
-                        {"value": "operator", "label": "?? (operator)"},
-                        {"value": "function", "label": "coalesce() (function)"},
-                    ],
-                    "default": "operator",
-                    "description": "How to write null coalescing",
-                },
-                {
-                    "name": "descending",
-                    "label": "Descending Order",
-                    "type": "select",
-                    "options": [
-                        {"value": "prefix", "label": "-col (prefix)"},
-                        {"value": "suffix", "label": "col DESC (suffix)"},
-                    ],
-                    "default": "prefix",
-                    "description": "How to write descending order",
-                },
-                {
-                    "name": "cast",
-                    "label": "Type Casting",
-                    "type": "select",
-                    "options": [
-                        {"value": "double_colon", "label": ":: (PostgreSQL)"},
-                        {"value": "function", "label": "CAST() (SQL standard)"},
-                    ],
-                    "default": "double_colon",
-                    "description": "How to write type casts",
-                },
-                {
-                    "name": "quotes",
-                    "label": "String Quotes",
-                    "type": "select",
-                    "options": [
-                        {"value": "double", "label": '"double"'},
-                        {"value": "single", "label": "'single'"},
-                    ],
-                    "default": "double",
-                    "description": "Which quote style to use for strings",
-                },
-                {
-                    "name": "function_shorthand",
-                    "label": "Function Shorthand",
-                    "type": "select",
-                    "options": [
-                        {"value": "underscore", "label": "sum_amount (underscore)"},
-                        {"value": "space", "label": "sum amount (space)"},
-                        {"value": "parens", "label": "sum(amount) (parens)"},
-                    ],
-                    "default": "underscore",
-                    "description": "How to write function shorthands",
-                },
-                {
-                    "name": "ignore_aliases",
-                    "label": "Ignore Aliases",
-                    "type": "boolean",
-                    "default": True,
-                    "description": "Strip column aliases from output (lets ASQL's auto-naming generate clean output)",
-                },
-            ],
-        },
-    }
+    """The settings form: every boolean or multiple-choice setting in the
+    registry, with the registry's own defaults and choices."""
+    return settings_schema(ASQL.REGISTRY)
 
 
 @app.get("/api/examples")
@@ -642,100 +700,46 @@ async def api_fivetran_examples() -> list[t.Any]:
     return examples
 
 
-@app.get("/api/debug/examples-path")
-async def api_debug_examples_path() -> dict[str, t.Any]:
-    """Debug endpoint to check examples directory access."""
-    debug_info: dict[str, t.Any] = {
-        "current_working_directory": os.getcwd(),
-        "playground_file": __file__,
-        "playground_dir": str(Path(__file__).parent),
-        "possible_paths": [],
-        "found_path": None,
-        "examples_count": 0,
-    }
-
-    possible_paths = [
-        Path(__file__).parent.parent.parent / "examples" / "real",
-        Path("examples") / "real",
-        Path(os.getcwd()) / "examples" / "real",
-    ]
-
-    for path in possible_paths:
-        path_str = str(path)
-        exists = path.exists()
-        is_dir = path.is_dir() if exists else False
-        file_count = len(list(path.glob("*.sql"))) if exists and is_dir else 0
-
-        debug_info["possible_paths"].append(
-            {
-                "path": path_str,
-                "exists": exists,
-                "is_dir": is_dir,
-                "file_count": file_count,
-            }
-        )
-
-        if exists and is_dir and not debug_info["found_path"]:
-            debug_info["found_path"] = path_str
-            debug_info["examples_count"] = file_count
-
-    return debug_info
-
-
 # --- Visual Editor API Endpoints ---
 
 
 @app.post("/api/visual/parse")
-async def parse_to_visual(request: Request) -> dict[str, t.Any]:
+def parse_to_visual(request: VisualParseRequest) -> dict[str, t.Any]:
     """
     Convert ASQL text to JSON representation for visual editor.
 
     Request body:
-        {"asql": "from users where status == \"active\"", "schema": {...} (optional)}
+        {"asql": "from users where status == \"active\"",
+         "schema": {...} (optional), "settings": {...} (optional)}
 
     Response:
         {"success": true, "query": {...}} or {"success": false, "error": "..."}
 
-    If schema is not provided, uses the built-in playground schema.
+    The text is parsed as `/api/compile` parses it: against the schema (the
+    request's, else the built-in playground schema) and with the settings.
     """
+    asql_text = request.asql.strip()
+    if not asql_text:
+        return {"success": False, "error": "No ASQL query provided"}
     try:
-        data = await request.json()
-        asql_text = data.get("asql", "").strip()
-        custom_schema = data.get("schema")
-
-        if not asql_text:
-            return {"success": False, "error": "No ASQL query provided"}
-
-        # Use custom schema if provided, otherwise use playground schema
-        schema_dict = custom_schema if custom_schema else PLAYGROUND_SCHEMA
-
-        # Parse ASQL to AST
-        ast = sqlglot.parse(asql_text, dialect="asql")[0]
-        if ast is None:
-            return {"success": False, "error": "Empty ASQL query"}
-
-        # Convert dict schema to MappingSchema for sqlglot
-        from sqlglot.schema import MappingSchema
-
+        schema, tables = schemas_for(request.tables)
+        dialect = ASQL(**checked_settings(request.settings), schema=schema)
+        ast = single_statement(sqlglot.parse(asql_text, dialect=dialect), "ASQL")
         # dict() only re-types the mapping to sqlglot's invariant dict[str, object]
-        mapping_schema = MappingSchema(schema=dict(schema_dict))
-
-        # Get the visual_asql dialect's generator
-        from asql.visual_dialect import VisualASQLGenerator
-
-        generator = VisualASQLGenerator(schema=mapping_schema)
-        json_str = generator.generate(ast)
-        query_json = json.loads(json_str)
-
-        return {"success": True, "query": query_json}
+        # The dialect: what the generator wrote is read back with its settings.
+        generator = VisualASQLGenerator(
+            dialect=dialect, schema=MappingSchema(schema=dict(tables))
+        )
+        query_json = json.loads(generator.generate(ast))
     except ASQLSyntaxError as e:
-        return {"success": False, "error": f"Syntax error: {str(e)}"}
-    except Exception as e:  # noqa: BLE001
-        return {"success": False, "error": f"Parse error: {str(e)}"}
+        return error_response(e, "Syntax error", success=False)
+    except QUERY_ERRORS as e:
+        return error_response(e, "Parse error", query=asql_text, success=False)
+    return {"success": True, "query": query_json}
 
 
 @app.post("/api/visual/parse-sql")
-async def parse_sql_to_visual(request: Request) -> dict[str, t.Any]:
+def parse_sql_to_visual(request: VisualParseSQLRequest) -> dict[str, t.Any]:
     """
     Convert SQL from any dialect directly to JSON representation for visual editor.
 
@@ -743,44 +747,34 @@ async def parse_sql_to_visual(request: Request) -> dict[str, t.Any]:
     to be converted directly to visual format.
 
     Request body:
-        {"sql": "SELECT * FROM users WHERE ...", "dialect": "snowflake"}
+        {"sql": "SELECT * FROM users WHERE ...", "dialect": "snowflake",
+         "schema": {...} (optional)}
 
     Response:
         {"success": true, "query": [...]} or {"success": false, "error": "..."}
     """
+    sql_text = request.sql.strip()
+    if not sql_text:
+        return {"success": False, "error": "No SQL query provided"}
     try:
-        data = await request.json()
-        sql_text = data.get("sql", "").strip()
-        source_dialect = data.get("dialect", "")
-
-        if not sql_text:
-            return {"success": False, "error": "No SQL query provided"}
-
-        # Use sqlglot.transpile to go directly from SQL to visual_asql JSON
-        # This preserves the AST structure without going through ASQL text
-        json_results = sqlglot.transpile(
-            sql_text,
-            read=source_dialect if source_dialect else None,
-            write="visual_asql",
+        _, tables = schemas_for(request.tables)
+        ast = single_statement(
+            sqlglot.parse(sql_text, read=checked_dialect(request.dialect) or None),
+            "SQL",
         )
-
-        if not json_results or not json_results[0]:
-            return {"success": False, "error": "Failed to convert SQL to visual format"}
-
-        query_json = json.loads(json_results[0])
-        return {"success": True, "query": query_json}
-
+        generator = VisualASQLGenerator(schema=MappingSchema(schema=dict(tables)))
+        query_json = json.loads(generator.generate(ast))
+    except RecursionError:
+        return error_response(nested_too_deeply(), success=False)
     except sqlglot.errors.ParseError as e:
-        error_msg = str(e)
-        # Remove ANSI codes
-        error_msg = re.sub(r"\x1b\[[0-9;]*m", "", error_msg)
-        return {"success": False, "error": f"SQL Parse error: {error_msg}"}
-    except Exception as e:  # noqa: BLE001
-        return {"success": False, "error": f"Error: {str(e)}"}
+        return error_response(e, "SQL Parse error", success=False)
+    except QUERY_ERRORS as e:
+        return error_response(e, "Error", query=sql_text, success=False)
+    return {"success": True, "query": query_json}
 
 
 @app.post("/api/visual/compile")
-async def compile_from_visual(request: Request) -> dict[str, t.Any]:
+def compile_from_visual(request: VisualCompileRequest) -> dict[str, t.Any]:
     """
     Convert JSON representation from visual editor to ASQL text.
 
@@ -790,35 +784,32 @@ async def compile_from_visual(request: Request) -> dict[str, t.Any]:
     Response:
         {"success": true, "asql": "from users\\n  where ..."} or {"success": false, "error": "..."}
     """
+    if not request.query:
+        return {"success": False, "error": "No query provided"}
     try:
-        data = await request.json()
-        query_json = data.get("query", {})
-
-        if not query_json:
-            return {"success": False, "error": "No query provided"}
-
-        # Convert JSON to ASQL
-        asql_text = json_to_asql(query_json)
-
-        return {"success": True, "asql": asql_text}
-    except Exception as e:  # noqa: BLE001
-        return {"success": False, "error": f"Compilation error: {str(e)}"}
+        asql_text = json_to_asql(request.query)
+    except QUERY_ERRORS as e:
+        return error_response(e, "Compilation error", success=False)
+    return {"success": True, "asql": asql_text}
 
 
 @app.post("/api/visual/transpile")
-async def transpile_from_visual(request: Request) -> dict[str, t.Any]:
+def transpile_from_visual(request: VisualTranspileRequest) -> dict[str, t.Any]:
     """
     Full transpile from visual JSON: JSON → ASQL → SQL, with column tracking.
 
     This is the main endpoint for the visual editor. It:
     1. Converts visual JSON to ASQL
-    2. Transpiles ASQL to target SQL dialect
+    2. Transpiles ASQL to target SQL dialect, as `/api/compile` does: against
+       the schema (the request's, else the playground's) and with the settings
     3. Enriches the visual JSON with output_columns at each step
 
     Request body:
         {
             "query": {"from": {"table": "orders"}, "transforms": [...]},
-            "target_dialect": "duckdb"  // optional, defaults to "duckdb"
+            "target_dialect": "duckdb",  // optional, defaults to "duckdb"
+            "settings": {...},           // optional compile settings
+            "schema": {...}              // optional {table: {column: type}}
         }
 
     Response:
@@ -829,43 +820,33 @@ async def transpile_from_visual(request: Request) -> dict[str, t.Any]:
             "enriched_query": {...}  // query with output_columns populated
         }
     """
+    query_json = request.query
+    if not query_json:
+        return {"success": False, "error": "No query provided"}
     try:
-        data = await request.json()
-        query_json = data.get("query", {})
-        target_dialect = data.get("target_dialect", "duckdb")
-
-        if not query_json:
-            return {"success": False, "error": "No query provided"}
-
-        # Step 1: Convert JSON to ASQL
+        schema, tables = schemas_for(request.tables)
         asql_text = json_to_asql(query_json)
-
-        # Step 2: Transpile to target dialect
-        result = asql.transpile(
+        result = asql.compile(
             asql_text,
             read="asql",
-            write=target_dialect,
+            write=checked_dialect(request.target_dialect),
+            schema=schema,
+            **checked_settings(request.settings),
         )
-        sql_text = result[0] if result else ""
-
-        # Step 3: Enrich query with column info using playground schema
-        enriched_query = enrich_query_with_columns(
-            query_json, asql_text, PLAYGROUND_SCHEMA
-        )
-
-        return {
-            "success": True,
-            "asql": asql_text,
-            "sql": sql_text,
-            "enriched_query": enriched_query,
-        }
     except ASQLSyntaxError as e:
-        return {"success": False, "error": f"Syntax error: {str(e)}"}
-    except Exception as e:  # noqa: BLE001
-        import traceback
+        return error_response(e, "Syntax error", success=False)
+    except QUERY_ERRORS as e:
+        return error_response(e, "Transpile error", success=False)
 
-        traceback.print_exc()
-        return {"success": False, "error": f"Transpile error: {str(e)}"}
+    response: dict[str, t.Any] = {
+        "success": True,
+        "asql": asql_text,
+        "sql": join_statements(result.sql),
+        "enriched_query": enrich_query_with_columns(query_json, asql_text, tables),
+    }
+    if result.diagnostics:
+        response["diagnostics"] = [d.to_dict() for d in result.diagnostics]
+    return response
 
 
 def enrich_query_with_columns(

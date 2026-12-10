@@ -6,6 +6,8 @@ Aggregate blocks provide a cleaner GROUP BY syntax:
 
 import pytest
 
+from asql.dialect import staging
+
 from ..validator import ASQLValidator
 
 
@@ -174,12 +176,10 @@ class TestStarOverrideAfterBlock:
         import sqlglot
         from sqlglot import exp
 
-        from asql.dialect.parser import ASQLParser
-
         def known(sql: str) -> set[str] | None:
             query = sqlglot.parse_one(sql)
             assert isinstance(query, exp.Query)
-            return ASQLParser._pipe_cte_output_columns(query)
+            return staging.pipe_cte_output_columns(query)
 
         assert (
             known("WITH c AS (SELECT a FROM x UNION SELECT a FROM y) SELECT * FROM c")

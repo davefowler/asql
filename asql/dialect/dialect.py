@@ -3,19 +3,27 @@
 This is the main dialect class that connects the tokenizer, parser, and generator.
 """
 
+from __future__ import annotations
+
+import typing as t
+
 from sqlglot.dialects.dialect import Dialect
 
-from asql.dialect.generator import ASQLGenerator
-from asql.dialect.parser import ASQLParser
+from asql.core import Diagnostic, Plugin, Registry
+from asql.dialect import language
+from asql.dialect.generator import ASQLGenerator, bind as bind_generator
+from asql.dialect.parser import ASQLParser, bind as bind_parser
 from asql.dialect.tokenizer import ASQLTokenizer
+
+_SQLGLOT_SETTINGS = ("version", "normalization_strategy")
 
 
 class ASQL(Dialect):
     """ASQL (Analytic SQL) dialect for SQLGlot.
 
     ASQL is a human-readable, pipeline-based query language that transpiles to SQL.
-    This dialect uses SQLGlot's TRANSFORM_PARSERS pattern (like PRQL) for proper
-    pipeline semantics.
+    Its parser, generator and settings are assembled from a plugin registry
+    (`asql.stdlib` by default; `ASQL.with_plugins` adds to it).
 
     IMPORTANT: Two different dialect concepts:
 
@@ -52,68 +60,13 @@ class ASQL(Dialect):
     - Date arithmetic: `col + 7 days` → `col + INTERVAL '7' DAY`
     """
 
-    # All supported ASQL settings - can be passed to constructor or set via SET statements
-    SUPPORTED_SETTINGS = {
-        # Inherited from Dialect
-        "version",
-        "normalization_strategy",
-        # === Compile Settings (ASQL → SQL) ===
-        # IMPORTANT: extend_dialect is the INPUT/PARSING dialect, NOT the output dialect!
-        # It determines what SQL syntax is allowed INSIDE ASQL queries.
-        # Example: extend_dialect="duckdb" allows DuckDB-specific syntax in ASQL.
-        # The OUTPUT dialect is separate (passed to transpile(write=...) or compile(dialect=...))
-        "extend_dialect",  # SQL dialect that ASQL extends for parsing (e.g., "duckdb")
-        "schema",  # Schema object for FK inference, column operators
-        "auto_spine",  # Gap-filling for date GROUP BY (default: True)
-        "week_start",  # "monday" or "sunday" (default: "monday")
-        "relative_date_type",  # "timestamp" or "date" (default: "timestamp")
-        "alias_template",  # Default auto-alias template
-        "alias_prefixes",  # {"count": "num", "sum": "total"}
-        "alias_templates",  # Per-function alias templates
-        "infer_join_keys",  # Use {table}_id convention (default: False)
-        "fanout_protection",  # Pre-aggregate many-side tables to avoid additive fanout
-        "include_transpilation_comments",  # Add /* ASQL: ... */ comments (default: True)
-        "passthrough_comments",  # Preserve source comments (default: True)
-        # === Style Settings (SQL → ASQL) ===
-        "equality",  # "single" or "double" (default: "single")
-        "count",  # "hash" or "function" (default: "hash")
-        "coalesce",  # "operator" or "function" (default: "operator")
-        "descending",  # "prefix" or "suffix" (default: "prefix")
-        "cast",  # "double_colon" or "function" (default: "double_colon")
-        "quotes",  # "double" or "single" (default: "double")
-        "function_shorthand",  # "underscore", "space", "parens" (default: "underscore")
-        "squash_empty_ctes",  # Remove pass-through CTEs (default: True)
-        "keep_final_empty_cte",  # Keep final empty CTE (default: False)
-        "ignore_aliases",  # Strip explicit aliases (default: False)
-    }
-
-    # Default values for all settings
-    SETTING_DEFAULTS: dict[str, object] = {
-        # Compile settings
-        "extend_dialect": None,
-        "schema": None,
-        "auto_spine": True,
-        "week_start": "monday",
-        "relative_date_type": "timestamp",
-        "alias_template": None,
-        "alias_prefixes": {},
-        "alias_templates": {},
-        "infer_join_keys": False,
-        "fanout_protection": True,
-        "include_transpilation_comments": True,
-        "passthrough_comments": True,
-        # Style settings
-        "equality": "single",
-        "count": "hash",
-        "coalesce": "operator",
-        "descending": "prefix",
-        "cast": "double_colon",
-        "quotes": "double",
-        "function_shorthand": "underscore",
-        "squash_empty_ctes": True,
-        "keep_final_empty_cte": False,
-        "ignore_aliases": False,
-    }
+    # Every setting is declared once, in a plugin (`asql/stdlib/settings.py`
+    # for the built-in ones). These two views are what sqlglot's Dialect and
+    # the constructor read. All three are the installed language's: filled
+    # in by `install`, below.
+    REGISTRY: t.ClassVar[Registry]
+    SUPPORTED_SETTINGS = {*_SQLGLOT_SETTINGS}
+    SETTING_DEFAULTS: dict[str, object] = {}
 
     # Dialect configuration constants (following ClickHouse pattern)
     DPIPE_IS_STRING_CONCAT = True  # || is string concatenation, not OR
@@ -128,6 +81,86 @@ class ASQL(Dialect):
     class Generator(ASQLGenerator):
         pass
 
+    _extended: t.ClassVar[dict[tuple[t.Any, ...], type[ASQL]]] = {}
+
+    @classmethod
+    def with_plugins(cls, plugins: t.Sequence[Plugin]) -> type[ASQL]:
+        """The ASQL dialect with `plugins` added to the standard library.
+
+            dialect = ASQL.with_plugins([my_plugin])
+            asql.transpile(query, read=dialect(week_start="sunday"))
+
+        `asql.transpile(query, plugins=[my_plugin])` is the short form. The
+        class is built once per plugin set.
+        """
+        # Looked up before any registry is built: a registry checks every
+        # registration of every plugin against the others.
+        base = cls.REGISTRY.plugins
+        added = {id(p): p for p in plugins if p not in base}
+        if not added:
+            return cls
+        key = (id(cls), *((id(p), p.revision) for p in added.values()))
+        found = cls._extended.get(key)
+        if found is not None:
+            return found
+        registry = cls.REGISTRY.extended(plugins)
+        name = f"{cls.__name__}Extended"
+        extended = type(
+            name,
+            (cls,),
+            {
+                "REGISTRY": registry,
+                "SUPPORTED_SETTINGS": {*_SQLGLOT_SETTINGS, *registry.settings},
+                "SETTING_DEFAULTS": registry.setting_defaults(),
+                "Parser": cls.parser_class.for_registry(registry),  # type: ignore[attr-defined]
+                "Generator": cls.generator_class.for_registry(registry),  # type: ignore[attr-defined]
+                "__module__": cls.__module__,
+            },
+        )
+        # sqlglot files every Dialect subclass under its lower-cased name;
+        # a generated class is reached through this method, not by name.
+        # (`_classes`: the public `classes` imports every dialect sqlglot
+        # ships before it answers.)
+        Dialect._classes.pop(name.lower(), None)
+        # Parse the plugins' `def` blocks now, so a mistake in one is
+        # reported when the plugins are loaded and not at the first query.
+        extended().parser()._load_shared_definitions()
+        # The key holds ids: the class keeps its registry, and so the
+        # plugins, alive for as long as the entry is there.
+        cls._extended[key] = extended
+        return extended
+
+    @classmethod
+    def standing_as(cls, other: Dialect, **given: object) -> ASQL:
+        """A new dialect of this class with the settings `other` has, and
+        `given` on top of them.
+
+        What `other` holds was checked when it was made (or by the `SET`
+        that put it there), or is a default: it is taken as it stands, and
+        only `given` is checked as a value given. `cls(**other.settings)`
+        would show a validator its own result, and the defaults.
+        """
+        dialect = cls(**given)
+        # An entry key given (`count_alias_prefix`) is one entry on top of
+        # the mapping `other` has, as an inline `SET` of it is; the mapping
+        # given whole replaces it.
+        entries: dict[str, dict[str, object]] = {}
+        for key in given:
+            form = (
+                None
+                if key in cls.REGISTRY.settings
+                else cls.REGISTRY.entry_setting(key)
+            )
+            if form is not None and form[0] not in given:
+                name, entry = form
+                entries.setdefault(name, {})[entry] = dialect.settings[name][entry]
+        for key, value in other.settings.items():
+            if key in entries and isinstance(value, dict):
+                dialect.settings[key] = {**value, **entries[key]}
+            elif key not in given and key not in entries:
+                dialect.settings[key] = value
+        return dialect
+
     def __init__(self, **kwargs: object) -> None:
         """Initialize ASQL dialect with settings.
 
@@ -136,15 +169,20 @@ class ASQL(Dialect):
 
         Settings are stored in self.settings and accessible to parser/generator.
         """
-        # Apply defaults for ASQL-specific settings
+        # `count_alias_prefix="num"` is one entry of `alias_prefixes`: filed
+        # here, by the registry this class has, plugins and all.
+        kwargs = self.REGISTRY.filed(kwargs)
+        # What the caller gave is checked against its declaration. A default
+        # is the declaration's own and is taken as it is: a setting's
+        # `validate` runs for a value given, once.
+        for key, value in kwargs.items():
+            kwargs[key] = self.REGISTRY.normalize_setting(key, value)
+
         for key, default in self.SETTING_DEFAULTS.items():
             if key not in kwargs:
                 # Don't set None or empty dict defaults - let them be absent
                 if default is not None and default != {}:
                     kwargs[key] = default
-
-        for key, value in kwargs.items():
-            kwargs[key] = ASQLParser.normalize_setting(key, value)
 
         # The parser's transforms call Schema methods, so a dict is converted once here.
         schema = kwargs.get("schema")
@@ -155,3 +193,20 @@ class ASQL(Dialect):
 
         # Call parent __init__ which validates against SUPPORTED_SETTINGS
         super().__init__(**kwargs)
+        # Warnings reported while this instance parses and compiles (see
+        # `asql.core.Context.warn`); `asql.compile()` returns them.
+        self.diagnostics: list[Diagnostic] = []
+
+
+def install(installed: language.Language) -> None:
+    """Make `installed` the language `ASQL` reads and writes: its registry is
+    what the parser's tables, the generator's spellings and the dialect's
+    settings are filled from. Called once, by the package that builds the
+    registry (`asql/stdlib/__init__.py`)."""
+    language._install(installed)
+    registry = installed.registry
+    bind_parser(ASQLParser, registry)
+    bind_generator(ASQLGenerator, registry)
+    ASQL.REGISTRY = registry
+    ASQL.SUPPORTED_SETTINGS = {*_SQLGLOT_SETTINGS, *registry.settings}
+    ASQL.SETTING_DEFAULTS = registry.setting_defaults()

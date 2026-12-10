@@ -133,7 +133,8 @@ EXPRESSION_QUERIES: list[str] = [
 # QUALIFY Queries - Window function filtering (dialect-specific)
 # =============================================================================
 QUALIFY_QUERIES: list[str] = [
-    "from orders qualify row_number() over (partition by customer_id order by order_date desc) = 1",
+    "from orders select id, customer_id, order_date "
+    "qualify row_number() over (partition by customer_id order by order_date desc) = 1",
 ]
 
 

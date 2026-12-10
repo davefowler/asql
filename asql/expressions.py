@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from sqlglot import exp
 
-__all__ = ["Spine"]
+__all__ = ["Definition", "Spine"]
 
 
 class Spine(exp.Expression, exp.Func):
@@ -34,3 +34,13 @@ class Spine(exp.Expression, exp.Func):
         if hasattr(inner, "output_name"):
             return inner.output_name
         return ""
+
+
+class Definition(exp.Expression):
+    """A statement made only of `def` lines.
+
+    Definitions produce no SQL; the parser registers them and drops this node
+    from its result, as it does a `SET`.
+    """
+
+    arg_types = {"expressions": False}

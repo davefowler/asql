@@ -1,0 +1,26 @@
+id: fix-running-total
+tags: [diagnostic, fix-query, window, running-total]
+task: >
+  The query in given.asql does not compile. Fix it so that it returns the
+  paid orders from the earliest order date to the latest, each with the
+  shipping cost charged so far (up to and including that order).
+  Columns: order id, order date, shipping so far. The row order matters.
+compare:
+  ordered: true
+given: |
+  from orders
+    where status = 'paid'
+    select id, order_date, running_sum(shipping_cost) as shipped_so_far
+expect_diagnostics: [ERR-WINDOW-NEEDS-ORDER]
+requires: ['\brunning_sum\s*\(']
+reference:
+  sql: |
+    SELECT id, order_date, SUM(shipping_cost) OVER (ORDER BY order_date) AS shipped_so_far
+    FROM orders
+    WHERE status = 'paid'
+    ORDER BY order_date
+solution: |
+  from orders
+    where status = 'paid'
+    order by order_date
+    select id, order_date, running_sum(shipping_cost) as shipped_so_far

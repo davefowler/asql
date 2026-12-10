@@ -25,7 +25,7 @@ You don't have to convert anything to start — you can begin every query with
 - **A standard SQL statement.** SELECT queries, CTEs, HAVING, subqueries,
   unions, window functions — all pass through and compile to your target
   dialect. ASQL's expression-level sugar works inside them: `==`, `#`, `??`,
-  `order by -col`, `30 days ago`, `when/then`, safe casts (`::int?`), alias
+  `order by -col`, `30 days ago`, `when/then`, casts (`::int`), alias
   reuse.
 - **A FROM-first pipeline.** Start with `from` and chain transforms
   top-to-bottom. This form owns the pipeline-only tools: aggregate blocks
@@ -310,7 +310,7 @@ If you can write:
 | Operation | ASQL | Notes |
 |-----------|------|-------|
 | Truncate to month | `month(created_at)` | Also: `year()`, `week()`, `day()`, `hour()` |
-| Day of week | `day of week created_at` | Returns 1-7 |
+| Day of week | `day of week created_at` | Returns 0-6 (0 = Sunday) on every dialect |
 | Date arithmetic | `order_date + 7 days` | Also: weeks, months, years |
 | Date difference | `days(end_date - start_date)` | Returns integer |
 | Relative dates | `7 days ago` | Also: `3 days from now` |
@@ -351,11 +351,12 @@ If you can write:
     ```asql
     value::integer
 
-    -- Safe casting (returns NULL on failure)
-    value::integer?
+    -- Safe casting (returns NULL on failure); compiles to TRY_CAST or
+    -- SAFE_CAST, and raises on PostgreSQL, MySQL and SQLite, which have neither
+    try_cast(value as integer)
 
     -- With default
-    value::integer? ?? 0
+    try_cast(value as integer) ?? 0
     ```
 
 ---

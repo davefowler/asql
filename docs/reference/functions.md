@@ -2,6 +2,16 @@
 
 Complete reference of ASQL built-in functions.
 
+## Every Function
+
+The functions ASQL adds to those of the target dialect, which all work as
+well. This table is generated from the compiler's registry, so it is the list
+the installed version has; the sections after it explain each family. "Also
+written" gives other names for a function and its paren-free forms, where `x`
+is the argument (see [Function Shorthand](../concepts/shorthand.md)).
+
+<!-- asql:functions -->
+
 ## Aggregate Functions
 
 ### count
@@ -113,7 +123,7 @@ Extract specific parts from dates (returns integers).
 ### day of week
 
 ```asql
-day of week created_at      -- 1-7 (Monday = 1)
+day of week created_at      -- 0-6 (0 = Sunday, 6 = Saturday)
 day_of_week(created_at)     -- Function style
 ```
 
@@ -197,6 +207,8 @@ hours(end_date - start_date)    -- Integer hours between
 ## Time Since/Until Functions
 
 Calculate time elapsed since a date, or time remaining until a future date.
+
+They count the whole units elapsed, truncated toward zero, on DuckDB, PostgreSQL, Redshift, Snowflake, BigQuery, MySQL and SQLite: January 31 to February 1 is 0 months, 36 hours is 1 day. See [Dates](../syntax/dates.md) for the rule. `datediff(end, start, unit)` is the same count between two values.
 
 ### days_since / days_until
 
@@ -510,7 +522,7 @@ Explicit type conversion.
 value::INTEGER              -- Cast to integer
 value::DATE                 -- Cast to date
 value::TIMESTAMP            -- Cast to timestamp
-value::INTEGER?             -- Safe cast (NULL on failure)
+try_cast(value as INTEGER)  -- Safe cast (NULL on failure)
 ```
 
 ---

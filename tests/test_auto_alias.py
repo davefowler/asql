@@ -1,5 +1,7 @@
 """Tests for auto-aliasing functionality."""
 
+from __future__ import annotations
+
 from asql.config import ASQLConfig, CompileSettings
 
 from .fixtures import transpile
@@ -487,3 +489,34 @@ class TestTemplateFilters:
         sql = transpile(asql, settings=settings)
         # Note: double underscore may be collapsed to single
         assert "sum" in sql.lower() and "amount" in sql.lower()
+
+
+# P4 ---------------------------------------------------------------------------
+def test_auto_alias_stays_out_of_function_arguments() -> None:
+    assert transpile('from t select concat(upper(first), " ", last) as n') == (
+        "SELECT UPPER(first) || ' ' || last AS n FROM t"
+    )
+
+
+def test_auto_alias_stays_out_of_string_operator_arguments() -> None:
+    assert transpile("from t where name contains lower(other)") == (
+        "SELECT * FROM t WHERE name LIKE '%' || LOWER(other) || '%'"
+    )
+
+
+def test_auto_alias_stays_out_of_in_lists_and_explode() -> None:
+    assert transpile('from t where name in (lower(a), "b")') == (
+        "SELECT * FROM t WHERE name IN (LOWER(a), 'b')"
+    )
+    assert transpile("from posts explode split(tags_csv, ',') as tag select tag") == (
+        "SELECT tag FROM posts CROSS JOIN UNNEST(STR_SPLIT(tags_csv, ',')) AS tag(tag)"
+    )
+
+
+def test_auto_alias_still_names_projections_and_pivot_aggregates() -> None:
+    assert transpile("from t select upper(name)") == (
+        "SELECT UPPER(name) AS upper_name FROM t"
+    )
+    assert "AS sum_amount" in transpile(
+        'from orders pivot sum(amount) by status values ("a", "b") group by customer_id'
+    )

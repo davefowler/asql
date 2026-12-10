@@ -17,6 +17,7 @@ import yaml
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
+from asql.core.hooks import aggregate_above, has_aggregates
 from asql.errors import ASQLResolutionError
 
 _GRAPH_KEYS = ("config", "entities", "models")
@@ -313,7 +314,7 @@ def _parse_attribute(
     dialect: str | None,
 ) -> exp.Expr:
     expression = _parse_expression(spec, f"{where}.attributes.{name}", dialect, None)
-    if expression.find(exp.AggFunc, exp.Window):
+    if has_aggregates(expression) or expression.find(exp.Window):
         raise ASQLResolutionError(
             f'Attribute "{name}" on {where} must be a row-level expression, not an '
             "aggregate or window."
@@ -353,7 +354,7 @@ def _validate_metric(metric: Metric, graph: SemanticGraph) -> None:
     for column in metric.expression.find_all(exp.Column):
         name = column.name.lower()
         if not column.table and name in references:
-            if column.find_ancestor(exp.AggFunc):
+            if aggregate_above(column):
                 raise ASQLResolutionError(
                     f'Metric "{metric.name}" aggregates the metric "{name}"; metrics '
                     "can only be combined with arithmetic."
@@ -371,7 +372,7 @@ def _validate_metric(metric: Metric, graph: SemanticGraph) -> None:
                 f'Metric "{metric.name}" references "{name}", which is neither a '
                 f'column of model "{model.name}" nor a metric.'
             )
-        if not column.find_ancestor(exp.AggFunc, exp.Filter, exp.WithinGroup):
+        if not aggregate_above(column, exp.Filter, exp.WithinGroup):
             raise ASQLResolutionError(
                 f'Metric "{metric.name}" must be an aggregate or arithmetic over other '
                 f'metrics; "{column.sql()}" is used outside an aggregate.'
@@ -381,7 +382,7 @@ def _validate_metric(metric: Metric, graph: SemanticGraph) -> None:
             f'Metric "{metric.name}" uses a window function; metrics must be '
             "aggregates or arithmetic over other metrics."
         )
-    if not references and not metric.expression.find(exp.AggFunc):
+    if not references and not has_aggregates(metric.expression):
         raise ASQLResolutionError(
             f'Metric "{metric.name}" must be an aggregate or arithmetic over other '
             "metrics."

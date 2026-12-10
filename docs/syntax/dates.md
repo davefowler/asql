@@ -59,7 +59,7 @@ Extract specific parts (returns integers, not dates):
 
 | Expression | Returns | Example |
 |------------|---------|---------|
-| `day of week date` | 1-7 | 3 (Wednesday) |
+| `day of week date` | 0-6 (0 = Sunday) | 3 (Wednesday) |
 | `day of month date` | 1-31 | 15 |
 | `day of year date` | 1-366 | 45 |
 | `week of year date` | 1-52 | 12 |
@@ -67,14 +67,14 @@ Extract specific parts (returns integers, not dates):
 | `quarter of year date` | 1-4 | 2 |
 
 !!! note "Numbering follows the database"
-    Extraction compiles to the database's own function, so numbering can differ by dialect: `week of year` is the ISO week (1-53) on PostgreSQL and DuckDB, but BigQuery's `EXTRACT(WEEK)` counts Sunday-start weeks from 0, and Snowflake's follows its `WEEK_OF_YEAR_POLICY` setting. `day of week` likewise returns the dialect's native numbering. Use `week(date)` truncation when you need weeks that line up across dialects. There is no `year of ...` extraction form; use `extract(year from date)`.
+    Extraction compiles to the database's own function, so numbering can differ by dialect: `week of year` is the ISO week (1-53) on PostgreSQL and DuckDB, but BigQuery's `EXTRACT(WEEK)` counts Sunday-start weeks from 0, and Snowflake's follows its `WEEK_OF_YEAR_POLICY` setting. `day of week` is the exception: it is 0 (Sunday) to 6 (Saturday) on every dialect, with an offset where the database's own function counts from 1 (BigQuery, MySQL), `strftime('%w', ...)` on SQLite, and `DAYOFWEEKISO(date) % 7` on Snowflake, whose `DAYOFWEEK` changes with the session's `WEEK_START` parameter. Use `week(date)` truncation when you need weeks that line up across dialects. There is no `year of ...` extraction form; use `extract(year from date)`.
 
 Comparing a truncating unit function with a number, such as `year(created_at) = 2024`, is a compile error because it compares a date with an integer. Write `extract(year from created_at) = 2024` or filter on a date range.
 
 ```asql
 -- Weekend orders
 from orders
-  where day of week order_date in (6, 7)
+  where day of week order_date in (0, 6)
 
 -- Sales by day of week
 from sales
@@ -208,6 +208,24 @@ months_until_due_date
 | `minutes_since(col)` | `minutes_until(col)` |
 | `seconds_since(col)` | `seconds_until(col)` |
 
+### What they count
+
+A date difference is the number of **whole units elapsed** from the earlier instant to the later one, and it is the same on DuckDB, PostgreSQL, Redshift, Snowflake, BigQuery, MySQL and SQLite. Any other target gets sqlglot's own date difference for that database, which is not held to this rule (SQL Server's and ClickHouse's count the unit boundaries crossed). `months_since(d)` for January 31, evaluated on February 1, is 0, not 1: a month has not passed. December 31 to January 1 is 0 years, and 36 hours is 1 day. A difference in the other direction is negative and truncates toward zero (36 hours back is -1 day).
+
+- Seconds, minutes, hours, days and weeks come from the elapsed time: a day is 24 hours, a week is 7 days.
+- A month is complete once the later instant reaches the earlier one's day of the month and time of day. January 31 to February 29 is 0 months; to March 1 it is 1.
+- Years are whole months divided by 12: February 29, 2024 to February 28, 2025 is 11 months and 0 years.
+
+`datediff(end, start, unit)` is the same count between any two values (`datediff(shipped_at, ordered_at, day)`); `days_since(x)` is `datediff(now(), x, day)`. Each database gets the SQL that produces this count, which is not always its own `DATEDIFF`: DuckDB's, Snowflake's and Redshift's count the unit boundaries crossed (December 31 to January 1 is 1 year there). A database's own spelling written in ASQL means the same thing: `date_diff('day', s, e)` is the whole days from `s` to `e`, not DuckDB's count of midnights. For the boundaries crossed, take the difference of the truncated values: `datediff(month(e), month(s), month)`.
+
+The unit goes last (`datediff(e, s, day)`) or first (`datediff('day', s, e)`), as a word or a string; a string may be any spelling (`'days'`, `'dd'`), a word is the unit's name or its plural (last, an abbreviation too: `datediff(e, s, d)`). A call with three arguments needs one; `quarter`, `decade`, `century`, `millennium` and the sub-second units are accepted and left to the database's own date difference. When both the first and the last argument name a unit (`datediff(day, a, quarter)`, with columns called `day` and `quarter`), the call is refused: write the unit as a string, or qualify the column (`t.day`).
+
+Converting SQL to ASQL keeps the count of the database the SQL was written for. `asql.transpile(sql, read="snowflake", write="asql")` knows from each database's reference which of its functions count boundaries (the `DATEDIFF` of DuckDB, Snowflake, Redshift, SQL Server and ClickHouse, BigQuery's `DATE_DIFF` and `DATETIME_DIFF`, the two-argument `DATEDIFF` of MySQL and Databricks) and which count whole units (Databricks' three-argument `DATEDIFF`, BigQuery's `TIMESTAMP_DIFF`, MySQL's `TIMESTAMPDIFF`), and prints a boundary count as the difference of the truncated values. Weeks follow the source: SQL Server's start on Sunday (`week_sunday`), DuckDB's are the days crossed over seven. A function of a database it has no entry for (Trino's `date_diff`, for one) is refused with an error that gives both spellings, and so is a boundary count in weeks whose week start the SQL does not say (Snowflake, Redshift, ClickHouse).
+
+A difference in months or years evaluates each value several times on most databases, so a subquery or a call that returns a new value each time (`random()`, `uuid()`, `clock_timestamp()`) is refused there with an error: compute it in an earlier step and take the difference of that column. Any other expression is repeated as written. Since each level multiplies the SQL, month or year differences inside one another's operands are refused past two deep, with the same advice.
+
+Not guaranteed to be equal across databases: a remainder under one second, the session time zone a value with a zone (such as `now()`) is read in when the other side has none, and the integer type of the result.
+
 ### Examples
 
 ```asql
@@ -233,7 +251,7 @@ week(created_at)           -- Default: ISO (Monday start)
 week_monday(created_at)    -- Explicit Monday start
 week_sunday(created_at)    -- US-style Sunday start
 
-day of week created_at     -- 1 = Monday, 7 = Sunday (ISO)
+day of week created_at     -- 0 = Sunday, 6 = Saturday (not affected by week start)
 ```
 
 ## Time Bucketing (Grouping)

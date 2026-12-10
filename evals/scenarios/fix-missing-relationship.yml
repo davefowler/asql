@@ -1,0 +1,23 @@
+id: fix-missing-relationship
+tags: [diagnostic, fix-query, join, join-inference, multi-join]
+task: >
+  The query in given.asql does not compile. Fix it so that it returns the
+  total amount received in payments from each customer who has paid
+  anything. Columns: customer name, amount received.
+given: |
+  from payments
+    & customers
+    group by customers.name (sum(payments.amount) as received)
+expect_diagnostics: [ERR-JOIN-NO-RELATIONSHIP]
+reference:
+  sql: |
+    SELECT c.name, SUM(p.amount) AS received
+    FROM payments AS p
+    JOIN orders AS o ON o.id = p.order_id
+    JOIN customers AS c ON c.id = o.customer_id
+    GROUP BY c.name
+solution: |
+  from payments
+    & orders
+    & customers
+    group by customers.name (sum(payments.amount) as received)

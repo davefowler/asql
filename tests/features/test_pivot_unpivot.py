@@ -15,6 +15,8 @@ don't support PIVOT and SQLGlot will drop it with a warning. This is SQLGlot beh
 not something ASQL attempts to fix with fallback transforms.
 """
 
+import pytest
+
 from ..validator import ASQLValidator
 
 
@@ -45,19 +47,16 @@ class TestPivotParsing(ASQLValidator):
             dialect="bigquery",
         )
 
-    def test_pivot_parses_for_postgres(self) -> None:
-        """PostgreSQL: PIVOT parses but SQLGlot may not generate it.
+    def test_pivot_raises_for_postgres(self) -> None:
+        """PostgreSQL has no PIVOT: the query is refused, not compiled without it."""
+        import asql
+        from asql.errors import ASQLDialectError
 
-        SQLGlot drops PIVOT for postgres (it doesn't support native PIVOT).
-        This is expected SQLGlot behavior - we don't add a fallback transform.
-        """
-        # Just verify it compiles without error - validate_contains with no
-        # substrings just checks compilation succeeds and returns the SQL
-        self.validate_contains(
-            "from sales pivot sum(amount) by category values ('A', 'B')",
-            dialect="postgres",
-        )
-        # We don't assert specific output - SQLGlot handles (or drops) PIVOT
+        with pytest.raises(ASQLDialectError, match="PIVOT"):
+            asql.transpile(
+                "from sales pivot sum(amount) by category values ('A', 'B')",
+                write="postgres",
+            )
 
 
 class TestDynamicPivot(ASQLValidator):
@@ -180,16 +179,17 @@ class TestPivotGroupByExecution:
                 dialect="duckdb",
             )
 
-    def test_pivot_group_by_with_select_list_is_an_error(self) -> None:
-        import pytest
-
-        from asql.errors import ASQLCompilationError
-
+    def test_select_after_pivot_group_by_reads_the_pivoted_rows(self) -> None:
+        """It was an error ("select list"): a step after a grouped pivot had
+        nowhere to go. The pivot is now a stage the step reads."""
         from ..fixtures import transpile
 
-        with pytest.raises(ASQLCompilationError, match="select list"):
-            transpile(
-                "from orders pivot sum(amount) by status values ('a') "
-                "group by customer_id select customer_id",
-                dialect="duckdb",
-            )
+        assert transpile(
+            "from orders pivot sum(amount) by status values ('a') "
+            "group by customer_id select customer_id",
+            dialect="duckdb",
+        ) == (
+            "WITH __tmp1 AS (SELECT * FROM (SELECT customer_id, amount, status "
+            "FROM orders) PIVOT(SUM(amount) AS sum_amount FOR status IN ('a'))) "
+            "SELECT customer_id FROM __tmp1"
+        )

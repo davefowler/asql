@@ -30,6 +30,31 @@ print(sql)
 
 ### API Reference
 
+#### `asql.compile(sql, read="asql", write="duckdb", pretty=False, schema=None, plugins=(), **kwargs)`
+
+Compiles ASQL to SQL and returns the SQL together with the compiler's
+warnings. Takes the same arguments as `transpile()`.
+
+```python
+result = asql.compile("from orders where created_at >= 7 days ago", write="bigquery")
+result.sql                 # list of SQL strings, what transpile() returns
+for warning in result.warnings:
+    print(warning.render())  # warning[WARN-...]: message / Fix: / At: / Docs:
+    warning.to_dict()        # the same as JSON-ready data
+```
+
+A warning has a `code`, a `message`, a `fix`, a `span` (line and column, when
+known) and a `docs_url`. Silence one by code with
+`ignore_diagnostics="WARN-..."` or `SET ignore_diagnostics = '...'`.
+
+An error is raised, as with `transpile()`. An error that has a code carries
+the same data: `error.code` and `error.diagnostic`. If you pass compiler
+output to an AI agent, pass `str(error)` or `warning.render()`: both include
+the fix.
+
+See [Errors](reference/errors.md) and [Warnings](reference/warnings.md) for
+every code.
+
 #### `asql.transpile(sql, read="asql", write="duckdb", pretty=False, schema=None, **kwargs)`
 
 Transpiles ASQL to SQL for a target dialect.
@@ -169,6 +194,80 @@ for query in queries:
         print(f"Error in query: {e}")
 ```
 
+## Command Line
+
+Installing the package installs the `asql` command (`python -m asql` is the
+same thing).
+
+```bash
+asql compile query.asql --to postgres        # prints the SQL
+echo "from users limit 5" | asql compile -   # reads standard input; DuckDB by default
+asql check query.asql --to bigquery          # prints ok, or the error; no SQL
+```
+
+Both commands take `--to DIALECT`, `--schema FILE` (the tables, columns and
+relationships: an `asql_schema.yml` file, or JSON in the form
+`asql.compile(schema=...)` takes), `--plugin NAME` (repeatable) and `--json`.
+`compile` alone takes `--pretty`, which indents the SQL.
+
+The command reads `asql.config.yaml` the way a program does with
+`asql.ASQLConfig.load()`: the file in the working directory, or the nearest
+one above it. Its `plugins` are loaded (before any `--plugin`, which adds to
+them), its `compile:` settings apply, and its `dialect` is the target when
+there is no `--to`. `--config FILE` names another file; `--no-config` reads
+none. A file with an unknown key, a value a setting refuses or a plugin that
+cannot be loaded stops the command with exit status 2.
+
+```yaml
+# asql.config.yaml
+dialect: postgres
+plugins:
+  - macros.asql
+compile:
+  week_start: sunday
+```
+
+Warnings and errors go to standard error in their [text form](reference/errors.md).
+With `--json` anywhere on the command line the command prints one object on
+standard output instead and nothing on standard error, whatever happens (a
+mistyped option included; only `--help` prints help): `ok`, `diagnostics`,
+`sql` (from `compile`; `check` has no such key), and `error` when it failed,
+with `diagnostic` beside it when the error has a code.
+
+| Exit status | Meaning |
+|---|---|
+| 0 | The query compiles (warnings or not) |
+| 1 | The query does not compile: a syntax error, a compilation error, a `SET` with a bad value, or no statement at all |
+| 2 | The command could not run as given: an unknown command, option, dialect or plugin; a query, schema, plugin or config file that cannot be read (missing, a directory, not UTF-8); a schema that is not in the form of a schema; a plugin that cannot be loaded; a config file with an unknown key or a refused value |
+| 70 | A fault inside ASQL, not in the query: one line that says so and asks for a report. `--debug`, or `ASQL_DEBUG=1` in the environment, adds the traceback |
+
+`asql skill` and `asql init skills` use 0, 2 and 70 the same way.
+
+## AI Agents
+
+An agent writes better ASQL after reading one page about it than after reading
+the whole reference. That page is generated from the compiler:
+
+```bash
+asql skill                 # the language on one page (the cheat sheet)
+asql skill patterns        # worked examples: windows, spine, pivot, subqueries, fan-out
+asql skill steps           # every step, with an example
+asql skill functions       # every function, with an example
+asql skill diagnostics     # every error and warning code, with its fix
+asql skill --plugin macros.asql   # the same, with your own definitions on the page
+asql init skills           # writes .claude/skills/asql/SKILL.md
+```
+
+`asql init skills` installs one short file that tells the agent to run
+`asql skill` before it writes a query (`--dir DIR` for another agent's skills
+directory). Nothing else is copied into the project, so nothing goes out of
+date when ASQL is upgraded.
+
+On the web, the same page is the [cheat sheet](reference/cheatsheet.md). Every
+page of this site is also served as Markdown (`.md` in place of `.html`),
+[`/llms.txt`](https://analyticsql.com/llms.txt) is the index for agents and
+`/llms-full.txt` is the whole site in one file.
+
 ## Integration Patterns
 
 ### Integration with dbt
@@ -204,6 +303,12 @@ from stg_orders
 - **Auto `ref()` detection** — Just use table names, dbt-asql finds model dependencies
 - **Simplified variables** — `{{ start_date }}` instead of `{{ var('start_date') }}`
 - **Native config** — `SET materialized = table;` instead of `{{ config(...) }}`
+
+This is a dbt-asql model file, not a query for `asql.compile`: dbt-asql takes
+the `SET` lines out and turns them into `{{ config(...) }}`, and renders the
+Jinja, before ASQL sees the query. `materialized` and `unique_key` are dbt's
+settings, not ASQL's: given to `asql.compile` as they are, they are refused
+with `ERR-UNKNOWN-SETTING`.
 
 See the [dbt-asql README](https://github.com/davefowler/asql/tree/main/integrations/dbt-asql) for more details.
 
@@ -287,12 +392,10 @@ def compile_asql_for_looker(asql_query, dialect):
 Then use in LookML:
 ```lookml
 sql: |
-  {% raw %}
   {{ compile_asql("""
   from users
   where status == 'active'
   """) }}
-  {% endraw %}
 ```
 
 #### Power BI Integration
@@ -645,7 +748,12 @@ checks this over a corpus for DuckDB, PostgreSQL and Snowflake.
 `column` nodes, aliases, dimension strings, order-by columns, aggregate
 columns, `except`/`rename` columns) are raw identifiers; `json_to_asql`
 backtick-quotes any that is not a plain identifier (`Last Name` → `` `Last Name` ``,
-each dotted part of a table name separately). Fields that hold an *expression*
+each dotted part of a table name separately). A name that arrives already
+backtick-quoted is kept as written: the generator does that for a name written
+in quotes that `json_to_asql` would not quote, or would split (`` `Total` ``,
+`` `a.b` ``, `` `a+b` ``), since quoting decides case sensitivity on some
+engines. A name written without quotes that is not a plain identifier (`$1`)
+is carried as expression text. Fields that hold an *expression*
 (`expression` keys, `raw` nodes) are ASQL text pasted verbatim.
 
 **Structured nodes.** Conditions use `column`, `literal`, `binary` (comparisons,
@@ -657,8 +765,17 @@ Transforms cover `where`, `having`, `qualify`, `join`, `select`, `extend`,
 `except`, `rename`, `replace`, `group_by` (dimensions as names or
 `{"expression", "alias"}`; aggregates as `{"function", "column", "alias"}` or
 `{"expression", "alias"}`), `order_by` (`column` or `expression`, `direction`,
-optional `nulls`), `limit`, `offset`, `distinct`, `sample` (`size`, optional
+optional `nulls`), `limit` (`count` or `expression`, `percent` for
+`limit 10 percent`), `offset`, `distinct`, `sample` (`size`, optional
 `per`), `explode`, `pivot` and `unpivot`.
+
+**What travels with a statement.** The first pipeline of a statement carries
+`definitions` (the `def` lines in scope, as text) and `settings` (the `SET`
+statements in effect, each `{"asql": "SET week_start = 'sunday'"}`, with
+`after_definitions: n` when it was written after the first *n* definitions).
+`json_to_asql` prints both ahead of the query. Comments are kept where the
+parser keeps them: `comments` on a pipeline (printed on lines of their own
+above it), on `from` and on a transform (printed at the end of its line).
 
 **Unsupported constructs stay explicit.** Anything the visual form cannot model
 is carried verbatim rather than dropped:
@@ -668,7 +785,11 @@ is carried verbatim rather than dropped:
 - `{"from": {"table": "", "raw": "..."}}` for a FROM source that is not a table
 - `{"raw": "..."}` on a pipeline for a whole body with no pipeline form
   (joins other than table joins, `WITH RECURSIVE`, a CTE that is a set
-  operation, `DISTINCT ON`, ...)
+  operation, `DISTINCT ON`, `FETCH FIRST n ROWS WITH TIES`, ...)
+
+The one construct with no ASQL text at all is `* REPLACE (...)` / `* RENAME (...)`
+from another dialect (ASQL reads those words as its own steps, which place the
+column differently): generating the JSON raises `ASQLCompilationError`.
 
 A named pipeline becomes `stash as name`; a later pipeline that does not
 continue it starts with its own `from`, which ASQL reads as a new pipeline over

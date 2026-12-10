@@ -55,7 +55,7 @@
 
 ### Compile Settings
 - **SET**: `SET dialect = 'postgres'`, `SET week_start = 'sunday'`, etc.
-- **Fanout protection**: on by default; rewrites supported grouped joins when schema metadata is available — pre-aggregates many-side tables, collapses join-as-filter many sides to `SELECT DISTINCT <fk>`, and re-aggregates reverse-direction (`FROM many JOIN one`) selects through an inner `GROUP BY` join-key stage; provable risk it cannot rewrite emits `ASQL fanout warning` comments
+- **Fanout protection**: on by default; rewrites supported aggregating joins (grouped or not) when schema metadata is available — pre-aggregates many-side tables, collapses join-as-filter many sides to `SELECT DISTINCT <fk>`, and re-aggregates reverse-direction (`FROM many JOIN one`) selects through an inner `GROUP BY` join-key stage; a provable fan-out it cannot rewrite, next to an aggregate it would inflate, is a compilation error
 
 ### Utility Functions
 - **safe_divide()**: Returns NULL on divide-by-zero
@@ -132,9 +132,9 @@ These features are documented as future/planned work in `docs/spec_future.md` (o
 - ✅ `explode tags as tag` - array to rows (not in spec yet, but implemented)
 
 ### Safe Cast (Section 13.7)
-- `value::integer?` - returns NULL on cast failure
+- `value::integer?` (NULL on cast failure) is not implemented; it does not parse
 
-**Workaround**: Use database-specific `TRY_CAST` or `SAFE_CAST`.
+**Use instead**: `try_cast(value as integer)`, which returns NULL on cast failure. It compiles to the target's own form on DuckDB, BigQuery (`SAFE_CAST`), Snowflake and Redshift, and raises `ERR-TARGET-NO-TRY-CAST` on PostgreSQL, MySQL and SQLite, which have none; see [Dialect Limitations](dialect-limitations.md).
 
 ---
 

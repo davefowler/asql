@@ -8,8 +8,9 @@ import warnings
 
 import pytest
 
+import asql
 from asql.config import CompileSettings
-from asql.errors import ASQLDialectError, ASQLDialectWarning
+from asql.errors import ASQLDialectError
 from asql.schema import Schema, Table
 
 from .fixtures import transpile
@@ -148,48 +149,21 @@ class TestSliceSyntaxValidation:
     SQLGlot correctly transpiles to all dialects.
     """
 
-    @pytest.mark.parametrize("dialect", ["postgres", "bigquery", "snowflake", "mysql"])
+    @pytest.mark.parametrize(
+        "dialect", ["postgres", "bigquery", "snowflake", "mysql", "duckdb"]
+    )
     def test_slice_works_on_all_dialects(self, dialect: str) -> None:
-        """Slice syntax should work on all dialects (Issue #77 fixed)."""
-        with warnings.catch_warnings(record=True) as w:
+        """Slice syntax compiles to SUBSTRING everywhere, with nothing to
+        warn about (Issue #77 fixed). A warning is a diagnostic of the
+        compile (`ctx.warn`); nothing goes through the `warnings` module."""
+        with warnings.catch_warnings(record=True) as raised:
             warnings.simplefilter("always")
-            sql = transpile("from users select name[1:5] as prefix", dialect=dialect)
-
-            # Should convert to SUBSTRING (or dialect equivalent)
-            assert "SUBSTRING" in sql.upper(), (
-                f"Expected SUBSTRING in SQL for {dialect}: {sql}"
+            result = asql.compile(
+                "from users select name[1:5] as prefix", write=dialect
             )
-
-            # Should not have dialect warnings for slice syntax
-            dialect_warnings = [
-                warning
-                for warning in w
-                if issubclass(warning.category, ASQLDialectWarning)
-            ]
-            slice_warnings = [
-                warning
-                for warning in dialect_warnings
-                if "slice" in str(warning.message).lower()
-                or "#77" in str(warning.message)
-            ]
-            assert len(slice_warnings) == 0, f"Unexpected slice warning for {dialect}"
-
-    def test_slice_works_on_duckdb(self) -> None:
-        """Slice syntax should work on DuckDB (natively supported + SUBSTRING)."""
-        with warnings.catch_warnings(record=True) as w:
-            warnings.simplefilter("always")
-            sql = transpile("from users select name[1:5] as prefix", dialect="duckdb")
-
-            # Should convert to SUBSTRING
-            assert "SUBSTRING" in sql.upper()
-
-            # Should not have dialect warnings for DuckDB
-            dialect_warnings = [
-                warning
-                for warning in w
-                if issubclass(warning.category, ASQLDialectWarning)
-            ]
-            assert len(dialect_warnings) == 0
+        assert "SUBSTRING" in result.sql[0].upper(), result.sql
+        assert result.diagnostics == []
+        assert [w for w in raised if "slice" in str(w.message).lower()] == []
 
     def test_slice_generates_correct_sql_for_postgres(self) -> None:
         """Slice syntax should generate correct PostgreSQL SUBSTRING syntax."""
@@ -219,6 +193,9 @@ class TestDialectAliases:
         """'postgresql' should be treated same as 'postgres'."""
         with pytest.raises(ASQLDialectError):
             transpile("from users except password", dialect="postgresql")
+        assert transpile("from users where id = 1", dialect="postgresql") == (
+            transpile("from users where id = 1", dialect="postgres")
+        )
 
 
 class TestNoDialectSpecified:
@@ -250,28 +227,6 @@ class TestErrorMessages:
 
         error_msg = str(exc_info.value)
         assert "except" in error_msg.lower() or "column" in error_msg.lower()
-
-    def test_no_slice_warnings_after_fix(self) -> None:
-        """Slice syntax should no longer generate warnings (Issue #77 fixed)."""
-        with warnings.catch_warnings(record=True) as w:
-            warnings.simplefilter("always")
-            transpile("from users select name[1:5] as prefix", dialect="postgres")
-
-            dialect_warnings = [
-                warning
-                for warning in w
-                if issubclass(warning.category, ASQLDialectWarning)
-            ]
-            # No slice-related warnings should be generated
-            slice_warnings = [
-                warning
-                for warning in dialect_warnings
-                if "slice" in str(warning.message).lower()
-                or "#77" in str(warning.message)
-            ]
-            assert len(slice_warnings) == 0, (
-                "Slice syntax should not generate warnings after fix"
-            )
 
 
 class TestDialectSchemaSync:

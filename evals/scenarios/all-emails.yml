@@ -1,0 +1,12 @@
+id: all-emails
+tags: [set-operations, union]
+task: >
+  Every email address that belongs to a customer or is subscribed to the
+  newsletter, each address once. Columns: email.
+requires: ['\bunion\b']
+reference:
+  sql: SELECT email FROM customers UNION SELECT email FROM newsletter
+solution: |
+  from customers select email
+  union
+  from newsletter select email

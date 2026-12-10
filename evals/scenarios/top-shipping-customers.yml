@@ -1,0 +1,22 @@
+id: top-shipping-customers
+tags: [group-by, order-by, limit]
+task: >
+  The 3 customers who were charged the most shipping in total on paid
+  orders, the largest total first. Columns: customer id, total shipping.
+  The row order matters.
+compare:
+  ordered: true
+reference:
+  sql: |
+    SELECT customer_id, SUM(shipping_cost) AS shipping
+    FROM orders
+    WHERE status = 'paid'
+    GROUP BY customer_id
+    ORDER BY shipping DESC
+    LIMIT 3
+solution: |
+  from orders
+    where status = 'paid'
+    group by customer_id (sum(shipping_cost) as shipping)
+    order by -shipping
+    limit 3

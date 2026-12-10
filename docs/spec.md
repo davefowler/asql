@@ -133,6 +133,7 @@ Operators are applied in logical order using the pipe (`|`) symbol:
 
 - `+`, `-`, `*`, `/` - standard arithmetic
 - `%` - modulo
+- `div` - integer division, truncated toward zero: `23 div 12` is `1`, `-7 div 2` is `-3`
 
 ### 4.4 String & Date Literals
 
@@ -190,14 +191,14 @@ from users where email iends with ".com"
 
 #### Pattern Matching
 
-The `matches` operator supports SQL `LIKE` syntax with `%` and `_` wildcards:
+The `matches` operator takes a regular expression. For a `LIKE` pattern with `%` and `_` wildcards, use `like`:
 
 ```asql
-from users where email matches "%@gmail.com"
-from users where phone matches "555-___-____"
+from users where email matches "@gmail\.com$"
+from users where phone like "555-___-____"
 ```
 
-**Note**: `matches` uses LIKE syntax (with `%` and `_` wildcards), not regex. Regex support may be added in the future, but most SQL dialects don't support it well anyway.
+**Note**: the regular expression is passed to the target database, so its flavor is the target's (`REGEXP_MATCHES` on DuckDB, `~` on PostgreSQL, `REGEXP_CONTAINS` on BigQuery).
 
 #### SQL Equivalents
 
@@ -209,7 +210,7 @@ from users where phone matches "555-___-____"
 | `istarts with "pattern"` | `ILIKE 'pattern%'` or `LOWER(column) LIKE LOWER('pattern%')` | Case-insensitive |
 | `ends with "pattern"` | `LIKE '%pattern'` | Clearer intent than LIKE |
 | `iends with "pattern"` | `ILIKE '%pattern'` or `LOWER(column) LIKE LOWER('%pattern')` | Case-insensitive |
-| `matches "%pattern%"` | `LIKE '%pattern%'` | LIKE syntax, not regex |
+| `matches "^pat"` | `REGEXP_MATCHES(column, '^pat')` (DuckDB), `column ~ '^pat'` (PostgreSQL) | A regular expression, not LIKE |
 
 #### Usage Examples
 
@@ -494,11 +495,15 @@ This works best when the grouped step aggregates columns that belong to a single
 If an aggregate expression mixes columns from both sides of a join, compute that row-level
 expression in an earlier pipe step and aggregate the derived column later.
 
-When ASQL can prove fanout risk from the schema but does not rewrite the query —
-a reverse-direction join (the FROM side is the many side), a join no aggregate
-references, or a bare `COUNT(*)` next to a multiplying join — it emits an
-`ASQL fanout warning` transpilation comment instead of staying silent (visible
-when `include_transpilation_comments` is on).
+When ASQL can prove from the schema that a join would inflate an aggregate
+and cannot rewrite the query (it groups or filters by many-side columns, say),
+compilation fails with an error that names the aggregate and the join; the
+ways out are in the message: restructure the query, use an aggregate that
+repeated rows cannot change (`min`, `max`, `count(distinct ...)`), or
+`SET fanout_protection = false` to keep the joined-row result. The same
+applies to an unqualified column whose table the schema does not decide. A
+bare `COUNT(*)` next to a multiplying join gets an `ASQL fanout warning`
+transpilation comment (visible when `include_transpilation_comments` is on).
 
 ### 4.10 String Functions
 
@@ -1106,6 +1111,56 @@ from opportunities &? users as owner
   select opportunities.amount, owner.name, owner.email
 ```
 
+A join written without `on` takes its condition from the tables already in
+the query, the nearest first. In `from a & b & c`, `c` joins `b` when the
+schema relates them, by a relationship it declares or one it inferred from
+the column names alike. Only when it does not are the earlier tables asked
+(`a`); two of them related to `c` is an error (`ERR-JOIN-AMBIGUOUS-LEFT`),
+not a choice. A relationship of an earlier table never replaces one of the
+previous table. With `infer_join_keys` and nothing in the schema, the join
+is on the column `<table>_id` of the nearest table that has one.
+
+Two tables can have more than one relationship read off the column names:
+`user_id`, `owner_user_id` and `created_by_user_id` all point at `users`.
+Where the schema declares none between them and no role alias picks one
+(below), the key named for the joined table alone is the join: `user_id`
+(or `users_id`), whatever keys named for a role there are beside it. Two
+keys named for the table alone (`data_id` and `datum_id`, both singulars of
+`data`) are an error, `ERR-JOIN-AMBIGUOUS-RELATIONSHIP`. With no such key,
+a single role key is the join, and several are the same error: which of
+them comes first among the table's columns says nothing. The error offers
+each key as `on <column>`.
+
+An alias can say which role the table plays, and then names a key of its
+own: `users as owner` joins on `opportunities.owner_id = owner.id`. On top
+of the rule above:
+
+1. A relationship in the schema on `owner_id` to `users`, or under the name
+   `owner`, is used as it is, with no setting, from the nearest table that
+   has one.
+2. With `infer_join_keys`, the column `owner_id` is a guess from the name.
+   It never replaces a relationship the schema declares for the join; it
+   comes before one the schema only inferred. A schema that lists the
+   columns of `opportunities` has to have the column, and must not say it
+   refers to another table (`users as customer` does not join on a
+   `customer_id` that points at `customers`). Without such a schema the
+   alias is read as a role when it is a word of three letters or more,
+   without digits, that does not shorten the table's name: `owner` and
+   `manager` are, `u`, `usr`, `c` and `u2` are not.
+
+The table's own name in the other number is never a role, under either
+rule: `users as user`, `data as datum` and `person as people` name the
+table, and `user_id` is its key by the rule above.
+
+A table joined to itself (`from users & users as manager`) joins on the
+role's column only, `users.manager_id = manager.id`; `user_id` there would
+match each row with itself, so without a role column the join is refused.
+The same holds for a table that is in the query already, wherever it is in
+the chain: in `from orders & users & users as manager` the second `users`
+is not joined on `orders.user_id`, which the first one took, but on
+`manager_id`, asked of the nearest table that has it (`users`, then
+`orders`).
+
 ### 7.4 Explicit Join Conditions
 
 ASQL offers three levels of explicitness for join conditions:
@@ -1140,6 +1195,11 @@ from accounts &? users as owner on owner_id
 The FK column shorthand assumes:
 - The FK column is on the "from" table (left side)
 - The FK points to `id` on the target table
+
+Which table has the column is known for a table, from the schema or its
+name. A joined subquery has neither, so `& (from users) as u on user_id` is
+refused (`ERR-JOIN-SUBQUERY-NEEDS-ON`): write the condition out, `on
+orders.user_id = u.id`.
 
 #### Fully Explicit Conditions
 
@@ -1355,7 +1415,7 @@ quarter(created_at)   -- Truncate to quarter start
 Extracting date parts (day of week, week of year, etc.) uses natural language phrases:
 
 ```asql
-day of week created_at        -- 1-7 (which day of the week)
+day of week created_at        -- 0-6 (0 = Sunday, 6 = Saturday)
 day of month created_at       -- 1-31 (which day of the month)
 day of year created_at        -- 1-366 (which day of the year)
 week of year created_at       -- 1-52 (which week of the year)
@@ -1374,7 +1434,7 @@ month_of_year(created_at)
 ```asql
 -- Weekend orders
 from orders
-  where day of week order_date in (6, 7)
+  where day of week order_date in (0, 6)
 
 -- Sales by day of week
 from sales
@@ -1502,6 +1562,24 @@ months_until_due_date
 | `minutes_since(col)` | `minutes_until(col)` |
 | `seconds_since(col)` | `seconds_until(col)` |
 
+#### What they count
+
+A date difference is the number of **whole units elapsed** from the earlier instant to the later one, and it is the same on DuckDB, PostgreSQL, Redshift, Snowflake, BigQuery, MySQL and SQLite. Any other target gets sqlglot's own date difference for that database, which is not held to this rule (SQL Server's and ClickHouse's count the unit boundaries crossed). `months_since(d)` for January 31, evaluated on February 1, is 0, not 1: a month has not passed. December 31 to January 1 is 0 years, and 36 hours is 1 day. A difference in the other direction is negative and truncates toward zero (36 hours back is -1 day).
+
+- Seconds, minutes, hours, days and weeks come from the elapsed time: a day is 24 hours, a week is 7 days.
+- A month is complete once the later instant reaches the earlier one's day of the month and time of day. January 31 to February 29 is 0 months; to March 1 it is 1.
+- Years are whole months divided by 12: February 29, 2024 to February 28, 2025 is 11 months and 0 years.
+
+`datediff(end, start, unit)` is the same count between any two values (`datediff(shipped_at, ordered_at, day)`); `days_since(x)` is `datediff(now(), x, day)`. Each database gets the SQL that produces this count, which is not always its own `DATEDIFF`: DuckDB's, Snowflake's and Redshift's count the unit boundaries crossed (December 31 to January 1 is 1 year there). A database's own spelling written in ASQL means the same thing: `date_diff('day', s, e)` is the whole days from `s` to `e`, not DuckDB's count of midnights. For the boundaries crossed, take the difference of the truncated values: `datediff(month(e), month(s), month)`.
+
+The unit goes last (`datediff(e, s, day)`) or first (`datediff('day', s, e)`), as a word or a string; a string may be any spelling (`'days'`, `'dd'`), a word is the unit's name or its plural (last, an abbreviation too: `datediff(e, s, d)`). A call with three arguments needs one; `quarter`, `decade`, `century`, `millennium` and the sub-second units are accepted and left to the database's own date difference. When both the first and the last argument name a unit (`datediff(day, a, quarter)`, with columns called `day` and `quarter`), the call is refused: write the unit as a string, or qualify the column (`t.day`).
+
+Converting SQL to ASQL keeps the count of the database the SQL was written for. `asql.transpile(sql, read="snowflake", write="asql")` knows from each database's reference which of its functions count boundaries (the `DATEDIFF` of DuckDB, Snowflake, Redshift, SQL Server and ClickHouse, BigQuery's `DATE_DIFF` and `DATETIME_DIFF`, the two-argument `DATEDIFF` of MySQL and Databricks) and which count whole units (Databricks' three-argument `DATEDIFF`, BigQuery's `TIMESTAMP_DIFF`, MySQL's `TIMESTAMPDIFF`), and prints a boundary count as the difference of the truncated values. Weeks follow the source: SQL Server's start on Sunday (`week_sunday`), DuckDB's are the days crossed over seven. A function of a database it has no entry for (Trino's `date_diff`, for one) is refused with an error that gives both spellings, and so is a boundary count in weeks whose week start the SQL does not say (Snowflake, Redshift, ClickHouse).
+
+A difference in months or years evaluates each value several times on most databases, so a subquery or a call that returns a new value each time (`random()`, `uuid()`, `clock_timestamp()`) is refused there with an error: compute it in an earlier step and take the difference of that column. Any other expression is repeated as written. Since each level multiplies the SQL, month or year differences inside one another's operands are refused past two deep, with the same advice.
+
+Not guaranteed to be equal across databases: a remainder under one second, the session time zone a value with a zone (such as `now()`) is read in when the other side has none, and the integer type of the result.
+
 **Example usage:**
 ```asql
 from users
@@ -1535,7 +1613,7 @@ week(created_at)              -- Default: ISO (Monday start)
 week_monday(created_at)       -- Explicit Monday start
 week_sunday(created_at)       -- US-style Sunday start
 
-day of week created_at        -- Default: 1 = Monday, 7 = Sunday
+day of week created_at        -- 0 = Sunday, 6 = Saturday (not affected by week start)
 ```
 
 **Rationale**: ISO 8601 is the international standard. Most analytics/business contexts expect Monday start.
@@ -1811,6 +1889,13 @@ from use_this_later
 
 **Note**: `stash as` is currently the only ASQL syntax that creates CTEs.
 
+**Reserved names.** The compiler names the stages it closes `__tmp1`,
+`__tmp2`, ..., and a column it adds to carry a sort key through a stage
+`_o`, `_o2`, ... or `__o`. It never takes a name the query writes, nor,
+given a `schema=`, a column of a table the query reads. Without a schema it
+cannot see a table column that only a `*` reads: don't give tables columns
+named `__tmpN`, `__o` or `_oN`.
+
 ---
 
 ## 12. Functions
@@ -1882,15 +1967,27 @@ from users
 
 **Compiles to**: `SELECT * EXCEPT(name, email, salary), upper(name) AS name, lower(email) AS email, round(salary, 2) AS salary FROM users`
 
+After a join, `*` is one `table.*` per table, and what a step or a SQL
+star modifier names goes to the star of its table: `except users.ssn`,
+`rename users.id as user_id`, `replace users.name with upper(users.name)`,
+`select * rename (users.id as user_id)`. A column with no table is
+`ERR-STAR-COLUMN-NEEDS-TABLE`, and so is `select * replace (... as name)`:
+its name is an alias and cannot say a table, so write it on the table's
+star, `select users.* replace (upper(name) as name), orders.*`, or as the
+`replace` step.
+
 #### Combining Column Operators
 
 ```asql
 from users
-  & orders on users.id = orders.user_id
   except password_hash, internal_notes
-  rename users.id as user_id
+  rename id as user_id
   replace name with upper(name)
 ```
+
+After a join, name the table in the first of them (`rename users.id as
+user_id`); a later step reads the result of the one before it, where
+`users.id` is no longer a name (`ERR-CLOSED-STAGE-REFERENCE`).
 
 ### 13.2 Deduplicate
 

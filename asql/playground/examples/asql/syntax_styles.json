@@ -48,5 +48,10 @@
     "title": "CTE Styles",
     "desc": "stash as (preferred) vs WITH ... AS",
     "query": "from users  -- ASQL style: stash as creates inline CTEs\n  where status = \"active\"\n  group by country (# as total)\n  stash as by_country     -- Everything above becomes CTE \"by_country\"\n  order by -total;        -- Continue pipeline with the CTE\n\n-- SQL style WITH ... AS also works\nWITH active_users AS (\n  SELECT * FROM users WHERE status = \"active\"\n)\nSELECT country, COUNT(*) as total\nFROM active_users\nGROUP BY country"
+  },
+  {
+    "title": "Definitions",
+    "desc": "def names an expression once; calls expand at compile time on any warehouse",
+    "query": "-- def gives a formula a name. It is expanded into the query when it is\n-- compiled, so nothing is created in the warehouse.\n\ndef safe_divide(a, b) = a / nullif(b, 0)\ndef net(amount, discount) = amount - discount\n\nfrom orders\n  where net(amount, discount) > 0\n  group by region (\n    sum(net(amount, discount)) as net_revenue,\n    sum(discount) as discounts\n  )\n  extend safe_divide(discounts, net_revenue) as discount_rate\n  order by -net_revenue"
   }
 ]

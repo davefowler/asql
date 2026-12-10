@@ -1,17 +1,13 @@
-"""ASQL Function Registry - Single source of truth for all ASQL functions.
+"""Builders for the ASQL functions, and the meta keys passes read from nodes.
 
-This registry is used by:
-1. Parser - for function call syntax: days_since(col)
-2. Parser - for space notation: days since col
-3. Optimizer - for underscore aliases: days_since_col (schema-aware)
+`asql/stdlib/functions.py` registers these builders under their names; one
+registration serves the call (`days_since(col)`), the spoken form
+(`days since col`) and the underscore form (`days_since_col`).
 
-Each function is defined as a lambda that takes a single column expression
-and returns an AST expression.
-
-Factory Pattern:
-- Use module-level `build_*` functions that return callables
-- Factory takes the varying part (agg class, direction, unit)
-- Returns a builder function that takes `args` list
+Factory pattern:
+- Module-level `build_*` functions take the varying part (agg class,
+  direction, unit) and return a builder
+- The builder takes the parsed `args` list and returns the node
 - Follows SQLGlot's `build_extract_json_with_path` pattern
 """
 
@@ -24,6 +20,10 @@ import typing as t
 from sqlglot import exp
 from sqlglot.helper import seq_get
 
+from asql import date_differences
+from asql.core.diagnostics import ARGUMENT_COUNT
+from asql.errors import ASQLCompilationError
+
 # =============================================================================
 # FACTORY FUNCTIONS
 # =============================================================================
@@ -32,7 +32,12 @@ from sqlglot.helper import seq_get
 # =============================================================================
 
 
-def _build_date_diff(unit: str, from_col: bool = True) -> t.Callable[..., t.Any]:
+def whole_units(node: exp.DateDiff) -> exp.DateDiff:
+    """Mark a difference ASQL's own syntax built: whole elapsed units."""
+    return t.cast(exp.DateDiff, date_differences.mark(node, date_differences.WHOLE))
+
+
+def build_date_diff(unit: str, from_col: bool = True) -> t.Callable[..., t.Any]:
     """Build a date difference function.
 
     Args:
@@ -45,20 +50,146 @@ def _build_date_diff(unit: str, from_col: bool = True) -> t.Callable[..., t.Any]
         col = seq_get(args, 0)
         if from_col:
             # Time since: DATEDIFF(unit, col, CURRENT_TIMESTAMP)
-            return exp.DateDiff(
-                this=exp.CurrentTimestamp(),
-                expression=col,
-                unit=exp.Literal.string(unit),
+            return whole_units(
+                exp.DateDiff(
+                    this=exp.CurrentTimestamp(),
+                    expression=col,
+                    unit=exp.Literal.string(unit),
+                )
             )
         else:
             # Time until: DATEDIFF(unit, CURRENT_TIMESTAMP, col)
-            return exp.DateDiff(
-                this=col,
-                expression=exp.CurrentTimestamp(),
-                unit=exp.Literal.string(unit),
+            return whole_units(
+                exp.DateDiff(
+                    this=col,
+                    expression=exp.CurrentTimestamp(),
+                    unit=exp.Literal.string(unit),
+                )
             )
 
     return builder
+
+
+DATE_DIFF_UNITS = date_differences.DATE_DIFF_UNITS
+
+
+def _unit_argument(arg: t.Any, last: bool = False) -> tuple[str | None, int]:
+    """The unit an argument names (or None), and how surely it is a unit.
+
+    A string names a unit in any spelling sqlglot knows (`'days'`, `'dd'`),
+    and is nothing else (3). A bare word may also be a column: it names a unit
+    by its full name or plural (`day`, `months`; 2), and by an abbreviation
+    (`d`, `hh`; 1) only as the last argument, where ASQL puts the unit.
+    """
+    if isinstance(arg, exp.Literal):
+        unit = date_differences.date_diff_unit(arg.name) if arg.is_string else None
+        return unit, 3
+    bare = isinstance(arg, exp.Var) or (
+        isinstance(arg, exp.Column)
+        and not arg.table
+        and not (isinstance(arg.this, exp.Identifier) and arg.this.quoted)
+    )
+    if not bare:
+        return None, 0
+    unit = date_differences.date_diff_unit(arg.name, abbreviations=False)
+    if unit is None and last:
+        return date_differences.date_diff_unit(arg.name), 1
+    return unit, 2
+
+
+def _difference(end: t.Any, start: t.Any, unit: str) -> exp.DateDiff:
+    """Whole units in a unit ASQL defines; another unit (`quarter`) is the
+    target database's own count."""
+    node = exp.DateDiff(this=end, expression=start, unit=exp.var(unit))
+    if unit in DATE_DIFF_UNITS:
+        return whole_units(node)
+    return t.cast(exp.DateDiff, date_differences.mark(node, date_differences.TARGET))
+
+
+def build_two_date_diff(args: list[t.Any]) -> exp.DateDiff | None:
+    """`datediff(end, start, unit)`: whole units from start to end.
+
+    Also read: `datediff(end, start)` in days, and the unit first, as DuckDB
+    and Snowflake write it (`date_diff('day', start, end)`). Which form a call
+    is follows from where the unit stands; when both the first and the last
+    argument could be it, the call is refused rather than guessed at.
+    """
+    if len(args) == 2:
+        return whole_units(exp.DateDiff(this=args[0], expression=args[1]))
+    if len(args) != 3:
+        return None
+    first, second, third = args
+    first_unit, first_sure = _unit_argument(first)
+    third_unit, third_sure = _unit_argument(third, last=True)
+    if first_unit is not None and third_unit is not None:
+        # The surer one is the unit; two of a kind do not decide.
+        if first_sure == third_sure:
+            raise ASQLCompilationError(
+                f"`datediff({first.sql(dialect='asql')}, "
+                f"{second.sql(dialect='asql')}, {third.sql(dialect='asql')})` "
+                f"is ambiguous: both `{first.name}` and `{third.name}` name a "
+                "unit. Write the unit as a string, last "
+                "(`datediff(end, start, 'day')`) or first "
+                "(`datediff('day', start, end)`), and qualify a column that "
+                "is named like a unit with its table (`t.day`)."
+            )
+        if first_sure > third_sure:
+            third_unit = None
+        else:
+            first_unit = None
+    if third_unit is not None:
+        return _difference(first, second, third_unit)
+    if first_unit is not None:
+        return _difference(third, second, first_unit)
+    # Neither names a unit: compiled, the third argument would be dropped or
+    # printed where the target expects a date part.
+    raise ASQLCompilationError(
+        f"`datediff({first.sql(dialect='asql')}, {second.sql(dialect='asql')}, "
+        f"{third.sql(dialect='asql')})` names no unit. Write it last "
+        "(`datediff(end, start, day)`) or first (`datediff('day', start, "
+        "end)`): second, minute, hour, day, week, month or year for the "
+        "whole units elapsed; quarter, decade, century, millennium, "
+        "millisecond, microsecond and nanosecond are left to the database."
+    )
+
+
+# DuckDB's DATE_SUB agrees with ASQL's rule in these units. In months it
+# counts Jan 31 to Feb 29 as one (Feb 29 ends its month), which ASQL does not.
+_DATE_SUB_UNITS = frozenset({"SECOND", "MINUTE", "HOUR", "DAY", "WEEK"})
+
+
+def build_regexp_replace(args: list[t.Any]) -> exp.Expr:
+    """`regexp_replace(text, pattern, replacement[, 'flags'])`: every match
+    is replaced. A fourth argument that is text is the flags, as DuckDB and
+    PostgreSQL read it (sqlglot's default reads a start position there).
+    `g`, which those two write for "every match", is what the call means
+    already and is not kept: `'g'` reads back as the plain call and `'gi'`
+    as `'i'` (their generators add the one `g`). A number is a position."""
+    flags = args[3] if len(args) == 4 else None
+    if not (isinstance(flags, exp.Literal) and flags.is_string):
+        return exp.RegexpReplace.from_arg_list(args)
+    replaced = exp.RegexpReplace(this=args[0], expression=args[1], replacement=args[2])
+    others = flags.name.replace("g", "")
+    if others:
+        replaced.set("modifiers", exp.Literal.string(others))
+    return replaced
+
+
+def build_date_sub(args: list[t.Any]) -> exp.Expr:
+    """DuckDB's `date_sub('unit', start, end)` is the whole units elapsed,
+    which is what ASQL compiles a date difference to there for seconds to
+    weeks: read it back as one. In another unit it is kept as written. Any
+    other call, `date_sub('2024-03-01', 1, day)` included, is SQL's
+    DATE_SUB(date, amount, unit)."""
+    if len(args) == 3 and isinstance(args[0], exp.Literal) and args[0].is_string:
+        unit = date_differences.date_diff_unit(args[0].name)
+        if unit in _DATE_SUB_UNITS:
+            return whole_units(
+                exp.DateDiff(this=args[2], expression=args[1], unit=exp.var(unit))
+            )
+        if unit is not None:
+            return exp.Anonymous(this="DATE_SUB", expressions=args)
+    return exp.DateSub.from_arg_list(args)
 
 
 # Auto-alias names the node after the ASQL function written (`month(x)` →
@@ -66,20 +197,11 @@ def _build_date_diff(unit: str, from_col: bool = True) -> t.Callable[..., t.Any]
 # its `date_trunc_x` alias.
 ALIAS_FUNC_META = "asql_alias_func"
 
-# Like/ILike nodes built from `contains`, `starts with`, ... keep the written
-# operator here so SQL -> ASQL paths can spell it back instead of a LIKE pattern.
-STRING_OP_META = "asql_string_op"
-
 # The SELECT a `sample N` / `sample N per col` stage desugared into keeps the
 # written form here: {"size": "100", "per": <column expression> | None}.
 SAMPLE_META = "asql_sample"
 
-# Nodes built by an ASQL-only function (`days_since(x)`, `slugify(x)`,
-# `running_sum(x)`) keep the written call here as (name, [arg nodes]) so SQL -> ASQL
-# paths spell the call instead of its expansion.
-CALL_META = "asql_call"
-
-# `running_sum(x) over cohort`: the partition column written after a CALL_META
+# `running_sum(x) over cohort`: the partition column written after a function
 # call (the partition itself lives on the window the call expanded to).
 OVER_META = "asql_over"
 
@@ -88,24 +210,14 @@ OVER_META = "asql_over"
 COMPREHENSION_META = "asql_comprehension"
 
 
-def remember_call(name: str, args: list[t.Any], node: exp.Expr) -> exp.Expr:
-    """Tag `node` as the expansion of `name(*args)` (plain-expression args only)."""
-    if all(isinstance(a, exp.Expr) for a in args):
-        node.meta.setdefault(CALL_META, (name.lower(), [a.copy() for a in args]))
-    return node
+def _bucket_usage(problem: str, node: exp.Expr | None = None) -> ASQLCompilationError:
+    """`bucket` was called without boundaries it can compile; `problem` says how."""
+    from asql.stdlib.diagnostics.functions import BUCKET_USAGE
+
+    return ASQLCompilationError.from_code(BUCKET_USAGE, node=node, problem=problem)
 
 
-def _remember_calls(
-    registry: dict[str, t.Callable[..., t.Any]],
-) -> dict[str, t.Callable[..., t.Any]]:
-    def wrap(name: str, build: t.Callable[..., t.Any]) -> t.Callable[..., t.Any]:
-        def builder(args: list[t.Any], *rest: t.Any, **kwargs: t.Any) -> t.Any:
-            return remember_call(name, args, build(args, *rest, **kwargs))
-
-        return builder
-
-    return {name: wrap(name, build) for name, build in registry.items()}
-
+_TOO_FEW_BOUNDARIES = "fewer than two numeric boundaries were given ({count})"
 
 _TRUNC_UNITS = ("year", "quarter", "month", "day", "hour", "minute", "second")
 _TIMESTAMP_ONLY_UNITS = frozenset({"hour", "minute", "second"})
@@ -157,7 +269,7 @@ def _build_week(start: str | None) -> t.Callable[..., t.Any]:
 
     A bare `week` stays a placeholder with an empty start day; the parser
     resolves it from the `week_start` setting (see
-    asql.dialect.transforms.date_units).
+    asql.stdlib.rewrites.date_units).
     """
 
     def builder(args: list[t.Any]) -> exp.Expr:
@@ -193,7 +305,8 @@ def build_running_agg(
         safe: If True, wrap in COALESCE(..., 0) to return 0 instead of NULL
 
     Note: this builder emits the frame with no ORDER BY. The ordering is filled in
-    later by _resolve_running_window_order in transpile.py — it inherits the query's
+    later by `resolve_running_window_order`
+    (asql/stdlib/rewrites/window_order.py): it inherits the query's
     ORDER BY (or an explicit `over (...)`), and raises if there is none.
     """
 
@@ -224,7 +337,7 @@ def build_rolling_agg(
 
     The window size is the number of rows to include (current + preceding). Like the
     running aggregates, the ORDER BY is filled in later by
-    _resolve_running_window_order in transpile.py.
+    `resolve_running_window_order` (asql/stdlib/rewrites/window_order.py).
     """
 
     def _builder(args: list[t.Any]) -> exp.Expr | None:
@@ -233,14 +346,20 @@ def build_rolling_agg(
         if col is None:
             return None
 
-        # Calculate preceding rows: window_size - 1 (since current row is included)
-        if window_size and isinstance(window_size, exp.Literal):
-            try:
-                start = str(int(window_size.this) - 1)
-            except (ValueError, TypeError):
-                start = "UNBOUNDED"
-        else:
-            start = "UNBOUNDED"
+        # The window is the current row and the size - 1 rows before it.
+        if not (
+            isinstance(window_size, exp.Literal)
+            and window_size.is_int
+            and int(window_size.this) > 0
+        ):
+            from asql.stdlib.diagnostics.windows import ROLLING_WINDOW_SIZE
+
+            raise ASQLCompilationError.from_code(
+                ROLLING_WINDOW_SIZE,
+                node=window_size,
+                size=window_size.sql() if window_size is not None else "none",
+            )
+        start = str(int(window_size.this) - 1)
 
         spec = exp.WindowSpec(
             kind="ROWS",
@@ -307,214 +426,20 @@ def build_natural_agg(agg_class: type[exp.Expr]) -> t.Callable[..., t.Any]:
     return _builder
 
 
-# =============================================================================
-# ASQL FUNCTION REGISTRY
-# =============================================================================
-# All functions that support natural language syntax variants.
-# Format: 'FUNCTION_NAME': lambda that builds the expression
-#
-# This enables:
-#   - Function call: days_since(created_at)
-#   - Space notation: days since created_at
-#   - Underscore alias: days_since_created_at (via optimizer with schema)
-# =============================================================================
-
-ASQL_FUNCTION_REGISTRY: dict[str, t.Callable[..., t.Any]] = {
-    **DATE_TRUNC_FUNCS,
-    # -------------------------------------------------------------------------
-    # Date Difference - Time SINCE (past to now)
-    # Plural is primary, singular is alias (days_since, day_since)
-    # -------------------------------------------------------------------------
-    "DAYS_SINCE": _build_date_diff("day", from_col=True),
-    "DAY_SINCE": _build_date_diff("day", from_col=True),
-    "WEEKS_SINCE": _build_date_diff("week", from_col=True),
-    "WEEK_SINCE": _build_date_diff("week", from_col=True),
-    "MONTHS_SINCE": _build_date_diff("month", from_col=True),
-    "MONTH_SINCE": _build_date_diff("month", from_col=True),
-    "YEARS_SINCE": _build_date_diff("year", from_col=True),
-    "YEAR_SINCE": _build_date_diff("year", from_col=True),
-    "HOURS_SINCE": _build_date_diff("hour", from_col=True),
-    "HOUR_SINCE": _build_date_diff("hour", from_col=True),
-    "MINUTES_SINCE": _build_date_diff("minute", from_col=True),
-    "MINUTE_SINCE": _build_date_diff("minute", from_col=True),
-    "SECONDS_SINCE": _build_date_diff("second", from_col=True),
-    "SECOND_SINCE": _build_date_diff("second", from_col=True),
-    # -------------------------------------------------------------------------
-    # Date Difference - Time UNTIL (now to future)
-    # -------------------------------------------------------------------------
-    "DAYS_UNTIL": _build_date_diff("day", from_col=False),
-    "DAY_UNTIL": _build_date_diff("day", from_col=False),
-    "WEEKS_UNTIL": _build_date_diff("week", from_col=False),
-    "WEEK_UNTIL": _build_date_diff("week", from_col=False),
-    "MONTHS_UNTIL": _build_date_diff("month", from_col=False),
-    "MONTH_UNTIL": _build_date_diff("month", from_col=False),
-    "YEARS_UNTIL": _build_date_diff("year", from_col=False),
-    "YEAR_UNTIL": _build_date_diff("year", from_col=False),
-    "HOURS_UNTIL": _build_date_diff("hour", from_col=False),
-    "HOUR_UNTIL": _build_date_diff("hour", from_col=False),
-    "MINUTES_UNTIL": _build_date_diff("minute", from_col=False),
-    "MINUTE_UNTIL": _build_date_diff("minute", from_col=False),
-    "SECONDS_UNTIL": _build_date_diff("second", from_col=False),
-    "SECOND_UNTIL": _build_date_diff("second", from_col=False),
-    # -------------------------------------------------------------------------
-    # Running Aggregates (cumulative from start of window)
-    # SUM/TOTAL use safe=True (COALESCE to 0) - sum of nothing = 0 is intuitive
-    # AVG/MIN/MAX return NULL for empty windows - use ?? 0 if you want 0
-    # -------------------------------------------------------------------------
-    "RUNNING_SUM": build_running_agg(exp.Sum, safe=True),
-    "RUNNING_TOTAL": build_running_agg(exp.Sum, safe=True),  # alias
-    "RUNNING_AVG": build_running_agg(exp.Avg),
-    "RUNNING_AVERAGE": build_running_agg(exp.Avg),  # alias
-    "RUNNING_COUNT": build_running_agg(exp.Count),
-    "RUNNING_MIN": build_running_agg(exp.Min),
-    "RUNNING_MINIMUM": build_running_agg(exp.Min),  # alias
-    "RUNNING_MAX": build_running_agg(exp.Max),
-    "RUNNING_MAXIMUM": build_running_agg(exp.Max),  # alias
-    # -------------------------------------------------------------------------
-    # Rolling Aggregates (sliding window of N rows)
-    # SUM/TOTAL use safe=True (COALESCE to 0) - sum of nothing = 0 is intuitive
-    # AVG/MIN/MAX return NULL for empty windows - use ?? 0 if you want 0
-    # -------------------------------------------------------------------------
-    "ROLLING_SUM": build_rolling_agg(exp.Sum, safe=True),
-    "ROLLING_TOTAL": build_rolling_agg(exp.Sum, safe=True),  # alias
-    "ROLLING_AVG": build_rolling_agg(exp.Avg),
-    "ROLLING_AVERAGE": build_rolling_agg(exp.Avg),  # alias
-    "ROLLING_COUNT": build_rolling_agg(exp.Count),
-    "ROLLING_MIN": build_rolling_agg(exp.Min),
-    "ROLLING_MINIMUM": build_rolling_agg(exp.Min),  # alias
-    "ROLLING_MAX": build_rolling_agg(exp.Max),
-    "ROLLING_MAXIMUM": build_rolling_agg(exp.Max),  # alias
-    # -------------------------------------------------------------------------
-    # Fill Functions (propagate non-null values)
-    # -------------------------------------------------------------------------
-    "FILL_FORWARD": build_fill_function("forward"),
-    "FILL_BACKWARD": build_fill_function("backward"),
-    # -------------------------------------------------------------------------
-    # ArgMax/ArgMin (value at max/min of another column)
-    # SQLGlot has native exp.ArgMax/ArgMin
-    # Using dict.fromkeys() for multiple aliases (SQLGlot idiom)
-    # -------------------------------------------------------------------------
-    "ARG_MAX": exp.ArgMax.from_arg_list,
-    "ARGMAX": exp.ArgMax.from_arg_list,  # alias (no underscore)
-    "ARG_MIN": exp.ArgMin.from_arg_list,
-    "ARGMIN": exp.ArgMin.from_arg_list,  # alias (no underscore)
-}
-
-
-# =============================================================================
-# NATURAL SYNTAX: AGGREGATES
-# =============================================================================
-# These enable natural language syntax like "sum amount" → "SUM(amount)"
-# Uses build_natural_agg factory for cleaner, DRY code.
-#
-# Natural syntax = paren-free function calls where func precedes its argument.
-# =============================================================================
-
-
-ASQL_FUNCTION_REGISTRY = _remember_calls(ASQL_FUNCTION_REGISTRY)
-
-
-def _build_count_distinct(args: list[t.Any]) -> exp.Count:
+def build_count_distinct(args: list[t.Any]) -> exp.Count:
     """Build COUNT(DISTINCT col) for uniq function."""
+    if len(args) != 1:
+        # COUNT(DISTINCT a, b) means different things in different databases
+        # (and nothing in some): a second column is refused, not dropped.
+        raise ASQLCompilationError.from_code(
+            ARGUMENT_COUNT,
+            name="uniq",
+            wanted="1 argument",
+            parameters="column",
+            count=len(args),
+        )
     col = seq_get(args, 0)
     return exp.Count(this=exp.Distinct(expressions=[col] if col is not None else []))
-
-
-NATURAL_AGG_FUNCS: dict[str, t.Callable[[list[exp.Expr]], exp.Expr]] = {
-    # Aggregates with natural language aliases
-    "SUM": build_natural_agg(exp.Sum),
-    "TOTAL": build_natural_agg(exp.Sum),  # alias
-    "AVG": build_natural_agg(exp.Avg),
-    "AVERAGE": build_natural_agg(exp.Avg),  # alias
-    "COUNT": build_natural_agg(exp.Count),
-    "UNIQ": _build_count_distinct,  # uniq col → COUNT(DISTINCT col)
-    "MIN": build_natural_agg(exp.Min),
-    "MINIMUM": build_natural_agg(exp.Min),  # alias
-    "MAX": build_natural_agg(exp.Max),
-    "MAXIMUM": build_natural_agg(exp.Max),  # alias
-    **DATE_TRUNC_FUNCS,
-}
-
-
-# =============================================================================
-# NATURAL SYNTAX: DATE FUNCTIONS
-# =============================================================================
-# Patterns for "days since col" / "months until col" syntax in the parser.
-# Maps (unit, direction) → function name from ASQL_FUNCTION_REGISTRY.
-#
-# Natural syntax = paren-free function calls where func precedes its argument.
-# =============================================================================
-
-NATURAL_DATE_DIRECTIONS = frozenset({"since", "until"})
-
-NATURAL_DATE_UNITS = frozenset(
-    {
-        "day",
-        "days",
-        "week",
-        "weeks",
-        "month",
-        "months",
-        "year",
-        "years",
-        "hour",
-        "hours",
-        "minute",
-        "minutes",
-        "second",
-        "seconds",
-    }
-)
-
-
-def get_natural_date_function(unit: str, direction: str) -> str | None:
-    """Get the function name for natural date syntax like 'days since col'.
-
-    Args:
-        unit: Time unit ('day', 'days', 'week', etc.)
-        direction: 'since' or 'until'
-
-    Returns:
-        Function name like 'DAYS_SINCE' or None if not valid
-    """
-    if direction.lower() not in NATURAL_DATE_DIRECTIONS:
-        return None
-    if unit.lower() not in NATURAL_DATE_UNITS:
-        return None
-
-    # Normalize to singular base
-    unit_lower = unit.lower()
-    if unit_lower.endswith("s") and unit_lower not in ("seconds",):
-        # Remove trailing 's': days → day, months → month
-        singular = unit_lower[:-1]
-    else:
-        singular = unit_lower
-
-    # Handle 'seconds' specially
-    if unit_lower == "seconds":
-        singular = "second"
-
-    # Build function name with plural: DAY → DAYS_SINCE, MONTH → MONTHS_UNTIL
-    func_name = f"{singular.upper()}S_{direction.upper()}"
-
-    if func_name in ASQL_FUNCTION_REGISTRY:
-        return func_name
-
-    return None
-
-
-def get_natural_agg(func_name: str) -> t.Callable[..., t.Any] | None:
-    """Get the function builder for natural aggregate syntax.
-
-    Supports: sum, avg, count, min, max, year, month, day, etc.
-
-    Args:
-        func_name: Function name like 'sum', 'avg', etc.
-
-    Returns:
-        Function builder or None if not a natural aggregate
-    """
-    return NATURAL_AGG_FUNCS.get(func_name.upper())
 
 
 # =============================================================================
@@ -580,13 +505,23 @@ def _build_bucket_case(
     Last bucket includes upper bound: [lower, upper]
     """
     if len(boundaries) < 2:
-        # Return NULL for invalid boundaries
-        return exp.Null()
+        raise _bucket_usage(
+            _TOO_FEW_BOUNDARIES.format(count=len(boundaries)), input_expr
+        )
 
     num_bins = len(boundaries) - 1
 
-    # Generate labels if not provided
-    if not labels or len(labels) != num_bins:
+    if labels and len(labels) != num_bins:
+        from asql.stdlib.diagnostics.functions import BUCKET_LABEL_COUNT
+
+        raise ASQLCompilationError.from_code(
+            BUCKET_LABEL_COUNT,
+            node=input_expr,
+            boundaries=len(boundaries),
+            ranges=num_bins,
+            labels=len(labels),
+        )
+    if not labels:
         labels = []
         for i in range(num_bins):
             lower = boundaries[i]
@@ -638,7 +573,7 @@ def build_bucket(args: list[exp.Expr]) -> exp.Expr:
     """
     if len(args) < 2:
         # Invalid: need at least expr and boundaries/kwargs
-        return exp.Anonymous(this="bucket", expressions=args)
+        raise _bucket_usage("no boundaries were given", seq_get(args, 0))
 
     input_expr = args[0]
 
@@ -650,8 +585,13 @@ def build_bucket(args: list[exp.Expr]) -> exp.Expr:
         if isinstance(arg, exp.EQ):
             # Keyword argument: start=0, end=100, width=10
             key = arg.this.name.lower() if hasattr(arg.this, "name") else str(arg.this)
-            val = _extract_literal_value(arg.expression)
-            if key in ("start", "end", "width") and val is not None:
+            if key in ("start", "end", "width"):
+                val = _extract_literal_value(arg.expression)
+                if isinstance(val, str) or val is None:
+                    raise _bucket_usage(
+                        f"{key} is `{arg.expression.sql()}`, which is not a number",
+                        arg.expression,
+                    )
                 kwargs[key] = float(val)
         else:
             positional_args.append(arg)
@@ -663,7 +603,13 @@ def build_bucket(args: list[exp.Expr]) -> exp.Expr:
         width_val = kwargs["width"]
 
         if width_val <= 0:
-            return exp.Anonymous(this="bucket", expressions=args)
+            raise _bucket_usage(
+                f"width is {width_val:g}, which is not greater than zero", input_expr
+            )
+        if end_val < start_val:
+            raise _bucket_usage(
+                f"end ({end_val:g}) is less than start ({start_val:g})", input_expr
+            )
 
         # Generate boundaries from start, end, width
         boundaries: list[float | int | str] = []
@@ -685,16 +631,24 @@ def build_bucket(args: list[exp.Expr]) -> exp.Expr:
 
     # Handle boundary-based forms
     if not positional_args:
-        return exp.Anonymous(this="bucket", expressions=args)
+        raise _bucket_usage(
+            "neither a list of boundaries nor all of start, end and width "
+            "were given as numbers",
+            input_expr,
+        )
 
     # First positional should be boundaries array
     boundaries_arg = positional_args[0]
     if not isinstance(boundaries_arg, exp.Array):
-        return exp.Anonymous(this="bucket", expressions=args)
+        raise _bucket_usage(
+            f"`{boundaries_arg.sql()}` is not a list of boundaries", boundaries_arg
+        )
 
     boundaries = _extract_array_values(boundaries_arg)
     if len(boundaries) < 2:
-        return exp.Anonymous(this="bucket", expressions=args)
+        raise _bucket_usage(
+            _TOO_FEW_BOUNDARIES.format(count=len(boundaries)), boundaries_arg
+        )
 
     # Check for labels array (second positional)
     labels: list[str] | None = None

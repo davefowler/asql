@@ -40,13 +40,18 @@ const waitForVisualEditor = async (requireInitialized = false) => {
 };
 
 // ========== Global Error Handling ==========
-function showGlobalError(raw) {
+// `diagnostic` is the coded form of the error, when the server sent one.
+function showGlobalError(raw, diagnostic) {
     const errorDiv = document.getElementById('error');
     if (!errorDiv) return;
 
     // Simple error message extraction
     let simplified = raw;
-    if (typeof raw === 'string') {
+    if (diagnostic) {
+        const span = diagnostic.span;
+        const where = span ? ` (line ${span.line}, column ${span.column})` : '';
+        simplified = `${diagnostic.code}${where}: ${diagnostic.message}`;
+    } else if (typeof raw === 'string') {
         // Extract main error message, ignoring stack traces
         const match = raw.match(/^([^\n]+)/);
         simplified = match ? match[1] : raw;
@@ -66,6 +71,13 @@ function showGlobalError(raw) {
     message.textContent = simplified || 'Unknown error';
     errorDiv.appendChild(message);
 
+    if (diagnostic && diagnostic.fix) {
+        const fix = document.createElement('div');
+        fix.className = 'error-fix';
+        fix.textContent = diagnostic.fix;
+        errorDiv.appendChild(fix);
+    }
+
     if (raw && simplified && String(raw).trim() !== simplified) {
         const details = document.createElement('details');
         const summary = document.createElement('summary');
@@ -75,6 +87,39 @@ function showGlobalError(raw) {
         details.appendChild(summary);
         details.appendChild(pre);
         errorDiv.appendChild(details);
+    }
+}
+
+// Warnings the compiler returned with the SQL: code, message, fix, docs.
+function showWarnings(diagnostics) {
+    const errorDiv = document.getElementById('error');
+    if (!errorDiv) return;
+    errorDiv.className = 'warning warning-banner';
+    errorDiv.style.display = 'block';
+    errorDiv.textContent = '';
+    for (const diagnostic of diagnostics) {
+        const item = document.createElement('div');
+        item.className = 'warning-item';
+        const title = document.createElement('div');
+        title.className = 'warning-title';
+        const where = diagnostic.span ? ` (line ${diagnostic.span.line})` : '';
+        title.textContent = `${diagnostic.code}${where}: ${diagnostic.message}`;
+        item.appendChild(title);
+        if (diagnostic.fix) {
+            const fix = document.createElement('div');
+            fix.className = 'warning-fix';
+            fix.textContent = diagnostic.fix;
+            item.appendChild(fix);
+        }
+        if (diagnostic.docs_url) {
+            const link = document.createElement('a');
+            link.href = diagnostic.docs_url;
+            link.target = '_blank';
+            link.rel = 'noopener';
+            link.textContent = 'What this means';
+            item.appendChild(link);
+        }
+        errorDiv.appendChild(item);
     }
 }
 
@@ -114,25 +159,10 @@ let visualStylePreference = localStorage.getItem('asql_visual_style') || 'text';
 // Show columns preference (persisted in localStorage)
 let showColumnsPreference = localStorage.getItem('asql_show_columns') === 'true';
 
-const defaultSettings = {
-    compile: {
-        auto_spine: true,
-        week_start: 'monday',
-        relative_date_type: 'timestamp',
-        invent_join_keys: true,
-        passthrough_comments: true,
-        include_transpilation_comments: true
-    },
-    style: {
-        equality: 'single',
-        count: 'hash',
-        coalesce: 'operator',
-        descending: 'prefix',
-        cast: 'double_colon',
-        quotes: 'double',
-        function_shorthand: 'underscore'
-    }
-};
+// Defaults are the settings registry's, read from /api/settings-schema at
+// startup (applySettingsDefaults). Until they arrive, currentSettings holds
+// only the stored overrides, which is exactly what the requests send.
+const defaultSettings = { compile: {}, style: {} };
 
 // ========== Embedding Detection ==========
 const isEmbedded = window.ASQL_EMBEDDED || (window.parent !== window && window.parent.location.hostname === window.location.hostname);
@@ -296,12 +326,32 @@ async function fetchSettingsSchema() {
         const response = await fetch('/api/settings-schema');
         if (response.ok) {
             settingsSchemaCache = await response.json();
+            applySettingsDefaults(settingsSchemaCache);
             return settingsSchemaCache;
         }
     } catch (e) {
         console.warn('Failed to fetch settings schema:', e);
     }
     return null;
+}
+
+function applySettingsDefaults(schema) {
+    for (const category of ['compile', 'style']) {
+        const fields = (schema[category] && schema[category].fields) || [];
+        const known = new Set(fields.map(field => field.name));
+        for (const field of fields) {
+            defaultSettings[category][field.name] = field.default;
+            if (!(field.name in currentSettings[category])) {
+                currentSettings[category][field.name] = field.default;
+            }
+        }
+        // A stored override for a setting that no longer exists would be
+        // refused by the server on every request.
+        for (const name of Object.keys(currentSettings[category])) {
+            if (!known.has(name)) delete currentSettings[category][name];
+        }
+    }
+    updateSettingsButton();
 }
 
 async function renderSettingsForm() {
@@ -1022,7 +1072,7 @@ async function transpileInputToNewDialect(currentInput, newDialect) {
         const response = await fetch('/api/visual/parse', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ asql: asqlText })
+            body: JSON.stringify({ asql: asqlText, settings: getCompileSettings() })
         });
         const data = await response.json();
         if (data.success) {
@@ -1142,13 +1192,11 @@ function updateURL() {
 async function translateQuery() {
     const input = inputEditor.getValue();
     const errorDiv = document.getElementById('error');
-    const detectedDialectSpan = document.getElementById('detected-dialect');
 
     outputEditor.setValue('');
     errorDiv.style.display = 'none';
     errorDiv.className = '';
     errorDiv.textContent = '';
-    detectedDialectSpan.style.display = 'none';
 
     if (!input.trim()) return;
 
@@ -1173,8 +1221,15 @@ async function translateQuery() {
         return cleaned.trim();
     };
 
-    const showError = (raw) => {
-        const simplified = simplifyErrorMessage(raw);
+    // `diagnostic` is the coded form of the error, when the server sent one:
+    // its message leads, with the code and where in the query it points.
+    const showError = (raw, diagnostic) => {
+        let simplified = simplifyErrorMessage(raw);
+        if (diagnostic) {
+            const span = diagnostic.span;
+            const where = span ? ` (line ${span.line}, column ${span.column})` : '';
+            simplified = `${diagnostic.code}${where}: ${diagnostic.message}`;
+        }
         errorDiv.className = 'error error-banner';
         errorDiv.style.display = 'block';
         errorDiv.textContent = '';
@@ -1188,6 +1243,13 @@ async function translateQuery() {
         message.className = 'error-message';
         message.textContent = simplified || 'Unknown error';
         errorDiv.appendChild(message);
+
+        if (diagnostic && diagnostic.fix) {
+            const fix = document.createElement('div');
+            fix.className = 'error-fix';
+            fix.textContent = diagnostic.fix;
+            errorDiv.appendChild(fix);
+        }
 
         if (raw && simplified && String(raw).trim() !== simplified) {
             const details = document.createElement('details');
@@ -1214,7 +1276,7 @@ async function translateQuery() {
                 const response = await fetch('/api/visual/parse', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ asql: input })
+                    body: JSON.stringify({ asql: input, settings: getCompileSettings() })
                 });
 
                 if (!response.ok) {
@@ -1224,7 +1286,7 @@ async function translateQuery() {
 
                 const data = await response.json();
                 if (!data.success) {
-                    showError(data.error || 'Failed to parse ASQL');
+                    showError(data.error || 'Failed to parse ASQL', data.diagnostic);
                 } else {
                     // Show JSON in text editor
                     outputEditor.setValue(JSON.stringify(data.query, null, 2));
@@ -1250,7 +1312,7 @@ async function translateQuery() {
                             });
                             const compileData = await compileResponse.json();
                             if (!compileData.success) {
-                                showError(compileData.error || 'Failed to convert visual query');
+                                showError(compileData.error || 'Failed to convert visual query', compileData.diagnostic);
                                 return;
                             }
                             asqlInput = compileData.asql;
@@ -1278,28 +1340,17 @@ async function translateQuery() {
 
                 const data = await response.json();
                 if (data.error) {
-                    showError(data.error);
+                    showError(data.error, data.diagnostic);
                 } else if (data.sql) {
                     outputEditor.setValue(data.sql);
+                    if (data.diagnostics && data.diagnostics.length) {
+                        showWarnings(data.diagnostics);
+                    }
                     updateURL();
                 }
             }
         } else if (currentMode === 'sql-to-asql') {
-            let sourceDialect = fromDialect;
-
-            if (!sourceDialect) {
-                const detectResponse = await fetch('/api/detect-dialect', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ sql: input })
-                });
-                const detectData = await detectResponse.json();
-                if (detectData.dialect) {
-                    sourceDialect = detectData.dialect;
-                    detectedDialectSpan.textContent = `Detected: ${sourceDialect}`;
-                    detectedDialectSpan.style.display = 'inline';
-                }
-            }
+            const sourceDialect = fromDialect;
 
             // If output is visual-asql, use direct SQL -> Visual JSON conversion
             // This bypasses ASQL text intermediate and handles CTEs better
@@ -1312,7 +1363,7 @@ async function translateQuery() {
 
                 const parseData = await parseResponse.json();
                 if (!parseData.success) {
-                    showError(parseData.error || 'Failed to convert SQL to visual format');
+                    showError(parseData.error || 'Failed to convert SQL to visual format', parseData.diagnostic);
                 } else {
                     // Show JSON in text editor
                     outputEditor.setValue(JSON.stringify(parseData.query, null, 2));
@@ -1332,28 +1383,14 @@ async function translateQuery() {
 
                 const data = await response.json();
                 if (data.error) {
-                    showError(data.error);
+                    showError(data.error, data.diagnostic);
                 } else {
                     outputEditor.setValue(data.asql);
                     updateURL();
                 }
             }
         } else if (currentMode === 'sql-to-sql') {
-            let sourceDialect = fromDialect;
-
-            if (!sourceDialect) {
-                const detectResponse = await fetch('/api/detect-dialect', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ sql: input })
-                });
-                const detectData = await detectResponse.json();
-                if (detectData.dialect) {
-                    sourceDialect = detectData.dialect;
-                    detectedDialectSpan.textContent = `Detected: ${sourceDialect}`;
-                    detectedDialectSpan.style.display = 'inline';
-                }
-            }
+            const sourceDialect = fromDialect;
 
             const styleSettings = getStyleSettings();
             const reverseResponse = await fetch('/api/reverse-compile', {
@@ -1373,7 +1410,7 @@ async function translateQuery() {
 
                 const parseData = await parseResponse.json();
                 if (!parseData.success) {
-                    showError(parseData.error || 'Failed to convert SQL to visual format');
+                    showError(parseData.error || 'Failed to convert SQL to visual format', parseData.diagnostic);
                 } else {
                     // Show JSON in text editor
                     outputEditor.setValue(JSON.stringify(parseData.query, null, 2));
@@ -1387,7 +1424,7 @@ async function translateQuery() {
 
             const reverseData = await reverseResponse.json();
             if (reverseData.error) {
-                showError(reverseData.error);
+                showError(reverseData.error, reverseData.diagnostic);
                 return;
             }
 
@@ -1401,7 +1438,7 @@ async function translateQuery() {
 
             const compileData = await compileResponse.json();
             if (compileData.error) {
-                showError(compileData.error);
+                showError(compileData.error, compileData.diagnostic);
             } else {
                 outputEditor.setValue(compileData.sql);
                 updateURL();
@@ -1427,12 +1464,12 @@ async function translateQuery() {
                     const response = await fetch('/api/visual/parse', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ asql: input })
+                        body: JSON.stringify({ asql: input, settings: getCompileSettings() })
                     });
 
                     const data = await response.json();
                     if (!data.success) {
-                        showError(data.error || 'Failed to parse ASQL');
+                        showError(data.error || 'Failed to parse ASQL', data.diagnostic);
                     } else {
                         outputEditor.setValue(JSON.stringify(data.query, null, 2));
                         outputEditor.setOption('mode', 'application/json');
@@ -1456,7 +1493,7 @@ async function translateQuery() {
                             outputEditor.setOption('mode', 'text/x-asql');
                             updateURL();
                         } else {
-                            showError(data.error || 'Failed to convert to ASQL');
+                            showError(data.error || 'Failed to convert to ASQL', data.diagnostic);
                         }
                     } catch (e) {
                         showError('Invalid JSON: ' + e.message);
@@ -1708,6 +1745,7 @@ document.addEventListener('keydown', function(e) {
 
 // ========== Initialize ==========
 loadSettingsFromStorage();
+fetchSettingsSchema();
 
 document.addEventListener('DOMContentLoaded', function() {
     let modeCheckAttempts = 0;
@@ -2567,6 +2605,9 @@ function renderPipeStepContent(transform) {
             const count = transform.count || transform.limit || 0;
             const offset = transform.offset;
             let limitStr = `<span class="value-number">${count}</span>`;
+            if (transform.percent) {
+                limitStr += ` <span class="value-operator">percent</span>`;
+            }
             if (offset) {
                 limitStr += ` <span class="value-operator">offset</span> <span class="value-number">${offset}</span>`;
             }
@@ -2691,7 +2732,7 @@ function renderOutputBlockBody(transform) {
             return `${keyword('order by')} ${orders}`;
         }
         case 'limit':
-            return `${keyword('limit')} ${num(transform.count ?? 10)}`;
+            return `${keyword('limit')} ${num(transform.count ?? 10)}${transform.percent ? ' ' + keyword('percent') : ''}`;
         case 'offset':
             return `${keyword('offset')} ${num(transform.offset ?? 0)}`;
         case 'distinct':
@@ -2853,7 +2894,8 @@ const onVisualEditorChange = debounce(async () => {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     query,
-                    target_dialect: toDialect
+                    target_dialect: toDialect,
+                    settings: getCompileSettings()
                 })
             });
 
@@ -2900,10 +2942,14 @@ const onVisualEditorChange = debounce(async () => {
                     });
                 }
 
-                hideGlobalError();
+                if (data.diagnostics && data.diagnostics.length) {
+                    showWarnings(data.diagnostics);
+                } else {
+                    hideGlobalError();
+                }
                 updateURL();
             } else {
-                showGlobalError(data.error || 'Transpile failed');
+                showGlobalError(data.error || 'Transpile failed', data.diagnostic);
             }
         } catch (error) {
             console.error('Visual editor transpile error:', error);

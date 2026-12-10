@@ -1,0 +1,24 @@
+id: fanout-shipping-and-units
+tags: [fanout, join, group-by]
+task: >
+  For each customer, over their paid orders: the total shipping cost and
+  the total number of units bought (the sum of the order lines' quantity).
+  Shipping is charged once per order. Columns: customer id, total shipping,
+  total units.
+reference:
+  sql: |
+    SELECT o.customer_id, SUM(o.shipping_cost) AS shipping, SUM(u.units) AS units
+    FROM orders AS o
+    JOIN (
+      SELECT order_id, SUM(quantity) AS units FROM order_items GROUP BY order_id
+    ) AS u ON u.order_id = o.id
+    WHERE o.status = 'paid'
+    GROUP BY o.customer_id
+solution: |
+  from orders
+    & order_items
+    where orders.status = 'paid'
+    group by orders.customer_id (
+      sum(orders.shipping_cost) as shipping,
+      sum(order_items.quantity) as units
+    )

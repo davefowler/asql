@@ -30,11 +30,11 @@ Our ASQL extension currently provides:
 
 The TextMate grammar (`syntaxes/asql.tmLanguage.json`) highlights:
 
-- **Keywords**: `from`, `where`, `select`, `group by`, `order by`, `limit`, `join`, `with`
+- **Keywords**: `from`, `where`, `select`, `group by`, `order by`, `limit`, `join`, `stash`, and every other registered step
 - **Operators**: `==`, `!=`, `in`, `not in`, `and`, `or`, `not`
 - **Functions**: `sum()`, `avg()`, `count()`, `month()`, `year()`, etc.
 - **Literals**: Strings (`"..."`), numbers, booleans (`true`, `false`, `null`)
-- **Comments**: `#` line comments
+- **Comments**: `--` line comments and `/* */` blocks
 - **Special syntax**: `#` for COUNT shorthand, `-` prefix for descending sort
 
 ### 2. Code Snippets
@@ -46,14 +46,14 @@ Quick snippets for common ASQL patterns:
 | `from` | Basic FROM clause | `from ${1:table_name}` |
 | `fromwhere` | FROM with WHERE | `from ${1:table_name}\nwhere ${2:condition}` |
 | `groupby` | GROUP BY with COUNT | `group by ${1:column} ( # as ${2:count_name} )` |
-| `order by` | Sort descending | `order by -${1:column}` |
+| `orderby` | Sort descending | `order by -${1:column}` |
 | `query` | Complete pipeline | Full query template |
 
 ### 3. Language Configuration
 
 Configured in `language-configuration.json`:
 
-- **Comments**: `#` for line comments
+- **Comments**: `--` for line comments, `/* */` for blocks
 - **Brackets**: `()`, `[]`, `{}`
 - **Auto-closing**: Parentheses, brackets, quotes
 - **Word pattern**: Identifiers (alphanumeric + underscore)
@@ -113,10 +113,9 @@ vsce package
 
 ### Testing
 
-1. Open VS Code
-2. Press `F5` to launch Extension Development Host
-3. Create `.asql` file and test syntax highlighting
-4. Test snippets and language features
+1. Install the extension (see INSTALLATION.md)
+2. Create a `.asql` file and check the syntax highlighting
+3. Try the snippets and language features
 
 ### File Structure
 
@@ -144,9 +143,9 @@ vscode-extension/
 
 To improve the VS Code integration:
 
-1. **Syntax highlighting**: Edit `syntaxes/asql.tmLanguage.json`
+1. **Syntax highlighting**: the grammar is generated. Register the step, operator or function in `asql/stdlib/` and run `just vocabulary`; a test fails if `syntaxes/asql.tmLanguage.json` is edited by hand
 2. **Snippets**: Edit `snippets/asql.json`
 3. **Language config**: Edit `language-configuration.json`
 4. **Documentation**: Update README.md and this file
 
-See the main [ASQL repository](https://github.com/asql-lang/asql) for contribution guidelines.
+See the main [ASQL repository](https://github.com/davefowler/asql) for contribution guidelines.

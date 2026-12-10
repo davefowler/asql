@@ -4,10 +4,12 @@ Quick reference documentation for ASQL syntax, functions, and operators.
 
 ## Reference Pages
 
+- **[Cheat Sheet](cheatsheet.md)** — The language on one page, generated from the compiler
 - **[Functions](functions.md)** — Complete list of built-in functions
 - **[Operators](operators.md)** — All operators with examples
 - **[Keywords](keywords.md)** — Reserved keywords and their meanings
 - **[Auto-Aliasing](auto-aliasing.md)** — Automatic column naming for functions
+- **[Errors](errors.md)** and **[Warnings](warnings.md)** — Every coded error and warning, with its fix
 
 ## Quick Lookup
 

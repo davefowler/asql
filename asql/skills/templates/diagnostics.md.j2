@@ -1,0 +1,27 @@
+# ASQL errors and warnings
+
+```text
+error[ERR-CODE]: what is wrong, with the names from the query
+  Fix: what to write instead
+  At: line 3, column 31
+  Docs: https://analyticsql.com/reference/errors.html#err-code
+```
+
+An error stops the compile: there is no SQL. A warning comes with the SQL.
+With `--json` the same content is data: `diagnostics` holds the warnings and
+`diagnostic` the error, each with `code`, `message`, `fix` and `span`. In the
+messages below, `{name}` stands for a name from the query.
+
+Some errors have no code yet. Those are plain one-line messages that say
+what was expected.
+
+A warning can be silenced for one query with
+`SET ignore_diagnostics = 'WARN-CODE';` as its first line. An error cannot.
+
+## Errors
+
+{{ diagnostics("error") }}
+
+## Warnings
+
+{{ diagnostics("warning") }}

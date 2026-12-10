@@ -1,0 +1,44 @@
+# ASQL (Analytic SQL)
+
+> To write ASQL, in a shell: `uv tool install git+https://github.com/davefowler/asql && asql skill`. `asql skill` prints the language on one page for the installed version; the same page on the web is the [cheat sheet](https://analyticsql.com/reference/cheatsheet.md).
+
+ASQL is SQL written as a FROM-first pipeline: `from orders where status = 'paid' group by region (sum(amount) as revenue) order by -revenue`. The open-source `asql` package (Python, built on sqlglot) compiles it to DuckDB, Postgres, BigQuery, Snowflake and other dialects. `asql check query.asql --to DIALECT` says whether a query compiles; an error names what is wrong and what to write instead.
+
+Every page of this site is also served as Markdown: replace `.html` with `.md` in its address.
+
+## Start here
+
+- [Cheat sheet](https://analyticsql.com/reference/cheatsheet.md): the steps, operators, shorthand rule, `def`, the CLI and how to read an error, generated from the compiler
+- [Full documentation in one file](https://analyticsql.com/llms-full.txt): every page below, in order
+- [Quick start](https://analyticsql.com/quick_start.md): the language in ten minutes
+- [Examples](https://analyticsql.com/examples.md): complete queries with the SQL they compile to
+- [Coming from SQL](https://analyticsql.com/coming-from/sql.md): what moves where
+
+## The language
+
+- [Pipe basics](https://analyticsql.com/syntax/pipe.md): `from`, then one step after another
+- [Expressions and operators](https://analyticsql.com/syntax/expressions.md): `contains`, `??`, `::`, `when`
+- [Aggregations](https://analyticsql.com/syntax/aggregations.md): `group by keys ( aggregates )`, `#`, automatic column names
+- [Joins](https://analyticsql.com/syntax/joins.md): `&`, `&?`, `?&`, `?&?`, and joins inferred from the schema
+- [Dates and time](https://analyticsql.com/syntax/dates.md): `month(d)`, `7 days ago`, `days_since(d)`
+- [Window functions](https://analyticsql.com/syntax/window-functions.md): `per`, `running_sum`, `prior`
+- [CTEs](https://analyticsql.com/syntax/ctes.md): `stash as`
+- [Definitions](https://analyticsql.com/syntax/definitions.md): `def name(args) = ...`
+- [Function shorthand](https://analyticsql.com/concepts/shorthand.md): `sum(amount)`, `sum amount`, `sum_amount`
+- [Pipe semantics](https://analyticsql.com/concepts/pipe-semantics.md): what each step reads
+- [The fan-out problem](https://analyticsql.com/concepts/fanout.md): aggregates over joins, and what ASQL does about them
+
+## Reference
+
+- [Functions](https://analyticsql.com/reference/functions.md)
+- [Operators](https://analyticsql.com/reference/operators.md)
+- [Keywords](https://analyticsql.com/reference/keywords.md)
+- [Errors](https://analyticsql.com/reference/errors.md) and [warnings](https://analyticsql.com/reference/warnings.md): every code, with its fix
+- [Dialect limitations](https://analyticsql.com/dialect-limitations.md)
+- [Full specification](https://analyticsql.com/spec.md): long; read the cheat sheet first
+
+## Optional
+
+- [Integrating ASQL](https://analyticsql.com/integrating.md): the Python API, schemas, settings
+- [Extending ASQL](https://analyticsql.com/learn-more/plugins.md): plugins that add functions, steps, operators and diagnostics
+- [Source on GitHub](https://github.com/davefowler/asql)
