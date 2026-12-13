@@ -24,6 +24,7 @@ LAYERS = {
         "dialect_features",
         "expressions",
         "inflection",
+        "units",
     ),
     # The plugin framework and what is built on it alone.
     "framework": (
