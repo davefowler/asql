@@ -114,7 +114,7 @@ class TestTheConfigFile:
                 "style": {"indent": 4, "equality": "double"},
             }
         )
-        assert config.compile.region == "US"  # as written, until it is checked
+        assert config.compile.region == "US"  # as written: the compile lowers it
         assert config.compile.week_start == "sunday"
         assert config.style.indent == 4
         assert config.compile_kwargs() == {"region": "US", "week_start": "sunday"}
@@ -131,6 +131,24 @@ class TestTheConfigFile:
                     "style": {"indent": "wide"},
                 }
             )
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "compile: {week_strat: sunday}",
+            "compile: {week_start: tuesday}",
+            "compile: {alias_prefixes: num}",
+            "style: {week_start: sunday}",
+            "nope: 1",
+        ],
+    )
+    def test_an_error_in_a_file_names_the_file_once(self, tmp_path, body):
+        path = tmp_path / "asql.config.yaml"
+        path.write_text(body + "\n")
+        with pytest.raises(ValueError, match="config: ") as error:
+            ASQLConfig.load(path)
+        assert str(error.value).startswith(f"{path}: config: ")
+        assert str(error.value).count(str(path)) == 1
 
     def test_a_setting_under_the_wrong_section_says_where_it_goes(self):
         with pytest.raises(ValueError, match=r"style\.week_start.*compile\.week_start"):
@@ -266,6 +284,28 @@ class TestMerge:
         assert base.alias_prefixes == {"count": "num"}
         assert override.alias_prefixes == {"sum": "total"}
 
+    def test_over_unrelated_plugins_is_refused(self):
+        # Neither registry has the other's settings: there is none to read
+        # the result by. Whichever side holds a value, and with none given.
+        ours = REGISTRY.extended([REGION])
+        theirs = REGISTRY.extended([LABELS])
+        for one, other in (
+            ({}, {}),
+            ({"region": "us"}, {}),
+            ({}, {"labels": {"tax": "VAT"}}),
+        ):
+            a = CompileSettings.from_dict(one, registry=ours)
+            b = CompileSettings.from_dict(other, registry=theirs)
+            for first, second in ((a, b), (b, a)):
+                with pytest.raises(ValueError, match="over different plugins"):
+                    first.merge_with(second)
+        # Over one registry that has both, they merge.
+        both = REGISTRY.extended([REGION, LABELS])
+        merged = CompileSettings.from_dict({"region": "us"}, registry=both).merge_with(
+            CompileSettings.from_dict({"labels": {"tax": "VAT"}}, registry=both)
+        )
+        assert merged.given() == {"region": "us", "labels": {"tax": "VAT"}}
+
     def test_the_registry_of_either_side_is_kept(self):
         registry = REGISTRY.extended([REGION])
         plain = CompileSettings(week_start="sunday")
@@ -336,6 +376,15 @@ class TestTheTypedFields:
         )
         assert plugin.setting("anything").annotation == "Any"
         assert plugin.setting("tags", annotation="list[str]").annotation == "list[str]"
+
+
+def _named_labels() -> asql.Plugin:
+    plugin = asql.Plugin("named_labels")
+    plugin.setting("labels", {"tax": "Tax"})
+    return plugin
+
+
+NAMED_LABELS = _named_labels()
 
 
 QUERY = "from t group by a (count(b), sum(c))"
@@ -423,11 +472,107 @@ class TestAMappingSetting:
         assert "`SET week_start = ...`" in str(error.value)
         asql.transpile(f"SET week_start = 'sunday';\n{QUERY}")
 
-    def test_in_a_config_file_a_value_that_is_no_mapping_is_refused(self):
-        with pytest.raises(
-            ValueError, match=r"compile\.alias_prefixes: expected a mapping, got 5"
-        ):
-            ASQLConfig.from_dict({"compile": {"alias_prefixes": 5}})
+    def test_in_a_config_file_the_mapping_is_the_value_as_written(self):
+        # Not merged over the declared default: what a keyword argument
+        # and `ASQL(...)` do with the same mapping.
+        config = ASQLConfig.from_dict(
+            {
+                "plugins": ["tests.test_settings_registry:NAMED_LABELS"],
+                "compile": {"labels": {"net": "Net"}},
+            }
+        )
+        assert config.compile.labels == {"net": "Net"}
+        assert config.compile_kwargs() == {"labels": {"net": "Net"}}
+        dialect = asql.ASQL.with_plugins([NAMED_LABELS])(labels={"net": "Net"})
+        assert dialect.settings["labels"] == {"net": "Net"}
+        assert asql.ASQL.with_plugins([NAMED_LABELS])().settings["labels"] == {
+            "tax": "Tax"
+        }
+        # Inline, an entry goes on top of the mapping in force: the default.
+        dialect = asql.ASQL.with_plugins([NAMED_LABELS])()
+        dialect.parse("SET labels.net = 'Net'; from orders")
+        assert dialect.settings["labels"] == {"tax": "Tax", "net": "Net"}
+        assert NAMED_LABELS.settings[0].default == {"tax": "Tax"}
+
+    @pytest.mark.parametrize("value", ["num", 5, None, ["count"], True])
+    def test_a_value_that_is_no_mapping_is_refused_on_every_route(self, value):
+        said = "alias_prefixes.*must be a mapping"
+        with pytest.raises(ValueError, match=said):
+            asql.transpile(QUERY, alias_prefixes=value)
+        with pytest.raises(ValueError, match=said):
+            asql.ASQL(alias_prefixes=value)
+        with pytest.raises(ValueError, match=said):
+            asql.transpile(QUERY, **CompileSettings(alias_prefixes=value).given())
+        with pytest.raises(ValueError, match="compile.alias_prefixes.*" + said):
+            ASQLConfig.from_dict({"compile": {"alias_prefixes": value}})
+
+    @pytest.mark.parametrize("setting", ["alias_prefixes", "alias_templates"])
+    @pytest.mark.parametrize(
+        ("written", "value"), [("5", 5), ("1.5", 1.5), ("null", None), ("true", True)]
+    )
+    def test_an_entry_that_is_not_text_is_refused_on_every_route(
+        self, setting, written, value
+    ):
+        from asql.errors import ASQLSyntaxError
+
+        said = f"{setting}.count.*must be text"
+        with pytest.raises(ASQLSyntaxError, match="ERR-SETTING-VALUE") as error:
+            asql.transpile(f"SET {setting}.count = {written};\n{QUERY}")
+        assert f"{setting}.count" in str(error.value)
+        with pytest.raises(ValueError, match=said):
+            asql.transpile(QUERY, **{setting: {"count": value}})
+        with pytest.raises(ValueError, match=said):
+            asql.ASQL(**{setting: {"count": value}})
+        with pytest.raises(ValueError, match=said):
+            ASQLConfig.from_dict({"compile": {setting: {"count": value}}})
+        # In quotes it is text, whatever it says.
+        asql.transpile(f"SET {setting}.count = '{written}';\n{QUERY}")
+
+    def test_a_plugin_s_mapping_takes_what_its_declaration_says(self):
+        # `labels` is declared with `{}` and no annotation: any entry.
+        dialect = asql.ASQL.with_plugins([LABELS])(labels={"rate": 5})
+        dialect.parse("SET labels.depth = 3; SET labels.none = null; from orders")
+        assert dialect.settings["labels"] == {"rate": 5, "depth": 3, "none": None}
+        with pytest.raises(ValueError, match="labels.*must be a mapping"):
+            asql.ASQL.with_plugins([LABELS])(labels="tax")
+
+    @pytest.mark.parametrize(
+        ("path", "entry"),
+        [
+            ('alias_prefixes."sum"', "sum"),
+            ("`alias_prefixes`.sum", "sum"),
+            ("ALIAS_PREFIXES.SUM", "sum"),
+            ('alias_prefixes."Sum"', "Sum"),
+        ],
+    )
+    def test_a_quoted_part_of_the_path_is_the_name_in_the_quotes(self, path, entry):
+        dialect = asql.ASQL()
+        dialect.parse(f"SET {path} = 'total';\n{QUERY}")
+        assert dialect.settings["alias_prefixes"] == {entry: "total"}
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "alias_prefixes.count.x",
+            "alias_prefixes.a.b.c.d",
+            "alias_prefixes[1]",
+            "nope.count.x",
+        ],
+    )
+    def test_a_longer_path_names_no_setting(self, path):
+        from asql.errors import ASQLSyntaxError
+
+        with pytest.raises(ASQLSyntaxError, match="ERR-UNKNOWN-SETTING") as error:
+            asql.transpile(f"SET {path} = 'n';\n{QUERY}")
+        assert f"Unknown setting '{path}'" in str(error.value)
+
+    def test_the_alias_of_a_setting_is_named_as_it_was_written(self):
+        from asql.errors import ASQLSyntaxError
+
+        with pytest.raises(ASQLSyntaxError, match="ERR-SETTING-VALUE") as error:
+            asql.transpile(f"SET dialect.x = 'postgres';\n{QUERY}")
+        assert "`dialect` has no entries: write `SET dialect = ...`" in str(error.value)
+        asql.transpile(f"SET dialect = 'postgres';\n{QUERY}")
 
 
 class TestAnUnknownSettingIsRefused:
@@ -451,8 +596,17 @@ class TestAnUnknownSettingIsRefused:
             ASQLConfig.from_dict({"compile": {name: "n"}})
         with pytest.raises(ASQLSyntaxError, match="ERR-UNKNOWN-SETTING"):
             asql.transpile(f"SET {name} = 'n';\n{QUERY}")
-        with pytest.raises(ASQLSyntaxError, match="ERR-UNKNOWN-SETTING"):
+        with pytest.raises(ASQLSyntaxError, match=f"Unknown setting '{name}.count'"):
             asql.transpile(f"SET {name}.count = 'n';\n{QUERY}")
+
+    @pytest.mark.parametrize("name", ["week_strat", "count_alias_prefix", "schema"])
+    def test_by_the_playground(self, name):
+        from asql.playground.app import checked_settings
+
+        with pytest.raises(ValueError, match=f"Unknown setting '{name}'"):
+            checked_settings({name: "n"})
+        given = {"alias_prefixes": {"count": "num"}, "week_start": "sunday"}
+        assert checked_settings(given) == given
 
     def test_a_plugin_s_setting_without_the_plugin(self):
         with pytest.raises(ValueError, match="unknown setting `compile.labels`"):

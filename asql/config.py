@@ -209,8 +209,9 @@ class ASQLConfig:
 
         registry = config._registry()
         style = {**PRESETS[config.preset], **(data.get("style") or {})}
-        config._check(registry, "style", data.get("style") or {})
-        config._check(registry, "compile", data.get("compile") or {})
+        # `load` says which file.
+        _check(registry, "style", data.get("style") or {}, "config: ")
+        _check(registry, "compile", data.get("compile") or {}, "config: ")
         config.style = StyleConfig.from_dict(style, registry)
         config.compile = CompileSettings.from_dict(data.get("compile") or {}, registry)
         return config
@@ -226,39 +227,9 @@ class ASQLConfig:
         `from_dict` has done this for a file; this is for a config built or
         changed in Python."""
         registry = self._registry()
-        self._check(registry, "style", self.style.given())
-        self._check(registry, "compile", self.compile.given())
-
-    def _check(self, registry: Registry, section: str, values: dict[str, Any]) -> None:
         where = f"{self.path}: " if self.path else "config: "
-        for name, value in values.items():
-            declared = registry.settings.get(name)
-            if declared is None:
-                known = sorted(
-                    setting.name
-                    for setting in registry.settings.values()
-                    if setting.group == section and setting.name != "schema"
-                )
-                raise ValueError(
-                    f"{where}unknown setting `{section}.{name}`; the "
-                    f"{section} settings are {', '.join(known)}"
-                )
-            if declared.group != section:
-                raise ValueError(
-                    f"{where}`{section}.{name}` is a {declared.group} "
-                    f"setting: write it as `{declared.group}.{name}`"
-                )
-            if isinstance(declared.default, dict) and not isinstance(value, dict):
-                raise ValueError(
-                    f"{where}{section}.{name}: expected a mapping, got {value!r}"
-                )
-            try:
-                # Checked here, handed on as written: the compile it is
-                # given to applies the declaration (and a validator may
-                # return another value, which it must do once).
-                registry.normalize_setting(name, value)
-            except SettingError as error:
-                raise ValueError(f"{where}{section}.{name}: {error}") from None
+        _check(registry, "style", self.style.given(), where)
+        _check(registry, "compile", self.compile.given(), where)
 
     def compile_kwargs(self) -> dict[str, Any]:
         """The `compile:` section as keyword arguments for `asql.transpile()`:
@@ -286,3 +257,34 @@ class ASQLConfig:
             "compile": self.compile.to_dict(),
             "plugins": list(self.plugins),
         }
+
+
+def _check(
+    registry: Registry, section: str, values: dict[str, Any], where: str
+) -> None:
+    """Refuse a name `registry` does not declare for `section`, or a value
+    its declaration does not take, naming the key after `where`."""
+    for name, value in values.items():
+        declared = registry.settings.get(name)
+        if declared is None:
+            known = sorted(
+                setting.name
+                for setting in registry.settings.values()
+                if setting.group == section and setting.name != "schema"
+            )
+            raise ValueError(
+                f"{where}unknown setting `{section}.{name}`; the "
+                f"{section} settings are {', '.join(known)}"
+            )
+        if declared.group != section:
+            raise ValueError(
+                f"{where}`{section}.{name}` is a {declared.group} "
+                f"setting: write it as `{declared.group}.{name}`"
+            )
+        try:
+            # Checked here, handed on as written: the compile it is
+            # given to applies the declaration (and a validator may
+            # return another value, which it must do once).
+            registry.normalize_setting(name, value)
+        except SettingError as error:
+            raise ValueError(f"{where}{section}.{name}: {error}") from None

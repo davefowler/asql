@@ -55,7 +55,6 @@ class Setting:
     choices: tuple[str, ...] = ()
     boolean: bool = False
     group: Group = "compile"
-    inline: bool = True
     description: str = ""
     # How it is set, for generated documentation: `SET week_start = 'sunday'`.
     example: str = ""
@@ -100,6 +99,21 @@ class Setting:
         return value
 
     def _typed(self, value: t.Any) -> t.Any:
+        if isinstance(self.default, dict):
+            # A mapping, and of text where the declaration says so.
+            if not isinstance(value, dict):
+                raise SettingError(
+                    f"Invalid value for {self.name}: {value!r} - must be a "
+                    f"mapping, e.g. {{'name': 'value'}}"
+                )
+            if self.annotation == "dict[str, str]":
+                for entry, text in value.items():
+                    if not isinstance(text, str):
+                        raise SettingError(
+                            f"Invalid value for {self.name}.{entry}: {text!r} "
+                            "- must be text"
+                        )
+            return value
         if (
             isinstance(self.default, (int, float))
             and not isinstance(self.default, bool)

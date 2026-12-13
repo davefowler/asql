@@ -89,7 +89,12 @@ def _imported(path: pathlib.Path, typing: bool = True) -> list[tuple[str, int]]:
 
     def walk(node: ast.AST) -> None:
         if isinstance(node, ast.If) and "TYPE_CHECKING" in ast.unparse(node.test):
-            for child in [*(node.body if typing else ()), *node.orelse]:
+            # `if not TYPE_CHECKING:` runs its body; the plain form its `else`.
+            negated = isinstance(node.test, ast.UnaryOp)
+            runs, typed = (
+                (node.body, node.orelse) if negated else (node.orelse, node.body)
+            )
+            for child in [*runs, *(typed if typing else ())]:
                 walk(child)
             return
         names: list[str] = []
@@ -218,6 +223,11 @@ def test_the_walk_sees_local_relative_and_typing_imports(monkeypatch):
         "    from asql.stdlib.settings import plugin\n"
         "else:\n"
         "    import asql.schema\n"
+        "if not t.TYPE_CHECKING:\n"
+        "    def g():\n"
+        "        import asql.stdlib.syntax\n"
+        "else:\n"
+        "    import asql.stdlib.shapes\n"
         "def f():\n"
         "    import asql.stdlib.passes\n"
         "    from ..stdlib import steps\n"
@@ -229,11 +239,15 @@ def test_the_walk_sees_local_relative_and_typing_imports(monkeypatch):
         "asql.stdlib",
         "asql.core",
         "asql.schema",
+        "asql.stdlib.syntax",
         "asql.stdlib.passes",
         "asql.stdlib.steps",
     }
     assert {name for name, _ in _imported(path, typing=False)} == running
-    assert {name for name, _ in _imported(path)} == running | {"asql.stdlib.settings"}
+    assert {name for name, _ in _imported(path)} == running | {
+        "asql.stdlib.settings",
+        "asql.stdlib.shapes",
+    }
 
 
 def test_the_skeleton_is_given_its_language():
