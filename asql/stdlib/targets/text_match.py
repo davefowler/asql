@@ -15,6 +15,14 @@ that writes them as SQL, and `WAYS` the one table of what each target needs.
   `ESCAPE` clause, so there it is used for a text with a character to escape.
 - MySQL compares text by the column's collation, which ignores case by
   default: the value is cast to `BINARY`, so the comparison is of bytes.
+- Where the position function does not agree with `LIKE` (SQL Server's
+  CHARINDEX finds no empty text and its LEN drops trailing spaces; Oracle's
+  empty text is NULL), a column is matched with `LIKE` too, its wildcards
+  escaped with REPLACE.
+- A target with no entry gets the standard's own: `LIKE ... ESCAPE` and the
+  position function as sqlglot writes it for that dialect. The case rule is
+  then the standard's, which holds where the database's default collation
+  compares case.
 
 Not held: SQL Server compares by the column's collation too, and has no
 cast that changes it for every column; under its default collation the
@@ -44,6 +52,11 @@ class _Way:
     affixes: bool = False
     # Text is compared without case unless the value is binary.
     binary: bool = False
+    # Its position function and length agree with LIKE: an empty text is
+    # found at 1, and trailing spaces count.
+    position: bool = True
+    # The name of its position function, where sqlglot prints another.
+    position_function: str = ""
 
 
 WAYS = TargetTable(
@@ -54,21 +67,25 @@ WAYS = TargetTable(
             "postgres",
             "redshift",
             "snowflake",
-            "oracle",
             "trino",
             "presto",
             "athena",
             "spark",
             "databricks",
         ): _Way(),
-        # `[a-z]` is a set of characters there.
-        "tsql": _Way(wildcards="["),
+        # `[a-z]` is a set of characters there. CHARINDEX('', x) is 0 and
+        # LEN('b ') is 1 (Transact-SQL reference, CHARINDEX and LEN).
+        ("tsql", "fabric"): _Way(wildcards="[", position=False),
+        # '' is NULL there, so INSTR(x, '') is NULL where LIKE '%%' is true.
+        "oracle": _Way(position=False),
         "mysql": _Way(binary=True),
         "sqlite": _Way(like=False),
-        ("bigquery", "clickhouse"): _Way(escape=False, affixes=True),
+        # STRPOS(x, '') is 1; sqlglot prints INSTR, which takes more
+        # arguments and says less about an empty one.
+        "bigquery": _Way(escape=False, affixes=True, position_function="STRPOS"),
+        "clickhouse": _Way(escape=False, affixes=True),
     },
-    otherwise="write the pattern with `like`, which is passed on as it is: "
-    "`name like '%text%'`",
+    standard=_Way(),
 )
 
 _ESCAPE = "!"
@@ -120,6 +137,31 @@ def _like(
     return like
 
 
+def _like_escaped(
+    node: exp.Expr, text: exp.Expr, value: exp.Expr, way: _Way
+) -> exp.Expr:
+    """`text LIKE '%' || value || '%' ESCAPE '!'`, with the wildcards in
+    `value` escaped where it is evaluated."""
+    escaped = value
+    for char in _ESCAPE + _WILDCARDS + way.wildcards:
+        escaped = exp.func(
+            "REPLACE",
+            escaped,
+            exp.Literal.string(char),
+            exp.Literal.string(_ESCAPE + char),
+        )
+    before, after = _WRAPS[type(node)]
+    pattern = escaped
+    if before:
+        pattern = exp.DPipe(this=exp.Literal.string(before), expression=pattern)
+    if after:
+        pattern = exp.DPipe(this=pattern, expression=exp.Literal.string(after))
+    return exp.Escape(
+        this=exp.Like(this=text, expression=pattern),
+        expression=exp.Literal.string(_ESCAPE),
+    )
+
+
 def _by_position(
     node: exp.Expr, text: exp.Expr, value: exp.Expr, way: _Way
 ) -> exp.Expr:
@@ -141,7 +183,9 @@ def _by_position(
         )
     if way.binary:
         value = exp.cast(value, exp.DataType.Type.BINARY)
-    position = exp.StrPosition(this=text, substr=value)
+    position: exp.Expr = exp.StrPosition(this=text, substr=value)
+    if way.position_function:
+        position = exp.Anonymous(this=way.position_function, expressions=[text, value])
     if isinstance(node, exp.Contains):
         return exp.GT(this=position, expression=exp.Literal.number(0))
     return exp.EQ(this=position, expression=exp.Literal.number(1))
@@ -153,7 +197,9 @@ def write_text_matches(ast: exp.Expr, target: str) -> exp.Expr:
     for node in reversed(list(ast.find_all(*_WRAPS))):
         way = WAYS.of(target, node)
         text, value = node.this.copy(), node.expression.copy()
-        written = _like(node, text, value, way) or _by_position(node, text, value, way)
+        written = _like(node, text, value, way) or (
+            _by_position if way.position else _like_escaped
+        )(node, text, value, way)
         parent = node.parent
         if isinstance(parent, (exp.Binary, exp.Unary)) and not isinstance(
             parent, (exp.Connector, exp.Not, exp.Paren)

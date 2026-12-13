@@ -336,14 +336,17 @@ def _generate_alias(
     if vars_dict.get("distinct"):
         # `count(distinct id)` is not `count(id)`: the name says so.
         prefix = f"{prefix}_distinct"
-    if vars_dict.get("arg1"):
-        # prefix_col, or prefix_arg1_arg2... for several arguments
-        parts = [prefix]
-        i = 1
-        while f"arg{i}" in vars_dict and vars_dict[f"arg{i}"]:
-            parts.append(str(vars_dict[f"arg{i}"]))
-            i += 1
-        return "_".join(parts)
+    # prefix_col, or prefix_a_b for several: the arguments that are columns,
+    # in the order written. One that is not (`0`, `a + 1`, `'-'`) has no
+    # name to give and is left out: `coalesce(x, 0, y)` is `coalesce_x_y`.
+    named = []
+    i = 1
+    while f"arg{i}" in vars_dict:
+        if vars_dict[f"arg{i}"]:
+            named.append(str(vars_dict[f"arg{i}"]))
+        i += 1
+    if named:
+        return "_".join([prefix, *named])
 
     # No column name available (complex expression) - return None
     # User should provide explicit alias

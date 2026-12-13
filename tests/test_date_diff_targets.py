@@ -22,7 +22,7 @@ from asql import date_differences
 from asql.errors import ASQLCompilationError, ASQLDialectError
 from asql.stdlib.targets import date_diff
 
-TARGETS = ("duckdb", "postgres", "redshift", "snowflake", "bigquery", "mysql", "sqlite")
+TARGETS = tuple(sorted(date_diff.WHOLE_UNITS))
 UNITS = ("second", "minute", "hour", "day", "week", "month", "quarter", "year")
 DIRECTIONS = ("since", "until")
 SECONDS = {"minute": 60, "hour": 3600, "day": 86400, "week": 604800}
@@ -430,7 +430,15 @@ class TestRepeatedOperands:
         sql = _compile("datediff(coalesce(e, f), s + 1, month)", write)
         tree = sqlglot.parse_one(sql, read=write)
         coalesces = len(list(tree.find_all(exp.Coalesce)))
-        assert coalesces == {"mysql": 1, "postgres": 2, "sqlite": 6}.get(write, 7)
+        # Twice more where the months come from the year and month numbers.
+        numbered = ("athena", "presto", "trino", "spark", "databricks", "oracle")
+        expected = {
+            "mysql": 1,
+            "postgres": 2,
+            "sqlite": 6,
+            **dict.fromkeys(numbered, 8),
+        }
+        assert coalesces == expected.get(write, 7)
 
     @pytest.mark.parametrize("write", [*REPEATING, "postgres"])
     @pytest.mark.parametrize(

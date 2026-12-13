@@ -47,7 +47,12 @@ class Unit:
         months, which every target has an interval of."""
         if self.name == "quarter":
             months = decimal.Decimal(number) * self.months
-            return MONTH.interval(str(months.normalize()))
+            if months == months.to_integral_value():
+                months = months.to_integral_value()
+            # Never an exponent: `30`, not `3E+1`.
+            return MONTH.interval(format(months, "f"))
+        # A structured unit lets sqlglot write INTERVAL '7' DAY (BigQuery,
+        # MySQL, Trino) or INTERVAL '7 DAY' (PostgreSQL).
         return exp.Interval(this=exp.Literal.string(number), unit=exp.var(self.key))
 
 

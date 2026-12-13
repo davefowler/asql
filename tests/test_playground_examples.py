@@ -92,18 +92,6 @@ DIALECT_LIMITATIONS = {
             "Spine with Filters",
         )
     },
-    # `months_between` is the whole months elapsed, and no entry says how
-    # Spark or Trino counts them: refused, not left to their DATEDIFF.
-    **{
-        (dialect, example): f"no whole-unit date difference for {dialect}"
-        for dialect in ("spark", "trino")
-        for example in (
-            "User Retention Cohort",
-            "Revenue Cohort with Running Total",
-            "Retention with Period Filter",
-            "Segmented Cohorts",
-        )
-    },
     # Column operators limitations (generated) - see TODO above for Issue #80
     **{
         (dialect, example): f"Column operators not supported in {dialect}"

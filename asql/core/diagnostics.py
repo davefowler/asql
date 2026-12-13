@@ -466,8 +466,11 @@ TARGET_NOT_COVERED = DiagnosticDef(
         "another's date difference counts the boundaries crossed, a third "
         "rounds a cast where others truncate. For each such construct ASQL "
         "holds a table of how each target dialect does it. A dialect with "
-        "no entry in the table is refused: the SQL another database gets "
-        "could run there and return different rows."
+        "no entry gets the form the SQL standard defines, where there is "
+        "one (`LIKE ... ESCAPE`, `EXTRACT(MONTH FROM d)`). Where there is "
+        "none (a week number, a date difference, a regular expression) it "
+        "is refused: the SQL another database gets could run there and "
+        "return different rows."
     ),
 )
 

@@ -144,7 +144,13 @@ _compile(
 )
 _compile(
     "integer_casts",
-    lambda ast, ctx: scalars.round_integer_casts(ast, ctx.target or ""),
+    lambda ast, ctx: scalars.round_integer_casts(ast, ctx.target or "", ctx.schema),
+)
+_compile(
+    "round_decimals",
+    lambda ast, ctx: scalars.write_round_decimals(ast),
+    targets=["tsql", "fabric"],
+    after=["integer_casts"],
 )
 _compile(
     "left_and_right",

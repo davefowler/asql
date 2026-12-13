@@ -8,7 +8,8 @@
 - `day of week d`: 0 (Sunday) to 6, whatever the session's first day is.
 - `month(d)`, `week(d)`, ...: the start of the unit.
 
-A target that is not in the table is refused. Also here: the BigQuery
+A target that is not in the table gets the SQL standard's EXTRACT for the
+fields the standard has and is refused the rest. Also here: the BigQuery
 rewrites that need the type of a date, and spine week alignment.
 """
 
@@ -75,10 +76,10 @@ def _operand_type(node: exp.Expr) -> exp.DataType | None:
     return None
 
 
-def _types_on_copy(
-    stmt: exp.Expr, nodes: list[exp.Expr], schema: t.Any
+def types_on_copy(
+    stmt: exp.Expr, nodes: list[exp.Expr], schema: t.Any, dialect: str = "bigquery"
 ) -> list[exp.DataType | None]:
-    """BigQuery types of `nodes`, read from a column-qualified copy of `stmt`.
+    """`dialect`'s types of `nodes`, read from a column-qualified copy of `stmt`.
 
     Qualifying the copy lets sqlglot type bare columns while the emitted SQL
     keeps them as written; expanding its stars carries a table's types
@@ -89,11 +90,11 @@ def _types_on_copy(
     typed = stmt.copy()
     for node in nodes:
         del node.meta[_TYPED_ID]
-    sg_schema = to_sqlglot_schema(schema, dialect="bigquery")
+    sg_schema = to_sqlglot_schema(schema, dialect=dialect)
     # Unresolvable columns stay UNKNOWN.
     with contextlib.suppress(OptimizeError):
         qualify_columns(typed, schema=sg_schema or {}, expand_stars=True)
-    annotate_types(typed, schema=sg_schema, dialect="bigquery")
+    annotate_types(typed, schema=sg_schema, dialect=dialect)
     found = {
         node.meta[_TYPED_ID]: _operand_type(node)
         for node in typed.walk()
@@ -144,7 +145,7 @@ def transform_bigquery_relative_date_comparisons(
     types = dict(
         zip(
             (id(o) for o in others),
-            _types_on_copy(stmt, others, schema),
+            types_on_copy(stmt, others, schema),
             strict=True,
         )
     )
@@ -188,7 +189,7 @@ def transform_bigquery_calendar_intervals(stmt: exp.Expr, schema: t.Any) -> exp.
     if not targets:
         return stmt
 
-    operand_types = _types_on_copy(stmt, [node.this for node in targets], schema)
+    operand_types = types_on_copy(stmt, [node.this for node in targets], schema)
     for node, dtype in zip(targets, operand_types, strict=True):
         if dtype is not None and dtype.this in _CALENDAR_SAFE_TYPES:
             continue
@@ -266,10 +267,15 @@ def _extract(**renamed: str) -> Part:
     return part
 
 
-def _week_function(name: str, operand: exp.Expr) -> exp.Expr | None:
+def _named_functions(name: str, operand: exp.Expr) -> exp.Expr | None:
     """WEEKOFYEAR (MySQL) and toISOWeek (ClickHouse), as sqlglot spells
-    WeekOfYear for them: the ISO week. Their EXTRACT(WEEK) is not."""
-    return exp.WeekOfYear(this=operand) if name == "WEEK" else None
+    WeekOfYear for them: the ISO week. Their EXTRACT(WEEK) is not, and
+    their EXTRACT has no DOY: DAYOFYEAR and toDayOfYear."""
+    if name == "WEEK":
+        return exp.WeekOfYear(this=operand)
+    if name == "DOY":
+        return exp.DayOfYear(this=operand)
+    return None
 
 
 def _unknown_part(target: str, name: str, operand: exp.Expr) -> ASQLDialectError:
@@ -455,14 +461,24 @@ DATES: TargetTable[_Dates] = TargetTable(
             part=_extract(WEEK="WEEKISO"), day_of_week=_snowflake_day_of_week
         ),
         # WEEK(d) there is mode 0: weeks from Sunday, counted from 0.
-        "mysql": _Dates(part=_week_function),
-        "clickhouse": _Dates(part=_week_function),
+        "mysql": _Dates(part=_named_functions),
+        "clickhouse": _Dates(part=_named_functions),
         # DATEPART(WEEK) follows DATEFIRST and starts week 1 on January 1.
-        "tsql": _Dates(part=_extract(WEEK="ISO_WEEK"), day_of_week=_tsql_day_of_week),
+        ("tsql", "fabric"): _Dates(
+            part=_extract(WEEK="ISO_WEEK"), day_of_week=_tsql_day_of_week
+        ),
         "oracle": _Dates(part=_oracle_part, day_of_week=_oracle_day_of_week),
         "sqlite": _SQLITE,
     },
+    # EXTRACT of a field the SQL standard names, AT TIME ZONE, and a
+    # truncation as sqlglot writes it for the dialect (the standard has
+    # none, and a start of a month is the same date by any name).
+    standard=_Dates(part=_extract()),
 )
+# The fields of the standard's EXTRACT. The week, the day of the week and
+# of the year and the quarter are each database's own, so a target with no
+# entry is refused them.
+_STANDARD_FIELDS = frozenset({"YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND"})
 
 _PART_NAMES = {"DAYOFYEAR": "DOY", "DAYOFWEEK": "DOW", "WEEKOFYEAR": "WEEK"}
 _TRUNCATIONS = (exp.DateTrunc, exp.TimestampTrunc)
@@ -511,8 +527,13 @@ def write_date_parts(ast: exp.Expr, target: str) -> exp.Expr:
                 )
         elif isinstance(node, exp.Extract):
             name = node.name.upper()
-            written = dates.part(_PART_NAMES.get(name, name), node.expression.copy())
+            name = _PART_NAMES.get(name, name)
+            if target not in DATES and name not in _STANDARD_FIELDS:
+                raise DATES.refusal(target, node)
+            written = dates.part(name, node.expression.copy())
         elif isinstance(node, exp.DayOfWeek):
+            if target not in DATES:
+                raise DATES.refusal(target, node)
             if dates.day_of_week is not None:
                 written = dates.day_of_week(node.this.copy())
                 if not node.args.get("zero_based"):

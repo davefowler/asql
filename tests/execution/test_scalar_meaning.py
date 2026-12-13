@@ -89,6 +89,60 @@ def test_a_cast_to_an_integer_rounds() -> None:
     ]
 
 
+BIG = 2**53 + 1  # the first integer a double cannot hold
+WHOLE: Tables = {
+    "ids": (
+        {"id": "BIGINT", "code": "VARCHAR", "amount": "DOUBLE"},
+        [
+            (BIG, str(BIG), 2.7),
+            (-BIG, str(-BIG), -2.7),
+            (7, "7", 0.2),
+            (None, None, None),
+        ],
+    )
+}
+WHOLE_SCHEMA = Schema.from_dict(
+    {
+        "tables": {
+            "ids": {
+                "columns": [
+                    {"name": "id", "type": "BIGINT"},
+                    {"name": "code", "type": "VARCHAR"},
+                    {"name": "amount", "type": "DOUBLE"},
+                ]
+            }
+        }
+    }
+)
+
+
+@pytest.mark.parametrize("schema", [None, WHOLE_SCHEMA], ids=["untyped", "typed"])
+@pytest.mark.parametrize(
+    "written",
+    ["id::BIGINT", "(id + 0)::BIGINT", "code::BIGINT", "max(id, 0)::BIGINT"],
+)
+def test_a_cast_of_a_whole_value_keeps_every_digit(
+    schema: Schema | None, written: str
+) -> None:
+    """It was CAST(ROUND(id) AS INTEGER) on SQLite, whose ROUND returns a
+    double: 2^53 + 1 came back as 2^53. Text is cast as it is."""
+    settings = {"schema": schema} if schema else {}
+    rows = same_rows(
+        WHOLE,
+        f"from ids order by amount select {written} as v, amount::INT as w",
+        **settings,
+    )
+    assert rows == sorted(
+        [
+            (BIG if "max" not in written else BIG, 3),
+            (-BIG if "max" not in written else 0, -3),
+            (7, 0),
+            (None if "max" not in written else 0, None),
+        ],
+        key=repr,
+    )
+
+
 def test_slices_from_either_end() -> None:
     rows = same_rows(
         NUMBERS,

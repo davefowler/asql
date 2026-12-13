@@ -5,7 +5,7 @@ from __future__ import annotations
 CASES: dict[str, dict[str, object]] = {
     # A dialect no table of ASQL's says how to write the construct for.
     "ERR-TARGET-NOT-COVERED": {
-        "sql": "from users where name contains 'a'",
+        "sql": "from orders select week of year created_at as w",
         "write": "teradata",
     },
     "ERR-TARGET-NO-TIME-ZONES": {

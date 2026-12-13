@@ -217,11 +217,14 @@ from users where phone like "555-___-____"
 Where a database's `LIKE` does not mean this, it gets other SQL for the same answer:
 
 - **SQLite**'s `LIKE` ignores case: every form is written by position (`INSTR(name, 'pat') > 0`).
-- **BigQuery** and **ClickHouse** have no `ESCAPE` clause: a text with `%`, `_` or `\\` in it is found with `INSTR` / `position`, `STARTS_WITH` and `ENDS_WITH`.
+- **BigQuery** and **ClickHouse** have no `ESCAPE` clause: a text with `%`, `_` or `\\` in it is found with `STRPOS` / `position`, `STARTS_WITH` and `ENDS_WITH`.
 - **MySQL** compares text by the column's collation, which ignores case by default: the value is cast to `BINARY`, so the bytes are compared. (Text in a character set other than the connection's is then compared byte for byte.)
+- **SQL Server** and **Oracle** match a column with `LIKE` too, its wildcards escaped where it is evaluated (`name LIKE '%' + REPLACE(REPLACE(other, '!', '!!'), '%', '!%') ... + '%' ESCAPE '!'`): SQL Server's `CHARINDEX` finds no empty text and its `LEN` drops trailing spaces, and Oracle's empty text is NULL, so their position functions would disagree with the literal form.
 - **SQL Server** also compares by the column's collation, and ASQL does not override it: under a case-insensitive collation, `contains` ignores case there. This is the one target on which the case rule is not held.
 
-`like` and `ilike` are SQL's own: the pattern is passed to the database, wildcards, escapes and case rule included (SQLite's and MySQL's `LIKE` ignore case). A dialect not listed in `asql/stdlib/targets/text_match.py` is refused with `ERR-TARGET-NOT-COVERED`, where `like` still compiles.
+`like` and `ilike` are SQL's own: the pattern is passed to the database, wildcards, escapes and case rule included (SQLite's and MySQL's `LIKE` ignore case). A dialect not listed in `asql/stdlib/targets/text_match.py` gets the SQL standard's forms, `LIKE ... ESCAPE` and its position function: the case rule is then the standard's, which holds where the database's default collation compares case.
+
+SQL read from a database keeps its meaning: Snowflake's `REGEXP_LIKE` and `RLIKE`, which match the whole text, are written `text matches '^(?:pattern)$'`.
 
 #### Usage Examples
 
@@ -435,7 +438,11 @@ from orders
   where created_at::DATE = @2024-01-01
 ```
 
-**A cast to an integer rounds.** `2.7::INT` is 3 and `-2.7::INT` is -3 on every database; half goes away from zero (`2.5::INT` is 3) for a decimal. DuckDB, PostgreSQL, Snowflake, BigQuery, MySQL, Redshift, Oracle and Trino round in their own cast; SQLite, SQL Server, ClickHouse and Spark drop the fraction, so there the value is rounded first (`CAST(ROUND(price) AS INTEGER)`). To drop the fraction, say so: `floor(price)::INT`, `trunc(price)::INT`. Nothing is added around a value that already says how its fraction went (`round(x)::INT`, `floor(x)::INT`), a count, a condition, or text (`'42'::INT`, `code::TEXT::INT`); on ClickHouse, whose `round` does not take text, cast a text column that way. Not held equal: half of a binary floating-point number (`2.5::DOUBLE::INT` is 2 on DuckDB and PostgreSQL, which round such a half to even), and `try_cast`.
+**A cast to an integer rounds.** `2.7::INT` is 3 and `-2.7::INT` is -3 on every database; half goes away from zero (`2.5::INT` is 3) for a decimal. DuckDB, PostgreSQL, Snowflake, BigQuery, MySQL, Redshift, Oracle and Trino round in their own cast; SQLite, SQL Server, ClickHouse and Spark drop the fraction, so there a value that can have one is rounded first (`CAST(ROUND(price) AS INTEGER)`), and so it is for a dialect ASQL has no entry for, where `ROUND` is right whichever way the cast goes. To drop the fraction, say so: `floor(price)::INT`, `trunc(price)::INT`.
+
+Only a value that can have a fraction is rounded. A column the schema types as an integer or as text, an expression that is one (`id + 1`, `count(*)`, `'42'`, `code::TEXT`), and a value that already says how its fraction went (`round(x)::INT`, `floor(x)::INT`) are cast as they are: every digit of a `BIGINT` survives, and text is converted by the database's own rule. Where the type is not known, the form is one that is exact for an integer: SQL Server's, ClickHouse's and Spark's `ROUND` return an integer for an integer, and on SQLite, whose `ROUND` always returns a floating-point number, only a `REAL` is rounded (`CASE WHEN TYPEOF(x) = 'real' THEN ROUND(x) ELSE x END`). On ClickHouse, whose `round` does not take text, give the schema or cast a text column as text first (`code::TEXT::INT`). Not held equal: half of a binary floating-point number (`2.5::DOUBLE::INT` is 2 on DuckDB and PostgreSQL, which round such a half to even), the conversion of text that has a fraction, and `try_cast`.
+
+SQL read from a database whose cast drops the fraction (`asql.transpile(sql, read="sqlite", write="asql")`) is written `trunc(x)::INT`, which means there what it meant.
 
 **Precedence:**
 The `::` operator has high precedence (same as function calls), so it binds tightly:
@@ -717,7 +724,7 @@ ASQL automatically generates meaningful column names when functions are used wit
 
 **Pattern rules**:
 - Single-arg functions: `func(col)` → `func_col`
-- Multi-arg functions: `func(a, b)` → `func_a_b` (`coalesce(a, b)` → `coalesce_a_b`)
+- Multi-arg functions: `func(a, b)` → `func_a_b` (`coalesce(a, b)` → `coalesce_a_b`). The name is made of the arguments that are columns, in the order written; one that is not has no name to give and is left out (`coalesce(x, 0)` → `coalesce_x`, `coalesce(a + 1, b)` → `coalesce_b`, `round(price, 2)` → `round_price`). With no column among them there is no default name.
 - `distinct` is part of the name: `count(distinct id)` → `num_distinct_id` (so are `uniq(id)` and `## id`, which are the same count), `sum(distinct x)` → `sum_distinct_x`
 - The name is the function written: `first(x order by ...)` → `first_x`, `last(...)` → `last_x`, `max(a, b)` → `max_a_b`
 - Special cases: `count(*)` → `num`, `row_number()` → `row_num`
@@ -1454,7 +1461,7 @@ month_of_year(created_at)
 quarter_of_year(created_at)
 ```
 
-**The same number on every database.** `week of year` is the ISO 8601 week: weeks start on Monday and week 1 is the one with the year's first Thursday, so January 1 can be in week 52 or 53 and December 31 in week 1. It does not follow `week_start`, a database's own week numbering (MySQL's `WEEK()`, SQL Server's `DATEPART(week)` and BigQuery's `WEEK` count from Sunday) or a session setting (Snowflake's `WEEK_OF_YEAR_POLICY`): each target gets its ISO form (`EXTRACT(ISOWEEK ...)`, `WEEKISO`, `WEEKOFYEAR`, `DATEPART(ISO_WEEK, ...)`, `TO_CHAR(d, 'IW')`). `day of week` is 0 on Sunday whatever the session's first day is (SQL Server's `DATEFIRST`, Snowflake's `WEEK_START`, Oracle's territory). A dialect with no entry in `asql/stdlib/targets/date_parts.py` is refused (`ERR-TARGET-NOT-COVERED`).
+**The same number on every database.** `week of year` is the ISO 8601 week: weeks start on Monday and week 1 is the one with the year's first Thursday, so January 1 can be in week 52 or 53 and December 31 in week 1. It does not follow `week_start`, a database's own week numbering (MySQL's `WEEK()`, SQL Server's `DATEPART(week)` and BigQuery's `WEEK` count from Sunday) or a session setting (Snowflake's `WEEK_OF_YEAR_POLICY`): each target gets its ISO form (`EXTRACT(ISOWEEK ...)`, `WEEKISO`, `WEEKOFYEAR`, `DATEPART(ISO_WEEK, ...)`, `TO_CHAR(d, 'IW')`). `day of week` is 0 on Sunday whatever the session's first day is (SQL Server's `DATEFIRST`, Snowflake's `WEEK_START`, Oracle's territory). A dialect with no entry in `asql/stdlib/targets/date_parts.py` gets the SQL standard's `EXTRACT` for the fields the standard has (year, month, day, hour, minute, second) and is refused the week, the quarter and the days of the week and year (`ERR-TARGET-NOT-COVERED`), which every database numbers its own way. SQL read from a database whose week number is not the ISO week (BigQuery's `EXTRACT(WEEK ...)`, SQL Server's `DATEPART(week, ...)`, MySQL's `WEEK()`) has no ASQL spelling and is refused when written as ASQL.
 
 **Example usage:**
 ```asql
@@ -1597,7 +1604,7 @@ months_until_due_date
 
 #### What they count
 
-A date difference is the number of **whole units elapsed** from the earlier instant to the later one, and it is the same on DuckDB, PostgreSQL, Redshift, Snowflake, BigQuery, MySQL and SQLite. For any other target a date difference is refused (`ERR-TARGET-NOT-COVERED`): its own `DATEDIFF` may count the unit boundaries crossed, as SQL Server's and ClickHouse's do, and would return other numbers. `months_since(d)` for January 31, evaluated on February 1, is 0, not 1: a month has not passed. December 31 to January 1 is 0 years, and 36 hours is 1 day. A difference in the other direction is negative and truncates toward zero (36 hours back is -1 day).
+A date difference is the number of **whole units elapsed** from the earlier instant to the later one, and it is the same on DuckDB, PostgreSQL, Redshift, Snowflake, BigQuery, MySQL, SQLite, SQL Server, Oracle, ClickHouse, Trino (Presto, Athena), Spark and Databricks. For a dialect ASQL has no entry for, a date difference is refused (`ERR-TARGET-NOT-COVERED`): the SQL standard has none to fall back on, and a database's own `DATEDIFF` may count the unit boundaries crossed, as SQL Server's and ClickHouse's do. `months_since(d)` for January 31, evaluated on February 1, is 0, not 1: a month has not passed. December 31 to January 1 is 0 years, and 36 hours is 1 day. A difference in the other direction is negative and truncates toward zero (36 hours back is -1 day).
 
 - Seconds, minutes, hours, days and weeks come from the elapsed time: a day is 24 hours, a week is 7 days.
 - A month is complete once the later instant reaches the earlier one's day of the month and time of day. January 31 to February 29 is 0 months; to March 1 it is 1.

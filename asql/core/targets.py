@@ -25,6 +25,7 @@ from sqlglot import exp
 
 if t.TYPE_CHECKING:
     from asql.core.context import Context
+    from asql.errors import ASQLDialectError
 
 _B = t.TypeVar("_B")
 
@@ -105,17 +106,23 @@ class TargetTable(t.Generic[_B]):
         })
         WEEK_NUMBER.of(ctx.target, node)(operand)
 
-    A target that is not in the table is refused (`ERR-TARGET-NOT-COVERED`),
-    never given another's entry: what runs on one database can run on the
-    next and mean something else. `otherwise` is ASQL that needs no entry,
-    for the error to offer.
+    A target that is not in the table is never given another's entry: what
+    runs on one database can run on the next and mean something else. It
+    gets `standard`, the form that means this by the SQL standard, when the
+    table has one, and is refused (`ERR-TARGET-NOT-COVERED`) when it has
+    none. `otherwise` is ASQL that needs no entry, for the error to offer.
     """
 
     def __init__(
-        self, what: str, entries: t.Mapping[t.Any, _B], otherwise: str = ""
+        self,
+        what: str,
+        entries: t.Mapping[t.Any, _B],
+        otherwise: str = "",
+        standard: _B | None = None,
     ) -> None:
         self.what = what
         self.otherwise = otherwise
+        self.standard = standard
         self.entries = named_targets(entries)
 
     def __contains__(self, target: object) -> bool:
@@ -128,10 +135,18 @@ class TargetTable(t.Generic[_B]):
         """The entry of `target`, or the refusal."""
         if target in self.entries:
             return self.entries[t.cast(str, target)]
+        if self.standard is not None:
+            return self.standard
+        raise self.refusal(target, node)
+
+    def refusal(
+        self, target: str | None, node: exp.Expr | None = None
+    ) -> ASQLDialectError:
+        """The error for a target the table has nothing for."""
         from asql.core.diagnostics import TARGET_NOT_COVERED
         from asql.errors import ASQLDialectError
 
-        raise ASQLDialectError.from_code(
+        return ASQLDialectError.from_code(
             TARGET_NOT_COVERED,
             node=node,
             what=self.what,

@@ -190,5 +190,5 @@ def test_a_time_zone_is_refused_on_sqlite_with_what_to_write() -> None:
 
 def test_a_target_with_no_entry_is_refused() -> None:
     with pytest.raises(ASQLDialectError) as refused:
-        asql.transpile("from days select month(d) as m", write="teradata")
+        asql.transpile("from days select week of year d as w", write="teradata")
     assert refused.value.code == "ERR-TARGET-NOT-COVERED"

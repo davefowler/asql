@@ -7,7 +7,7 @@ import pytest
 
 import asql
 
-from .engines import Tables, normalized, same_rows
+from .engines import Tables, engines, normalized, run_sql, same_rows
 
 NAMES = [
     "alice",
@@ -21,17 +21,36 @@ NAMES = [
     "bang!",
     "br[a]cket",
     "a*b?c",
+    "ab ",
+    " ab",
+    "b ",
+    " ",
+    "ice ",
+    " Ice",
     "",
     None,
 ]
+PARTS = (
+    "_",
+    "%",
+    "ice",
+    "A",
+    "\\",
+    "!",
+    "[",
+    "*",
+    "b ",
+    " a",
+    " ",
+    "ice ",
+    "Ice",
+    "",
+    None,
+)
 TABLES: Tables = {
     "users": (
         {"id": "INT", "name": "VARCHAR", "part": "VARCHAR"},
-        [
-            (i, name, part)
-            for i, name in enumerate(NAMES)
-            for part in ("_", "%", "ice", "A", "\\", "!", "[", "*", "", None)
-        ],
+        [(i, name, part) for i, name in enumerate(NAMES) for part in PARTS],
     )
 }
 
@@ -71,6 +90,13 @@ VALUES = [
     "?",
     "%%",
     "e",
+    " ",
+    "b ",
+    " a",
+    "ice ",
+    "!!",
+    "!%",
+    "[a",
     "",
 ]
 
@@ -92,7 +118,7 @@ def test_a_column_is_matched_as_text(op: str) -> None:
         (
             (i, part)
             for i, name in enumerate(NAMES)
-            for part in ("_", "%", "ice", "A", "\\", "!", "[", "*", "")
+            for part in PARTS
             if _python(op, name, part)
         )
     )
@@ -137,3 +163,43 @@ def test_the_audit_counts() -> None:
 def test_a_plain_literal_is_a_plain_like() -> None:
     sql = asql.transpile("from users where name contains 'ice'", write="postgres")[0]
     assert sql == "SELECT * FROM users WHERE name LIKE '%ice%'"
+
+
+@pytest.mark.parametrize("op", OPERATORS)
+def test_a_literal_and_a_column_of_the_same_text_agree(op: str) -> None:
+    """Every (text, value) pair, the value once as a literal and once as a
+    column: the two forms are different SQL and one answer."""
+    for part in PARTS:
+        if part is None:
+            continue
+        literal = same_rows(
+            TABLES, f"from users where part = 'ice' and name {op} '{part}' select id"
+        )
+        column = same_rows(
+            TABLES,
+            f"from users where part = '{part}' and name {op} part select id",
+        )
+        assert literal == column, part
+
+
+@pytest.mark.parametrize("op", OPERATORS)
+@pytest.mark.parametrize("target", ["oracle", "tsql"])
+def test_the_escaped_like_of_a_column_finds_the_same_rows(op: str, target: str) -> None:
+    """SQL Server and Oracle match a column with LIKE and REPLACE. Neither
+    runs here, so the construction does: the one target-specific piece is
+    SQL Server's `+`, written `||`."""
+    sql = asql.transpile(
+        f"from users where name {op} part select id, part", write=target
+    )[0]
+    assert "REPLACE(" in sql
+    assert " ESCAPE '!'" in sql
+    sql = sql.replace(" + ", " || ")
+    expected = normalized(
+        (i, part)
+        for i, name in enumerate(NAMES)
+        for part in PARTS
+        if _python(op, name, part)
+    )
+    for engine in engines():
+        if engine != "sqlite":  # its LIKE ignores case
+            assert normalized(run_sql(engine, TABLES, sql)[1]) == expected, engine

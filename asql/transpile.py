@@ -203,6 +203,7 @@ def transpile_sql(
     dialect it was read from (`asql.date_differences`), which the ASQL
     printer keeps. Any other output is sqlglot's own, untouched."""
     from asql.dialect import ASQL
+    from asql.stdlib.targets.sources import keep_source_meanings
     from asql.visual_dialect import VisualASQL
 
     # As sqlglot.transpile chooses it.
@@ -218,7 +219,11 @@ def transpile_sql(
             **opts,
         )
     return [
-        writer.generate(mark_source_differences(tree, read), copy=False, **opts)
+        writer.generate(
+            keep_source_meanings(mark_source_differences(tree, read), read),
+            copy=False,
+            **opts,
+        )
         if tree
         else ""
         for tree in sqlglot.parse(sql, read, error_level=error_level)

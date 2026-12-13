@@ -759,7 +759,7 @@ The target dialect has no cast that returns NULL on failure. `try_cast(x as type
 
 ### ERR-TARGET-NOT-COVERED
 
-ASQL does not know how the target dialect does this. What a query means is the same on every database, and the SQL that gives that meaning is not: one database's `LIKE` ignores case, another's date difference counts the boundaries crossed, a third rounds a cast where others truncate. For each such construct ASQL holds a table of how each target dialect does it. A dialect with no entry in the table is refused: the SQL another database gets could run there and return different rows.
+ASQL does not know how the target dialect does this. What a query means is the same on every database, and the SQL that gives that meaning is not: one database's `LIKE` ignores case, another's date difference counts the boundaries crossed, a third rounds a cast where others truncate. For each such construct ASQL holds a table of how each target dialect does it. A dialect with no entry gets the form the SQL standard defines, where there is one (`LIKE ... ESCAPE`, `EXTRACT(MONTH FROM d)`). Where there is none (a week number, a date difference, a regular expression) it is refused: the SQL another database gets could run there and return different rows.
 
 - Message: {what} cannot be compiled for {target}: ASQL has an entry for how {known} do it, and none for {target}{otherwise}
 - Fix: Compile for one of {known}, or write that part so that it needs no entry, where the message says how.

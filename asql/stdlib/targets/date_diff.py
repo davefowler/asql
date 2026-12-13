@@ -302,10 +302,169 @@ def _postgres(unit: str, end: exp.Expr, start: exp.Expr) -> exp.Expr | None:
     return exp.cast(exp.func("TRUNC", elapsed), exp.DataType.Type.BIGINT)
 
 
+def _call(name: str, *args: exp.Expr | str) -> exp.Expr:
+    return exp.Anonymous(
+        this=name,
+        expressions=[
+            exp.Literal.string(arg) if isinstance(arg, str) else arg for arg in args
+        ],
+    )
+
+
+def _month_number(year: Unary, month: Unary) -> Binary:
+    """`(year(end) * 12 + month(end)) - (year(start) * 12 + month(start))`:
+    the month boundaries crossed, where no function of the target counts
+    them."""
+
+    def number(x: exp.Expr) -> exp.Expr:
+        return exp.paren(
+            exp.Add(
+                this=exp.Mul(this=year(x), expression=_number(12)),
+                expression=month(x),
+            )
+        )
+
+    return lambda end, start: exp.paren(
+        exp.Sub(this=number(end), expression=number(start))
+    )
+
+
+def _typed_division(dividend: exp.Expr, divisor: int) -> exp.Expr:
+    return exp.Div(this=dividend, expression=_number(divisor), typed=True)
+
+
+# Trino (and Presto, Athena): date_diff(unit, a, b) is in whole units, but
+# by adding months to the start with the day clamped, so Jan 31 to Feb 29 is
+# a month there; the months are counted here from the year and month
+# numbers. A DATE takes no 'second', so both sides are TIMESTAMPs; `/`
+# between BIGINTs is integer division, truncating toward zero (Trino
+# documentation, "Date and time functions" and "Mathematical operators").
+_TRINO = _Target(
+    seconds=lambda end, start: _native(
+        exp.DateDiff(
+            this=_timestamp(end), expression=_timestamp(start), unit=exp.var("SECOND")
+        )
+    ),
+    divide=_typed_division,
+    months=_month_number(
+        lambda x: exp.Year(this=x.copy()), lambda x: exp.Month(this=x.copy())
+    ),
+    in_month=lambda x: _native(
+        exp.DateDiff(
+            this=_timestamp(x),
+            expression=_date_trunc(
+                this=_timestamp(x), unit=exp.Literal.string("MONTH")
+            ),
+            unit=exp.var("MILLISECOND"),
+        )
+    ),
+    instant=_timestamp,
+)
+
+# SQL Server: DATEDIFF counts the datepart boundaries crossed (Transact-SQL
+# reference, DATEDIFF: "the count of the specified datepart boundaries
+# crossed"). In seconds that is the elapsed time; DATEDIFF_BIG, since an INT
+# of seconds overflows after 68 years. `/` between integers truncates toward
+# zero. The start of a month is DATEADD(MONTH, DATEDIFF(MONTH, 0, x), 0),
+# which every version has (DATETRUNC is 2022's).
+_TSQL = _Target(
+    seconds=lambda end, start: _call(
+        "DATEDIFF_BIG", exp.var("SECOND"), start.copy(), end.copy()
+    ),
+    divide=_typed_division,
+    months=_var_diff("MONTH"),
+    in_month=lambda x: _call(
+        "DATEDIFF_BIG",
+        exp.var("MILLISECOND"),
+        _call(
+            "DATEADD",
+            exp.var("MONTH"),
+            _call("DATEDIFF", exp.var("MONTH"), _number(0), x.copy()),
+            _number(0),
+        ),
+        x.copy(),
+    ),
+)
+
+# ClickHouse: dateDiff counts the unit boundaries crossed ("the count of the
+# specified unit boundaries crossed between the startdate and the enddate",
+# ClickHouse reference, dateDiff), which in seconds is the elapsed time;
+# intDiv truncates toward zero.
+_CLICKHOUSE = _Target(
+    seconds=_var_diff("SECOND"),
+    divide=lambda dividend, divisor: _call("intDiv", dividend, _number(divisor)),
+    months=_var_diff("MONTH"),
+    in_month=lambda x: _native(
+        exp.DateDiff(
+            this=x.copy(),
+            expression=_call("toStartOfMonth", x.copy()),
+            unit=exp.var("SECOND"),
+        )
+    ),
+)
+
+
+def _oracle_date(x: exp.Expr) -> exp.Expr:
+    return exp.cast(x.copy(), exp.DataType.Type.DATE)
+
+
+# Oracle has no date difference. A DATE there has a time of day, and one
+# DATE less another is the days between them as a NUMBER (Oracle Database
+# SQL Language Reference, "Datetime/Interval Arithmetic"): times 86400 and
+# rounded, the elapsed seconds. TRUNC(n) truncates toward zero, and
+# TRUNC(d, 'MM') is the start of the month.
+_ORACLE = _Target(
+    seconds=lambda end, start: exp.func(
+        "ROUND",
+        exp.Mul(
+            this=exp.paren(
+                exp.Sub(this=_oracle_date(end), expression=_oracle_date(start))
+            ),
+            expression=_number(86400),
+        ),
+    ),
+    divide=_truncated,
+    months=_month_number(
+        lambda x: exp.Extract(this=exp.var("YEAR"), expression=_oracle_date(x)),
+        lambda x: exp.Extract(this=exp.var("MONTH"), expression=_oracle_date(x)),
+    ),
+    in_month=lambda x: exp.paren(
+        exp.Sub(this=_oracle_date(x), expression=_call("TRUNC", _oracle_date(x), "MM"))
+    ),
+    instant=_oracle_date,
+)
+
+
+def _unix_timestamp(x: exp.Expr) -> exp.Expr:
+    return _call("UNIX_TIMESTAMP", x.copy())
+
+
+# Spark and Databricks: unix_timestamp(x) is x in whole seconds since 1970
+# for a date, a timestamp or text; `div` is integral division, truncating
+# toward zero; trunc(x, 'MM') is the first day of x's month (Spark SQL
+# built-in functions: unix_timestamp, div, trunc). Their DATEDIFF with a
+# unit is not relied on: months_between and datediff differ between them.
+_SPARK = _Target(
+    seconds=lambda end, start: exp.paren(
+        exp.Sub(this=_unix_timestamp(end), expression=_unix_timestamp(start))
+    ),
+    divide=_integer_division,
+    months=_month_number(
+        lambda x: exp.Year(this=x.copy()), lambda x: exp.Month(this=x.copy())
+    ),
+    in_month=lambda x: exp.paren(
+        exp.Sub(
+            this=_unix_timestamp(x),
+            expression=_unix_timestamp(_call("TRUNC", x.copy(), "MM")),
+        )
+    ),
+    instant=_timestamp,
+)
+
 # (unit, end, start) → the whole units elapsed, or None where the target's
 # own difference, as sqlglot prints it, is that already. A target that is
-# not here is refused: its DATEDIFF may count the boundaries crossed (SQL
-# Server's and ClickHouse's do), and nothing here has checked.
+# not here is refused: its DATEDIFF may count the boundaries crossed, and
+# the SQL standard has no date difference to fall back on.
 WHOLE_UNITS: TargetTable[t.Callable[[str, exp.Expr, exp.Expr], exp.Expr | None]] = (
     TargetTable(
         "A date difference in whole units",
@@ -317,6 +476,11 @@ WHOLE_UNITS: TargetTable[t.Callable[[str, exp.Expr, exp.Expr], exp.Expr | None]]
             "sqlite": _SQLITE.whole_units,
             "mysql": _mysql,
             "postgres": _postgres,
+            ("trino", "presto", "athena"): _TRINO.whole_units,
+            ("tsql", "fabric"): _TSQL.whole_units,
+            "clickhouse": _CLICKHOUSE.whole_units,
+            "oracle": _ORACLE.whole_units,
+            ("spark", "databricks"): _SPARK.whole_units,
         },
     )
 )
@@ -351,7 +515,7 @@ _VOLATILE_CALLS = frozenset(
 )
 
 
-def _why_not_repeatable(operand: exp.Expr) -> str | None:
+def why_not_repeatable(operand: exp.Expr) -> str | None:
     """Why an operand cannot be written more than once, or None if it can.
 
     A column, a literal, `now()` (one value per statement on every target)
@@ -374,7 +538,7 @@ def _why_not_repeatable(operand: exp.Expr) -> str | None:
 
 def _repeats(unit: str, target: str) -> bool:
     """Months and years are spelled with each operand several times over
-    (twice on PostgreSQL, six or seven times elsewhere; once on MySQL)."""
+    (twice on PostgreSQL, six to eight times elsewhere; once on MySQL)."""
     if unit not in CALENDAR_MONTHS or target == "mysql":
         return False
     return not (target == "postgres" and unit == "YEAR")
@@ -392,7 +556,7 @@ def _check_repeatable(unit: str, target: str, *operands: exp.Expr) -> int:
     is some seven times the SQL. Returns the depth reached."""
     depth = 1
     for operand in operands:
-        reason = _why_not_repeatable(operand)
+        reason = why_not_repeatable(operand)
         written = operand.sql(dialect="asql")
         if reason is not None:
             raise ASQLDialectError(

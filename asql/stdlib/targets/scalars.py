@@ -16,6 +16,8 @@ import typing as t
 from sqlglot import exp
 
 from asql.core.targets import TargetTable
+from asql.stdlib.targets.date_diff import why_not_repeatable
+from asql.stdlib.targets.date_parts import types_on_copy
 
 # -- greatest / least ----------------------------------------------------------
 
@@ -49,10 +51,49 @@ def ignore_null_extremes(ast: exp.Expr, target: str) -> exp.Expr:
 
 # -- casts to an integer -------------------------------------------------------
 
-# Whether a cast of a number with a fraction to an integer type rounds to
-# the nearest (2.7 → 3), by each database's reference; the others drop the
-# fraction (2.7 → 2). DuckDB, PostgreSQL and SQLite are executed in the tests.
-_CAST_ROUNDS = TargetTable(
+Rounded = t.Callable[[exp.Expr, bool], exp.Expr]
+
+
+def cast_rounds(operand: exp.Expr, floating: bool) -> exp.Expr:
+    """The target's own cast rounds to the nearest."""
+    return operand
+
+
+def _round(operand: exp.Expr, floating: bool) -> exp.Expr:
+    """ROUND returns an integer type for an integer argument (ClickHouse:
+    "for integer arguments ... returns the same type"; Spark: the result
+    type is the argument's for integral and decimal types), so a value that
+    has no fraction passes through whole."""
+    return exp.Round(this=operand)
+
+
+def _tsql_round(operand: exp.Expr, floating: bool) -> exp.Expr:
+    """ROUND(x, 0): SQL Server's takes the number of decimals, and returns
+    the argument's type for int, bigint and decimal (Transact-SQL reference,
+    ROUND, "Return types")."""
+    return exp.Round(this=operand, decimals=exp.Literal.number(0))
+
+
+def _sqlite_round(operand: exp.Expr, floating: bool) -> exp.Expr:
+    """SQLite's ROUND gives a floating-point value whatever it is given, and
+    an integer past 2^53 does not survive one: only a REAL is rounded. Text
+    and integers go to the cast as they did."""
+    rounded = exp.Round(this=operand)
+    if floating or why_not_repeatable(operand) is not None:
+        return rounded
+    is_real = exp.EQ(
+        this=exp.func("TYPEOF", operand.copy()), expression=exp.Literal.string("real")
+    )
+    return exp.Case().when(is_real, rounded).else_(operand.copy())
+
+
+# How a number with a fraction is made whole before a cast to an integer
+# type, where the cast itself would drop the fraction (2.7 → 2); the other
+# targets' casts round to the nearest (2.7 → 3), by each database's
+# reference. DuckDB, PostgreSQL and SQLite are executed in the tests. A
+# target with no entry gets ROUND, which is right whichever way its cast
+# goes.
+CAST_ROUNDS: TargetTable[Rounded] = TargetTable(
     "A cast to an integer",
     {
         (
@@ -66,14 +107,23 @@ _CAST_ROUNDS = TargetTable(
             "trino",
             "presto",
             "athena",
-        ): True,
-        ("sqlite", "tsql", "clickhouse", "spark", "databricks"): False,
+        ): cast_rounds,
+        "sqlite": _sqlite_round,
+        ("tsql", "fabric"): _tsql_round,
+        ("clickhouse", "spark", "databricks"): _round,
     },
-    otherwise="say how the fraction goes, which needs no entry: "
-    "`round(x)::INT`, `floor(x)::INT`",
+    standard=_round,
 )
 
 _TEXT_TYPES = exp.DataType.TEXT_TYPES
+_WHOLE_TYPES = (
+    *_TEXT_TYPES,
+    *exp.DataType.INTEGER_TYPES,
+    exp.DataType.Type.BOOLEAN,
+)
+# A DECIMAL column of SQLite can hold an integer past 2^53; a floating-point
+# value cannot hold one to lose.
+_FLOATING_TYPES = exp.DataType.FLOAT_TYPES
 
 
 def _is_whole_or_text(value: exp.Expr) -> bool:
@@ -83,7 +133,7 @@ def _is_whole_or_text(value: exp.Expr) -> bool:
     if isinstance(value, exp.Literal):
         return value.is_string or value.is_int
     if isinstance(value, (exp.Cast, exp.TryCast)):
-        return value.to.is_type(*_TEXT_TYPES, *exp.DataType.INTEGER_TYPES)
+        return value.to.is_type(*_WHOLE_TYPES)
     return isinstance(
         value,
         (
@@ -102,19 +152,45 @@ def _is_whole_or_text(value: exp.Expr) -> bool:
     )
 
 
-def round_integer_casts(ast: exp.Expr, target: str) -> exp.Expr:
+def integer_casts(ast: exp.Expr, trying: bool = False) -> list[exp.Cast]:
+    """The casts to an integer type of a value that may have a fraction;
+    with `trying`, TRY_CAST too."""
+    kinds = (exp.Cast, exp.TryCast) if trying else (exp.Cast,)
+    return [
+        node
+        for node in ast.find_all(exp.Cast)
+        if type(node) in kinds
+        and node.to.is_type(*exp.DataType.INTEGER_TYPES)
+        and not _is_whole_or_text(node.this)
+    ]
+
+
+def round_integer_casts(ast: exp.Expr, target: str, schema: t.Any = None) -> exp.Expr:
     """`x::INT` as `CAST(ROUND(x) AS INT)` where the target's cast would
-    drop the fraction."""
-    for node in list(ast.find_all(exp.Cast)):
-        if type(node) is not exp.Cast or not node.to.is_type(
-            *exp.DataType.INTEGER_TYPES
-        ):
+    drop the fraction, and `x` can have one: a column the schema types as an
+    integer or as text, or an expression that is one, is cast as it is."""
+    casts = integer_casts(ast)
+    if not casts:
+        return ast
+    rounded = CAST_ROUNDS.of(target)
+    if rounded is cast_rounds:
+        return ast
+    # Typed as DuckDB types them, whose functions mean what ASQL's do: to
+    # SQLite's annotator `random()` is its own integer RANDOM().
+    types = types_on_copy(ast, [node.this for node in casts], schema, "duckdb")
+    for node, kind in zip(casts, types, strict=True):
+        if kind is not None and kind.is_type(*_WHOLE_TYPES):
             continue
-        if _is_whole_or_text(node.this) or _CAST_ROUNDS.of(target, node):
-            continue
-        # SQL Server's ROUND takes the number of decimals.
-        decimals = exp.Literal.number(0) if target == "tsql" else None
-        node.set("this", exp.Round(this=node.this.copy(), decimals=decimals))
+        floating = kind is not None and kind.is_type(*_FLOATING_TYPES)
+        node.set("this", rounded(node.this.copy(), floating))
+    return ast
+
+
+def write_round_decimals(ast: exp.Expr) -> exp.Expr:
+    """`ROUND(x)` as `ROUND(x, 0)`: SQL Server's takes two arguments."""
+    for node in ast.find_all(exp.Round):
+        if node.args.get("decimals") is None:
+            node.set("decimals", exp.Literal.number(0))
     return ast
 
 
