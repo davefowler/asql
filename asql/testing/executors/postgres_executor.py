@@ -59,6 +59,8 @@ class PostgresExecutor(ExecutorBase):
     def execute(self, sql: str) -> list[tuple[Any, ...]]:
         with self.conn.cursor() as cur:
             cur.execute(sql)
+            if cur.description is None:
+                return []
             return list(cur.fetchall())
 
     def execute_and_fetch_columns(
