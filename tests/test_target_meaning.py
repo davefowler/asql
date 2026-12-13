@@ -331,6 +331,19 @@ def test_no_target_evaluates_a_value_twice(
         assert outcome == (None, 1)
 
 
+@pytest.mark.parametrize("target", ["trino", "presto", "athena"])
+def test_what_sqlglot_repeats_in_an_operand_is_not_the_forms(target: str) -> None:
+    """Trino has no RIGHT: sqlglot writes it with its argument twice. That
+    is the SQL the query wrote, and `contains` over it is one LIKE."""
+    sql = asql.transpile(
+        "from t select right(random()::text, 2) contains 'x' as v", write=target
+    )[0]
+    assert sql.count(" LIKE ") == 1
+    with pytest.raises(ASQLDialectError) as refused:
+        asql.transpile("from t select random()::text ends with b as v", write="duckdb")
+    assert refused.value.code == "ERR-TARGET-EVALUATES-TWICE"
+
+
 @pytest.mark.parametrize("write", ["asql", "visual_asql"])
 @pytest.mark.parametrize(
     "spelling", ["a ends with {v}::TEXT", "months_until({v})", "max({v}, a)"]

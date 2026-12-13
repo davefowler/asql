@@ -233,6 +233,9 @@ def _compile(
     sql: str, asql_dialect: t.Any, write: t.Any, pretty: bool
 ) -> CompileResult:
     """Parse ASQL, run the compile-stage passes, print for `write`."""
+    from asql.stdlib.targets.unsupported import refusal
+    from asql.stdlib.targets.written import unwritten
+
     # As given, before any inline SET: what the query is read with.
     read_with = dict(asql_dialect.settings)
     try:
@@ -282,6 +285,17 @@ def _compile(
             run_passes(ast.copy(), registry.passes, "compile", checking)
         else:
             ast = run_passes(ast, registry.passes, "compile", ctx)
+            left = unwritten(ast)
+            if left is not None:
+                # No pass wrote it for the target: said so, with a code,
+                # where sqlglot's generator would fail on a class it does
+                # not know.
+                raise refusal(
+                    ast,
+                    ctx_target,
+                    f"`{left.sql(dialect='asql')}`, which no pass wrote as "
+                    f"{ctx_target}'s SQL",
+                )
         try:
             results.append(
                 ast.sql(
@@ -291,8 +305,6 @@ def _compile(
         except UnsupportedError as error:
             # sqlglot would log this and print the query without the part the
             # target cannot express.
-            from asql.stdlib.targets.unsupported import refusal
-
             raise refusal(ast, ctx_target, str(error)) from error
 
     return CompileResult(results, list(getattr(asql_dialect, "diagnostics", ())))

@@ -11,6 +11,7 @@ changes as well. The SQL is parsed by the target's own grammar.
 
 from __future__ import annotations
 
+import functools
 import sys
 
 import pytest
@@ -201,6 +202,76 @@ def test_a_form_inside_another_is_written_as_each_is_alone(
         )
     )
     assert _without_parentheses(whole) == _without_parentheses(composed)
+
+
+# What an inner form may stand under before it is the outer one's operand:
+# each changes its type or its place in the tree.
+WRAPPERS = {
+    "a cast": "(({v})::INT)",
+    "and": "(({v}) and b)",
+    "a ternary": "(({v}) ? 1 : 0)",
+    "case": "(case when {v} then 1 else 0 end)",
+    "coalesce": "coalesce({v}, x)",
+    "a function": "abs({v})",
+    "a subquery": "(from u select {v} limit 1)",
+}
+
+
+@functools.cache
+def _compiled(written: str, target: str) -> str:
+    """The SQL of the expression, or the code it is refused with."""
+    try:
+        return _expression(written, target)
+    except ASQLDialectError as refused:
+        return refused.code or "ERR-"
+
+
+def _is_refusal(outcome: str) -> bool:
+    return outcome.startswith("ERR-")
+
+
+@pytest.mark.parametrize("target", EVERY_LISTED_TARGET)
+@pytest.mark.parametrize("wrapper", sorted(WRAPPERS))
+@pytest.mark.parametrize("inner", INNER)
+@pytest.mark.parametrize("outer", OUTER)
+def test_a_form_under_a_wrapper_inside_another_is_written(
+    outer: str, inner: str, wrapper: str, target: str
+) -> None:
+    """Every outer form over every inner one under every wrapper, on every
+    listed target: SQL the target's grammar parses, with every form written
+    (a class of ASQL's left in the tree is a refusal, so compiling says
+    there is none). It is refused only where the outer form with a column
+    under the same wrapper is (a subquery it would run twice, a target
+    with no entry) or the inner form alone is, and with that code."""
+    wrapped = WRAPPERS[wrapper]
+    whole = _compiled(outer.format(v=wrapped.format(v=inner)), target)
+    expected = {
+        code
+        for code in (
+            _compiled(outer.format(v=wrapped.format(v="zz")), target),
+            _compiled(inner, target),
+        )
+        if _is_refusal(code)
+    }
+    if expected:
+        assert whole in expected
+        return
+    assert not _is_refusal(whole), whole
+    sqlglot.parse_one(whole, read=target)
+
+
+def test_a_form_no_pass_wrote_is_refused_with_a_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The guard behind every pass: were one to leave a form of ASQL's in
+    the tree, the query is refused by name, not by sqlglot's generator."""
+    from asql.stdlib.targets import text_match
+
+    monkeypatch.setattr(text_match, "write_text_matches", lambda ast, *_: ast)
+    with pytest.raises(ASQLDialectError) as refused:
+        asql.transpile("from t select a contains b as v", write="duckdb")
+    assert refused.value.code == "ERR-TARGET-UNSUPPORTED"
+    assert "`a contains b`" in str(refused.value)
 
 
 # -- an operand that is not text -----------------------------------------------

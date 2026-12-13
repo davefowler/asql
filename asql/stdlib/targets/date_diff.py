@@ -523,7 +523,8 @@ def transform_whole_unit_differences(ast: exp.Expr, target: str) -> exp.Expr:
     Innermost first: a difference inside another's operand is rewritten
     before the outer one copies that operand into its own SQL.
     """
-    for node in written.each(ast, exp.DateDiff):
+
+    def step(ast: exp.Expr, node: exp.Expr) -> exp.Expr:
         assert isinstance(node, exp.DateDiff)
         unit = unit_of(node)
         end, start = node.this, node.expression
@@ -531,12 +532,12 @@ def transform_whole_unit_differences(ast: exp.Expr, target: str) -> exp.Expr:
         depth = 0
         if unit not in UNITS:
             if target != "mysql" or node.args.get("unit") is None:
-                continue
+                return ast
             # sqlglot's MySQL DATEDIFF(a, b) is days whatever the unit;
             # TIMESTAMPDIFF takes one.
             spelled = _mysql(unit, end, start)
         elif is_native(node):
-            continue
+            return ast
         else:
             whole_units = WHOLE_UNITS.of(target, node)
             if _repeats(unit, target):
@@ -548,8 +549,8 @@ def transform_whole_unit_differences(ast: exp.Expr, target: str) -> exp.Expr:
             # however sqlglot spells it.
             _native(node)
             node.meta[_DEPTH_META] = depth
-            ast = written.put(ast, node, node, what, target)
-            continue
+            return written.put(ast, node, node, what, target)
         spelled.meta[_DEPTH_META] = depth
-        ast = written.put(ast, node, spelled, what, target)
-    return ast
+        return written.put(ast, node, spelled, what, target)
+
+    return written.each(ast, (exp.DateDiff,), step)

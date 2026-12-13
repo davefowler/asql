@@ -239,41 +239,55 @@ def _by_position(
     return exp.EQ(this=position, expression=exp.Literal.number(1))
 
 
-def _cast_what_is_not_text(
-    ast: exp.Expr, nodes: list[exp.Expr], schema: t.Any, target: str
-) -> None:
+# On an operand known to be something other than text.
+_NOT_TEXT = "asql_not_text"
+
+
+def _mark_what_is_not_text(ast: exp.Expr, schema: t.Any) -> None:
     """`zip contains 94`: an operand known to be something other than text
-    (a number written out, a column the schema types) is cast to text, which
-    is what the match is of. One whose type is not known stays as written,
-    and so does every one on a target whose text type is not in `WAYS`."""
-    text = WAYS.of(target, nodes[0]).text
-    if text is None:
-        return
-    kind_of_text = exp.DataType.build(text, dialect=target)
+    (a number written out, a column the schema types) is marked, to be cast
+    to text, which is what the match is of, when its match is written. One
+    whose type is not known stays as written. The tree is not changed here:
+    it is typed once, as the query wrote it."""
     operands = [
         side.this if isinstance(side, exp.Lower) else side
-        for node in nodes
+        for node in ast.find_all(*_WRAPS)
         for side in (node.this, node.expression)
     ]
     for operand, kind in zip(
         operands, types_on_copy(ast, operands, schema, "duckdb"), strict=True
     ):
         if kind is not None and not kind.is_type(*exp.DataType.TEXT_TYPES, "null"):
-            operand.replace(exp.cast(operand.copy(), kind_of_text.copy()))
+            operand.meta[_NOT_TEXT] = True
+
+
+def _as_text(side: exp.Expr, way: _Way, target: str) -> exp.Expr:
+    """A copy of one side of a match, cast to the target's text type where
+    it is marked as not text and the target has a type to cast to."""
+    side = side.copy()
+    operand = side.this if isinstance(side, exp.Lower) else side
+    if way.text is None or not operand.meta.pop(_NOT_TEXT, False):
+        return side
+    cast = exp.cast(operand.copy(), exp.DataType.build(way.text, dialect=target))
+    if operand is side:
+        return cast
+    operand.replace(cast)
+    return side
 
 
 def write_text_matches(ast: exp.Expr, target: str, schema: t.Any = None) -> exp.Expr:
     """`ast` with every text match written as `target`'s SQL."""
-    # Innermost first: an operand may hold a match of its own.
-    nodes = list(written.each(ast, *_WRAPS))
-    if not nodes:
+    if ast.find(*_WRAPS) is None:
         return ast
-    _cast_what_is_not_text(ast, nodes, schema, target)
-    for node in nodes:
+    _mark_what_is_not_text(ast, schema)
+
+    def step(ast: exp.Expr, node: exp.Expr) -> exp.Expr:
         way = WAYS.of(target, node)
-        text, value = node.this.copy(), node.expression.copy()
+        text = _as_text(node.this, way, target)
+        value = _as_text(node.expression, way, target)
         match = _like(node, text, value, way) or (
             _by_position if way.position else _like_escaped
         )(node, text, value, way)
-        ast = written.put(ast, node, match, WAYS.what, target)
-    return ast
+        return written.put(ast, node, match, WAYS.what, target)
+
+    return written.each(ast, tuple(_WRAPS), step)

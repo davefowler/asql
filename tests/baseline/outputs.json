@@ -993,7 +993,7 @@
    "SELECT * FROM users WHERE REGEXP_CONTAINS(name, '^J.*')"
   ],
   "mysql": [
-   "SELECT * FROM users WHERE REGEXP_LIKE(name, '^J.*')"
+   "SELECT * FROM users WHERE REGEXP_LIKE(name, '^J.*', 'c')"
   ],
   "asql<-duckdb": [
    "from users\nwhere REGEXP_LIKE(name, '^J.*')"

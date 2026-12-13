@@ -138,7 +138,7 @@ def test_not_is_the_other_rows_that_have_a_value(op: str) -> None:
     assert same_rows(TABLES, query) == expected
 
 
-def test_the_audit_counts() -> None:
+def test_a_literal_with_a_wildcard_counts_the_rows_that_hold_it() -> None:
     tables: Tables = {
         "users": (
             {"name": "VARCHAR", "email": "VARCHAR"},
@@ -372,3 +372,34 @@ def test_a_typed_operand_that_is_not_text_is_matched_as_its_text(
 def test_a_number_written_out_is_matched_as_its_text() -> None:
     # No schema: the literal says what it is.
     assert same_rows(CODES, "from places where zip contains 94 select id") == [(1,)]
+
+
+# -- a match under a wrapper, as the operand of another ------------------------
+
+# Each gives a number, which every engine writes as the same text.
+NUMBERED = [
+    "(name contains 'a')::INT",
+    "((name contains 'a') ? 1 : 0)",
+    "((name contains 'a' and name is not null) ? 1 : 0)",
+    "(case when name starts with 'a' then 1 else 0 end)",
+    "coalesce((name ends with 'a')::INT, 2)",
+    "abs((name contains 'a')::INT)",
+]
+
+
+@pytest.mark.parametrize("operand", NUMBERED)
+@pytest.mark.parametrize("op", ["contains", "ends with", "starts with"])
+def test_a_match_under_a_wrapper_is_the_operand_of_another(
+    op: str, operand: str
+) -> None:
+    """`(a starts with 'x')::int ends with 1`: the inner match is written
+    where the cast of its operand to text put it, and the rows are those
+    of the number computed in a step before."""
+    inline = same_rows(
+        TABLES, f"from users order by id select id, {operand} {op} 1 as v"
+    )
+    stepped = same_rows(
+        TABLES,
+        f"from users select id, {operand} as n order by id select id, n::TEXT {op} '1' as v",
+    )
+    assert inline == stepped

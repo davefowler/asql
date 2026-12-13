@@ -69,10 +69,12 @@ EXTREMES: TargetTable[Written] = TargetTable(
 
 def write_extremes(ast: exp.Expr, target: str) -> exp.Expr:
     """`max(a, b)` as a GREATEST that ignores NULL on `target`."""
-    for node in written.each(ast, own.Largest, own.Smallest):
+
+    def step(ast: exp.Expr, node: exp.Expr) -> exp.Expr:
         whole = EXTREMES.of(target, node)(node)
-        ast = written.put(ast, node, whole, EXTREMES.what, target)
-    return ast
+        return written.put(ast, node, whole, EXTREMES.what, target)
+
+    return written.each(ast, (own.Largest, own.Smallest), step)
 
 
 def write_round_decimals(ast: exp.Expr) -> exp.Expr:
@@ -88,6 +90,15 @@ def write_round_decimals(ast: exp.Expr) -> exp.Expr:
 
 def _regexp_like(node: exp.Expr) -> exp.Expr:
     return exp.RegexpLike(this=node.this.copy(), expression=node.expression.copy())
+
+
+def _mysql_search(node: exp.Expr) -> exp.Expr:
+    """REGEXP_LIKE there follows the collation of its arguments, which
+    ignores case by default; the match type `c` is "case-sensitive
+    matching" (MySQL Reference Manual, "Regular Expressions", REGEXP_LIKE)."""
+    found = _regexp_like(node)
+    found.set("flag", exp.Literal.string("c"))
+    return found
 
 
 def _snowflake_search(node: exp.Expr) -> exp.Expr:
@@ -109,7 +120,6 @@ SEARCH: TargetTable[Written] = TargetTable(
             "postgres",
             "redshift",
             "bigquery",
-            "mysql",
             "oracle",
             "clickhouse",
             "trino",
@@ -123,16 +133,19 @@ SEARCH: TargetTable[Written] = TargetTable(
             "tsql",
         ): _regexp_like,
         "snowflake": _snowflake_search,
+        "mysql": _mysql_search,
     },
 )
 
 
 def search_with_regular_expressions(ast: exp.Expr, target: str) -> exp.Expr:
     """Each `matches` as the target's test for a match anywhere in the text."""
-    for node in written.each(ast, own.Matches):
+
+    def step(ast: exp.Expr, node: exp.Expr) -> exp.Expr:
         found = SEARCH.of(target, node)(node)
-        ast = written.put(ast, node, found, SEARCH.what, target)
-    return ast
+        return written.put(ast, node, found, SEARCH.what, target)
+
+    return written.each(ast, (own.Matches,), step)
 
 
 # -- text[:n] / text[-n:] ------------------------------------------------------
@@ -187,7 +200,9 @@ SLICES: TargetTable[Written] = TargetTable(
 def write_first_and_last_characters(ast: exp.Expr, target: str) -> exp.Expr:
     """`text[:n]` and `text[-n:]` as LEFT and RIGHT, or SUBSTR where the
     target has neither."""
-    for node in written.each(ast, own.FirstCharacters, own.LastCharacters):
+
+    def step(ast: exp.Expr, node: exp.Expr) -> exp.Expr:
         shorter = SLICES.of(target, node)(node)
-        ast = written.put(ast, node, shorter, SLICES.what, target)
-    return ast
+        return written.put(ast, node, shorter, SLICES.what, target)
+
+    return written.each(ast, (own.FirstCharacters, own.LastCharacters), step)

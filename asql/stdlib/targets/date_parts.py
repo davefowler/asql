@@ -453,7 +453,7 @@ DATES: TargetTable[_Dates] = TargetTable(
 # given. The week, the quarter and the days of the week and of the year are
 # each database's own, and it is refused them. (An `EXTRACT(... FROM d)` the
 # query wrote is not read here: it is the target's own, whatever its field.)
-_STANDARD_FIELDS = frozenset({"YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND"})
+_STANDARD_FIELDS: frozenset[own.PartName] = frozenset({"MONTH", "DAY"})
 _TRUNCATIONS = (exp.DateTrunc, exp.TimestampTrunc)
 
 
@@ -463,6 +463,10 @@ def _unit_and_week_start(node: exp.Expr) -> tuple[str, str]:
         return "WEEK", unit.name.upper() or "MONDAY"
     name = unit.name.upper()
     return name, "MONDAY" if name == "WEEK" else ""
+
+
+# On a parenthesised Sunday week that has been looked at.
+_WHOLE = "asql_sunday_week_seen"
 
 
 def write_date_parts(ast: exp.Expr, target: str) -> exp.Expr:
@@ -476,13 +480,25 @@ def write_date_parts(ast: exp.Expr, target: str) -> exp.Expr:
     if dates.trunc is not None:
         # A Sunday week is parsed as a shifted Monday one: written whole,
         # outermost first, before the truncation inside it is.
-        for paren in list(ast.find_all(exp.Paren)):
-            if week_start_of(paren) == "sunday":
-                whole = dates.trunc("WEEK", "SUNDAY", unit_function_arg(paren))
-                if whole is not None:
-                    ast = written.put(ast, paren, whole, DATES.what, target)
+        trunc = dates.trunc
+        while True:
+            # Looked up again each time: one may stand inside another.
+            paren = next(
+                (
+                    p
+                    for p in ast.find_all(exp.Paren)
+                    if week_start_of(p) == "sunday" and _WHOLE not in p.meta
+                ),
+                None,
+            )
+            if paren is None:
+                break
+            paren.meta[_WHOLE] = True
+            whole = trunc("WEEK", "SUNDAY", unit_function_arg(paren))
+            if whole is not None:
+                ast = written.put(ast, paren, whole, DATES.what, target)
 
-    for node in written.each(ast, *kinds):
+    def step(ast: exp.Expr, node: exp.Expr) -> exp.Expr:
         spelled: exp.Expr | None = None
         if isinstance(node, (exp.AtTimeZone, exp.ConvertTimezone)):
             if not dates.zones:
@@ -507,5 +523,6 @@ def write_date_parts(ast: exp.Expr, target: str) -> exp.Expr:
             spelled = dates.trunc(*_unit_and_week_start(node), node.this.copy())
         # A truncation or a zone left as it is is sqlglot's to write.
         whole = node if spelled is None else spelled
-        ast = written.put(ast, node, whole, DATES.what, target)
-    return ast
+        return written.put(ast, node, whole, DATES.what, target)
+
+    return written.each(ast, kinds, step)

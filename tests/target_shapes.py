@@ -296,7 +296,7 @@ SHAPES: dict[str, dict[str, dict[str, str]]] = {
         "clickhouse": {"a matches 'x'": "match(a, 'x')"},
         "databricks": {"a matches 'x'": "REGEXP_LIKE(a, 'x')"},
         "duckdb": {"a matches 'x'": "REGEXP_MATCHES(a, 'x')"},
-        "mysql": {"a matches 'x'": "REGEXP_LIKE(a, 'x')"},
+        "mysql": {"a matches 'x'": "REGEXP_LIKE(a, 'x', 'c')"},
         "oracle": {"a matches 'x'": "REGEXP_LIKE(a, 'x')"},
         "postgres": {"a matches 'x'": "a ~ 'x'"},
         "presto": {"a matches 'x'": "REGEXP_LIKE(a, 'x')"},
