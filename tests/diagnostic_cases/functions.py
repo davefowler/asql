@@ -9,6 +9,9 @@ CASES: dict[str, dict[str, object]] = {
     "ERR-BUCKET-LABEL-COUNT": {
         "sql": "from orders select bucket(amount, [0, 10, 20], ['low']) as size",
     },
+    "ERR-UNIT-OF-DIFFERENCE": {
+        "sql": "from orders select days(created_at) as d",
+    },
     "ERR-NOW-ARGUMENTS": {
         "sql": "from orders select now(3) as t",
     },

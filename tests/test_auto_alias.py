@@ -488,7 +488,7 @@ def test_auto_alias_stays_out_of_function_arguments() -> None:
 
 def test_auto_alias_stays_out_of_string_operator_arguments() -> None:
     assert transpile("from t where name contains lower(other)") == (
-        "SELECT * FROM t WHERE name LIKE '%' || LOWER(other) || '%'"
+        "SELECT * FROM t WHERE STRPOS(name, LOWER(other)) > 0"
     )
 
 

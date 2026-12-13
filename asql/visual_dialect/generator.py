@@ -42,6 +42,7 @@ from sqlglot.generator import Generator
 from sqlglot.optimizer.annotate_types import annotate_types
 from sqlglot.schema import MappingSchema
 
+from asql import expressions as own
 from asql.core import Registry
 from asql.core.checked import Signal
 from asql.core.macros import nested_too_deeply
@@ -83,15 +84,11 @@ _TEXT_DIALECT = ASQL(
     coalesce="function", count="function", cast="function", equality="single"
 )
 
-# `contains 'x'` is parsed to LIKE '%x%'; the meta tag names the written
-# operator and this table says how the value was wrapped into the pattern.
-_STRING_OP_WRAPS: dict[str, tuple[str, str, str]] = {
-    "contains": ("contains", "%", "%"),
-    "icontains": ("icontains", "%", "%"),
-    "starts with": ("starts_with", "", "%"),
-    "istarts with": ("istarts_with", "", "%"),
-    "ends with": ("ends_with", "%", ""),
-    "iends with": ("iends_with", "%", ""),
+# The text matches (`name contains 'x'`) and their JSON node types.
+_TEXT_MATCHES: dict[type[exp.Expr], str] = {
+    own.TextContains: "contains",
+    own.TextStartsWith: "starts_with",
+    own.TextEndsWith: "ends_with",
 }
 
 # Word operators the JSON models with node types of its own; any other
@@ -1298,11 +1295,13 @@ class VisualASQLGenerator(Generator):
                 "values": values,
             }
 
-        # LIKE family: `contains`, `starts with`, ... keep their own node types
+        if type(expr) in _TEXT_MATCHES:
+            return self._text_match_json(expr)
+
         if isinstance(expr, (exp.Like, exp.ILike)):
             return self._like_json(expr)
 
-        if isinstance(expr, exp.RegexpLike):
+        if isinstance(expr, own.Matches):
             return {
                 "type": "matches",
                 "operand": self.expression(expr.this),
@@ -1345,18 +1344,20 @@ class VisualASQLGenerator(Generator):
             return None
         return [self.expression(e) for e in expr.expressions]
 
+    def _text_match_json(self, expr: exp.Expr) -> dict[str, t.Any]:
+        """`a contains b`; `icontains` when both sides are lowered, which is
+        what it means."""
+        text, value = expr.this, expr.expression
+        insensitive = isinstance(text, exp.Lower) and isinstance(value, exp.Lower)
+        if insensitive:
+            text, value = text.this, value.this
+        return {
+            "type": ("i" if insensitive else "") + _TEXT_MATCHES[type(expr)],
+            "operand": self.expression(text),
+            "value": self.expression(value),
+        }
+
     def _like_json(self, expr: exp.Like | exp.ILike) -> dict[str, t.Any]:
-        origin = origin_of(expr, "infix")
-        spec = _STRING_OP_WRAPS.get(origin.name if origin else "")
-        if spec and not expr.args.get("negate"):
-            node_type, wrap_left, wrap_right = spec
-            value = self._unwrap_pattern(expr.expression, wrap_left, wrap_right)
-            if value is not None:
-                return {
-                    "type": node_type,
-                    "operand": self.expression(expr.this),
-                    "value": self.expression(value),
-                }
         result: dict[str, t.Any] = {
             "type": "ilike" if isinstance(expr, exp.ILike) else "like",
             "operand": self.expression(expr.this),
@@ -1365,35 +1366,6 @@ class VisualASQLGenerator(Generator):
         if expr.args.get("negate"):
             result["negate"] = True
         return result
-
-    @staticmethod
-    def _unwrap_pattern(
-        pattern: exp.Expr, wrap_left: str, wrap_right: str
-    ) -> exp.Expr | None:
-        """Recover the written value from the LIKE pattern the parser built."""
-        if isinstance(pattern, exp.Literal) and pattern.is_string:
-            text = pattern.this
-            end = len(text) - len(wrap_right)
-            if (
-                text.startswith(wrap_left)
-                and text.endswith(wrap_right)
-                and end >= len(wrap_left)
-            ):
-                return exp.Literal.string(text[len(wrap_left) : end])
-            return None
-        if isinstance(pattern, exp.Concat):
-            parts = list(pattern.expressions)
-            if wrap_left:
-                if not parts or parts[0] != exp.Literal.string(wrap_left):
-                    return None
-                parts = parts[1:]
-            if wrap_right:
-                if not parts or parts[-1] != exp.Literal.string(wrap_right):
-                    return None
-                parts = parts[:-1]
-            if len(parts) == 1:
-                return parts[0]
-        return None
 
     def _function_json(self, expr: exp.Func) -> dict[str, t.Any] | None:
         """Structured call for functions that spell as NAME(arg, ...), else None.

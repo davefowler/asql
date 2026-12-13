@@ -686,8 +686,10 @@ class TestRegistryIsTheSourceOfTruth:
         words = vocabulary()
         assert set(words) == {"keywords", "phrases", "functions", "grammar", "builtins"}
         # A relative date, for each unit the syntax reads.
-        assert {"day ago", "days ago", "hours ago"} <= set(words["phrases"])
-        assert "quarters ago" not in words["phrases"]
+        assert {"day ago", "days ago", "hours ago", "quarters ago"} <= set(
+            words["phrases"]
+        )
+        assert "decades ago" not in words["phrases"]
         # A word the registry names is not also written as a grammar word,
         # and SQL's functions are the ones the registry does not register.
         assert not set(words["grammar"]) & set(words["keywords"])

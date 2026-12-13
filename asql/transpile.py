@@ -22,7 +22,7 @@ from sqlglot.errors import ErrorLevel, ParseError, TokenError, UnsupportedError
 from asql.core import Context, Diagnostic, Plugin, Registry
 from asql.core.diagnostics import ignored_codes
 from asql.core.macros import nested_too_deeply
-from asql.core.passes import run_passes
+from asql.core.passes import NO_TARGET, run_passes
 from asql.core.targets import TARGET_ALIASES
 from asql.date_differences import mark_source_differences
 from asql.errors import ASQLSyntaxError
@@ -233,6 +233,9 @@ def _compile(
     sql: str, asql_dialect: t.Any, write: t.Any, pretty: bool
 ) -> CompileResult:
     """Parse ASQL, run the compile-stage passes, print for `write`."""
+    from asql.stdlib.targets.unsupported import refusal
+    from asql.stdlib.targets.written import unwritten
+
     # As given, before any inline SET: what the query is read with.
     read_with = dict(asql_dialect.settings)
     try:
@@ -275,11 +278,24 @@ def _compile(
             # they have to say about the query: an error is raised and a
             # warning reported whatever the query is written out as.
             # No target is being written, so they check against the default
-            # one, which refuses nothing for being DuckDB.
+            # one, which refuses nothing for being DuckDB, and the passes
+            # that write a target's SQL do not run (`NO_TARGET`).
             checking = Context.from_dialect(asql_dialect, target=_CHECK_TARGET)
+            checking.state[NO_TARGET] = True
             run_passes(ast.copy(), registry.passes, "compile", checking)
         else:
             ast = run_passes(ast, registry.passes, "compile", ctx)
+            left = unwritten(ast)
+            if left is not None:
+                # No pass wrote it for the target: said so, with a code,
+                # where sqlglot's generator would fail on a class it does
+                # not know.
+                raise refusal(
+                    ast,
+                    ctx_target,
+                    f"`{left.sql(dialect='asql')}`, which no pass wrote as "
+                    f"{ctx_target}'s SQL",
+                )
         try:
             results.append(
                 ast.sql(
@@ -289,8 +305,6 @@ def _compile(
         except UnsupportedError as error:
             # sqlglot would log this and print the query without the part the
             # target cannot express.
-            from asql.stdlib.targets.unsupported import refusal
-
             raise refusal(ast, ctx_target, str(error)) from error
 
     return CompileResult(results, list(getattr(asql_dialect, "diagnostics", ())))
