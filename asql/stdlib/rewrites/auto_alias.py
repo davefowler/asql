@@ -100,7 +100,11 @@ def _extract_template_variables(
     is_distinct = False
 
     if ALIAS_FUNC_META in func_call.meta:
-        args = [unit_function_arg(func_call)]
+        args = [unit_function_arg(func_call), *args]
+    elif args and isinstance(func_call.args.get("this"), exp.Expr):
+        # `coalesce(a, b)`, `greatest(a, b)`: the first argument has a slot
+        # of its own.
+        args = [func_call.this, *args]
     elif not args and hasattr(func_call, "this") and func_call.this is not None:
         this_val = func_call.this
         # Handle DISTINCT modifier (e.g., COUNT(DISTINCT customer_id))
@@ -329,11 +333,11 @@ def _generate_alias(
         # count(*) -> just prefix (e.g., "num")
         return prefix
 
-    if vars_dict.get("col"):
-        # Single-arg function with column: prefix_col
-        return f"{prefix}_{vars_dict['col']}"
-    elif vars_dict.get("arg1"):
-        # Multi-arg function: prefix_arg1_arg2...
+    if vars_dict.get("distinct"):
+        # `count(distinct id)` is not `count(id)`: the name says so.
+        prefix = f"{prefix}_distinct"
+    if vars_dict.get("arg1"):
+        # prefix_col, or prefix_arg1_arg2... for several arguments
         parts = [prefix]
         i = 1
         while f"arg{i}" in vars_dict and vars_dict[f"arg{i}"]:

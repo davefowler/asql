@@ -172,28 +172,28 @@ Calculate time between dates.
 
 ```asql
 days(end_date - start_date)     -- Integer days between
-days_between(start, end)        -- Alternative syntax
+days_between(end, start)        -- Alternative syntax
 ```
 
 ### weeks
 
 ```asql
 weeks(end_date - start_date)    -- Integer weeks between
-weeks_between(start, end)
+weeks_between(end, start)
 ```
 
 ### months
 
 ```asql
 months(end_date - start_date)   -- Integer months between
-months_between(start, end)
+months_between(end, start)
 ```
 
 ### years
 
 ```asql
 years(end_date - start_date)    -- Integer years between
-years_between(start, end)
+years_between(end, start)
 ```
 
 ### hours

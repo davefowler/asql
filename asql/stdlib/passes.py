@@ -54,6 +54,8 @@ from asql.stdlib.targets import (
     qualify,
     regexp_flags,
     row_number_helper,
+    scalars,
+    text_match,
     unnest,
 )
 from asql.stdlib.targets.arg_max import transform_arg_max_min
@@ -128,6 +130,30 @@ _parse("comprehensions", lambda ast, ctx: comprehension.expand_comprehensions(as
 # (`targets=`), in place of the one it built in the parser. First, so every
 # other pass sees the query as it will be.
 _compile("function_targets", expand_for_target)
+# `contains`, `starts with`, `ends with`: the text as written, in the
+# target's SQL.
+_compile(
+    "text_matches",
+    lambda ast, ctx: text_match.write_text_matches(ast, ctx.target or ""),
+    after=["function_targets"],
+)
+# `max(a, b)`, `x::INT` and `matches` mean one thing on every target.
+_compile(
+    "null_ignoring_extremes",
+    lambda ast, ctx: scalars.ignore_null_extremes(ast, ctx.target or ""),
+)
+_compile(
+    "integer_casts",
+    lambda ast, ctx: scalars.round_integer_casts(ast, ctx.target or ""),
+)
+_compile(
+    "left_and_right",
+    lambda ast, ctx: scalars.write_left_and_right(ast, ctx.target or ""),
+)
+_compile(
+    "regular_expression_search",
+    lambda ast, ctx: scalars.search_with_regular_expressions(ast, ctx.target or ""),
+)
 # The ordering of a stage's rows, written on the SELECT that reads them (the
 # parser only marks it: `close_stage`). On the finished tree, after every
 # parse pass (join inference, `*` per table, the names of calls), so the
@@ -176,14 +202,14 @@ _compile(
     lambda ast, ctx: group_aliases.strip_group_by_aliases(ast),
 )
 _compile(
-    "day_of_year",
-    lambda ast, ctx: date_parts.transform_day_of_year(ast),
-    targets=["bigquery"],
-)
-_compile(
     "unnest_column_alias",
     lambda ast, ctx: unnest.transform_unnest_column_alias(ast),
     targets=["bigquery"],
+)
+# Date parts, truncations and time zones, as each target writes them.
+_compile(
+    "date_parts",
+    lambda ast, ctx: date_parts.write_date_parts(ast, ctx.target or ""),
 )
 _compile(
     "timezone_source",
@@ -194,18 +220,6 @@ _compile(
     "timestamp_literals",
     lambda ast, ctx: date_parts.transform_timestamp_literals(ast),
     targets=["postgres", "redshift"],
-)
-# `day of week` is 0 (Sunday) to 6 on every target; SQLite has no function for it.
-_compile(
-    "sqlite_day_of_week",
-    lambda ast, ctx: date_parts.transform_sqlite_day_of_week(ast),
-    targets=["sqlite"],
-)
-# Snowflake's DAYOFWEEK depends on the session's WEEK_START.
-_compile(
-    "snowflake_day_of_week",
-    lambda ast, ctx: date_parts.transform_snowflake_day_of_week(ast),
-    targets=["snowflake"],
 )
 # Relative dates move to CURRENT_DATE first, so their intervals type as DATE.
 _compile(
@@ -226,7 +240,6 @@ _compile(
 _compile(
     "whole_unit_differences",
     lambda ast, ctx: date_diff.transform_whole_unit_differences(ast, ctx.target or ""),
-    targets=list(date_diff.WHOLE_UNIT_TARGETS),
 )
 # Snowflake's TRY_CAST takes text only; sqlglot would print a plain CAST.
 _compile(

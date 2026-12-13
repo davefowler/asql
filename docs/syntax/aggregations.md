@@ -67,7 +67,7 @@ from order_items
 ```
 
 `# orders` is `COUNT(DISTINCT order_id)`. Without an alias it is named
-`num_order_id`, exactly like `#(distinct order_id)`.
+`num_distinct_order_id`, exactly like `#(distinct order_id)`.
 
 Entity inference needs a schema that proves `name` is a table. **Without a
 schema, `# name` is always `COUNT(name)`**: ASQL never guesses from plural

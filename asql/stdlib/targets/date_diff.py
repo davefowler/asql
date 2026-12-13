@@ -1,4 +1,4 @@
-"""Date differences: whole elapsed units on the targets in `WHOLE_UNIT_TARGETS`.
+"""Date differences: whole elapsed units on the targets in `WHOLE_UNITS`.
 
 `days_since(x)`, `months_until(x)` and `datediff(end, start, unit)` count the
 whole units elapsed from start to end, truncated toward zero: 36 hours is 1
@@ -24,19 +24,13 @@ import typing as t
 
 from sqlglot import exp
 
-from asql import date_differences
+from asql import date_differences, units
+from asql.core.targets import TargetTable
 from asql.errors import ASQLDialectError
 
-ELAPSED_SECONDS = {
-    "SECOND": 1,
-    "MINUTE": 60,
-    "HOUR": 3600,
-    "DAY": 86400,
-    "WEEK": 604800,
-}
-CALENDAR_MONTHS = {"MONTH": 1, "YEAR": 12}
+ELAPSED_SECONDS = {unit.key: unit.seconds for unit in units.UNITS if unit.seconds}
+CALENDAR_MONTHS = {unit.key: unit.months for unit in units.UNITS if unit.months}
 UNITS = date_differences.DATE_DIFF_UNITS
-assert frozenset(ELAPSED_SECONDS) | frozenset(CALENDAR_MONTHS) == UNITS
 
 Binary = t.Callable[[exp.Expr, exp.Expr], exp.Expr]
 Unary = t.Callable[[exp.Expr], exp.Expr]
@@ -123,7 +117,11 @@ class _Target:
     def whole_units(self, unit: str, end: exp.Expr, start: exp.Expr) -> exp.Expr:
         if unit in CALENDAR_MONTHS:
             months = self.whole_months(end, start)
-            return months if unit == "MONTH" else self.divide(months, 12)
+            return (
+                months
+                if unit == "MONTH"
+                else self.divide(months, CALENDAR_MONTHS[unit])
+            )
         if self.native is not None:
             return self.native(unit, end, start)
         assert self.seconds is not None
@@ -268,15 +266,6 @@ _SQLITE = _Target(
     instant=lambda x: exp.func("JULIANDAY", x.copy()),
 )
 
-_TARGETS = {
-    "duckdb": _DUCKDB,
-    "snowflake": _SNOWFLAKE,
-    "redshift": _REDSHIFT,
-    "bigquery": _BIGQUERY,
-    "sqlite": _SQLITE,
-}
-WHOLE_UNIT_TARGETS = (*_TARGETS, "mysql", "postgres")
-
 
 def _mysql(unit: str, end: exp.Expr, start: exp.Expr) -> exp.Expr:
     """TIMESTAMPDIFF(unit, start, end) is the whole units elapsed: MySQL
@@ -299,6 +288,9 @@ def _postgres(unit: str, end: exp.Expr, start: exp.Expr) -> exp.Expr | None:
     Jan 31 to Feb 29 is 29 days), so they are left to it.
     """
     seconds = ELAPSED_SECONDS.get(unit)
+    if unit == "QUARTER":
+        # sqlglot's `years * 4 + months / 3` is rounded by the cast.
+        return _bigint_truncated(_var_diff("MONTH")(end, start), 3)
     if seconds is None:
         return None
     elapsed: exp.Expr = exp.Extract(
@@ -308,6 +300,26 @@ def _postgres(unit: str, end: exp.Expr, start: exp.Expr) -> exp.Expr | None:
     if seconds != 1:
         elapsed = exp.Div(this=elapsed, expression=_number(seconds))
     return exp.cast(exp.func("TRUNC", elapsed), exp.DataType.Type.BIGINT)
+
+
+# (unit, end, start) → the whole units elapsed, or None where the target's
+# own difference, as sqlglot prints it, is that already. A target that is
+# not here is refused: its DATEDIFF may count the boundaries crossed (SQL
+# Server's and ClickHouse's do), and nothing here has checked.
+WHOLE_UNITS: TargetTable[t.Callable[[str, exp.Expr, exp.Expr], exp.Expr | None]] = (
+    TargetTable(
+        "A date difference in whole units",
+        {
+            "duckdb": _DUCKDB.whole_units,
+            "snowflake": _SNOWFLAKE.whole_units,
+            "redshift": _REDSHIFT.whole_units,
+            "bigquery": _BIGQUERY.whole_units,
+            "sqlite": _SQLITE.whole_units,
+            "mysql": _mysql,
+            "postgres": _postgres,
+        },
+    )
+)
 
 
 # Calls that give a new value each time they are evaluated, by any target's
@@ -426,14 +438,10 @@ def transform_whole_unit_differences(ast: exp.Expr, target: str) -> exp.Expr:
         elif is_native(node):
             continue
         else:
+            whole_units = WHOLE_UNITS.of(target, node)
             if _repeats(unit, target):
                 depth = _check_repeatable(unit, target, end, start)
-            if target == "mysql":
-                spelled = _mysql(unit, end, start)
-            elif target == "postgres":
-                spelled = _postgres(unit, end, start)
-            else:
-                spelled = _TARGETS[target].whole_units(unit, end, start)
+            spelled = whole_units(unit, end, start)
         if spelled is None:
             # The target's own function is the whole-unit count already.
             _native(node)

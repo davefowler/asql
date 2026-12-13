@@ -344,12 +344,12 @@ class TestAutoAliasCollisions:
         """P32: both were `num_id`, the name of neither."""
         sql = compile_(self.QUERY, write="duckdb", schema=_schema())
         names = [p.alias_or_name for p in sqlglot.parse_one(sql, read="duckdb").selects]
-        assert names == ["country", "num_users_id", "num_orders_id"]
+        assert names == ["country", "num_distinct_users_id", "num_distinct_orders_id"]
         assert execute(sql, read="duckdb") == [("CA", 1, 1), ("US", 1, 2)]
 
     def test_the_names_are_usable_in_the_next_stage(self) -> None:
         sql = compile_(
-            self.QUERY + " select country, num_orders_id",
+            self.QUERY + " select country, num_distinct_orders_id",
             write="duckdb",
             schema=_schema(),
         )
@@ -362,7 +362,7 @@ class TestAutoAliasCollisions:
             write="duckdb",
             schema=_schema(),
         )
-        assert "AS num_id" in sql
+        assert "AS num_distinct_id" in sql
 
     def test_same_named_columns_of_two_tables(self) -> None:
         sql = compile_(

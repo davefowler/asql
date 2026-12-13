@@ -24,7 +24,7 @@ target refuses, with the error.
 | `extend` | Add computed columns and keep the existing ones: `extend expr as name, ...`. | `from orders extend amount * 1.1 as amount_with_tax` |
 | `except` | Drop the named columns and keep the rest. (postgres: `ERR-TARGET-STAR-NEEDS-SCHEMA`) | `from users except password_hash, internal_notes` |
 | `rename` | Rename columns and keep the rest: `rename old as new, ...`. (postgres: `ERR-TARGET-STAR-NEEDS-SCHEMA`) | `from users rename id as user_id, name as full_name` |
-| `replace` | Recompute a column in place and keep the rest: `replace col with expr, ...`. (postgres: `ERR-TARGET-STAR-NEEDS-SCHEMA`) | `from users replace email with lower(email)` |
+| `replace` | Recompute a column and keep the rest; the recomputed column comes after the kept ones: `replace col with expr, ...`. (postgres: `ERR-TARGET-STAR-NEEDS-SCHEMA`) | `from users replace email with lower(email)` |
 
 ## Grouping and reshaping
 

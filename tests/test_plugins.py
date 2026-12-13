@@ -760,20 +760,20 @@ class TestAggregates:
     def test_a_declared_aggregate_opens_a_block_without_an_alias(self):
         assert _same(
             self._compile("from orders group by region (revenue(amount, status))"),
-            f"SELECT region, {_PAID} AS revenue_amount FROM orders GROUP BY region",
+            f"SELECT region, {_PAID} AS revenue_amount_status FROM orders GROUP BY region",
         )
 
     def test_an_inferred_aggregate_does_too(self):
         assert _same(
             self._compile("from orders group by region (paid_total(amount, status))"),
-            f"SELECT region, {_PAID} AS paid_total_amount FROM orders GROUP BY region",
+            f"SELECT region, {_PAID} AS paid_total_amount_status FROM orders GROUP BY region",
         )
 
     def test_a_macro_and_a_def(self):
         assert _same(
             self._compile("from orders group by region (margin(amount, cost))"),
             "SELECT region, ((SUM(amount) - SUM(cost)) / NULLIF(SUM(amount), 0)) "
-            "AS margin_amount FROM orders GROUP BY region",
+            "AS margin_amount_cost FROM orders GROUP BY region",
         )
         assert _same(
             asql.transpile(
@@ -781,7 +781,7 @@ class TestAggregates:
                 "from orders group by region (paid(amount, status))"
             )[0],
             "SELECT region, SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END) "
-            "AS paid_amount FROM orders GROUP BY region",
+            "AS paid_amount_status FROM orders GROUP BY region",
         )
 
     @pytest.mark.parametrize(
@@ -807,15 +807,15 @@ class TestAggregates:
                 "(sum(amount), revenue(amount, status), #)"
             ),
             f"SELECT region, status, SUM(amount) AS sum_amount, {_PAID} AS "
-            "revenue_amount, COUNT(*) AS num FROM orders GROUP BY region, status",
+            "revenue_amount_status, COUNT(*) AS num FROM orders GROUP BY region, status",
         )
 
     def test_order_by_the_alias(self):
         sql = self._compile(
             "from orders group by region (revenue(amount, status)) "
-            "order by -revenue_amount"
+            "order by -revenue_amount_status"
         )
-        assert sql.endswith("ORDER BY revenue_amount DESC")
+        assert sql.endswith("ORDER BY revenue_amount_status DESC")
         sql = self._compile(
             "from orders group by region (revenue(amount, status) as revenue) "
             "order by -revenue"
@@ -837,15 +837,15 @@ class TestAggregates:
     def test_named_in_a_plain_select_too(self):
         assert _same(
             self._compile("from orders select revenue(amount, status)"),
-            f"SELECT {_PAID} AS revenue_amount FROM orders",
+            f"SELECT {_PAID} AS revenue_amount_status FROM orders",
         )
 
     def test_a_later_step_reads_the_name(self):
         sql = self._compile(
             "from orders group by region (revenue(amount, status)) "
-            "where revenue_amount > 10"
+            "where revenue_amount_status > 10"
         )
-        assert "WHERE revenue_amount > 10" in sql
+        assert "WHERE revenue_amount_status > 10" in sql
 
     def test_a_function_call_as_a_key_is_still_a_key(self):
         # `month(created_at)` at the end of the keys is a call, not a block.

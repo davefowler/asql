@@ -3,6 +3,15 @@
 from __future__ import annotations
 
 CASES: dict[str, dict[str, object]] = {
+    # A dialect no table of ASQL's says how to write the construct for.
+    "ERR-TARGET-NOT-COVERED": {
+        "sql": "from users where name contains 'a'",
+        "write": "teradata",
+    },
+    "ERR-TARGET-NO-TIME-ZONES": {
+        "sql": "from orders select created_at::UTC as utc",
+        "write": "sqlite",
+    },
     # sqlglot's generator, not an ASQL pass, refuses this one.
     "ERR-TARGET-UNSUPPORTED": {
         "sql": "from orders sample 10%",

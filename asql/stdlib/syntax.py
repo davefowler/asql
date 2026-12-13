@@ -21,9 +21,9 @@ from sqlglot import exp
 from sqlglot.parser import Parser
 from sqlglot.tokens import Token, TokenType
 
+from asql import units
 from asql.core import REMOVE, Plugin
 from asql.core.provenance import remember
-from asql.dialect.staging import time_interval
 from asql.stdlib import grouping
 from asql.stdlib.diagnostics import syntax as dx
 from asql.stdlib.rewrites.count_entity import ENTITY_CANDIDATE
@@ -69,24 +69,7 @@ def dangling_coalesce(p: ASQLParser, parse_next: Next) -> exp.Expr | None:
 
 
 # Time unit keywords for date expressions
-TIME_UNITS = frozenset(
-    {
-        "day",
-        "days",
-        "week",
-        "weeks",
-        "month",
-        "months",
-        "year",
-        "years",
-        "hour",
-        "hours",
-        "minute",
-        "minutes",
-        "second",
-        "seconds",
-    }
-)
+TIME_UNITS = frozenset(units.BY_WORD)
 
 
 def _reject_hive_only_modifier(p: ASQLParser, keyword: str) -> None:
@@ -874,10 +857,14 @@ def _relative_date(p: ASQLParser, start_index: int) -> exp.Expr | None:
         else exp.CurrentTimestamp()
     )
     if p._match_text_seq("AGO"):
-        return exp.Sub(this=now, expression=time_interval(number_text, unit_text))
+        return exp.Sub(
+            this=now, expression=units.BY_WORD[unit_text].interval(number_text)
+        )
 
     if p._match_text_seq("FROM", "NOW"):
-        return exp.Add(this=now, expression=time_interval(number_text, unit_text))
+        return exp.Add(
+            this=now, expression=units.BY_WORD[unit_text].interval(number_text)
+        )
 
     p._retreat(start_index)
     return None
@@ -925,7 +912,7 @@ def date_arithmetic(
                     p._retreat(index - 1)
                     break
 
-                interval = time_interval(number, unit)
+                interval = units.BY_WORD[unit].interval(number)
                 assert op_class is not None
                 this = op_class(this=this, expression=interval)
                 continue

@@ -22,6 +22,8 @@ import typing as t
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
 
+from asql import units
+
 COUNTS_META = "asql_counts"
 WHOLE = "whole"  # whole units elapsed, truncated toward zero
 BOUNDARIES = "boundaries"  # unit boundaries crossed
@@ -36,13 +38,10 @@ WEEK_META = "asql_week_from"
 EITHER_FORM_META = "asql_either_form"
 
 # The units ASQL defines a date difference in.
-DATE_DIFF_UNITS = frozenset(
-    {"SECOND", "MINUTE", "HOUR", "DAY", "WEEK", "MONTH", "YEAR"}
-)
+DATE_DIFF_UNITS = frozenset(units.BY_KEY)
 # Units read as units, whose count is the target database's own.
 OTHER_UNITS = frozenset(
     {
-        "QUARTER",
         "DECADE",
         "CENTURY",
         "MILLENNIUM",

@@ -96,6 +96,51 @@ def named_targets(targets: t.Mapping[t.Any, _B] | None) -> dict[str, _B]:
     return table
 
 
+class TargetTable(t.Generic[_B]):
+    """How each target dialect does one thing: the one place that says.
+
+        WEEK_NUMBER = TargetTable("`week of year`", {
+            ("duckdb", "postgres"): extract("WEEK"),
+            "bigquery": extract("ISOWEEK"),
+        })
+        WEEK_NUMBER.of(ctx.target, node)(operand)
+
+    A target that is not in the table is refused (`ERR-TARGET-NOT-COVERED`),
+    never given another's entry: what runs on one database can run on the
+    next and mean something else. `otherwise` is ASQL that needs no entry,
+    for the error to offer.
+    """
+
+    def __init__(
+        self, what: str, entries: t.Mapping[t.Any, _B], otherwise: str = ""
+    ) -> None:
+        self.what = what
+        self.otherwise = otherwise
+        self.entries = named_targets(entries)
+
+    def __contains__(self, target: object) -> bool:
+        return target in self.entries
+
+    def __iter__(self) -> t.Iterator[str]:
+        return iter(self.entries)
+
+    def of(self, target: str | None, node: exp.Expr | None = None) -> _B:
+        """The entry of `target`, or the refusal."""
+        if target in self.entries:
+            return self.entries[t.cast(str, target)]
+        from asql.core.diagnostics import TARGET_NOT_COVERED
+        from asql.errors import ASQLDialectError
+
+        raise ASQLDialectError.from_code(
+            TARGET_NOT_COVERED,
+            node=node,
+            what=self.what,
+            target=target or "a dialect that is not named",
+            known=", ".join(sorted(self.entries)),
+            otherwise=f". Without an entry: {self.otherwise}" if self.otherwise else "",
+        )
+
+
 def normalize_targets(
     targets: t.Mapping[t.Any, t.Any] | None,
     adapt: t.Callable[[t.Any], TargetBuilder],

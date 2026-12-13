@@ -96,7 +96,7 @@ No explicit aliases needed—ASQL generates clean, predictable names automatical
 5. **Same name twice**: when two columns of one `select` would get the same
    name, the argument's table joins it: `sum(orders.amount), sum(refunds.amount)`
    → `sum_orders_amount`, `sum_refunds_amount` (and `# users, # orders` over a
-   join → `num_users_id`, `num_orders_id`). A column that is alone keeps the
+   join → `num_distinct_users_id`, `num_distinct_orders_id`). A column that is alone keeps the
    short name.
 
 ---

@@ -53,8 +53,8 @@ Inside `group by keys ( ... )`, or in `select` for a total over all rows.
 | `sum` | `total`, `sum x`, `sum_x` | Sum of a column; also written `sum amount` or `sum_amount`. | `from orders group by region (sum(amount) as amount)` |
 | `avg` | `average`, `avg x`, `avg_x` | Average of a column; also written `avg amount` or `avg_amount`. | `from orders group by region (avg(amount) as amount)` |
 | `count` | `count x`, `count_x` | Number of rows with a value (`#` counts every row); also written `count amount` or `count_amount`. | `from orders group by region (count(amount) as amount)` |
-| `min` | `minimum`, `min x`, `min_x` | Smallest value of a column; also written `min amount` or `min_amount`. | `from orders group by region (min(amount) as amount)` |
-| `max` | `maximum`, `max x`, `max_x` | Largest value of a column; also written `max amount` or `max_amount`. | `from orders group by region (max(amount) as amount)` |
+| `min` | `minimum`, `min x`, `min_x` | Smallest value of a column; also written `min amount` or `min_amount`. With several arguments, `min(a, b)`, the minest of them in each row, nulls ignored. | `from orders group by region (min(amount) as amount)` |
+| `max` | `maximum`, `max x`, `max_x` | Largest value of a column; also written `max amount` or `max_amount`. With several arguments, `max(a, b)`, the maxest of them in each row, nulls ignored. | `from orders group by region (max(amount) as amount)` |
 | `uniq` | `uniq x`, `uniq_x` | Number of distinct values: `count(distinct col)`. | `from orders group by region (uniq(customer_id) as customers)` |
 | `last` |  | `last(value order by x)`: the value on the last row by that ordering (`first(value order by x)` for the first). | `from orders group by customer_id (last(status order by created_at) as latest_status)` |
 | `arg_max` | `argmax` | `arg_max(value, key)`: `value` on the row where `key` is largest. | `from orders group by customer_id (arg_max(status, created_at) as latest_status)` |
@@ -98,4 +98,27 @@ Window functions that follow the query's `order by`; put that step first.
 |---|---|---|---|
 | `date_sub` | `datesub` | DuckDB's `date_sub('unit', start, end)`: the whole units elapsed, as `datediff(end, start, unit)`. | `from orders select id, date_sub('day', order_date, delivered_date) as days_to_deliver` |
 | `datediff` | `date_diff` | The whole units elapsed from `start` to `end`: `datediff(end, start, unit)`. | `from orders select id, datediff(delivered_date, order_date, day) as days_to_deliver` |
+| `day_of_month` |  | Day of month of a date, as a number: the call form of `day of month d`. | `from orders select id, day_of_month(created_at) as day` |
+| `day_of_year` |  | Day of year of a date, as a number: the call form of `day of year d`. | `from orders select id, day_of_year(created_at) as day` |
+| `days` |  | The whole days elapsed between two dates, written as their difference: `days(end - start)` is `datediff(end, start, day)`. | `from orders select id, days(delivered_date - order_date) as days_to_deliver` |
+| `days_between` | `day_between` | The whole days elapsed from `start` to `end`, the later date first: `datediff(end, start, day)`. | `from orders select id, days_between(delivered_date, order_date) as days_to_deliver` |
+| `hours` |  | The whole hours elapsed between two dates, written as their difference: `hours(end - start)` is `datediff(end, start, hour)`. | `from orders select id, hours(delivered_date - order_date) as hours_to_deliver` |
+| `hours_between` | `hour_between` | The whole hours elapsed from `start` to `end`, the later date first: `datediff(end, start, hour)`. | `from orders select id, hours_between(delivered_date, order_date) as hours_to_deliver` |
+| `minutes` |  | The whole minutes elapsed between two dates, written as their difference: `minutes(end - start)` is `datediff(end, start, minute)`. | `from orders select id, minutes(delivered_date - order_date) as minutes_to_deliver` |
+| `minutes_between` | `minute_between` | The whole minutes elapsed from `start` to `end`, the later date first: `datediff(end, start, minute)`. | `from orders select id, minutes_between(delivered_date, order_date) as minutes_to_deliver` |
+| `month_of_year` |  | Month of year of a date, as a number: the call form of `month of year d`. | `from orders select id, month_of_year(created_at) as month` |
+| `months` |  | The whole months elapsed between two dates, written as their difference: `months(end - start)` is `datediff(end, start, month)`. | `from orders select id, months(delivered_date - order_date) as months_to_deliver` |
+| `months_between` | `month_between` | The whole months elapsed from `start` to `end`, the later date first: `datediff(end, start, month)`. | `from orders select id, months_between(delivered_date, order_date) as months_to_deliver` |
+| `quarter_of_year` |  | Quarter of year of a date, as a number: the call form of `quarter of year d`. | `from orders select id, quarter_of_year(created_at) as quarter` |
+| `quarters` |  | The whole quarters elapsed between two dates, written as their difference: `quarters(end - start)` is `datediff(end, start, quarter)`. | `from orders select id, quarters(delivered_date - order_date) as quarters_to_deliver` |
+| `quarters_between` | `quarter_between` | The whole quarters elapsed from `start` to `end`, the later date first: `datediff(end, start, quarter)`. | `from orders select id, quarters_between(delivered_date, order_date) as quarters_to_deliver` |
+| `quarters_since` | `quarter_since`, `quarters since x`, `quarters_since_x` | The number of quarters from a date to now. | `from users where quarters_since(last_login) > 30` |
+| `quarters_until` | `quarter_until`, `quarters until x`, `quarters_until_x` | The number of quarters from now to a date. | `from orders select id, quarters_until(estimated_delivery) as quarters_left` |
 | `regexp_replace` |  | Replace every match of a regular expression. A fourth argument of text is flags (`'i'`: ignoring case) on DuckDB and PostgreSQL only; elsewhere spell the cases out in the pattern (`'[A-Za-z]+'`), or put the flag in it (`'(?i)[a-z]+'`) where the engine documents that. | `from users select regexp_replace(phone, '[^0-9]+', '') as digits` |
+| `seconds` |  | The whole seconds elapsed between two dates, written as their difference: `seconds(end - start)` is `datediff(end, start, second)`. | `from orders select id, seconds(delivered_date - order_date) as seconds_to_deliver` |
+| `seconds_between` | `second_between` | The whole seconds elapsed from `start` to `end`, the later date first: `datediff(end, start, second)`. | `from orders select id, seconds_between(delivered_date, order_date) as seconds_to_deliver` |
+| `week_of_year` |  | Week of year of a date, as a number: the call form of `week of year d`. | `from orders select id, week_of_year(created_at) as week` |
+| `weeks` |  | The whole weeks elapsed between two dates, written as their difference: `weeks(end - start)` is `datediff(end, start, week)`. | `from orders select id, weeks(delivered_date - order_date) as weeks_to_deliver` |
+| `weeks_between` | `week_between` | The whole weeks elapsed from `start` to `end`, the later date first: `datediff(end, start, week)`. | `from orders select id, weeks_between(delivered_date, order_date) as weeks_to_deliver` |
+| `years` |  | The whole years elapsed between two dates, written as their difference: `years(end - start)` is `datediff(end, start, year)`. | `from orders select id, years(delivered_date - order_date) as years_to_deliver` |
+| `years_between` | `year_between` | The whole years elapsed from `start` to `end`, the later date first: `datediff(end, start, year)`. | `from orders select id, years_between(delivered_date, order_date) as years_to_deliver` |

@@ -17,44 +17,39 @@ plugin = Plugin("asql.operators")
 # =============================================================================
 
 
-def _like(spelling: str, before: str, after: str, insensitive: bool) -> None:
-    """Register `left <spelling> right` as LIKE with the pattern wrapped in
-    `before` / `after` wildcards."""
-    what = {"%%": "contains", "%": "starts with", "%-": "ends with"}[
-        before + (after or "-")
-    ]
-    doc = (
-        f"`{what}`, ignoring case."
-        if insensitive
-        else f"The text {what} the value (`LIKE '{before}value{after}'`)."
-    )
+_MATCHES: dict[str, tuple[type[exp.Expr], str]] = {
+    "contains": (exp.Contains, "has the value somewhere in it"),
+    "starts with": (exp.StartsWith, "begins with the value"),
+    "ends with": (exp.EndsWith, "ends with the value"),
+}
+
+
+def _text_match(spelling: str, insensitive: bool) -> None:
+    """Register `left <spelling> right`: the text of `right`, as written,
+    found in `left`. `asql.stdlib.targets.text_match` writes the SQL."""
+    node, what = _MATCHES[spelling]
 
     @plugin.operator(
-        spelling,
-        doc=doc,
-        example=f"from users where email {spelling} 'example'",
+        ("i" if insensitive else "") + spelling,
+        doc=f"The text {what}, "
+        + (
+            "ignoring case."
+            if insensitive
+            else "in the same case. `%` and `_` in the value are those characters."
+        ),
+        example=f"from users where email {'i' if insensitive else ''}{spelling} "
+        "'example'",
         category="string",
     )
     def build(left: exp.Expr, right: exp.Expr) -> exp.Expr:
-        pattern: exp.Expr
-        if isinstance(right, exp.Literal) and right.is_string:
-            pattern = exp.Literal.string(f"{before}{right.this}{after}")
-        else:
-            parts = [
-                *([exp.Literal.string(before)] if before else []),
-                right,
-                *([exp.Literal.string(after)] if after else []),
-            ]
-            pattern = exp.Concat(expressions=parts) if len(parts) > 1 else right
-        return (exp.ILike if insensitive else exp.Like)(this=left, expression=pattern)
+        if insensitive:
+            left, right = exp.Lower(this=left), exp.Lower(this=right)
+        return node(this=left, expression=right)
 
 
-_like("contains", "%", "%", insensitive=False)
-_like("icontains", "%", "%", insensitive=True)
-_like("starts with", "", "%", insensitive=False)
-_like("istarts with", "", "%", insensitive=True)
-_like("ends with", "%", "", insensitive=False)
-_like("iends with", "%", "", insensitive=True)
+for _spelling in _MATCHES:
+    _text_match(_spelling, insensitive=False)
+    _text_match(_spelling, insensitive=True)
 
 
 @plugin.operator(
@@ -100,6 +95,19 @@ def _extract(spelling: str, part: str) -> None:
     )
     def build(operand: exp.Expr) -> exp.Expr:
         return exp.Extract(this=exp.var(part), expression=operand)
+
+    # The call form: `month_of_year(d)`.
+    plugin.builder(
+        spelling.replace(" ", "_").upper(),
+        lambda args: build(*args),
+        category="date",
+        args=["date"],
+        returns="integer",
+        doc=f"{spelling.capitalize()} of a date, as a number: the call form "
+        f"of `{spelling} d`.",
+        example=f"from orders select id, {spelling.replace(' ', '_')}(created_at) "
+        f"as {spelling.split()[0]}",
+    )
 
 
 _extract("day of month", "DAY")

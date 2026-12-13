@@ -1,8 +1,21 @@
-"""Dialect-specific spellings of date extraction and timezones, and spine week alignment."""
+"""Date parts, truncation and time zones in each target's SQL.
+
+`DATES` is the one table of how each target gives ASQL's meaning of them:
+
+- `month of year d`, `day of year d`, ...: the part as a number.
+- `week of year d`: the ISO 8601 week (weeks start on Monday; week 1 holds
+  the year's first Thursday), whatever the database's own week number is.
+- `day of week d`: 0 (Sunday) to 6, whatever the session's first day is.
+- `month(d)`, `week(d)`, ...: the start of the unit.
+
+A target that is not in the table is refused. Also here: the BigQuery
+rewrites that need the type of a date, and spine week alignment.
+"""
 
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import typing as t
 
 from sqlglot import exp
@@ -10,12 +23,15 @@ from sqlglot.errors import OptimizeError
 from sqlglot.optimizer.annotate_types import annotate_types
 from sqlglot.optimizer.qualify_columns import qualify_columns
 
+from asql.core.targets import TargetTable
 from asql.dialect import ASQL
 from asql.errors import ASQLDialectError
-from asql.functions import ALIAS_FUNC_META, week_trunc
+from asql.functions import ALIAS_FUNC_META, unit_function_arg, week_trunc
 from asql.stdlib.diagnostics.dates import RELATIVE_DATE_TYPE_UNKNOWN
 from asql.stdlib.diagnostics.targets import (
     TARGET_CALENDAR_INTERVAL_TYPE_UNKNOWN,
+    TARGET_NO_TIME_ZONES,
+    TARGET_UNSUPPORTED,
 )
 from asql.stdlib.targets.sqlglot_schema_adapter import to_sqlglot_schema
 
@@ -37,17 +53,6 @@ def week_start_of(trunc: exp.Expr) -> str | None:
         return "sunday"
     unit = trunc.args.get("unit")
     return unit.name.lower() if isinstance(unit, exp.WeekStart) else None
-
-
-def transform_day_of_year(stmt: exp.Expr) -> exp.Expr:
-    """BigQuery spells day-of-year DAYOFYEAR; sqlglot passes DOY through."""
-
-    def _rewrite(node: exp.Expr) -> exp.Expr:
-        if isinstance(node, exp.Extract) and node.name.upper() == "DOY":
-            return exp.Extract(this=exp.var("DAYOFYEAR"), expression=node.expression)
-        return node
-
-    return stmt.transform(_rewrite)
 
 
 def transform_timezone_source(stmt: exp.Expr) -> exp.Expr:
@@ -219,47 +224,302 @@ def transform_timestamp_literals(ast: exp.Expr) -> exp.Expr:
     return ast
 
 
-def _replace_day_of_week(
-    ast: exp.Expr, zero_based: t.Callable[[exp.Expr], exp.Expr]
-) -> exp.Expr:
-    """Swap every DayOfWeek for `zero_based(operand)`: 0 (Sunday) to 6.
+# =============================================================================
+# How each target writes a date part, a truncation and a time zone
+# =============================================================================
 
-    A node that counts from 1 (none is built by ASQL's own syntax) gets `+ 1`.
-    """
-    for node in list(ast.find_all(exp.DayOfWeek)):
-        spelled = zero_based(node.this.copy())
-        if not node.args.get("zero_based"):
-            spelled = exp.paren(exp.Add(this=spelled, expression=exp.Literal.number(1)))
-        spelled.comments = node.comments
-        if node is ast:
-            ast = spelled
-        else:
-            node.replace(spelled)
+Part = t.Callable[[str, exp.Expr], exp.Expr | None]
+Unary = t.Callable[[exp.Expr], exp.Expr]
+# (unit, the day a week starts on, operand) → the start of the unit.
+Trunc = t.Callable[[str, str, exp.Expr], exp.Expr | None]
+
+
+@dataclasses.dataclass(frozen=True)
+class _Dates:
+    """How one target writes dates. None: as sqlglot prints the node."""
+
+    # (part, operand) → the part as a number; the part WEEK is the ISO week.
+    part: Part
+    # operand → 0 (Sunday) to 6.
+    day_of_week: Unary | None = None
+    trunc: Trunc | None = None
+    # `created_at::UTC` can be written.
+    zones: bool = True
+
+
+def _number(value: int) -> exp.Expr:
+    return exp.Literal.number(value)
+
+
+def _text(value: str) -> exp.Expr:
+    return exp.Literal.string(value)
+
+
+def _extract(**renamed: str) -> Part:
+    """EXTRACT, with the parts the target names differently."""
+
+    def part(name: str, operand: exp.Expr) -> exp.Expr | None:
+        if name not in renamed:
+            return None
+        return exp.Extract(this=exp.var(renamed[name]), expression=operand)
+
+    return part
+
+
+def _week_function(name: str, operand: exp.Expr) -> exp.Expr | None:
+    """WEEKOFYEAR (MySQL) and toISOWeek (ClickHouse), as sqlglot spells
+    WeekOfYear for them: the ISO week. Their EXTRACT(WEEK) is not."""
+    return exp.WeekOfYear(this=operand) if name == "WEEK" else None
+
+
+def _unknown_part(target: str, name: str, operand: exp.Expr) -> ASQLDialectError:
+    return ASQLDialectError.from_code(
+        TARGET_UNSUPPORTED,
+        node=operand,
+        target=target,
+        feature=f"EXTRACT({name} FROM ...)",
+    )
+
+
+# -- SQLite: dates are text, read with strftime() and moved with modifiers ----
+
+_SQLITE_FORMATS = {
+    "YEAR": "%Y",
+    "MONTH": "%m",
+    "DAY": "%d",
+    "DOY": "%j",
+    "HOUR": "%H",
+    "MINUTE": "%M",
+    "SECOND": "%S",
+    "DOW": "%w",
+    "EPOCH": "%s",
+}
+
+
+def _strftime(fmt: str, operand: exp.Expr) -> exp.Expr:
+    return exp.cast(
+        exp.func("STRFTIME", _text(fmt), operand.copy()), exp.DataType.Type.INT
+    )
+
+
+def _sqlite_part(name: str, operand: exp.Expr) -> exp.Expr:
+    if name == "QUARTER":
+        month = exp.paren(exp.Add(this=_strftime("%m", operand), expression=_number(2)))
+        return exp.paren(exp.Div(this=month, expression=_number(3), typed=True))
+    if name == "WEEK":
+        # The Thursday of the date's week is in the year the week belongs
+        # to; its day of the year, in sevens, is the week's number.
+        thursday = exp.func(
+            "DATE", operand.copy(), _text("-3 days"), _text("weekday 4")
+        )
+        days = exp.paren(exp.Sub(this=_strftime("%j", thursday), expression=_number(1)))
+        return exp.paren(
+            exp.Add(
+                this=exp.Div(this=days, expression=_number(7), typed=True),
+                expression=_number(1),
+            )
+        )
+    if name not in _SQLITE_FORMATS:
+        raise _unknown_part("sqlite", name, operand)
+    return _strftime(_SQLITE_FORMATS[name], operand)
+
+
+# The modifiers that move a date to the start of its unit. `weekday N` moves
+# forward to the next such day (or stays on one), so the week's first day is
+# six days before its last.
+_SQLITE_STARTS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("YEAR", ""): ("start of year",),
+    ("MONTH", ""): ("start of month",),
+    ("WEEK", "MONDAY"): ("weekday 0", "-6 days"),
+    ("WEEK", "SUNDAY"): ("weekday 6", "-6 days"),
+    ("DAY", ""): (),
+}
+_SQLITE_CLOCK = {
+    "HOUR": "%Y-%m-%d %H:00:00",
+    "MINUTE": "%Y-%m-%d %H:%M:00",
+    "SECOND": "%Y-%m-%d %H:%M:%S",
+}
+
+
+def _sqlite_trunc(unit: str, week_start: str, operand: exp.Expr) -> exp.Expr | None:
+    if unit in _SQLITE_CLOCK:
+        return exp.func("STRFTIME", _text(_SQLITE_CLOCK[unit]), operand.copy())
+    if unit == "QUARTER":
+        # Back from the month's start by the months into the quarter.
+        into = exp.paren(
+            exp.Mod(
+                this=exp.paren(
+                    exp.Sub(this=_strftime("%m", operand), expression=_number(1))
+                ),
+                expression=_number(3),
+            )
+        )
+        back = exp.DPipe(
+            this=exp.DPipe(this=_text("-"), expression=into),
+            expression=_text(" months"),
+        )
+        return exp.func("DATE", operand.copy(), _text("start of month"), back)
+    modifiers = _SQLITE_STARTS.get((unit, week_start if unit == "WEEK" else ""))
+    if modifiers is None:
+        return None
+    return exp.func("DATE", operand.copy(), *(_text(m) for m in modifiers))
+
+
+_SQLITE = _Dates(
+    part=_sqlite_part,
+    day_of_week=lambda operand: _strftime("%w", operand),
+    trunc=_sqlite_trunc,
+    zones=False,
+)
+
+# -- Oracle: EXTRACT has no week, quarter or day of the year -------------------
+
+_ORACLE_FORMATS = {
+    "YEAR": "YYYY",
+    "QUARTER": "Q",
+    "MONTH": "MM",
+    "WEEK": "IW",
+    "DAY": "DD",
+    "DOY": "DDD",
+    "HOUR": "HH24",
+    "MINUTE": "MI",
+    "SECOND": "SS",
+}
+
+
+def _oracle_part(name: str, operand: exp.Expr) -> exp.Expr:
+    if name not in _ORACLE_FORMATS:
+        raise _unknown_part("oracle", name, operand)
+    return exp.func(
+        "TO_NUMBER", exp.func("TO_CHAR", operand.copy(), _text(_ORACLE_FORMATS[name]))
+    )
+
+
+def _oracle_day_of_week(operand: exp.Expr) -> exp.Expr:
+    """Days since the Monday of the ISO week (`TRUNC(d, 'IW')`), moved on by
+    one and taken modulo 7: 0 on Sunday. TO_CHAR(d, 'D') follows the
+    session's territory."""
+    since_monday = exp.Sub(
+        this=exp.func("TRUNC", operand.copy()),
+        expression=exp.func("TRUNC", operand.copy(), _text("IW")),
+    )
+    return exp.func(
+        "MOD", exp.Add(this=since_monday, expression=_number(1)), _number(7)
+    )
+
+
+def _snowflake_day_of_week(operand: exp.Expr) -> exp.Expr:
+    """DAYOFWEEK follows the session's WEEK_START parameter. DAYOFWEEKISO is
+    1 (Monday) to 7 (Sunday) whatever the session says: modulo 7, 0 on
+    Sunday."""
+    return exp.paren(
+        exp.Mod(this=exp.DayOfWeekIso(this=operand), expression=_number(7))
+    )
+
+
+def _tsql_day_of_week(operand: exp.Expr) -> exp.Expr:
+    """DATEPART(WEEKDAY) counts from the session's DATEFIRST; adding
+    @@DATEFIRST takes that out: 0 on Sunday under any setting."""
+    weekday = exp.Extract(this=exp.var("WEEKDAY"), expression=operand)
+    shifted = exp.Sub(
+        this=exp.Add(
+            this=weekday, expression=exp.Parameter(this=exp.var("@DATEFIRST"))
+        ),
+        expression=_number(1),
+    )
+    return exp.paren(exp.Mod(this=exp.paren(shifted), expression=_number(7)))
+
+
+# EXTRACT(WEEK) is the ISO week on DuckDB, PostgreSQL, Redshift, Trino and
+# Spark, by their references; where a target has another name for it, or its
+# WEEK is another numbering, the entry says which part is.
+_ISO_EXTRACT = _Dates(part=_extract())
+
+DATES: TargetTable[_Dates] = TargetTable(
+    "A date part or a truncation",
+    {
+        (
+            "duckdb",
+            "postgres",
+            "redshift",
+            "trino",
+            "presto",
+            "athena",
+            "spark",
+            "databricks",
+        ): _ISO_EXTRACT,
+        # WEEK there starts on Sunday; DOY is spelled out.
+        "bigquery": _Dates(part=_extract(WEEK="ISOWEEK", DOY="DAYOFYEAR")),
+        # WEEK there follows the session's WEEK_OF_YEAR_POLICY.
+        "snowflake": _Dates(
+            part=_extract(WEEK="WEEKISO"), day_of_week=_snowflake_day_of_week
+        ),
+        # WEEK(d) there is mode 0: weeks from Sunday, counted from 0.
+        "mysql": _Dates(part=_week_function),
+        "clickhouse": _Dates(part=_week_function),
+        # DATEPART(WEEK) follows DATEFIRST and starts week 1 on January 1.
+        "tsql": _Dates(part=_extract(WEEK="ISO_WEEK"), day_of_week=_tsql_day_of_week),
+        "oracle": _Dates(part=_oracle_part, day_of_week=_oracle_day_of_week),
+        "sqlite": _SQLITE,
+    },
+)
+
+_PART_NAMES = {"DAYOFYEAR": "DOY", "DAYOFWEEK": "DOW", "WEEKOFYEAR": "WEEK"}
+_TRUNCATIONS = (exp.DateTrunc, exp.TimestampTrunc)
+
+
+def _swap(ast: exp.Expr, node: exp.Expr, written: exp.Expr) -> exp.Expr:
+    written.comments = node.comments
+    if node is ast:
+        return written
+    node.replace(written)
     return ast
 
 
-def transform_sqlite_day_of_week(ast: exp.Expr) -> exp.Expr:
-    """SQLite has no day-of-week function: `strftime('%w', d)` is '0' (Sunday)
-    to '6' as text, so it is cast to a number."""
-    return _replace_day_of_week(
-        ast,
-        lambda operand: exp.cast(
-            exp.func("STRFTIME", exp.Literal.string("%w"), operand),
-            exp.DataType.Type.INT,
-        ),
-    )
+def _unit_and_week_start(node: exp.Expr) -> tuple[str, str]:
+    unit = node.args["unit"]
+    if isinstance(unit, exp.WeekStart):
+        return "WEEK", unit.name.upper() or "MONDAY"
+    name = unit.name.upper()
+    return name, "MONDAY" if name == "WEEK" else ""
 
 
-def transform_snowflake_day_of_week(ast: exp.Expr) -> exp.Expr:
-    """Snowflake's DAYOFWEEK follows the session's WEEK_START parameter (0 to
-    6 from Sunday only under the default). DAYOFWEEKISO is 1 (Monday) to 7
-    (Sunday) whatever the session says, so modulo 7 it is 0 (Sunday) to 6."""
-    return _replace_day_of_week(
-        ast,
-        lambda operand: exp.paren(
-            exp.Mod(
-                this=exp.DayOfWeekIso(this=operand),
-                expression=exp.Literal.number(7),
-            )
-        ),
-    )
+def write_date_parts(ast: exp.Expr, target: str) -> exp.Expr:
+    """Every date part, truncation and time zone of `ast` as `target`
+    writes it (see `DATES`)."""
+    kinds = (exp.Extract, exp.DayOfWeek, exp.AtTimeZone, exp.ConvertTimezone)
+    if ast.find(*kinds, *_TRUNCATIONS) is None:
+        return ast
+    dates = DATES.of(target, ast.find(*kinds, *_TRUNCATIONS))
+
+    if dates.trunc is not None:
+        # A Sunday week is parsed as a shifted Monday one: written whole,
+        # outermost first, before the truncation inside it is.
+        for paren in list(ast.find_all(exp.Paren)):
+            if week_start_of(paren) == "sunday":
+                whole = dates.trunc("WEEK", "SUNDAY", unit_function_arg(paren))
+                if whole is not None:
+                    ast = _swap(ast, paren, whole)
+
+    # Innermost first: an operand is written before what holds it copies it.
+    for node in reversed(list(ast.find_all(*kinds, *_TRUNCATIONS))):
+        written: exp.Expr | None = None
+        if isinstance(node, (exp.AtTimeZone, exp.ConvertTimezone)):
+            if not dates.zones:
+                raise ASQLDialectError.from_code(
+                    TARGET_NO_TIME_ZONES, node=node, target=target
+                )
+        elif isinstance(node, exp.Extract):
+            name = node.name.upper()
+            written = dates.part(_PART_NAMES.get(name, name), node.expression.copy())
+        elif isinstance(node, exp.DayOfWeek):
+            if dates.day_of_week is not None:
+                written = dates.day_of_week(node.this.copy())
+                if not node.args.get("zero_based"):
+                    # Counted from 1: none of ASQL's own syntax builds it.
+                    written = exp.paren(exp.Add(this=written, expression=_number(1)))
+        elif dates.trunc is not None:
+            written = dates.trunc(*_unit_and_week_start(node), node.this.copy())
+        if written is not None:
+            ast = _swap(ast, node, written)
+    return ast

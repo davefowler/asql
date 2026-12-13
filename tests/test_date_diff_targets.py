@@ -23,7 +23,7 @@ from asql.errors import ASQLCompilationError, ASQLDialectError
 from asql.stdlib.targets import date_diff
 
 TARGETS = ("duckdb", "postgres", "redshift", "snowflake", "bigquery", "mysql", "sqlite")
-UNITS = ("second", "minute", "hour", "day", "week", "month", "year")
+UNITS = ("second", "minute", "hour", "day", "week", "month", "quarter", "year")
 DIRECTIONS = ("since", "until")
 SECONDS = {"minute": 60, "hour": 3600, "day": 86400, "week": 604800}
 
@@ -135,8 +135,8 @@ class TestWrittenForms:
 
     def test_a_unit_asql_does_not_define_is_the_targets_own(self) -> None:
         _same(
-            _compile("date_diff('quarter', s, e)", "snowflake"),
-            "DATEDIFF(QUARTER, s, e)",
+            _compile("date_diff('decade', s, e)", "snowflake"),
+            "DATEDIFF(DECADE, s, e)",
             "snowflake",
         )
 
@@ -610,7 +610,7 @@ class TestWhichArgumentIsTheUnit:
         with pytest.raises(ASQLCompilationError, match="names no unit"):
             _compile(written, "duckdb")
 
-    @pytest.mark.parametrize("unit", ["quarter", "decade", "millisecond"])
+    @pytest.mark.parametrize("unit", ["decade", "millisecond"])
     def test_a_unit_asql_does_not_define_is_the_targets_own(self, unit: str) -> None:
         assert _expression(f"datediff(e, s, {unit})", "duckdb") == (
             f"DATE_DIFF('{unit.upper()}', s, e)"
@@ -620,8 +620,8 @@ class TestWhichArgumentIsTheUnit:
         )
 
     def test_qualifying_the_column_settles_it(self) -> None:
-        assert _expression("datediff(t.day, a, quarter)", "duckdb") == (
-            "DATE_DIFF('QUARTER', a, t.day)"
+        assert _expression("datediff(t.day, a, decade)", "duckdb") == (
+            "DATE_DIFF('DECADE', a, t.day)"
         )
         assert _expression("datediff(day, a, t.quarter)", "duckdb") == (
             "DATE_SUB('DAY', a, t.quarter)"

@@ -147,6 +147,8 @@ Operators are applied in logical order using the pipe (`|`) symbol:
 
 ASQL provides intuitive string matching operators that are more readable than SQL's `LIKE` syntax.
 
+**What they mean, on every database:** the value is text, not a pattern. `name contains '_'` is true where the name has an underscore in it, `code starts with '50%'` where it begins with those four characters; `%`, `_` and `\` in the value are themselves, whether the value is a literal or a column (`a contains b`). `contains`, `starts with` and `ends with` compare in the case written; the `i` forms lower both sides first. A NULL on either side gives NULL.
+
 #### Case-Sensitive Operators
 
 **Contains (substring match):**
@@ -198,19 +200,28 @@ from users where email matches "@gmail\.com$"
 from users where phone like "555-___-____"
 ```
 
-**Note**: the regular expression is passed to the target database, so its flavor is the target's (`REGEXP_MATCHES` on DuckDB, `~` on PostgreSQL, `REGEXP_CONTAINS` on BigQuery).
+**Note**: `matches` is true when the pattern is found anywhere in the text; anchor it (`^...$`) to match the whole. The regular expression is passed to the target database, so its flavor is the target's (`REGEXP_MATCHES` on DuckDB, `~` on PostgreSQL, `REGEXP_CONTAINS` on BigQuery). Snowflake's `REGEXP_LIKE` matches the whole text, so it gets `REGEXP_INSTR(text, pattern) > 0`.
 
 #### SQL Equivalents
 
-| ASQL | SQL Equivalent | Notes |
-|------|---------------|-------|
-| `contains "pattern"` | `LIKE '%pattern%'` | More intuitive, no wildcards needed |
-| `icontains "pattern"` | `ILIKE '%pattern%'` (PostgreSQL) or `LOWER(column) LIKE LOWER('%pattern%')` | Case-insensitive |
-| `starts with "pattern"` | `LIKE 'pattern%'` | Clearer intent than LIKE |
-| `istarts with "pattern"` | `ILIKE 'pattern%'` or `LOWER(column) LIKE LOWER('pattern%')` | Case-insensitive |
-| `ends with "pattern"` | `LIKE '%pattern'` | Clearer intent than LIKE |
-| `iends with "pattern"` | `ILIKE '%pattern'` or `LOWER(column) LIKE LOWER('%pattern')` | Case-insensitive |
-| `matches "^pat"` | `REGEXP_MATCHES(column, '^pat')` (DuckDB), `column ~ '^pat'` (PostgreSQL) | A regular expression, not LIKE |
+| ASQL | SQL | Notes |
+|------|-----|-------|
+| `name contains "pat"` | `name LIKE '%pat%'` | |
+| `name contains "50%"` | `name LIKE '%50!%%' ESCAPE '!'` | `%`, `_` and `!` in the text are escaped |
+| `name contains other` | `STRPOS(name, other) > 0` | a column or expression is found by position |
+| `name starts with "pat"` | `name LIKE 'pat%'` | by position: `STRPOS(name, other) = 1` |
+| `name ends with "pat"` | `name LIKE '%pat'` | by position: the last `LENGTH(other)` characters |
+| `name icontains "pat"` | `LOWER(name) LIKE LOWER('%pat%')` | the same on every database |
+| `name matches "^pat"` | `REGEXP_MATCHES(name, '^pat')` (DuckDB), `name ~ '^pat'` (PostgreSQL) | a regular expression, found anywhere in the text |
+
+Where a database's `LIKE` does not mean this, it gets other SQL for the same answer:
+
+- **SQLite**'s `LIKE` ignores case: every form is written by position (`INSTR(name, 'pat') > 0`).
+- **BigQuery** and **ClickHouse** have no `ESCAPE` clause: a text with `%`, `_` or `\\` in it is found with `INSTR` / `position`, `STARTS_WITH` and `ENDS_WITH`.
+- **MySQL** compares text by the column's collation, which ignores case by default: the value is cast to `BINARY`, so the bytes are compared. (Text in a character set other than the connection's is then compared byte for byte.)
+- **SQL Server** also compares by the column's collation, and ASQL does not override it: under a case-insensitive collation, `contains` ignores case there. This is the one target on which the case rule is not held.
+
+`like` and `ilike` are SQL's own: the pattern is passed to the database, wildcards, escapes and case rule included (SQLite's and MySQL's `LIKE` ignore case). A dialect not listed in `asql/stdlib/targets/text_match.py` is refused with `ERR-TARGET-NOT-COVERED`, where `like` still compiles.
 
 #### Usage Examples
 
@@ -424,6 +435,8 @@ from orders
   where created_at::DATE = @2024-01-01
 ```
 
+**A cast to an integer rounds.** `2.7::INT` is 3 and `-2.7::INT` is -3 on every database; half goes away from zero (`2.5::INT` is 3) for a decimal. DuckDB, PostgreSQL, Snowflake, BigQuery, MySQL, Redshift, Oracle and Trino round in their own cast; SQLite, SQL Server, ClickHouse and Spark drop the fraction, so there the value is rounded first (`CAST(ROUND(price) AS INTEGER)`). To drop the fraction, say so: `floor(price)::INT`, `trunc(price)::INT`. Nothing is added around a value that already says how its fraction went (`round(x)::INT`, `floor(x)::INT`), a count, a condition, or text (`'42'::INT`, `code::TEXT::INT`); on ClickHouse, whose `round` does not take text, cast a text column that way. Not held equal: half of a binary floating-point number (`2.5::DOUBLE::INT` is 2 on DuckDB and PostgreSQL, which round such a half to even), and `try_cast`.
+
 **Precedence:**
 The `::` operator has high precedence (same as function calls), so it binds tightly:
 - `amount::INT * 2` → `(amount::INT) * 2` ✅
@@ -548,6 +561,8 @@ from users
 - `string[:end]` - from beginning to end position
 - `string[-n:]` - last n characters
 
+`email[-5:]` is `RIGHT(email, 5)` and `email[:5]` is `LEFT(email, 5)`; SQLite and Oracle, which have neither, get `SUBSTRING`.
+
 The traditional `substring()` function is also supported:
 ```asql
 substring(email, 1, 5) as email_prefix
@@ -589,16 +604,18 @@ from products
     min(start_date, end_date) as earliest_date
 ```
 
-**SQL alternatives**: `greatest()` and `least()` are also supported for familiarity with SQL:
+**SQL alternatives**: `greatest()` and `least()` are the same functions under SQL's names:
 
 ```asql
 from products
   select greatest(price1, price2, price3) as highest_price
 ```
 
-**Recommendation**: Use `max()` and `min()` as they're more intuitive and consistent with aggregation functions.
+With one argument, `max(x)` and `min(x)` are the aggregates.
 
-**Note**: This is configurable - if you prefer SQL-style `greatest()`/`least()` as the default, this can be adjusted in ASQL settings.
+**NULL is ignored**, as the aggregates ignore it: `max(5, NULL)` is 5, and the result is NULL only when every argument is. That is the rule of PostgreSQL's and DuckDB's `GREATEST`. MySQL's, BigQuery's, Snowflake's and Oracle's give NULL when any argument is, so on every other target each argument falls back to the others, `GREATEST(COALESCE(a, b), COALESCE(b, a))` (Snowflake: `GREATEST_IGNORE_NULLS`; SQLite: its two-argument `MAX`). For NULL when any argument is missing, write the test: `a is null or b is null ? null : max(a, b)`.
+
+Without an alias the column is named for what was written: `max(a, b)` is `max_a_b`.
 
 ### 4.12 NULL Handling
 
@@ -700,7 +717,9 @@ ASQL automatically generates meaningful column names when functions are used wit
 
 **Pattern rules**:
 - Single-arg functions: `func(col)` → `func_col`
-- Multi-arg functions: `func(a, b)` → `func_a_b`
+- Multi-arg functions: `func(a, b)` → `func_a_b` (`coalesce(a, b)` → `coalesce_a_b`)
+- `distinct` is part of the name: `count(distinct id)` → `num_distinct_id` (so are `uniq(id)` and `## id`, which are the same count), `sum(distinct x)` → `sum_distinct_x`
+- The name is the function written: `first(x order by ...)` → `first_x`, `last(...)` → `last_x`, `max(a, b)` → `max_a_b`
 - Special cases: `count(*)` → `num`, `row_number()` → `row_num`
 
 **Explicit aliases always win**: If you provide an `as` alias, it overrides the auto-generated name.
@@ -1410,6 +1429,8 @@ quarter(created_at)   -- Truncate to quarter start
 
 **Current note**: Time truncation currently requires normal function-call syntax like `year(created_at)`. (The broader underscore/space shorthands are not implemented.)
 
+SQLite has no `DATE_TRUNC`; there a truncation is `DATE(x, 'start of month')` and its kin (`STRFTIME` for the units finer than a day), which give the same dates as text.
+
 ### 8.3 Date Part Extraction
 
 Extracting date parts (day of week, week of year, etc.) uses natural language phrases:
@@ -1418,7 +1439,7 @@ Extracting date parts (day of week, week of year, etc.) uses natural language ph
 day of week created_at        -- 0-6 (0 = Sunday, 6 = Saturday)
 day of month created_at       -- 1-31 (which day of the month)
 day of year created_at        -- 1-366 (which day of the year)
-week of year created_at       -- 1-52 (which week of the year)
+week of year created_at       -- 1-53 (the ISO 8601 week)
 month of year created_at      -- 1-12 (which month)
 quarter of year created_at    -- 1-4 (which quarter)
 ```
@@ -1426,9 +1447,14 @@ quarter of year created_at    -- 1-4 (which quarter)
 **Function equivalents** (same behavior):
 ```asql
 day_of_week(created_at)
+day_of_month(created_at)
+day_of_year(created_at)
 week_of_year(created_at)
 month_of_year(created_at)
+quarter_of_year(created_at)
 ```
+
+**The same number on every database.** `week of year` is the ISO 8601 week: weeks start on Monday and week 1 is the one with the year's first Thursday, so January 1 can be in week 52 or 53 and December 31 in week 1. It does not follow `week_start`, a database's own week numbering (MySQL's `WEEK()`, SQL Server's `DATEPART(week)` and BigQuery's `WEEK` count from Sunday) or a session setting (Snowflake's `WEEK_OF_YEAR_POLICY`): each target gets its ISO form (`EXTRACT(ISOWEEK ...)`, `WEEKISO`, `WEEKOFYEAR`, `DATEPART(ISO_WEEK, ...)`, `TO_CHAR(d, 'IW')`). `day of week` is 0 on Sunday whatever the session's first day is (SQL Server's `DATEFIRST`, Snowflake's `WEEK_START`, Oracle's territory). A dialect with no entry in `asql/stdlib/targets/date_parts.py` is refused (`ERR-TARGET-NOT-COVERED`).
 
 **Example usage:**
 ```asql
@@ -1479,21 +1505,25 @@ DATE_ADD(order_date, INTERVAL 7 DAY)
 
 ### 8.5 Date Difference
 
-Getting days/months/years between dates:
+The whole units between two dates, written as their difference:
 
 ```asql
-days(end_date - start_date)      -- Returns integer days
-months(end_date - start_date)    -- Returns integer months
-years(end_date - start_date)     -- Returns integer years
-hours(end_date - start_date)     -- Returns integer hours
-weeks(end_date - start_date)     -- Returns integer weeks
+days(end_date - start_date)      -- whole days from start_date to end_date
+months(end_date - start_date)
+years(end_date - start_date)
+hours(end_date - start_date)
+weeks(end_date - start_date)
 ```
 
-**Alternative syntax:**
+Every unit has one: `seconds`, `minutes`, `hours`, `days`, `weeks`, `months`, `quarters`, `years`. The argument is one subtraction; anything else is `ERR-UNIT-OF-DIFFERENCE` (to truncate a date, the function is the singular: `day(d)`).
+
+**Alternative syntax**, the later date first:
 ```asql
-days_between(start_date, end_date)
-months_between(start_date, end_date)
+days_between(end_date, start_date)
+months_between(end_date, start_date)
 ```
+
+All of these are `datediff(end, start, unit)`: the whole units elapsed, the same count on every database (see [What they count](#what-they-count)). `months_between` is not SQL's `MONTHS_BETWEEN`, which has a fraction.
 
 **Example:**
 ```asql
@@ -1532,6 +1562,8 @@ WHERE last_login >= CURRENT_TIMESTAMP - INTERVAL '7 DAY'
 WHERE estimated_delivery <= CURRENT_TIMESTAMP + INTERVAL '3 DAY'
 ```
 
+The units are the ones every date function takes: seconds, minutes, hours, days, weeks, months, quarters and years (`asql/units.py`). A quarter is written as three months (`2 quarters ago` is `6 months ago`), which every database has an interval for.
+
 ### 8.7 Time Since/Until Patterns
 
 ASQL provides three equivalent syntaxes for calculating time differences:
@@ -1557,6 +1589,7 @@ months_until_due_date
 | `days_since(col)` | `days_until(col)` |
 | `weeks_since(col)` | `weeks_until(col)` |
 | `months_since(col)` | `months_until(col)` |
+| `quarters_since(col)` | `quarters_until(col)` |
 | `years_since(col)` | `years_until(col)` |
 | `hours_since(col)` | `hours_until(col)` |
 | `minutes_since(col)` | `minutes_until(col)` |
@@ -1564,15 +1597,15 @@ months_until_due_date
 
 #### What they count
 
-A date difference is the number of **whole units elapsed** from the earlier instant to the later one, and it is the same on DuckDB, PostgreSQL, Redshift, Snowflake, BigQuery, MySQL and SQLite. Any other target gets sqlglot's own date difference for that database, which is not held to this rule (SQL Server's and ClickHouse's count the unit boundaries crossed). `months_since(d)` for January 31, evaluated on February 1, is 0, not 1: a month has not passed. December 31 to January 1 is 0 years, and 36 hours is 1 day. A difference in the other direction is negative and truncates toward zero (36 hours back is -1 day).
+A date difference is the number of **whole units elapsed** from the earlier instant to the later one, and it is the same on DuckDB, PostgreSQL, Redshift, Snowflake, BigQuery, MySQL and SQLite. For any other target a date difference is refused (`ERR-TARGET-NOT-COVERED`): its own `DATEDIFF` may count the unit boundaries crossed, as SQL Server's and ClickHouse's do, and would return other numbers. `months_since(d)` for January 31, evaluated on February 1, is 0, not 1: a month has not passed. December 31 to January 1 is 0 years, and 36 hours is 1 day. A difference in the other direction is negative and truncates toward zero (36 hours back is -1 day).
 
 - Seconds, minutes, hours, days and weeks come from the elapsed time: a day is 24 hours, a week is 7 days.
 - A month is complete once the later instant reaches the earlier one's day of the month and time of day. January 31 to February 29 is 0 months; to March 1 it is 1.
-- Years are whole months divided by 12: February 29, 2024 to February 28, 2025 is 11 months and 0 years.
+- Quarters are whole months divided by 3, and years whole months divided by 12: February 29, 2024 to February 28, 2025 is 11 months, 3 quarters and 0 years.
 
 `datediff(end, start, unit)` is the same count between any two values (`datediff(shipped_at, ordered_at, day)`); `days_since(x)` is `datediff(now(), x, day)`. Each database gets the SQL that produces this count, which is not always its own `DATEDIFF`: DuckDB's, Snowflake's and Redshift's count the unit boundaries crossed (December 31 to January 1 is 1 year there). A database's own spelling written in ASQL means the same thing: `date_diff('day', s, e)` is the whole days from `s` to `e`, not DuckDB's count of midnights. For the boundaries crossed, take the difference of the truncated values: `datediff(month(e), month(s), month)`.
 
-The unit goes last (`datediff(e, s, day)`) or first (`datediff('day', s, e)`), as a word or a string; a string may be any spelling (`'days'`, `'dd'`), a word is the unit's name or its plural (last, an abbreviation too: `datediff(e, s, d)`). A call with three arguments needs one; `quarter`, `decade`, `century`, `millennium` and the sub-second units are accepted and left to the database's own date difference. When both the first and the last argument name a unit (`datediff(day, a, quarter)`, with columns called `day` and `quarter`), the call is refused: write the unit as a string, or qualify the column (`t.day`).
+The unit goes last (`datediff(e, s, day)`) or first (`datediff('day', s, e)`), as a word or a string; a string may be any spelling (`'days'`, `'dd'`), a word is the unit's name or its plural (last, an abbreviation too: `datediff(e, s, d)`). A call with three arguments needs one; `decade`, `century`, `millennium` and the sub-second units are accepted and left to the database's own date difference. When both the first and the last argument name a unit (`datediff(day, a, quarter)`, with columns called `day` and `quarter`), the call is refused: write the unit as a string, or qualify the column (`t.day`).
 
 Converting SQL to ASQL keeps the count of the database the SQL was written for. `asql.transpile(sql, read="snowflake", write="asql")` knows from each database's reference which of its functions count boundaries (the `DATEDIFF` of DuckDB, Snowflake, Redshift, SQL Server and ClickHouse, BigQuery's `DATE_DIFF` and `DATETIME_DIFF`, the two-argument `DATEDIFF` of MySQL and Databricks) and which count whole units (Databricks' three-argument `DATEDIFF`, BigQuery's `TIMESTAMP_DIFF`, MySQL's `TIMESTAMPDIFF`), and prints a boundary count as the difference of the truncated values. Weeks follow the source: SQL Server's start on Sunday (`week_sunday`), DuckDB's are the days crossed over seven. A function of a database it has no entry for (Trino's `date_diff`, for one) is refused with an error that gives both spellings, and so is a boundary count in weeks whose week start the SQL does not say (Snowflake, Redshift, ClickHouse).
 
@@ -1646,6 +1679,8 @@ saving included); any other zone needs its quoted IANA name. See
 created_at AT TIME ZONE 'America/Los_Angeles'
 ```
 
+SQLite has no time zones: a `::zone` is refused there (`ERR-TARGET-NO-TIME-ZONES`).
+
 ### 8.10 Time Bucketing (Grouping)
 
 Time bucketing is simply grouping by a time function:
@@ -1666,7 +1701,7 @@ from sales
 | Truncation | `unit(col)` | `month(created_at)` |
 | Extraction | `unit of period col` | `day of week created_at` |
 | Arithmetic | `date + N unit` | `order_date + 7 days` |
-| Difference | `unit(date1 - date2)` | `days(end - start)` |
+| Difference | `units(end - start)` | `days(end - start)` |
 | Relative past | `N unit ago` | `7 days ago` |
 | Relative future | `N unit from now` | `3 days from now` |
 | Time since | `unit_since(col)` or `unit since col` | `days_since(created_at)` |
@@ -1967,6 +2002,8 @@ from users
 
 **Compiles to**: `SELECT * EXCEPT(name, email, salary), upper(name) AS name, lower(email) AS email, round(salary, 2) AS salary FROM users`
 
+**Column order**: a replaced column comes after the columns that were kept, in the order the replacements were written, on every database. (SQL's own `select * replace (upper(name) as name)` keeps the column where it was.)
+
 After a join, `*` is one `table.*` per table, and what a step or a SQL
 star modifier names goes to the star of its table: `except users.ssn`,
 `rename users.id as user_id`, `replace users.name with upper(users.name)`,
@@ -2206,9 +2243,9 @@ ASQL provides date difference functions for period calculation:
 
 | Function | Returns |
 |----------|---------|
-| `months_between(date1, date2)` | Months between dates |
-| `weeks_between(date1, date2)` | Weeks between dates |
-| `days_between(date1, date2)` | Days between dates |
+| `months_between(later, earlier)` | Whole months from `earlier` to `later` |
+| `weeks_between(later, earlier)` | Whole weeks |
+| `days_between(later, earlier)` | Whole days |
 
 Or use explicit arithmetic: `datediff('month', signup_date, event_date)`
 

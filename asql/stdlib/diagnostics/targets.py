@@ -309,3 +309,22 @@ TARGET_NO_TRY_CAST = plugin.diagnostic(
         "number the text starts with), so the compiler does not pick it."
     ),
 )
+
+TARGET_NO_TIME_ZONES = plugin.diagnostic(
+    "ERR-TARGET-NO-TIME-ZONES",
+    title="The target dialect has no time zones",
+    message=(
+        "{target} has no time zones: a value cannot be moved to one (`created_at::UTC`)"
+    ),
+    fix=(
+        "Where the offset is fixed, shift the value by it: "
+        "`created_at::timestamp - 8 hours`. A zone with daylight saving has "
+        "no fixed offset: convert the values before loading them."
+    ),
+    doc=(
+        "`created_at::PST` reads a timestamp in a time zone, with the zone's "
+        "daylight-saving rules. SQLite stores dates as text and knows two "
+        "zones only, UTC and the one of the machine it runs on, so the same "
+        "query would return other hours on another machine."
+    ),
+)

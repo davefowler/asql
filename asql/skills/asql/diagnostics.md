@@ -743,12 +743,26 @@ The target dialect has no PIVOT. `pivot sum(amount) by region values ('east', 'w
 - Message: {target} has no PIVOT: `pivot` cannot be compiled for it
 - Fix: Write one aggregate per value in a `group by` block, each over the rows of its value: `group by day (sum(case when region = 'east' then amount end) as east, sum(case when region = 'west' then amount end) as west)`.
 
+### ERR-TARGET-NO-TIME-ZONES
+
+The target dialect has no time zones. `created_at::PST` reads a timestamp in a time zone, with the zone's daylight-saving rules. SQLite stores dates as text and knows two zones only, UTC and the one of the machine it runs on, so the same query would return other hours on another machine.
+
+- Message: {target} has no time zones: a value cannot be moved to one (`created_at::UTC`)
+- Fix: Where the offset is fixed, shift the value by it: `created_at::timestamp - 8 hours`. A zone with daylight saving has no fixed offset: convert the values before loading them.
+
 ### ERR-TARGET-NO-TRY-CAST
 
 The target dialect has no cast that returns NULL on failure. `try_cast(x as type)` is NULL for a value that does not convert. DuckDB, BigQuery (`SAFE_CAST`), Snowflake and Redshift have such a cast; PostgreSQL, MySQL and SQLite do not. A plain `CAST` fails on the rows `try_cast` is there for (on SQLite it returns 0, or the number the text starts with), so the compiler does not pick it.
 
 - Message: {target} has no try_cast{why}
 - Fix: Write a plain cast (`{cast}`) where the input is clean, or test the value first (`{test} ? {cast} : null`{kept}).
+
+### ERR-TARGET-NOT-COVERED
+
+ASQL does not know how the target dialect does this. What a query means is the same on every database, and the SQL that gives that meaning is not: one database's `LIKE` ignores case, another's date difference counts the boundaries crossed, a third rounds a cast where others truncate. For each such construct ASQL holds a table of how each target dialect does it. A dialect with no entry in the table is refused: the SQL another database gets could run there and return different rows.
+
+- Message: {what} cannot be compiled for {target}: ASQL has an entry for how {known} do it, and none for {target}{otherwise}
+- Fix: Compile for one of {known}, or write that part so that it needs no entry, where the message says how.
 
 ### ERR-TARGET-ORDER-KEY-NEEDS-SCHEMA
 
@@ -819,6 +833,13 @@ A token that does not belong where it is. A step's expressions were read and som
 
 - Message: Unexpected {found}: expected {expected}
 - Fix: Remove {found}, or write {expected} before it.
+
+### ERR-UNIT-OF-DIFFERENCE
+
+`days(...)` of something that is not a difference of two dates. `days(shipped_at - ordered_at)` is the whole days elapsed from `ordered_at` to `shipped_at`: the same count as `datediff(shipped_at, ordered_at, day)`, on every database. Databases disagree on what a subtraction of two dates is (a number of days, an interval, an error), so ASQL reads the two dates out of the subtraction and never asks the database for the difference itself. For that it has to see them: the argument is one subtraction, not a column that holds an interval.
+
+- Message: {name}() counts the whole {unit}s between two dates, written as their difference, and was given {arguments}
+- Fix: Write `{name}(end - start)`, or the same as `datediff(end, start, {unit})` or `{name}_between(end, start)`. To truncate a date to its {unit}, the function is `{unit}(d)`.
 
 ### ERR-UNKNOWN-SETTING
 
