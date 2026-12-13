@@ -439,9 +439,8 @@ class Plugin:
         self,
         keyword: str,
         *,
-        writes: t.Sequence[str] | None = None,
-        reads_output: bool = True,
-        after_limit: bool = False,
+        writes: t.Sequence[str],
+        parse: t.Callable[[t.Any], t.Any] | None = None,
         trailing: bool = False,
         token: t.Any = None,
         guard: t.Callable[[t.Any], bool] | None = None,
@@ -457,30 +456,40 @@ class Plugin:
         from_json: t.Callable[[dict[str, t.Any], t.Any], t.Any] | None = None,
         shape: str | None = None,
     ) -> t.Callable[[F], F]:
-        """Register a pipeline step (see `StepDef` for the staging flags, for
-        `guard` and `starts_with`, which say where the keyword is the step
-        and where a column of that name, and for the hooks that write the
-        step back: `print`, `to_json` / `from_json`, `slot`, `recognise`).
+        """Register a pipeline step: the function decorated is its `apply`
+        half, and `parse` (or `shape`) its `parse` half. See `StepDef` for
+        the two halves, for `writes`, for `guard` and `starts_with`, which
+        say where the keyword is the step and where a column of that name,
+        and for the hooks that write the step back: `print`, `to_json` /
+        `from_json`, `slot`, `recognise`.
 
-        @plugin.step("top", reads_output=False)
-        def top(p, query):          # top 5 by revenue
+        def read_top(p):            # top 5 by revenue
             n = p.expect(p._parse_number(), "a number", after="top")
             p.expect_word("by", after=f"top {n.name}")
             key = p.expect(p._parse_column(), "a column", after="by")
-            key = exp.Ordered(this=key, desc=True)
+            return n, exp.Ordered(this=key, desc=True)
+
+        @plugin.step("top", parse=read_top, writes=("order", "limit"))
+        def top(lowering, query, operands):
+            n, key = operands
             return query.order_by(key, copy=False).limit(n, copy=False)
 
         `p` is the parser: sqlglot's methods (underscored), and ASQL's own
-        without an underscore (`expect`, `close_stage`, `step_end`,
-        `parse_step_expression`, ...; see `ASQLParser`).
+        without an underscore (`expect`, `step_end`,
+        `parse_step_expression`, ...; see `ASQLParser`). It has no query:
+        what `parse` returns is kept in the pipeline, and `apply` is called
+        with it when the pipeline is lowered to SQL.
 
         A step that is words and operands in a fixed order says so in
-        `shape` (`asql.core.shapes`), and is parsed, printed back and kept
-        in the visual JSON from that:
+        `shape` (`asql.core.shapes`) instead of `parse`, and is parsed,
+        printed back and kept in the visual JSON from that:
 
-        @plugin.step("top", shape="<n:number> by <key:ordered>", reads_output=False)
-        def top(p, query, n, key):
-            return query.order_by(key, copy=False).limit(n, copy=False)
+        @plugin.step("top", shape="<n:number> by <key:ordered>",
+                     writes=("order", "limit"))
+        def top(lowering, query, operands):
+            return query.order_by(operands.key, copy=False).limit(
+                operands.n, copy=False
+            )
         """
 
         if token is None and len(keyword.split()) != 1:
@@ -489,6 +498,11 @@ class Plugin:
                 "phrase is for the step's parser to match"
             )
         described = Shape(shape) if shape is not None else None
+        if described is not None and parse is not None:
+            raise ValueError(
+                f"step {keyword.lower()!r}: `shape` is the `parse` half; give "
+                "one of the two"
+            )
         if described is not None and print is None and to_json is None:
             # Kept in the JSON as a transform named after the step, its
             # operands as text.
@@ -521,16 +535,13 @@ class Plugin:
             self.steps.append(
                 StepDef(
                     keyword=keyword.upper(),
-                    parse=func,
+                    apply=func,
+                    parse=parse,
                     # A str is passed on as it is, for StepDef to refuse.
                     writes=t.cast(
-                        "tuple[str, ...] | None",
-                        writes
-                        if writes is None or isinstance(writes, str)
-                        else tuple(writes),
+                        "tuple[str, ...]",
+                        writes if isinstance(writes, str) else tuple(writes),
                     ),
-                    reads_output=reads_output,
-                    after_limit=after_limit,
                     trailing=trailing,
                     token=token,
                     doc=summary(func, doc),

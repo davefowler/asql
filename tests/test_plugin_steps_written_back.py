@@ -145,17 +145,26 @@ def _set(q: exp.Select, arg: str, value: t.Any) -> exp.Select:
 
 
 def _plugin() -> Plugin:
-    """Each change as two steps with no hook: `on_<change>` works on the
-    SELECT it is given, `after_<change>` reads the rows before it."""
+    """Each change as two steps with no hook and no operands. Neither says
+    what it writes (`writes=()`): `on_<change>` works on the SELECT it is
+    given, `after_<change>` closes it into a stage first and works on the
+    SELECT that reads the stage."""
     plugin = Plugin("changes")
     for name, change in CHANGES.items():
-        for prefix, reads_output in (("on", False), ("after", True)):
 
-            def parse(p: t.Any, query: exp.Query, change: Change = change) -> exp.Query:
-                assert isinstance(query, exp.Select)
-                return change(query)
+        def on(
+            lowering: t.Any, query: exp.Query, operands: None, change: Change = change
+        ) -> exp.Query:
+            assert isinstance(query, exp.Select)
+            return change(query)
 
-            plugin.step(f"{prefix}_{name}", reads_output=reads_output)(parse)
+        def after(
+            lowering: t.Any, query: exp.Query, operands: None, change: Change = change
+        ) -> exp.Query:
+            return change(lowering.close_stage(query))
+
+        plugin.step(f"on_{name}", writes=())(on)
+        plugin.step(f"after_{name}", writes=())(after)
     return plugin
 
 

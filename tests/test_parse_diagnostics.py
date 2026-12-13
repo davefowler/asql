@@ -83,13 +83,15 @@ def test_a_speculative_parse_backtracks_over_a_coded_error() -> None:
     plugin = Plugin("acme")
     attempts: list[object] = []
 
-    @plugin.step("probe")
-    def probe(p: t.Any, query: exp.Query) -> exp.Query:
+    def read_probe(p: t.Any) -> None:
         index = p._index
         attempts.append(
             p._try_parse(lambda: p.raise_coded(MISSING_NUMBER, after="probe"))
         )
         assert p._index == index
+
+    @plugin.step("probe", parse=read_probe, writes=())
+    def probe(lowering: t.Any, query: exp.Query, operands: None) -> exp.Query:
         return query
 
     assert asql.transpile("from t probe limit 3", plugins=[plugin]) == [
@@ -105,13 +107,15 @@ def test_a_refusal_is_not_backtracked_over() -> None:
 
     plugin = Plugin("acme")
 
-    @plugin.step("probe")
-    def probe(p: t.Any, query: exp.Query) -> exp.Query:
+    def read_probe(p: t.Any) -> None:
         p._try_parse(
             lambda: p.raise_coded(
                 DEF_NAME_TAKEN, error=ASQLCompilationError, name="x", taken="taken"
             )
         )
+
+    @plugin.step("probe", parse=read_probe, writes=())
+    def probe(lowering: t.Any, query: exp.Query, operands: None) -> exp.Query:
         return query
 
     assert _error("from t probe", plugins=[plugin]).code == "ERR-DEF-NAME-TAKEN"
@@ -410,7 +414,7 @@ def test_a_taken_definition_name_says_who_has_it(query: str, owner: str) -> None
 
     acme = Plugin("acme")
     acme.function("pct")(lambda a, b: a)
-    acme.step("top")(lambda p, query: query)
+    acme.step("top", writes=())(lambda lowering, query, operands: query)
     defs = Plugin("acme_defs")
     defs.define("def margin(a, b) = a - b\ndef paid() = where status = 'paid'")
 

@@ -19,8 +19,8 @@ from sqlglot import exp
 
 import asql
 from asql import ASQL, Plugin
+from asql.core.pipeline import PIPELINE_META
 from asql.core.provenance import (
-    PIPELINE_META,
     PROJECTION_STEP_META,
     STEP_META,
     StepOrigin,
@@ -32,26 +32,29 @@ from asql.json_schema import json_to_asql
 from asql.stdlib import REGISTRY
 
 
+def _read_newest(p: t.Any) -> exp.Expr:
+    """The `parse` half of `newest <column>`: the column."""
+    return t.cast(exp.Expr, p.expect(p._parse_column(), "a column", after="newest"))
+
+
 def _newest() -> Plugin:
     """`newest <column>`: a step with no hook and no shape."""
     plugin = Plugin("newest")
 
-    @plugin.step("newest", reads_output=False)
-    def newest(p: t.Any, query: exp.Query) -> exp.Query:
-        key = p.expect(p._parse_column(), "a column", after="newest")
+    @plugin.step("newest", parse=_read_newest, writes=("order",))
+    def newest(lowering: t.Any, query: exp.Query, key: exp.Expr) -> exp.Query:
         return query.order_by(exp.Ordered(this=key, desc=True), copy=False)
 
     return plugin
 
 
 def _paid() -> Plugin:
-    """`paid`: a filter with no hook. It folds into the WHERE of the SELECT
-    it follows, as a step that declares no `writes` does after a `where`
-    or a join (and after nothing else: `staging.undeclared_stage_before`)."""
+    """`paid`: a filter with no hook and no operands. It folds into the
+    WHERE of the SELECT it follows, as a step that writes "where" does."""
     plugin = Plugin("paid")
 
-    @plugin.step("paid", reads_output=False)
-    def paid(p: t.Any, query: exp.Query) -> exp.Query:
+    @plugin.step("paid", writes=("where",))
+    def paid(lowering: t.Any, query: exp.Query, operands: None) -> exp.Query:
         return query.where("paid", copy=False)
 
     return plugin
@@ -60,11 +63,9 @@ def _paid() -> Plugin:
 def _top(shape: str = "<n:number> by <key:ordering> [as <name:name>]") -> Plugin:
     plugin = Plugin("top")
 
-    @plugin.step("top", shape=shape, reads_output=False)
-    def top(
-        p: t.Any, query: exp.Query, n: exp.Expr, key: list[exp.Expr], name: t.Any = None
-    ) -> exp.Query:
-        return query.order_by(*key, copy=False).limit(n, copy=False)
+    @plugin.step("top", shape=shape, writes=("order", "limit"))
+    def top(lowering: t.Any, query: exp.Query, operands: t.Any) -> exp.Query:
+        return query.order_by(*operands.key, copy=False).limit(operands.n, copy=False)
 
     return plugin
 
@@ -90,7 +91,11 @@ class TestTheParserRecordsTheStep:
         record = tree.meta[PIPELINE_META]
         assert record.text == query and record.from_first
         assert [step.text for step in record.steps] == ["where a > 1", "limit 3"]
-        assert record.steps[0] is tree.args["where"].meta[STEP_META]
+        # A step is its registration and the operands its parse half read.
+        where = record.steps[0]
+        assert (where.keyword, where.word) == ("WHERE", "where")
+        assert where.operands.sql() == "a > 1"
+        assert where.span == (12, 22)
 
     def test_the_text_of_the_statement_while_the_tree_is_that_one(self) -> None:
         query = "from orders where a > 1 limit 3"
@@ -194,8 +199,8 @@ class TestAStepWithNoHook:
             # The WHERE is `where`'s and `paid`'s: neither text says it all.
             "from orders where region = 'x' paid",
             "def fresh() = newest created_at\nfrom orders fresh()",
-            # A step that declares no `writes` is staged after an ORDER BY,
-            # and a second ordering replaces the first.
+            # A step that writes "order" is staged after an ORDER BY: a
+            # second ordering replaces the first.
             "from orders order by region newest created_at",
             "from orders newest created_at order by region",
         ],
@@ -290,9 +295,9 @@ def test_the_shape_example_of_the_plugin_docs() -> None:
     # docs/learn-more/plugins.md, "How a step is written back".
     mine = Plugin("mine")
 
-    @mine.step("top", shape="<n:number> by <key:ordering>", reads_output=False)
-    def top(p: t.Any, query: exp.Query, n: exp.Expr, key: list[exp.Expr]) -> exp.Query:
-        return query.order_by(*key, copy=False).limit(n, copy=False)
+    @mine.step("top", shape="<n:number> by <key:ordering>", writes=("order", "limit"))
+    def top(lowering: t.Any, query: exp.Query, operands: t.Any) -> exp.Query:
+        return query.order_by(*operands.key, copy=False).limit(operands.n, copy=False)
 
     query = "from orders top 5 by -revenue"
     assert asql.transpile(query, write="asql", plugins=[mine]) == [query]
@@ -311,23 +316,23 @@ def test_the_shape_example_of_the_plugin_docs() -> None:
 class TestRegistrationsThatCannotBothBeWritten:
     def test_two_steps_for_one_clause(self) -> None:
         plugin = Plugin("filters")
-        plugin.step("keep", slot="where", print=lambda stage, node, w: "keep")(
-            lambda p, query: query
-        )
+        plugin.step(
+            "keep", writes=(), slot="where", print=lambda stage, node, w: "keep"
+        )(lambda lowering, query, operands: query)
         with pytest.raises(ValueError, match="both write the 'where' slot"):
             ASQL.with_plugins([plugin])
 
     def test_two_steps_for_one_transform_type(self) -> None:
         plugin = Plugin("limits")
-        plugin.step("cap", json="limit", from_json=lambda transform, r: "cap")(
-            lambda p, query: query
-        )
+        plugin.step(
+            "cap", writes=(), json="limit", from_json=lambda transform, r: "cap"
+        )(lambda lowering, query, operands: query)
         with pytest.raises(ValueError, match="both read the JSON transform 'limit'"):
             ASQL.with_plugins([plugin])
 
     def test_a_transform_type_needs_its_reader(self) -> None:
         with pytest.raises(ValueError, match="give both or neither"):
-            Plugin("half").step("cap", json="cap")
+            Plugin("half").step("cap", writes=(), json="cap")
 
     def test_a_step_that_recognises_its_own_shares_the_clause(self) -> None:
         # `extend` and `select` both write the projection; `extend` says
@@ -454,8 +459,10 @@ class TestAHookStepThatSharesAClause:
         plugin = Plugin("positive")
 
         # `print` and nothing to say which WHERE is its own.
-        @plugin.step("positive", print=lambda stage, where, w: "positive")
-        def positive(p: t.Any, query: exp.Query) -> exp.Query:
+        @plugin.step(
+            "positive", writes=("where",), print=lambda stage, where, w: "positive"
+        )
+        def positive(lowering: t.Any, query: exp.Query, operands: None) -> exp.Query:
             return query.where("amount > 0", copy=False)
 
         return plugin
@@ -542,17 +549,25 @@ class TestAStepWithNoHookInAPluginDef:
 
 
 class TestAStepWithNoHookThatClosesItsStage:
-    """`p.close_stage(query)` and then a clause: the step's text stands for
-    the closing too, so it is written where the stage would have closed."""
+    """`lowering.close_stage(query)` and then a clause: the step's text
+    stands for the closing too, so it is written where the stage would have
+    closed."""
 
     @staticmethod
     def _plugin() -> Plugin:
         plugin = Plugin("keep")
 
-        @plugin.step("keep", reads_output=False)
-        def keep(p: t.Any, query: exp.Query) -> exp.Query:
-            condition = p.expect(p.parse_step_expression(), "a condition", after="keep")
-            return t.cast(exp.Query, p.close_stage(query).where(condition, copy=False))
+        def read_keep(p: t.Any) -> exp.Expr:
+            return t.cast(
+                exp.Expr,
+                p.expect(p.parse_step_expression(), "a condition", after="keep"),
+            )
+
+        # `writes=()`: it stages the query itself.
+        @plugin.step("keep", parse=read_keep, writes=())
+        def keep(lowering: t.Any, query: exp.Query, condition: exp.Expr) -> exp.Query:
+            closed = lowering.close_stage(query)
+            return t.cast(exp.Query, closed.where(condition, copy=False))
 
         return plugin
 
@@ -592,10 +607,15 @@ class TestAStepWithNoHookThatClosesItsStage:
     def _closing(keyword: str, clause: str) -> Plugin:
         plugin = Plugin(keyword)
 
-        @plugin.step(keyword, reads_output=False)
-        def step(p: t.Any, query: exp.Query) -> exp.Query:
-            operand = p.expect(p.parse_step_expression(), "an operand", after=keyword)
-            closed = p.close_stage(query)
+        def read(p: t.Any) -> exp.Expr:
+            return t.cast(
+                exp.Expr,
+                p.expect(p.parse_step_expression(), "an operand", after=keyword),
+            )
+
+        @plugin.step(keyword, parse=read, writes=())
+        def step(lowering: t.Any, query: exp.Query, operand: exp.Expr) -> exp.Query:
+            closed = lowering.close_stage(query)
             return t.cast(exp.Query, getattr(closed, clause)(operand, copy=False))
 
         return plugin
@@ -622,8 +642,8 @@ class TestALaterStepChangedWhatAHooklessStepBuilt:
         plugin = Plugin("bw")
 
         # Two clauses from one step: a filter and an ordering.
-        @plugin.step("bw", reads_output=False)
-        def bw(p: t.Any, query: exp.Query) -> exp.Query:
+        @plugin.step("bw", writes=("where", "order"))
+        def bw(lowering: t.Any, query: exp.Query, operands: None) -> exp.Query:
             return query.where("a > 0", copy=False).order_by("a", copy=False)
 
         return plugin
@@ -651,21 +671,21 @@ def _in_place() -> Plugin:
     plugin = _newest()
 
     # `writes=()`: neither is given a stage of its own, which a step that
-    # declares nothing is after an ORDER BY.
+    # writes "order" is after an ORDER BY.
     @plugin.step("flip", writes=())
-    def flip(p: t.Any, query: exp.Query) -> exp.Query:
+    def flip(lowering: t.Any, query: exp.Query, operands: None) -> exp.Query:
         for ordered in query.args["order"].expressions:
             ordered.set("desc", not ordered.args.get("desc"))
         return query
 
     @plugin.step("also", writes=())
-    def also(p: t.Any, query: exp.Query) -> exp.Query:
+    def also(lowering: t.Any, query: exp.Query, operands: None) -> exp.Query:
         where = query.args["where"]
         where.set("this", exp.and_(where.this, "z = 9"))
         return query
 
-    @plugin.step("withc")
-    def withc(p: t.Any, query: exp.Query) -> exp.Query:
+    @plugin.step("withc", writes=("joins",))
+    def withc(lowering: t.Any, query: exp.Query, operands: None) -> exp.Query:
         return (
             t.cast(exp.Select, query)
             .with_("c", "select 1 as one")
@@ -705,13 +725,13 @@ def _newest_with_a_hook() -> Plugin:
 
     @plugin.step(
         "newest",
-        reads_output=False,
+        parse=_read_newest,
+        writes=("order",),
         slot="order",
         recognise=found,
         print=lambda stage, order, w: f"newest {w.sql(order.expressions[0].this)}",
     )
-    def newest(p: t.Any, query: exp.Query) -> exp.Query:
-        key = p.expect(p._parse_column(), "a column", after="newest")
+    def newest(lowering: t.Any, query: exp.Query, key: exp.Expr) -> exp.Query:
         return query.order_by(exp.Ordered(this=key, desc=True), copy=False)
 
     return plugin
@@ -726,13 +746,13 @@ def _dedupe_on() -> Plugin:
 
     @plugin.step(
         "dedupe_on",
-        reads_output=False,
+        parse=lambda p: p.expect(p._parse_column(), "a column", after="dedupe_on"),
+        writes=("distinct",),
         slot="distinct",
         recognise=lambda stage, distinct: distinct.args.get("on") is not None,
         print=written,
     )
-    def dedupe_on(p: t.Any, query: exp.Query) -> exp.Query:
-        key = p.expect(p._parse_column(), "a column", after="dedupe_on")
+    def dedupe_on(lowering: t.Any, query: exp.Query, key: exp.Expr) -> exp.Query:
         return t.cast(exp.Select, query).distinct(key, copy=False)
 
     return plugin
@@ -801,13 +821,13 @@ class TestWhatIsComparedWhenReadingBack:
 
         @plugin.step(
             "newest",
-            reads_output=False,
+            parse=_read_newest,
+            writes=("order",),
             slot="order",
             recognise=lambda stage, order: True,
             print=lambda stage, order, w: f"newest {w.sql(order.expressions[0].this)}",
         )
-        def newest(p: t.Any, query: exp.Query) -> exp.Query:
-            key = p.expect(p._parse_column(), "a column", after="newest")
+        def newest(lowering: t.Any, query: exp.Query, key: exp.Expr) -> exp.Query:
             return query.order_by(exp.Ordered(this=key, desc=True), copy=False)
 
         dialect = ASQL.with_plugins([plugin])
@@ -838,8 +858,8 @@ def test_a_query_read_from_asql_is_not_parsed_again(write: str) -> None:
     calls: list[int] = []
     plugin = Plugin("counted")
 
-    @plugin.step("counted", reads_output=False, print=lambda s, n, w: "counted")
-    def counted(p: t.Any, query: exp.Query) -> exp.Query:
+    @plugin.step("counted", writes=("limit",), print=lambda s, n, w: "counted")
+    def counted(lowering: t.Any, query: exp.Query, operands: None) -> exp.Query:
         calls.append(1)
         return query.limit(1, copy=False)
 
@@ -938,8 +958,10 @@ class TestAPrintHookThatDoesNotWriteItsStep:
     def _plugin(printed: str) -> Plugin:
         plugin = Plugin("positive")
 
-        @plugin.step("positive", print=lambda stage, where, w: printed)
-        def positive(p: t.Any, query: exp.Query) -> exp.Query:
+        @plugin.step(
+            "positive", writes=("where",), print=lambda stage, where, w: printed
+        )
+        def positive(lowering: t.Any, query: exp.Query, operands: None) -> exp.Query:
             return query.where("amount > 0", copy=False)
 
         return plugin
@@ -959,13 +981,13 @@ class TestAPrintHookThatDoesNotWriteItsStep:
         # It says every ordering is its own, and writes them all descending.
         @plugin.step(
             "newest",
-            reads_output=False,
+            parse=_read_newest,
+            writes=("order",),
             slot="order",
             recognise=lambda stage, order: True,
             print=lambda stage, order, w: f"newest {w.sql(order.expressions[0].this)}",
         )
-        def newest(p: t.Any, query: exp.Query) -> exp.Query:
-            key = p.expect(p._parse_column(), "a column", after="newest")
+        def newest(lowering: t.Any, query: exp.Query, key: exp.Expr) -> exp.Query:
             return query.order_by(exp.Ordered(this=key, desc=True), copy=False)
 
         with pytest.raises(ASQLCompilationError) as raised:
@@ -1066,12 +1088,14 @@ class TestRawIsNoStep:
 
     def test_a_step_cannot_read_raw_transforms(self) -> None:
         with pytest.raises(ValueError, match="`raw`"):
-            Plugin("p").step("mine", json="raw", from_json=lambda transform, r: "x")
+            Plugin("p").step(
+                "mine", writes=(), json="raw", from_json=lambda transform, r: "x"
+            )
 
     def test_a_step_cannot_be_named_raw_with_a_shape(self) -> None:
         # A shape's transform type is the step's name.
         with pytest.raises(ValueError, match="`raw`"):
-            Plugin("p").step("raw", shape="<n:number>")
+            Plugin("p").step("raw", shape="<n:number>", writes=())
 
 
 class TestJSONFieldsThatAreNull:

@@ -228,12 +228,22 @@ STEP_SLOTS: t.Final = (*SLOTS, NAME_SLOT)
 class StepDef:
     """A pipeline step: `keyword ...` after a source.
 
-    `parse(parser, query)` consumes the step's tokens (the keyword itself is
-    already consumed) and returns the transformed query: the SELECT it was
-    given, another, or a set operation. Anything else, None included, is
-    the plugin's mistake (`ERR-PLUGIN-HOOK-RESULT`): the keyword is consumed
-    by then, so there is nothing left to decline. A word that is not always
-    the step says where it is with `guard` (below).
+    A step is declared in two halves, and there is one way to declare one:
+
+    - `parse(parser)` reads the step's tokens (the keyword itself is already
+      consumed) and returns its *operands*: a small record of the sqlglot
+      expressions it read, of the step's own making (a dataclass, a
+      namespace, one expression; None for a step that takes nothing). It
+      builds no query and sees none: the parser's product is the pipeline,
+      the steps with their operands in order (`asql.core.pipeline`).
+      `shape` (below) supplies this half for a step whose grammar is regular.
+    - `apply(lowering, query, operands)` writes the step onto the SELECT
+      being built when the pipeline is lowered to SQL, and returns the
+      query: the SELECT it was given, another, or a set operation. Anything
+      else, None included, is the plugin's mistake (`ERR-PLUGIN-HOOK-RESULT`).
+      `lowering` is `asql.dialect.lowering.Lowering`: `close_stage`,
+      `stage_for`, `setting`, `raise_coded`, and `pipeline` / `step`, the
+      whole pipeline and where this step is in it.
 
     How the step is staged against the query built so far:
 
@@ -245,19 +255,7 @@ class StepDef:
       past (a `where` after a `limit`), the query is closed into a stage
       first and the step gets `select * from` it. `()` for a step that
       writes none of them, or that stages the query itself
-      (`parser.stage_for`, `parser.close_stage`).
-    - A step without `writes` (None) is given a stage of its own after
-      anything but a join and a `where`
-      (`asql.dialect.staging.undeclared_stage_before`). The ordering of a
-      stage the query reads is not on the SELECT a step is handed (it is
-      written at the compile stage); a step that returns another SELECT
-      keeps it by reading the query it was given as its FROM (and, for a
-      SELECT DISTINCT, holding the key); one that reads it some other way
-      is ERR-ORDER-NOT-KEPT, and one that does not read it at all has no
-      order to keep. `reads_output=False` is its
-      word that it completes the SELECT it follows (staged after an ORDER
-      BY or a DISTINCT only), `after_limit=True` that it may follow a
-      `limit` or `offset`.
+      (`lowering.stage_for`, `lowering.close_stage`). Every step says.
     - `trailing`: the step may also follow a SELECT-first SQL query.
 
     `token`: the keyword is a SQL keyword token (WHERE, `&`), recognized by
@@ -303,22 +301,22 @@ class StepDef:
       With `recognise(stage, node)`, the step is asked whether what is
       there is its own; without, it is the slot's own step (`where` for a
       WHERE), and a registry holds one such step per slot.
-    - `shape`: parsing, `print` and the JSON from one description, for a
-      step that is words and operands in a fixed order
-      (`asql.core.shapes`). `parse(parser, query, **operands)` then only
-      builds the query.
+    - `shape`: the `parse` half, `print` and the JSON from one description,
+      for a step that is words and operands in a fixed order
+      (`asql.core.shapes`): the operands are a record with an attribute for
+      each (`operands.n`, `operands.key`).
     """
 
     keyword: str
-    parse: t.Callable[[t.Any, t.Any], t.Any]
-    writes: tuple[str, ...] | None = None
+    apply: t.Callable[[t.Any, t.Any, t.Any], t.Any]
+    writes: tuple[str, ...]
+    parse: t.Callable[[t.Any], t.Any] | None = None
 
     def __post_init__(self) -> None:
         writes: t.Any = self.writes
         # A str would be read as its letters.
-        if writes is not None and (
-            isinstance(writes, str)
-            or not all(isinstance(part, str) and part in WRITES for part in writes)
+        if isinstance(writes, str) or not all(
+            isinstance(part, str) and part in WRITES for part in writes
         ):
             names = ", ".join(repr(name) for name in sorted(WRITES))
             raise ValueError(
@@ -334,8 +332,6 @@ class StepDef:
                 f"part of a stage a step is found in: {names}"
             )
 
-    reads_output: bool = True
-    after_limit: bool = False
     trailing: bool = False
     token: t.Any = None
     guard: t.Callable[[t.Any], bool] | None = None
@@ -358,8 +354,16 @@ class StepDef:
     )
 
     # What follows the keyword, when it is words and operands in a fixed
-    # order: `parse` is then called with the operands by name.
+    # order: the `parse` half, when none is given.
     shape: Shape | None = None
+
+    def read(self, parser: t.Any) -> t.Any:
+        """The operands of the step the parser stands in, after its keyword."""
+        if self.parse is not None:
+            return self.parse(parser)
+        if self.shape is not None:
+            return self.shape.read(parser, self.keyword)
+        return None
 
     @property
     def slots(self) -> tuple[str, ...]:

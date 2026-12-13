@@ -163,7 +163,7 @@ class TestRegistrationsThatCouldNeverRun:
 
     def test_multi_word_step(self):
         with pytest.raises(ValueError, match="one word"):
-            Plugin("p").step("keep only")
+            Plugin("p").step("keep only", writes=())
 
     def test_unknown_stage_and_position(self):
         with pytest.raises(ValueError, match="stage"):
@@ -207,12 +207,14 @@ class TestMisspellingsThatNeverRan:
     def test_slot_that_is_no_part_of_a_stage(self, slot, printed):
         hooks = {"print": lambda stage, node, w: "zap"} if printed else {}
         with pytest.raises(ValueError, match="step 'zap': slot=.* 'expressions'"):
-            Plugin("p").step("zap", slot=slot, **hooks)(lambda p, query: query)
+            Plugin("p").step("zap", writes=(), slot=slot, **hooks)(
+                lambda lowering, query, operands: query
+            )
 
     @pytest.mark.parametrize("slot", ["where", ("order", "limit"), "name"], ids=repr)
     def test_slot_that_is_one(self, slot):
-        Plugin("p").step("zap", slot=slot, recognise=lambda s, n: False)(
-            lambda p, query: query
+        Plugin("p").step("zap", writes=(), slot=slot, recognise=lambda s, n: False)(
+            lambda lowering, query, operands: query
         )
 
     @pytest.mark.parametrize(

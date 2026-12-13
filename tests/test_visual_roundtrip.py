@@ -1071,9 +1071,9 @@ def _plugin_steps() -> asql.Plugin:
     plugin = asql.Plugin("roundtrip")
 
     # 1. A shape: parsing, printing and the JSON from one description.
-    @plugin.step("top", shape="<n:number> by <key:ordering>", reads_output=False)
-    def top(p, query, n, key):
-        return query.order_by(*key, copy=False).limit(n, copy=False)
+    @plugin.step("top", shape="<n:number> by <key:ordering>", writes=("order", "limit"))
+    def top(lowering, query, operands):
+        return query.order_by(*operands.key, copy=False).limit(operands.n, copy=False)
 
     # 2. Hooks: `print` for ASQL, `to_json` / `from_json` for a transform.
     def days_of(where: exp.Expr) -> str:
@@ -1088,17 +1088,21 @@ def _plugin_steps() -> asql.Plugin:
         json="recent",
         to_json=lambda stage, node, g: {"type": "recent", "days": days_of(node)},
         from_json=lambda transform, r: f"recent {transform['days']}",
+        parse=lambda p: p.expect(p._parse_number(), "a number of days", after="recent"),
+        writes=("where",),
     )
-    def recent(p, query):
-        days = p.expect(p._parse_number(), "a number of days", after="recent")
+    def recent(lowering, query, days):
         cutoff = exp.Interval(this=exp.Literal.string(days.name), unit=exp.var("DAY"))
         since = exp.Sub(this=exp.CurrentDate(), expression=cutoff)
         return query.where(exp.column("created_at") >= since, copy=False)
 
     # 3. Nothing: the step is written as the text it was parsed from.
-    @plugin.step("newest", reads_output=False)
-    def newest(p, query):
-        key = p.expect(p._parse_column(), "a column", after="newest")
+    @plugin.step(
+        "newest",
+        parse=lambda p: p.expect(p._parse_column(), "a column", after="newest"),
+        writes=("order",),
+    )
+    def newest(lowering, query, key):
         return query.order_by(exp.Ordered(this=key, desc=True), copy=False)
 
     return plugin

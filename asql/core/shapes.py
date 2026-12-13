@@ -5,12 +5,12 @@ Most steps are a keyword followed by words and operands in a fixed order:
     top 5 by -revenue                 "<n:number> by <key:ordered>"
     bucket price into 10 as band      "<value:expression> into <n:number> [as <name:name>]"
 
-`plugin.step("top", shape="<n:number> by <key:ordered>")` reads that for the
-step: the function it decorates is called with the operands by name
-(`top(p, query, n, key)`) and only builds the query. What was written is kept
-on the query (`StepOrigin.args`), so the step prints back as written and goes
-into the visual JSON as a transform of its own, `{"type": "top", "n": "5",
-"key": "-revenue"}`, which reads back.
+`plugin.step("top", shape="<n:number> by <key:ordered>")` is the step's
+`parse` half: the function it decorates, its `apply` half, is given the
+operands as a record (`operands.n`, `operands.key`). They are kept in the
+pipeline (`asql.core.pipeline.Step`), so the step prints back as written and
+goes into the visual JSON as a transform of its own, `{"type": "top", "n":
+"5", "key": "-revenue"}`, which reads back.
 
 A shape is words, operands `<name:kind>` and optional groups `[...]`, each
 group starting with a word. The kinds (`expressions` is the standard
@@ -31,8 +31,7 @@ from __future__ import annotations
 import re
 import typing as t
 from dataclasses import dataclass
-
-from sqlglot import exp
+from types import SimpleNamespace
 
 
 @dataclass(frozen=True)
@@ -138,9 +137,10 @@ class Shape:
 
     # -- parsing ------------------------------------------------------------
 
-    def read(self, p: t.Any, keyword: str) -> dict[str, t.Any]:
-        """Consume the step's tokens after its keyword: operand name → what
-        was read (a node, or a list of them), None for one left out."""
+    def read(self, p: t.Any, keyword: str) -> SimpleNamespace:
+        """Consume the step's tokens after its keyword: a record with an
+        attribute for each operand, holding what was read (a node, or a
+        list of them), None for one left out."""
         read: dict[str, t.Any] = {operand.name: None for operand in self.operands}
         written = [keyword.lower()]
         for part in self.parts:
@@ -150,7 +150,7 @@ class Shape:
                     self._read_parts(p, part.parts[1:], read, written)
             else:
                 self._read_parts(p, (part,), read, written)
-        return read
+        return SimpleNamespace(**read)
 
     @staticmethod
     def _read_parts(
@@ -218,14 +218,3 @@ class Shape:
                 else:
                     written.append("" if value is None else str(value).strip())
         return " ".join(word for word in written if word)
-
-
-def kept(args: t.Mapping[str, t.Any]) -> dict[str, t.Any]:
-    """Copies of a step's operands, to keep as what was written."""
-
-    def copy(value: t.Any) -> t.Any:
-        if isinstance(value, list):
-            return [copy(each) for each in value]
-        return value.copy() if isinstance(value, exp.Expr) else value
-
-    return {name: copy(value) for name, value in args.items()}

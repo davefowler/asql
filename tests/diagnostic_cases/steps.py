@@ -18,11 +18,12 @@ def _a_print_hook_that_writes_another_step() -> Plugin:
 
     @plugin.step(
         "positive",
+        writes=("where",),
         slot="where",
         recognise=lambda stage, where: True,
         print=lambda stage, where, w: "where amount > 1",
     )
-    def positive(p: t.Any, query: exp.Query) -> exp.Query:
+    def positive(lowering: t.Any, query: exp.Query, operands: None) -> exp.Query:
         return query.where("amount > 0", copy=False)
 
     return plugin

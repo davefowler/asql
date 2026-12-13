@@ -147,34 +147,6 @@ def absorb(into: exp.Expr, clause: exp.Expr) -> None:
         into.meta[ABSORBED_META] = [*into.meta.get(ABSORBED_META, ()), origin]
 
 
-# On the query a pipeline was parsed to (and on the CTE of a `stash as` that
-# a new `from` follows): its `Pipeline`.
-PIPELINE_META = "asql_pipeline"
-
-
-@dataclass(eq=False)
-class Pipeline:
-    """A pipeline as written: what the parser read before it folded the
-    steps into SELECTs.
-
-    - `steps`: every step, in order.
-    - `text`: the pipeline, `from` to its last step, its tokens a space
-      apart; with the pipelines a `stash as` put before it.
-    - `from_first`: it starts at `from`; otherwise its steps follow a SQL
-      query.
-    - `stages`: how many CTEs the statement had before it: the ones from
-      there on are the stages this pipeline closed.
-    """
-
-    steps: list[StepOrigin]
-    text: str = ""
-    from_first: bool = True
-    stages: int = 0
-
-    def __deepcopy__(self, memo: dict[int, t.Any]) -> Pipeline:
-        return self
-
-
 # On a statement the ASQL parser read: its `Written`.
 WRITTEN_META = "asql_written"
 

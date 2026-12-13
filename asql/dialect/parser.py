@@ -35,7 +35,7 @@ from sqlglot import exp
 from sqlglot.parser import Parser
 from sqlglot.tokens import Token, TokenType
 
-from asql.core import REMOVE, Context, Registry, macros, steps as stage_steps
+from asql.core import REMOVE, Context, Registry, macros
 from asql.core.checked import PASSES_THROUGH, Hook
 from asql.core.diagnostics import (
     DEFINITION_RECURSION,
@@ -53,24 +53,21 @@ from asql.core.hooks import (
     takes_dialect,
 )
 from asql.core.passes import run_passes
+from asql.core.pipeline import PIPELINE_META, Call, Pipeline, Step
 from asql.core.provenance import (
     DEFINITIONS_META,
-    PIPELINE_META,
     SETTINGS_META,
     WRITTEN_META,
-    Pipeline,
-    StepOrigin,
     Written,
     origin_of,
     remember,
     remember_call,
 )
 from asql.core.settings import SettingError
-from asql.core.shapes import kept
 from asql.core.targets import building
 from asql.dialect import diagnostics as dx, staging
+from asql.dialect.lowering import Lowering
 from asql.dialect.staging import (
-    GROUP_STAGE,
     STASHED,
     folded,
     select_all,
@@ -229,82 +226,13 @@ class ASQLParser(Parser):
                 after=f"`{after}`",
             )
 
-    def close_stage(
-        self, query: exp.Query, name: str | None = None, ordered: bool = True
-    ) -> exp.Select:
-        """Close the query so far into a CTE and return `select * from` it.
-
-        What a step does to read the rows of the steps before it when the
-        query cannot take the step as it is (a `where` after a `limit`). The
-        CTE is named `name`, or `__tmpN`.
-
-        A stage has no order of its own. When the query was sorted (by an
-        `order by`, or by the ordering of a stage it reads in turn), the
-        SELECT returned is marked as reading the stage's rows in their
-        order (`staging.ORDER_OF_STAGE`); no ORDER BY is written on it. The
-        compile pass `carried_order` gives it the ordering on the finished
-        tree, by name where the stage's rows have the key and through a
-        column added to the stage where they do not. A key that cannot be
-        carried either way is refused here (`ERR-ORDER-NOT-KEPT`).
-
-        A random order is not carried: it would be drawn a second time.
-        `ordered=False` is for a step that ends the order (a grouping, a
-        sort of its own): the SELECT returned reads the stage in no order,
-        and nothing is refused. The stage itself keeps the order of the
-        rows it reads when what it keeps depends on it (`... limit 2 group
-        by k`: the two rows are the first two).
-        """
-        alias = t.cast("exp.TableAlias | None", name)  # sqlglot takes the name
-        staging.complete_bare_group(query)
-        if not ordered or not isinstance(query, exp.Select):
-            if not staging.uses_its_order(query):
-                staging.end_stage_order(query)
-            return self._build_pipe_cte(query, [exp.Star()], alias)
-        schema = self.setting("schema")
-        try:
-            keys = staging.stage_keys(query, schema)
-        except staging.OrderNotKept as refused:
-            key = refused.key.sql(dialect=self.dialect)
-            self.raise_coded(
-                dx.ORDER_NOT_KEPT,
-                error=ASQLCompilationError,
-                step=self._step_word,
-                key=key,
-                why=refused.why,
-                remedy=refused.remedy.format(key=key, step=self._step_word),
-            )
-        if keys is None or (
-            name is not None
-            and not staging.AUTO_CTE_RE.fullmatch(name)
-            and any(key.by_name is None for key in keys)
-        ):
-            # A stage the user named has the columns the user gave it, and
-            # no other: the order of its rows ends there when they do not
-            # have the keys (`stash` keeps it another way: see there).
-            return self._build_pipe_cte(query, [exp.Star()], alias)
-        staged = self._build_pipe_cte(query, [exp.Star()], alias)
-        staged.meta[staging.ORDER_OF_STAGE] = staged.args["from_"].this.name
-        return staged
-
-    # The step being parsed, as the user wrote its keyword: for a message.
-    _step_word = "step"
-
-    def stage_for(self, query: exp.Query, *writes: str) -> exp.Query:
-        """`query`, closed into a stage first if a step that writes these
-        parts of a SELECT cannot be merged into it (the names and the rule
-        are `asql.dialect.staging.STAGE_BEFORE`).
-
-        For a step that finds out what it writes while it parses: a `select`
-        with an aggregate in it. A step that sorts or groups ("order",
-        "group", "source": `staging.ENDS_ORDER`) takes the place of an
-        ordering carried from a stage before it.
-        """
-        ends_order = bool(staging.ENDS_ORDER.intersection(writes))
-        if staging.stage_before(query, writes):
-            query = self.close_stage(query, ordered=not ends_order)
-        if ends_order:
-            staging.end_stage_order(query)
-        return query
+    def stage_name(self, taken: t.Collection[str]) -> str:
+        """The next `__tmpN` for a stage a pipeline closes: one count for
+        the whole parse, and never a name in `taken`."""
+        self._pipe_cte_counter += 1
+        while f"__tmp{self._pipe_cte_counter}" in taken:
+            self._pipe_cte_counter += 1
+        return f"__tmp{self._pipe_cte_counter}"
 
     @contextlib.contextmanager
     def pivots_as_steps(self) -> t.Iterator[None]:
@@ -1273,7 +1201,7 @@ class ASQLParser(Parser):
             )
         self._advance(end - self._index)
 
-        def expand(parser: ASQLParser, query: exp.Query) -> exp.Query:
+        def expand(parser: ASQLParser) -> None:
             if not parser._match(TokenType.L_PAREN):
                 parser.raise_coded(dx.MISSING_OPEN_PAREN, after=name)
             first = parser._index
@@ -1294,13 +1222,10 @@ class ASQLParser(Parser):
             parser._tokens_size = len(parser._tokens)
             parser._index = call - 1
             parser._advance()
-            return query
 
-        # The call itself changes nothing; the steps it expands to stage
-        # themselves against the query.
-        step = StepDef(keyword=upper, parse=expand, writes=())
+        # The call is no step of the pipeline: the steps it expands to are.
+        step = StepDef(upper, lambda _, query, __: query, (), parse=expand)
         self.STEPS = {**self.STEPS, upper: step}  # type: ignore[misc]
-        self.DEFINED_STEPS = self.DEFINED_STEPS | {upper}
         self.WORD_STEPS = self.WORD_STEPS | {upper}  # type: ignore[misc]
         self.RESERVED_STEP_WORDS = self.RESERVED_STEP_WORDS | {upper}  # type: ignore[misc]
 
@@ -1311,8 +1236,8 @@ class ASQLParser(Parser):
         A body may use another step definition anywhere, also one defined
         after it, so two can use each other; that would be spliced in
         forever. `_expansions` holds the spliced bodies so far, as
-        [name, start index, end index, the call as written, the call's
-        entry in the pipeline's record].
+        [name, start index, end index, the call (`Call`): the outermost
+        one, for a body spliced inside another].
         """
         inside = [e for e in self._expansions if e[1] <= call < e[2]]
         if any(entry[0] == name for entry in inside):
@@ -1320,9 +1245,8 @@ class ASQLParser(Parser):
             self.raise_coded(dx.DEF_STEP_CYCLE, error=ASQLCompilationError, chain=chain)
         for entry in inside:
             entry[2] += size - (last - call)
-        written = self.written(call, last)
-        origin = inside[0][4] if inside else None
-        self._expansions = [*inside, [name, call, call + size, written, origin]]
+        outermost = inside[0][3] if inside else Call(name, self.written(call, last))
+        self._expansions = [*inside, [name, call, call + size, outermost]]
 
     def _statement_is_from_first(self, first: int) -> bool:
         """The statement whose first token is at index `first` starts with
@@ -1486,7 +1410,7 @@ class ASQLParser(Parser):
             self.raise_error("Pipeline steps can only follow a query")
             return parsed
         self._consume_tokens_until_index(step_index)
-        query = self._parse_steps(parsed, Pipeline([], from_first=False))
+        query = self._parse_steps(parsed, from_first=False)
         return self._parse_pipeline_after_stash(query) or query
 
     def _find_trailing_stash_index(self) -> int | None:
@@ -1571,163 +1495,55 @@ class ASQLParser(Parser):
 
         return None
 
-    def _parse_steps(self, query: exp.Query, record: Pipeline) -> exp.Query:
-        """The steps that follow `query`, folded into it; `record` keeps
-        them as written, on the query returned."""
-        with_ = query.args.get("with_")
-        record.stages = len(with_.expressions) if with_ else 0
-        outer, self._pipeline = self._pipeline, record
+    def _parse_steps(self, query: exp.Query, from_first: bool = True) -> exp.Query:
+        """The steps that follow `query`, read into a pipeline, and the
+        pipeline lowered to the query it means."""
+        pipeline = Pipeline(query, from_first=from_first)
+        outer, self._pipeline = self._pipeline, pipeline
         try:
             while True:
                 self._match(TokenType.PIPE_GT)
-                transform_name = self._match_transform()
-                if not transform_name:
+                keyword = self._match_transform()
+                if not keyword:
                     break
-                query = self._apply_pipeline_transform(query, transform_name)
+                step = self._parse_step(keyword)
+                if step is not None:
+                    pipeline.steps.append(step)
         finally:
             self._pipeline = outer
-        query.meta[PIPELINE_META] = record
-        return query
+        return Lowering(self, pipeline).lower(query)
 
-    def _apply_pipeline_transform(
-        self, query: exp.Query, transform_name: str
-    ) -> exp.Query:
-        """Run one pipeline step.
-
-        An aggregate block fixes the grouped SELECT's projection, so steps that read
-        its output as a table (WHERE, SELECT, EXTEND, joins, windows, ...) first close
-        it into a CTE. Steps that act on the grouped SELECT itself (ORDER BY, LIMIT,
-        HAVING, ...) stay flat. After a bare `group by k` the next `select` is that
-        grouped SELECT's projection; any other reading step has nothing to read yet
-        and raises.
-        """
-        step = self.STEPS[transform_name]
-        self._step_word = (self._prev.text if self._prev else transform_name).lower()
-        if not isinstance(query, exp.Select):
-            # A set operation a plugin step returned: the steps after it
-            # read its rows as a stage (SQL takes no WHERE or QUALIFY on a
-            # UNION, nor an ORDER BY of an expression).
-            query = self.close_stage(query, ordered=False)
-        # A step that sorts, or whose rows are groups, takes the place of an
-        # ordering the query only carries for the stage it reads.
-        ends_order = step.writes is not None and bool(
-            staging.ENDS_ORDER.intersection(step.writes)
-        )
-        blocking = (
-            staging.stage_before(query, step.writes)
-            if step.writes is not None
-            else staging.undeclared_stage_before(
-                query, step.reads_output, step.after_limit
-            )
-        )
-        # A `group by k` without a block awaits its `select`. (Not after a
-        # pivot: the pivot makes the columns, so the grouped rows are
-        # complete as they are.)
-        bare = query.meta.get(GROUP_STAGE) == "bare" and not staging.reads_a_pivot(
-            query
-        )
-        if bare and "group" in blocking and transform_name == "SELECT":
-            query.meta[GROUP_STAGE] = "selected"
-        elif bare and "group" in blocking:
-            self.raise_coded(
-                dx.STEP_AFTER_BARE_GROUP,
-                self._prev,
-                ASQLCompilationError,
-                step=transform_name.lower(),
-            )
-        elif blocking:
-            # `limit 10 where x = 1` filters the ten rows, not the table.
-            query = self.close_stage(query, ordered=not ends_order)
-        if ends_order:
-            # Not before the stage is closed: the rows it keeps may be the
-            # first ones in that order (`limit 2 group by ...`).
-            staging.end_stage_order(query)
-        order = query.args.get("order")
-        # Copies: a step may change a projection in place (`rename` the `*`).
-        projection = (
-            [each.copy() for each in query.expressions] if order is not None else []
-        )
-        carried = staging.stage_order(query)
-        keyword_at = self._index - 1
+    def _parse_step(self, keyword: str) -> Step | None:
+        """The step whose keyword was just read: its operands, and where it
+        was written. None for the call of a step `def`, which is replaced
+        in the tokens by its body: the steps of the body follow."""
+        definition = self.STEPS[keyword]
+        at = self._index - 1
         # The call of a step `def` whose body this step is in, if any.
-        called = next((e for e in self._expansions if e[1] <= keyword_at < e[2]), None)
-        before = stage_steps.snapshot(query)
-        # A step with a shape has its operands read for it.
-        operands = step.shape.read(self, step.keyword) if step.shape else None
-        # Called from this frame, not through `hook.call`: a step is on the
-        # Python stack for every query nested in its operands.
+        called = next((e for e in self._expansions if e[1] <= at < e[2]), None)
+        spliced = self._expansions
         try:
-            result = step.parse(self, query, **(operands or {}))
+            operands = definition.read(self)
         except PASSES_THROUGH:
             raise
         except Exception as error:  # noqa: BLE001 (`fail` raises)
-            self.REGISTRY.hook(step).fail(error)
-        if not isinstance(result, exp.Query):
-            self.REGISTRY.hook(step).query(result)
-        # The step as written goes on the pipeline's record, and what it
-        # filled points back to it. A step `def` is one step, its call: the
-        # steps of its body point back to that.
-        if called is not None:
-            origin = called[4]
-        elif self._expansions and self._expansions[-1][1] == keyword_at:
-            # A step `def`, just spliced in where its call was.
-            entered = self._expansions[-1]
-            origin = entered[4] = StepOrigin(transform_name, entered[3])
-        else:
-            origin = StepOrigin(
-                transform_name,
-                self.written(keyword_at, self._index),
-                kept(operands) if operands is not None else None,
-            )
-        if called is None and self._pipeline is not None:
-            self._pipeline.steps.append(origin)
-        stage_steps.record_step(origin, query, before, result, alone=called is None)
-        # A step that ended the order itself (`recurse`, `sample`) has
-        # nothing to keep.
-        if (
-            carried is not None
-            and result is not None
-            and staging.stage_order(query) is not None
-            and not result.meta.get(staging.ORDER_ENDED)
-        ):
-            self._order_after_step(t.cast(exp.Select, query), result)
-        reader = result if staging.stage_order(result) else None
-        if reader is not None:
-            reader.meta[staging.LAST_STEP] = self._step_word
-            self._refuse_lost_order(
-                staging.positions_kept,
-                t.cast(exp.Select, reader),
-                self.setting("schema"),
-            )
-        if (
-            result is not None
-            and transform_name not in ("LIMIT", "OFFSET")
-            # A `def` step is its body, spliced in: no step of its own.
-            and transform_name not in self.DEFINED_STEPS
-            and (result.args.get("limit") or result.args.get("offset"))
-        ):
-            # `limit N offset M` is a pair when one follows the other. After
-            # any other step (`limit 3 select a offset 2`, a plugin's
-            # `top 2 by x offset 1`) the second reads the rows the first kept.
-            result.meta[staging.PAGED_BY_STEP] = True
-        if (
-            order is not None
-            # `query` itself, which a step may have closed into a stage
-            # after changing its projection (`extend`).
-            and query.args.get("order") is order
-            and not query.args.get("group")
-            and query.expressions != projection
-        ):
-            order.meta[staging.ORDER_BEFORE_PROJECTION] = True
-            # `order by 2 select a`: the 2 counted the columns before.
-            self._refuse_lost_order(
-                staging.name_positions,
-                order,
-                query,
-                projection,
-                self.setting("schema"),
-            )
-        return result
+            self.REGISTRY.hook(definition).fail(error)
+        if self._expansions is not spliced:
+            return None  # a step `def`, just spliced in where its call was
+        return Step(
+            definition,
+            operands,
+            word=self._tokens[at].text.lower(),
+            text=self.written(at, self._index),
+            at=self._tokens[at],
+            after=self._curr,
+            call=called[3] if called is not None else None,
+        )
+
+    def sources(self) -> set[str]:
+        """The names a column can be qualified with where the parser
+        stands: those of the pipeline being read (`Pipeline.sources`)."""
+        return self._pipeline.sources() if self._pipeline is not None else set()
 
     def written(self, first: int, end: int) -> str:
         """The tokens `first` to `end` (not included) as they were written,
@@ -1740,97 +1556,6 @@ class ASQLParser(Parser):
             parts.append(self.sql[token.start : token.end + 1])
             last = token
         return "".join(parts)
-
-    def _order_after_step(self, query: exp.Select, result: exp.Query) -> None:
-        """Where the order of a stage that `query` read its rows in goes
-        once a step has run on it (see `close_stage`).
-
-        It ends when the step sorted the rows or made groups of them. It
-        stays on `query` when the step wrote onto it, and on the SELECT a
-        step closed a stage into. A step that returns a new SELECT reading
-        `query` as its source (a plugin's `select * from (query) as w`) is
-        marked as reading that source in order. Any other SELECT has rows
-        whose order cannot be said, and the `order by` the user wrote
-        would be lost: that is refused.
-        """
-        if not isinstance(result, exp.Select):
-            # A UNION (or any query but a SELECT) of the rows: they are in no
-            # order, and an ORDER BY on a branch would not even parse. A
-            # branch may be a copy of `query` the step changed, so every
-            # SELECT in it that reads the same stage in order stops doing so.
-            stage = query.meta.get(staging.ORDER_OF_STAGE)
-            for select in result.find_all(exp.Select):
-                if select is query or (
-                    stage is not None
-                    and select.meta.get(staging.ORDER_OF_STAGE) == stage
-                ):
-                    staging.end_stage_order(select)
-            staging.end_stage_order(query)
-            return
-        if result is query or staging.ends_carried_order(result):
-            # A new SELECT that sorts or groups the rows reads `query` as a
-            # stage, which keeps its own order (it may keep the first rows).
-            if result is query and staging.ends_carried_order(result):
-                staging.end_stage_order(query)
-            return
-        result = t.cast(exp.Select, result)
-        if staging.stage_order(result) is not None:
-            return
-        source = staging.relation_reading(result, query)
-        remedy = (
-            f"Write the `order by` after `{self._step_word}`, or have the step "
-            "read the query it is given from its FROM."
-        )
-        if source is None:
-            if not staging.contains_query(result, query):
-                # Rows the step did not read from the ones it was given
-                # (`select 1 as one`): they have no order to keep.
-                return
-            self.raise_coded(
-                dx.ORDER_NOT_KEPT,
-                error=ASQLCompilationError,
-                step=self._step_word,
-                key=staging.written_keys(query),
-                why=(
-                    "the rows it returns are not the rows it was given, read "
-                    "from its FROM, so their order is not known"
-                ),
-                remedy=remedy,
-            )
-        result.meta[staging.ORDER_OF_STAGE] = source
-        distinct = result.args.get("distinct")
-        if distinct is not None and not distinct.args.get("on"):
-            # The check the `distinct` step makes (`_without_an_order_it_loses`):
-            # SQL sorts distinct rows only by columns they have.
-            order = staging.ordering_of(result, self.setting("schema"))
-            if order is not None and not staging.distinct_keeps_order(
-                order, list(result.expressions)
-            ):
-                staging.end_stage_order(result)
-                self.raise_coded(
-                    dx.ORDER_NOT_KEPT,
-                    error=ASQLCompilationError,
-                    step=self._step_word,
-                    key=staging.written_keys(query),
-                    why="the `distinct` rows it returns do not have the key",
-                    remedy=remedy,
-                )
-
-    def _refuse_lost_order(self, check: t.Callable[..., None], *args: t.Any) -> None:
-        """Run a check of `staging` that raises `OrderNotKept`, as the coded
-        error of the step being parsed."""
-        try:
-            check(*args)
-        except staging.OrderNotKept as refused:
-            key = refused.key.sql(dialect=self.dialect)
-            self.raise_coded(
-                dx.ORDER_NOT_KEPT,
-                error=ASQLCompilationError,
-                step=self._step_word,
-                key=key,
-                why=refused.why,
-                remedy=refused.remedy.format(key=key, step=self._step_word),
-            )
 
     # sqlglot reads these clauses of a SELECT in whatever order they come.
     _ROW_LIMITS = frozenset({TokenType.LIMIT, TokenType.OFFSET, TokenType.FETCH})
@@ -1896,7 +1621,7 @@ class ASQLParser(Parser):
         )
         if self._index != step_index:
             return parsed  # not at the clause: the caller reports what is there
-        return self._parse_steps(parsed, Pipeline([], from_first=False))
+        return self._parse_steps(parsed, from_first=False)
 
     def _parse_wrapped_select(self, table: bool = False) -> exp.Expr | None:
         with self._nested_query():
@@ -1974,7 +1699,7 @@ class ASQLParser(Parser):
         if with_:
             query.set("with_", with_)
 
-        query = self._parse_steps(query, Pipeline([]))
+        query = self._parse_steps(query)
         staging.complete_bare_group(query)
 
         following = self._parse_pipeline_after_stash(
@@ -2349,39 +2074,6 @@ class ASQLParser(Parser):
                 dx.MISSING_EXPRESSION, what="a pipeline", after="stash as <name>"
             )
         return next_query
-
-    def _build_pipe_cte(
-        self,
-        query: exp.Query,
-        expressions: list[exp.Expr],
-        alias_cte: exp.TableAlias | None = None,
-    ) -> exp.Select:
-        """Never reuse an auto CTE name a `stash as __tmpN` already took, and
-        keep the WITH recursive when it was (sqlglot builds a new one)."""
-        # `group by k stash as s`: the stage holds the keys, as the query
-        # would if it ended there.
-        staging.complete_bare_group(query)
-        first = query
-        while isinstance(first, exp.SetOperation):
-            first = first.this
-        if first is not query and query.args.get("with_") is None:
-            # `WITH ... SELECT ... UNION ALL SELECT ...` (a plugin's union of
-            # a staged query): the WITH is the whole statement's, as SQL
-            # reads it, and is hoisted with it.
-            query.set("with_", first.args.get("with_"))
-            first.set("with_", None)
-        with_ = query.args.get("with_")
-        recursive = bool(with_ and with_.args.get("recursive"))
-        if alias_cte is None:
-            taken = {cte.alias for cte in with_.expressions} if with_ else set()
-            while f"__tmp{self._pipe_cte_counter + 1}" in taken:
-                self._pipe_cte_counter += 1
-        staged = super()._build_pipe_cte(query, expressions, alias_cte)
-        staged.args["with_"].expressions[-1].meta[staging.STAGE] = True
-        staged.meta[staging.READS_ITS_STAGE] = True
-        if recursive:
-            staged.args["with_"].set("recursive", True)
-        return staged
 
     def _build_operator(
         self, operator: OperatorDef, operands: tuple[exp.Expr, ...]

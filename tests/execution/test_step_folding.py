@@ -103,38 +103,52 @@ def con() -> duckdb.DuckDBPyConnection:
 top = asql.Plugin("top")
 
 
-def _top(p: t.Any, query: exp.Select) -> exp.Select:  # top 2 by id
+def _read_top(p: t.Any) -> tuple[exp.Expr, exp.Ordered]:  # top 2 by id
     n = p.expect(p._parse_number(), "a number", after=p._prev.text)
     p.expect_word("by", after=f"{n.name}")
     key = p.expect(p._parse_column(), "a column", after="by")
-    return query.order_by(exp.Ordered(this=key, desc=True), copy=False).limit(
-        n, copy=False
-    )
+    return n, exp.Ordered(this=key, desc=True)
 
 
-# The same step three times: saying nothing of what it does, saying it in
-# the older flag, and declaring what it writes.
-top.step("top")(_top)
-top.step("highest", reads_output=False)(_top)
-top.step("best", writes=("order", "limit"))(_top)
+# The same step twice: declaring what it writes, and staging the query
+# itself for those parts.
+@top.step("best", parse=_read_top, writes=("order", "limit"))
+def _best(
+    lowering: t.Any, query: exp.Select, operands: tuple[exp.Expr, exp.Ordered]
+) -> exp.Select:
+    n, key = operands
+    return query.order_by(key, copy=False).limit(n, copy=False)
 
 
-# A step that returns a new SELECT: the distinct rows of the query it is
-# given, read as a subquery; and one that returns rows it did not read.
-@top.step("dwrap")
-def _dwrap(p: t.Any, query: exp.Select) -> exp.Select:
-    return exp.select("*").from_(query.subquery("w")).distinct()
+@top.step("top", parse=_read_top, writes=())
+def _top(
+    lowering: t.Any, query: exp.Select, operands: tuple[exp.Expr, exp.Ordered]
+) -> exp.Select:
+    n, key = operands
+    staged: exp.Select = lowering.stage_for(query, "order", "limit")
+    return staged.order_by(key, copy=False).limit(n, copy=False)
 
 
-@top.step("one")
-def _one(p: t.Any, query: exp.Select) -> exp.Select:
+# A step that returns a new SELECT: the distinct rows of the steps before
+# it, which it closes into a stage and reads as a subquery; and one that
+# returns rows it did not read.
+@top.step("dwrap", writes=())
+def _dwrap(lowering: t.Any, query: exp.Select, operands: None) -> exp.Select:
+    staged: exp.Select = lowering.close_stage(query)
+    return exp.select("*").from_(staged.subquery("w")).distinct()
+
+
+@top.step("one", writes=())
+def _one(lowering: t.Any, query: exp.Select, operands: None) -> exp.Select:
     return exp.select(exp.alias_(exp.Literal.number(1), "one"))
 
 
-# A step that returns no SELECT: the rows it is given, as a UNION ALL with
-# none (a set operation has no ORDER BY of its branches').
-@top.step("uall")
-def _uall(p: t.Any, query: exp.Select) -> exp.Expr:
+# A step that returns no SELECT: the rows of the steps before it, closed
+# into a stage in no order (a set operation has no ORDER BY of its
+# branches'), as a UNION ALL with none.
+@top.step("uall", writes=())
+def _uall(lowering: t.Any, query: exp.Select, operands: None) -> exp.Expr:
+    query = lowering.close_stage(query, ordered=False)
     none = query.copy()
     none.set("with_", None)
     return exp.union(query, none.where("1 = 0", copy=False), distinct=False)
@@ -202,7 +216,6 @@ INSTANCES: dict[str, tuple[str, ...]] = {
     "RECURSE": ("recurse(parent_id)",),
     "SPINE": ("spine by d (sum(val) as val, min(id) as id, min(grp) as grp)",),
     "TOP": ("top 2 by id",),
-    "HIGHEST": ("highest 2 by id",),
     "BEST": ("best 2 by id",),
     "DWRAP": ("dwrap",),
     "ONE": ("one",),
@@ -366,7 +379,6 @@ ORDERING: dict[str, tuple[str, ...]] = {
     "order by val desc nulls last, id": ("val", "id"),
     "order by -abs(val), id": ("val", "id"),
     "top 2 by id": ("id",),
-    "highest 2 by id": ("id",),
     "best 2 by id": ("id",),
     "order by 2 desc, 1": ("parent_id", "id"),
     _UNNAMED: ("abs_val", "id"),
@@ -384,7 +396,6 @@ DIRECTIONS: dict[str, tuple[bool, ...]] = {
     "order by val desc nulls last, id": (True, False),
     "order by -abs(val), id": (True, False),
     "top 2 by id": (True,),
-    "highest 2 by id": (True,),
     "best 2 by id": (True,),
     "order by 2 desc, 1": (True, False),
     _UNNAMED: (True, False),
@@ -1385,8 +1396,8 @@ _SORTS = (
     "order by -val, id",
     "order by val desc nulls last, id",
     "order by -abs(val), id",
-    # A plugin's step that sorts, and says it completes the SELECT.
-    "highest 2 by id",
+    # A plugin's step that sorts: it completes the SELECT.
+    "top 2 by id",
     "best 2 by id",
 )
 _GROUPED = (
@@ -1398,13 +1409,7 @@ _GROUPED = (
 )
 
 COMPLETES: dict[Key, str] = {
-    **{
-        (drop, sort): _ORDER_COMPLETES
-        for drop in _DROPS
-        for sort in _SORTS
-        # `highest` declares nothing it writes: after a DISTINCT it reads a stage.
-        if (drop, sort) != ("select distinct grp", "highest 2 by id")
-    },
+    **{(drop, sort): _ORDER_COMPLETES for drop in _DROPS for sort in _SORTS},
     ("select grp", DEFS["sorted3()"][1]): _ORDER_COMPLETES,
     ("select grp", _QUALIFY): _QUALIFY_COMPLETES,
     **{(grouped, _QUALIFY): _QUALIFY_COMPLETES for grouped in _GROUPED},
@@ -1550,7 +1555,7 @@ class TestFoldingContract:
 
     def test_a_step_without_an_instance_is_reported(self) -> None:
         extra = asql.Plugin("extra")
-        extra.step("shuffle")(lambda p, query: query)
+        extra.step("shuffle", writes=())(lambda lowering, query, operands: query)
         registry = ASQL.with_plugins([*PLUGINS, extra]).REGISTRY
         assert missing_instances(registry, INSTANCES) == ["SHUFFLE"]
 
@@ -1986,13 +1991,13 @@ class TestStarAfterAJoinHasEverySource:
 class TestAPluginStepReadsTheRowsSoFar:
     """A step from a plugin wrote onto the SELECT whatever was there."""
 
-    @pytest.mark.parametrize("step", ["top", "highest", "best"])
+    @pytest.mark.parametrize("step", ["top", "best"])
     def test_after_an_order_by(self, dup: duckdb.DuckDBPyConnection, step: str) -> None:
         # Was ORDER BY g, x DESC LIMIT 2: the two lowest of `g`.
         query = f"from dup order by g, x {step} 2 by x select x"
         assert _rows(dup, query, plugins=PLUGINS) == [(2,), (3,)]
 
-    @pytest.mark.parametrize("step", ["top", "highest", "best"])
+    @pytest.mark.parametrize("step", ["top", "best"])
     def test_an_offset_after_it_skips_rows_it_kept(
         self, dup: duckdb.DuckDBPyConnection, step: str
     ) -> None:
@@ -2033,16 +2038,12 @@ class TestAPluginStepReadsTheRowsSoFar:
         assert sql == "SELECT * FROM a ORDER BY x NULLS FIRST LIMIT 3 OFFSET 1"
         assert dup.sql(sql).fetchall() == [(2,), (3,), (4,)]
 
-    def test_a_step_that_declares_nothing_reads_a_stage(self) -> None:
-        (sql,) = asql.transpile("from dup select x, g top 2 by x", plugins=PLUGINS)
-        assert sql == (
-            "WITH __tmp1 AS (SELECT x, g FROM dup) "
-            "SELECT * FROM __tmp1 ORDER BY x DESC LIMIT 2"
-        )
-        (sql,) = asql.transpile("from dup select x, g best 2 by x", plugins=PLUGINS)
+    @pytest.mark.parametrize("step", ["top", "best"])
+    def test_a_step_that_sorts_completes_the_select(self, step: str) -> None:
+        (sql,) = asql.transpile(f"from dup select x, g {step} 2 by x", plugins=PLUGINS)
         assert sql == "SELECT x, g FROM dup ORDER BY x DESC LIMIT 2"
 
-    @pytest.mark.parametrize("step", ["top", "highest", "best"])
+    @pytest.mark.parametrize("step", ["top", "best"])
     def test_after_a_join_or_a_filter_it_reads_the_tables(self, step: str) -> None:
         # A join and a `where` leave the rows what they were: a row of the
         # tables, which `names.g` still names. (Staged, it was
@@ -2055,10 +2056,6 @@ class TestAPluginStepReadsTheRowsSoFar:
             "SELECT dup.*, names.* FROM dup INNER JOIN names ON dup.g = names.g "
             "WHERE dup.x > 1 ORDER BY names.g DESC LIMIT 2"
         )
-
-    def test_a_step_that_declares_nothing_is_staged_after_a_sampled_from(self) -> None:
-        (sql,) = asql.transpile("from dup sample 2 top 2 by x", plugins=PLUGINS)
-        assert sql.startswith("WITH __tmp1 AS (")
 
 
 class TestALimitAfterAUnion:
@@ -2093,21 +2090,27 @@ class TestALimitAfterAUnion:
         assert _rows(dup, query) == [(1,)]
 
 
-# Steps a plugin registers and says nothing about: a filter, and one that
-# completes the SELECT with a QUALIFY (`reads_output=False`).
+# Steps of a plugin that close the query into a stage themselves
+# (`writes=()`): a filter, and a QUALIFY.
 order_plugin = asql.Plugin("order")
 
 
-@order_plugin.step("keep")
-def _keep(p: t.Any, query: exp.Select) -> exp.Select:  # keep x > 1
-    return query.where(p.parse_step_expression(), copy=False)
+def _read_expression(p: t.Any) -> exp.Expr:
+    return t.cast(exp.Expr, p.parse_step_expression())
 
 
-@order_plugin.step("fin", reads_output=False)
-def _fin(p: t.Any, query: exp.Select) -> exp.Select:  # fin x
-    key = p.parse_step_expression()
+@order_plugin.step("keep", parse=_read_expression, writes=())
+def _keep(lowering: t.Any, query: exp.Select, condition: exp.Expr) -> exp.Select:
+    # keep x > 1
+    staged: exp.Select = lowering.close_stage(query)
+    return staged.where(condition, copy=False)
+
+
+@order_plugin.step("fin", parse=_read_expression, writes=())
+def _fin(lowering: t.Any, query: exp.Select, key: exp.Expr) -> exp.Select:  # fin x
     window = exp.Window(this=exp.RowNumber(), partition_by=[key])
-    return query.qualify(
+    staged: exp.Select = lowering.close_stage(query)
+    return staged.qualify(
         exp.EQ(this=window, expression=exp.Literal.number(1)), copy=False
     )
 
@@ -2134,7 +2137,8 @@ class TestAStageKeepsTheOrderOfItsRows:
     @pytest.mark.parametrize(
         ("steps", "order"),
         [
-            # a plugin's step that declares nothing (was: no ORDER BY at all)
+            # a plugin's step that closes the stage itself (was: no ORDER BY
+            # at all)
             ("order by x keep x > 1", "__tmp1.x NULLS FIRST"),
             ("order by x fin g", "__tmp1.x NULLS FIRST"),
             ("order by x limit 3 keep x > 1", "__tmp1.x NULLS FIRST"),
@@ -2453,7 +2457,9 @@ _QUALIFY_EMULATED = _with(
     "sample 1000 per grp",
 )
 _DISTINCT = _with("distinct", "dwrap", "select distinct grp")
-_SORTS = lambda step: step.keyword == "ORDER BY" or step.known_as == "best 2 by id"  # noqa: E731
+_SORTS = lambda step: (  # noqa: E731
+    step.keyword == "ORDER BY" or step.known_as in ("best 2 by id", "top 2 by id")
+)
 _READS_O = lambda step: step.known_as.endswith(", _o limit 3")  # noqa: E731
 
 KNOWN_POSTGRES_BUGS: dict[str, KnownPostgresBug] = {
@@ -2875,34 +2881,37 @@ SHOP = Schema.from_dict(
     }
 )
 
-# A plugin step that declares nothing and returns a new SELECT reading the
-# one it was given, and one that returns rows it did not read.
+# A plugin step that closes the query into a stage itself (`writes=()`) and
+# returns a new SELECT reading it, and one that returns rows it did not read.
 wrapping = asql.Plugin("wrapping")
 
 
-@wrapping.step("wrap")
-def _wrap(p: t.Any, query: exp.Select) -> exp.Select:
-    return exp.select("*").from_(query.subquery("w"))
+@wrapping.step("wrap", writes=())
+def _wrap(lowering: t.Any, query: exp.Select, operands: None) -> exp.Select:
+    staged: exp.Select = lowering.close_stage(query)
+    return exp.select("*").from_(staged.subquery("w"))
 
 
-@wrapping.step("swap")
-def _swap(p: t.Any, query: exp.Select) -> exp.Select:
+@wrapping.step("swap", writes=())
+def _swap(lowering: t.Any, query: exp.Select, operands: None) -> exp.Select:
     return exp.select("*").from_("p")
 
 
 # ... one that returns the distinct rows of the one it was given, and one
 # that reads it, but not as its FROM.
-@wrapping.step("dwrap")
-def _dwrap(p: t.Any, query: exp.Select) -> exp.Select:
-    return exp.select("*").from_(query.subquery("w")).distinct()
+@wrapping.step("dwrap", writes=())
+def _dwrap(lowering: t.Any, query: exp.Select, operands: None) -> exp.Select:
+    staged: exp.Select = lowering.close_stage(query)
+    return exp.select("*").from_(staged.subquery("w")).distinct()
 
 
-@wrapping.step("beside")
-def _beside(p: t.Any, query: exp.Select) -> exp.Select:
+@wrapping.step("beside", writes=())
+def _beside(lowering: t.Any, query: exp.Select, operands: None) -> exp.Select:
+    staged: exp.Select = lowering.close_stage(query)
     return (
         exp.select("p.*")
         .from_("p")
-        .join(query.subquery("w"), on="p.pg = w.g", join_type="left")
+        .join(staged.subquery("w"), on="p.pg = w.g", join_type="left")
     )
 
 

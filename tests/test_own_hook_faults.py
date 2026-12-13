@@ -190,7 +190,7 @@ class TestABrokenHookOfTheStandardLibrary:
 def _theirs() -> Plugin:
     plugin = Plugin("acme")
     plugin.rewrite("boom_pass", stage="compile")(_boom)
-    plugin.step("boom_step", reads_output=False)(_boom)
+    plugin.step("boom_step", writes=())(_boom)
     plugin.function("boom_fn")(_boom)
     return plugin
 
@@ -220,8 +220,8 @@ def test_a_plugins_pass_that_raises_is_still_the_plugins() -> None:
 def _where_step(**hooks: t.Any) -> Plugin:
     plugin = Plugin("acme")
 
-    @plugin.step("recent", **hooks)
-    def recent(p: t.Any, query: exp.Select) -> exp.Select:
+    @plugin.step("recent", writes=("where",), **hooks)
+    def recent(lowering: t.Any, query: exp.Select, operands: None) -> exp.Select:
         return query.where(exp.column("fresh"), copy=False)
 
     return plugin
@@ -282,9 +282,12 @@ class TestHooksThatWriteAStepBack:
 
     def test_starts_with_that_raises(self) -> None:
         plugin = Plugin("acme")
-        plugin.step("tail", starts_with=_boom, reads_output=False)(
-            lambda p, query: query.limit(p._parse_number(), copy=False)
-        )
+        plugin.step(
+            "tail",
+            parse=lambda p: p._parse_number(),
+            starts_with=_boom,
+            writes=("limit",),
+        )(lambda lowering, query, n: query.limit(n, copy=False))
         with pytest.raises(ASQLCompilationError) as raised:
             # After a function word, `tail` is its column unless the check
             # says the step starts there.

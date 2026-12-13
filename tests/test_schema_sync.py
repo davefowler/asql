@@ -524,8 +524,8 @@ class TestRegistryIsTheSourceOfTruth:
             """Share of a total, in percent."""
             return num / den
 
-        @plugin.step("top")
-        def top(parser, query):
+        @plugin.step("top", writes=())
+        def top(lowering, query, operands):
             """Keep the first rows by a key."""
             return query
 
@@ -589,7 +589,7 @@ class TestRegistryIsTheSourceOfTruth:
 
         plugin = asql.Plugin("words")
         plugin.macro("safe_divide(a, b)", "a / nullif(b, 0)")
-        plugin.step("top")(lambda p, q: q)
+        plugin.step("top", writes=())(lambda lowering, q, operands: q)
         plugin.operator("within range")(lambda left, right: left)
         words = vocabulary(REGISTRY.extended([plugin]))
         assert "safe_divide" in words["functions"]

@@ -67,8 +67,8 @@ def _names(diagnostic: Diagnostic, kind: str, name: str) -> None:
 def test_step_must_return_a_query(returned: str, said: str) -> None:
     plugin = Plugin("bad")
 
-    @plugin.step("s_bad")
-    def s_bad(p: t.Any, query: t.Any) -> t.Any:
+    @plugin.step("s_bad", writes=())
+    def s_bad(lowering: t.Any, query: t.Any, operands: t.Any) -> t.Any:
         return _BAD_RESULTS[returned]()
 
     diagnostic, _ = _failure("from t s_bad", plugin)
@@ -259,7 +259,19 @@ def _raised(error: ASQLError, kind: str, name: str, cause: BaseException) -> Non
 
 def test_step_that_raises() -> None:
     plugin, cause = Plugin("bad"), ZeroDivisionError("division by zero")
-    plugin.step("s_boom")(_raises(cause))
+    plugin.step("s_boom", writes=())(_raises(cause))
+    _, error = _failure("from t s_boom", plugin)
+    _raised(error, "step", "s_boom", cause)
+    assert "division by zero" in error.message
+
+
+def test_step_parse_half_that_raises() -> None:
+    plugin, cause = Plugin("bad"), ZeroDivisionError("division by zero")
+
+    @plugin.step("s_boom", parse=_raises(cause), writes=())
+    def s_boom(lowering: t.Any, query: t.Any, operands: t.Any) -> t.Any:
+        return query
+
     _, error = _failure("from t s_boom", plugin)
     _raised(error, "step", "s_boom", cause)
     assert "division by zero" in error.message
@@ -358,8 +370,8 @@ def test_spelling_that_raises() -> None:
 def test_step_guard_that_raises() -> None:
     plugin, cause = Plugin("bad"), ZeroDivisionError("division by zero")
 
-    @plugin.step("s_guarded", guard=_raises(cause))
-    def s_guarded(p: t.Any, query: t.Any) -> t.Any:
+    @plugin.step("s_guarded", guard=_raises(cause), writes=())
+    def s_guarded(lowering: t.Any, query: t.Any, operands: t.Any) -> t.Any:
         return query
 
     _, error = _failure("from t where a = 1 s_guarded", plugin)
@@ -377,7 +389,7 @@ def test_step_print_that_raises() -> None:
         recognise=lambda stage, limit: True,
         print=_raises(cause),
     )
-    def s_printed(p: t.Any, query: t.Any) -> t.Any:
+    def s_printed(lowering: t.Any, query: t.Any, operands: t.Any) -> t.Any:
         return query.limit(1, copy=False)
 
     # A query read from ASQL is written as its text: the hook writes one
@@ -411,8 +423,8 @@ def test_asql_error_from_a_hook_is_raised_as_it_is() -> None:
     )
     plain = ASQLCompilationError("not on a Tuesday")
 
-    @plugin.step("s_coded")
-    def s_coded(p: t.Any, query: t.Any) -> t.Any:
+    @plugin.step("s_coded", writes=())
+    def s_coded(lowering: t.Any, query: t.Any, operands: t.Any) -> t.Any:
         raise ASQLCompilationError.from_code(refused, what="this")
 
     @plugin.function
@@ -440,9 +452,9 @@ def test_parse_error_from_a_step_is_the_querys() -> None:
     those refuse is a mistake in the query."""
     plugin = Plugin("fine")
 
-    @plugin.step("s_keep")
-    def s_keep(p: t.Any, query: t.Any) -> t.Any:
-        return query.where(p._parse_assignment(), copy=False)
+    @plugin.step("s_keep", parse=lambda p: p._parse_assignment(), writes=("where",))
+    def s_keep(lowering: t.Any, query: t.Any, condition: t.Any) -> t.Any:
+        return query.where(condition, copy=False)
 
     with pytest.raises(sqlglot.errors.ParseError) as raised:
         asql.transpile("from t s_keep a = (", plugins=[plugin])
@@ -453,9 +465,8 @@ def test_parse_error_from_a_step_is_the_querys() -> None:
 def test_well_behaved_hooks_are_untouched() -> None:
     plugin = Plugin("fine")
 
-    @plugin.step("top", writes=("order", "limit"))
-    def top(p: t.Any, query: t.Any) -> t.Any:
-        n = p._parse_number()
+    @plugin.step("top", parse=lambda p: p._parse_number(), writes=("limit",))
+    def top(lowering: t.Any, query: t.Any, n: t.Any) -> t.Any:
         return query.limit(n, copy=False)
 
     @plugin.operator("nearly")

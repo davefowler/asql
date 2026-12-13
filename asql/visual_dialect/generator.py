@@ -45,12 +45,11 @@ from sqlglot.schema import MappingSchema
 from asql.core import Registry
 from asql.core.checked import Signal
 from asql.core.macros import nested_too_deeply
+from asql.core.pipeline import PIPELINE_META, Pipeline
 from asql.core.provenance import (
     ABSORBED_META,
     DEFINITIONS_META,
-    PIPELINE_META,
     SETTINGS_META,
-    Pipeline,
     StepOrigin,
     Written,
     origin_of,
@@ -730,7 +729,7 @@ class VisualASQLGenerator(Generator):
         """A pipeline from its record: the SELECTs of `chain` are the
         stages its steps were folded into. One pipeline of the JSON up to
         each `stash as`, named by it."""
-        steps, from_first = record.steps, record.from_first
+        steps, from_first = record.origins, record.from_first
         stages: list[Stage] = []
         names = {cte.alias for cte in own}
         for select in chain:

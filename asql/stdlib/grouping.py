@@ -10,12 +10,15 @@ key opens the aggregate block and is not a function call. Inside the block
 from __future__ import annotations
 
 import typing as t
+from dataclasses import dataclass
 
 from sqlglot import exp
 from sqlglot.errors import ErrorLevel, ParseError
 from sqlglot.tokens import TokenType
 
+from asql.core.pipeline import Pipeline
 from asql.dialect import staging
+from asql.dialect.lowering import Lowering
 from asql.dialect.staging import (
     GROUP_STAGE,
     expression_list,
@@ -29,18 +32,22 @@ if t.TYPE_CHECKING:
     from asql.dialect.parser import ASQLParser
 
 
-def group_by(p: ASQLParser, query: exp.Select) -> exp.Select:
-    """`group by key, ... [( aggregate, ... )]`.
+@dataclass
+class Grouping:
+    """`key, ... [( aggregate, ... )]`: without a block, `aggregates` is None."""
 
-    GROUP BY is one token, so BY is already consumed. Without a block the
-    stage is "bare": the next `select` is its projection.
-    """
-    keys, aggregates = keys_and_block(p, "group by", query)
-    query.group_by(*keys, copy=False)
-    return _project(query, keys, aggregates)
+    keys: list[exp.Expr]
+    aggregates: list[exp.Expr] | None
 
 
-def _project(
+def group_by(_: Lowering, query: exp.Select, written: Grouping) -> exp.Select:
+    """`group by key, ... [( aggregate, ... )]`. Without a block the stage
+    is "bare": the next `select` is its projection."""
+    query.group_by(*written.keys, copy=False)
+    return project(query, written.keys, written.aggregates)
+
+
+def project(
     query: exp.Select, keys: list[exp.Expr], aggregates: list[exp.Expr] | None
 ) -> exp.Select:
     """Record the stage, and for a block make the projection keys + aggregates."""
@@ -54,16 +61,21 @@ def _project(
     return query
 
 
-def keys_and_block(
-    p: ASQLParser, after: str, query: exp.Select
-) -> tuple[list[exp.Expr], list[exp.Expr] | None]:
+def read_keys_and_block(p: ASQLParser, after: str) -> Grouping:
     """The keys of a grouping step and its aggregate block, if it has one.
+    (GROUP BY is one token, so BY is already consumed.)
 
     The block is found first (see `_block_start`), so the keys before it are
     ordinary expressions read by the ordinary parser: `left(name, 2)`,
     `created_at::date`, `month(d) as cohort`, `bucket(total, [0, 50, 100])`.
     """
-    block = _block_start(p, query)
+    return Grouping(*_keys_and_block(p, after))
+
+
+def _keys_and_block(
+    p: ASQLParser, after: str
+) -> tuple[list[exp.Expr], list[exp.Expr] | None]:
+    block = _block_start(p)
     if block is None:
         _reject_unclosed(p, after)
         keys = expression_list(p, after)
@@ -112,18 +124,6 @@ def _reject_unclosed(p: ASQLParser, after: str) -> None:
 _WORD = (TokenType.VAR, TokenType.IDENTIFIER)
 
 
-def _source_names(query: exp.Select) -> set[str]:
-    """What a column of `query` can be qualified with: the names and aliases
-    of the tables it reads, those of its earlier steps included."""
-    names: set[str] = set()
-    for table in query.find_all(exp.Table):
-        names.update(part.name.lower() for part in table.parts)
-        names.add(table.alias_or_name.lower())
-    for aliased in query.find_all(exp.Subquery, exp.CTE):
-        names.add(aliased.alias_or_name.lower())
-    return names
-
-
 def _qualifier(p: ASQLParser, name: int) -> list[str]:
     """The names before the dotted name at token `name`: `s`, `t` for `s.t.region`."""
     tokens, parts = p._tokens, []
@@ -133,7 +133,7 @@ def _qualifier(p: ASQLParser, name: int) -> list[str]:
     return parts
 
 
-def _block_start(p: ASQLParser, query: exp.Select) -> int | None:
+def _block_start(p: ASQLParser) -> int | None:
     """Index of the `(` that opens the step's aggregate block, or None.
 
     The block is the parenthesized group that ends the step. `name (...)` at
@@ -170,7 +170,7 @@ def _block_start(p: ASQLParser, query: exp.Select) -> int | None:
     if start - 2 >= p._index and tokens[start - 2].token_type == TokenType.ALIAS:
         return start  # `... as cohort (`: a name, not a function
     qualifier = _qualifier(p, start - 1)
-    if qualifier and not _source_names(query).isdisjoint(qualifier):
+    if qualifier and not p.sources().isdisjoint(qualifier):
         return start  # `t.region (`: a column of `t`, not a function
     name = before.text.upper()
     # A qualified function is the user's own: none of ours has a dot.
@@ -355,4 +355,4 @@ def pipe_group_by(p: ASQLParser, query: exp.Query) -> exp.Query:
         query.set("group", group_by)
 
     # Wrap in CTE so subsequent WHERE operates on grouped results
-    return p.close_stage(query)
+    return Lowering(p, Pipeline(query)).close_stage(query)

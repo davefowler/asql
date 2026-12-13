@@ -13,9 +13,9 @@ from asql import Plugin
 def _a_shape_step() -> Plugin:
     plugin = Plugin("top")
 
-    @plugin.step("top", shape="<n:number> by <key:ordering>", reads_output=False)
-    def top(p: t.Any, query: exp.Query, n: exp.Expr, key: list[exp.Expr]) -> exp.Query:
-        return query.order_by(*key, copy=False).limit(n, copy=False)
+    @plugin.step("top", shape="<n:number> by <key:ordering>", writes=("order", "limit"))
+    def top(lowering: t.Any, query: exp.Query, operands: t.Any) -> exp.Query:
+        return query.order_by(*operands.key, copy=False).limit(operands.n, copy=False)
 
     return plugin
 

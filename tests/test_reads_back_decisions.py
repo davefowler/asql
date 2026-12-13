@@ -46,13 +46,13 @@ def _every_ordering_is_newest() -> Plugin:
 
     @plugin.step(
         "newest",
-        reads_output=False,
+        parse=lambda p: p.expect(p._parse_column(), "a column", after="newest"),
+        writes=("order",),
         slot="order",
         recognise=lambda stage, order: True,
         print=lambda stage, order, w: f"newest {w.sql(order.expressions[0].this)}",
     )
-    def newest(p: t.Any, query: exp.Query) -> exp.Query:
-        key = p.expect(p._parse_column(), "a column", after="newest")
+    def newest(lowering: t.Any, query: exp.Query, key: exp.Expr) -> exp.Query:
         return query.order_by(exp.Ordered(this=key, desc=True), copy=False)
 
     return plugin
@@ -63,8 +63,8 @@ def _a_print_hook_for_another_step() -> Plugin:
     writes a `limit`."""
     plugin = Plugin("positive")
 
-    @plugin.step("positive", print=lambda stage, where, w: "limit 3")
-    def positive(p: t.Any, query: exp.Query) -> exp.Query:
+    @plugin.step("positive", writes=("where",), print=lambda stage, where, w: "limit 3")
+    def positive(lowering: t.Any, query: exp.Query, operands: None) -> exp.Query:
         return query.where("amount > 0", copy=False)
 
     return plugin

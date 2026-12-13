@@ -272,8 +272,8 @@ class TestAReaderThatRaises:
     def _registry(from_json: t.Any) -> t.Any:
         plugin = Plugin("bump")
 
-        @plugin.step("bump", json="bump", from_json=from_json)
-        def bump(p: t.Any, query: t.Any) -> t.Any:
+        @plugin.step("bump", writes=("limit",), json="bump", from_json=from_json)
+        def bump(lowering: t.Any, query: t.Any, operands: None) -> t.Any:
             return query.limit(1, copy=False)
 
         return ASQL.with_plugins([plugin]).REGISTRY
