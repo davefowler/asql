@@ -5,6 +5,8 @@ These extend SQLGlot's expression system with ASQL-specific AST nodes.
 
 from __future__ import annotations
 
+import typing as t
+
 from sqlglot import exp
 
 __all__ = [
@@ -114,14 +116,18 @@ class Smallest(exp.Expression, exp.Func):
     _sql_names = ["MIN"]
 
 
+# Every part there is: a pass that writes one has all of them to write.
+PartName = t.Literal["DAY", "DOY", "WEEK", "MONTH", "QUARTER", "DOW"]
+
+
 class DatePart(exp.Expression, exp.Func):
     """A part of a date as a number, the same number on every database.
     `part` is the name of the field in the SQL standard's EXTRACT, or the
     one most databases give it."""
 
     arg_types = {"this": True}
-    part = ""
-    spelling = ""
+    part: t.ClassVar[PartName]
+    spelling: t.ClassVar[str]
 
 
 class DayOfMonth(DatePart):

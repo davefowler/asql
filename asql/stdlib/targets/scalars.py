@@ -172,10 +172,14 @@ def _substring(node: exp.Expr) -> exp.Expr:
     return exp.Substring(this=text, start=first)
 
 
-# The targets with no LEFT and RIGHT.
+# The targets with no LEFT and RIGHT. Trino (Presto, Athena) has neither:
+# sqlglot writes RIGHT as SUBSTR from LENGTH(s) - (n - 1), which is before
+# the text when it is shorter than n, and a start of 0 or less is not the
+# start of the text there (Trino documentation, "String functions", substr:
+# positions start with 1, a negative one counts from the end).
 SLICES: TargetTable[Written] = TargetTable(
     "The first and the last characters",
-    {("sqlite", "oracle"): _substring},
+    {("sqlite", "oracle", "trino", "presto", "athena"): _substring},
     standard=_left_and_right,
 )
 

@@ -22,6 +22,7 @@ from asql.schema import Schema
 from asql.semantic import load_graph
 from asql.stdlib.targets import written as target_sql
 
+from .diagnostic_cases import fanout_and_dates
 from .execution.engines import normalized, run_sql
 from .test_target_tables import TABLES
 
@@ -331,11 +332,34 @@ def test_no_target_evaluates_a_value_twice(
 
 
 @pytest.mark.parametrize("write", ["asql", "visual_asql"])
-@pytest.mark.parametrize("spelling", ["a ends with {v}", "months_until({v})"])
+@pytest.mark.parametrize(
+    "spelling", ["a ends with {v}::TEXT", "months_until({v})", "max({v}, a)"]
+)
 def test_asql_written_out_is_no_targets_to_refuse(spelling: str, write: str) -> None:
-    """ASQL out is the query as written: nothing is evaluated, twice or once."""
+    """ASQL out is the query as written: no target's SQL is written, so
+    nothing is evaluated, twice or once."""
     query = f"from t select {spelling.format(v='random()')} as v"
     assert asql.transpile(query, write=write)[0]
+
+
+@pytest.mark.parametrize("write", ["asql", "visual_asql"])
+def test_asql_written_out_is_still_checked_as_a_query(write: str) -> None:
+    """Every other pass runs and raises as it does for a target: a value a
+    target would refuse beside a join that fans out is the fan-out's error."""
+    case = fanout_and_dates.CASES["ERR-FANOUT-UNPROTECTED"]
+    sql = str(case["sql"])
+    assert "where order_items.quantity > 1 " in sql
+    for query in (
+        sql,
+        sql.replace(
+            "where order_items.quantity > 1 ",
+            "where order_items.quantity > 1 "
+            "and orders.status ends with random()::TEXT ",
+        ),
+    ):
+        with pytest.raises(ASQLCompilationError) as refused:
+            asql.transpile(query, write=write, schema=case["schema"])
+        assert refused.value.code == "ERR-FANOUT-UNPROTECTED"
 
 
 @pytest.mark.parametrize(
@@ -531,8 +555,14 @@ def test_sql_written_as_asql_returns_the_rows_it_returned(read: str, sql: str) -
     ("read", "sql", "written"),
     [
         # The one the database spells apart as ignoring NULL is ASQL's.
-        ("snowflake", "SELECT GREATEST_IGNORE_NULLS(a, b) AS v FROM t", "max(a, b)"),
-        ("snowflake", "SELECT LEAST_IGNORE_NULLS(a, b) AS v FROM t", "min(a, b)"),
+        (
+            "snowflake",
+            "SELECT GREATEST_IGNORE_NULLS(a, b) AS v FROM t",
+            "GREATEST(a, b)",
+        ),
+        ("snowflake", "SELECT LEAST_IGNORE_NULLS(a, b) AS v FROM t", "LEAST(a, b)"),
+        # With one argument it is a value of each row, not an aggregate.
+        ("snowflake", "SELECT GREATEST_IGNORE_NULLS(a) AS v FROM t", "GREATEST(a)"),
         # A cast is the database's.
         *(
             (read, "SELECT CAST(x AS INT) AS v FROM t", "x::INT")

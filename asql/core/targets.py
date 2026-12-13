@@ -138,16 +138,17 @@ class TargetTable(t.Generic[_B]):
         raise self.refusal(target, node)
 
     def refusal(
-        self, target: str | None, node: exp.Expr | None = None
+        self, target: str | None, node: exp.Expr | None = None, what: str = ""
     ) -> ASQLDialectError:
-        """The error for a target the table has nothing for."""
+        """The error for a target the table has nothing for. `what`: the one
+        thing refused, where the table writes others for any target."""
         from asql.core.diagnostics import TARGET_NOT_COVERED
         from asql.errors import ASQLDialectError
 
         return ASQLDialectError.from_code(
             TARGET_NOT_COVERED,
             node=node,
-            what=self.what,
+            what=what or self.what,
             target=target or "a dialect that is not named",
             known=", ".join(sorted(self.entries)),
         )

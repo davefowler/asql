@@ -320,13 +320,25 @@ SHAPES: dict[str, dict[str, dict[str, str]]] = {
         },
     },
     "The first and the last characters": {
+        "athena": {
+            "s[-2:]": "SUBSTR(s, GREATEST(LENGTH(s) - 2 + 1, 1))",
+            "s[:2]": "SUBSTR(s, 1, 2)",
+        },
         "oracle": {
+            "s[-2:]": "SUBSTR(s, GREATEST(LENGTH(s) - 2 + 1, 1))",
+            "s[:2]": "SUBSTR(s, 1, 2)",
+        },
+        "presto": {
             "s[-2:]": "SUBSTR(s, GREATEST(LENGTH(s) - 2 + 1, 1))",
             "s[:2]": "SUBSTR(s, 1, 2)",
         },
         "sqlite": {
             "s[-2:]": "SUBSTRING(s, MAX(LENGTH(s) - 2 + 1, 1))",
             "s[:2]": "SUBSTRING(s, 1, 2)",
+        },
+        "trino": {
+            "s[-2:]": "SUBSTR(s, GREATEST(LENGTH(s) - 2 + 1, 1))",
+            "s[:2]": "SUBSTR(s, 1, 2)",
         },
     },
 }

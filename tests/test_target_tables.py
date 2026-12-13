@@ -201,3 +201,46 @@ def test_a_form_inside_another_is_written_as_each_is_alone(
         )
     )
     assert _without_parentheses(whole) == _without_parentheses(composed)
+
+
+# -- an operand that is not text -----------------------------------------------
+
+# What sqlglot writes TEXT as, where that is a type the target's CAST takes.
+TEXT_TYPES = {
+    "athena": "VARCHAR",
+    "bigquery": "STRING",
+    "clickhouse": "String",
+    "databricks": "STRING",
+    "duckdb": "TEXT",
+    "fabric": "VARCHAR(MAX)",
+    "mysql": "CHAR",
+    # Not CLOB, which Oracle's CAST refuses.
+    "oracle": "VARCHAR2(4000)",
+    "postgres": "TEXT",
+    "presto": "VARCHAR",
+    "redshift": "VARCHAR(MAX)",
+    "snowflake": "VARCHAR",
+    "spark": "STRING",
+    "sqlite": "TEXT",
+    "trino": "VARCHAR",
+    "tsql": "VARCHAR(MAX)",
+}
+
+
+def test_every_listed_target_has_its_text_type_here() -> None:
+    assert set(TEXT_TYPES) == set(TABLES["`contains`, `starts with` and `ends with`"])
+
+
+@pytest.mark.parametrize("target", sorted(TEXT_TYPES))
+@pytest.mark.parametrize("written", ["a contains 94", "94 starts with a"])
+def test_an_operand_that_is_not_text_is_cast_to_the_targets_text(
+    written: str, target: str
+) -> None:
+    sql = _expression(written, target)
+    assert f"CAST(94 AS {TEXT_TYPES[target]})" in sql
+    assert "CLOB" not in sql
+    sqlglot.parse_one(sql, read=target)
+
+
+def test_a_target_with_no_entry_gets_no_cast() -> None:
+    assert "CAST" not in _expression("a contains 94", "teradata")

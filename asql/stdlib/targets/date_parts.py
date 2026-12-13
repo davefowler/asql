@@ -33,7 +33,6 @@ from asql.stdlib.diagnostics.dates import RELATIVE_DATE_TYPE_UNKNOWN
 from asql.stdlib.diagnostics.targets import (
     TARGET_CALENDAR_INTERVAL_TYPE_UNKNOWN,
     TARGET_NO_TIME_ZONES,
-    TARGET_UNSUPPORTED,
 )
 from asql.stdlib.targets import written
 from asql.stdlib.targets.sqlglot_schema_adapter import to_sqlglot_schema
@@ -231,7 +230,7 @@ def transform_timestamp_literals(ast: exp.Expr) -> exp.Expr:
 # How each target writes a date part, a truncation and a time zone
 # =============================================================================
 
-Part = t.Callable[[str, exp.Expr], exp.Expr | None]
+Part = t.Callable[[own.PartName, exp.Expr], exp.Expr | None]
 Unary = t.Callable[[exp.Expr], exp.Expr]
 # (unit, the day a week starts on, operand) → the start of the unit.
 Trunc = t.Callable[[str, str, exp.Expr], exp.Expr | None]
@@ -280,27 +279,9 @@ def _named_functions(name: str, operand: exp.Expr) -> exp.Expr | None:
     return None
 
 
-def _unknown_part(target: str, name: str, operand: exp.Expr) -> ASQLDialectError:
-    return ASQLDialectError.from_code(
-        TARGET_UNSUPPORTED,
-        node=operand,
-        target=target,
-        feature=f"EXTRACT({name} FROM ...)",
-    )
-
-
 # -- SQLite: dates are text, read with strftime() and moved with modifiers ----
 
-_SQLITE_FORMATS = {
-    "YEAR": "%Y",
-    "MONTH": "%m",
-    "DAY": "%d",
-    "DOY": "%j",
-    "HOUR": "%H",
-    "MINUTE": "%M",
-    "SECOND": "%S",
-    "EPOCH": "%s",
-}
+_SQLITE_FORMATS: dict[own.PartName, str] = {"MONTH": "%m", "DAY": "%d", "DOY": "%j"}
 
 
 def _strftime(fmt: str, operand: exp.Expr) -> exp.Expr:
@@ -309,7 +290,7 @@ def _strftime(fmt: str, operand: exp.Expr) -> exp.Expr:
     )
 
 
-def _sqlite_part(name: str, operand: exp.Expr) -> exp.Expr:
+def _sqlite_part(name: own.PartName, operand: exp.Expr) -> exp.Expr:
     if name == "QUARTER":
         month = exp.paren(exp.Add(this=_strftime("%m", operand), expression=_number(2)))
         return exp.paren(exp.Div(this=month, expression=_number(3), typed=True))
@@ -326,8 +307,6 @@ def _sqlite_part(name: str, operand: exp.Expr) -> exp.Expr:
                 expression=_number(1),
             )
         )
-    if name not in _SQLITE_FORMATS:
-        raise _unknown_part("sqlite", name, operand)
     return _strftime(_SQLITE_FORMATS[name], operand)
 
 
@@ -381,22 +360,16 @@ _SQLITE = _Dates(
 
 # -- Oracle: EXTRACT has no week, quarter or day of the year -------------------
 
-_ORACLE_FORMATS = {
-    "YEAR": "YYYY",
+_ORACLE_FORMATS: dict[own.PartName, str] = {
     "QUARTER": "Q",
     "MONTH": "MM",
     "WEEK": "IW",
     "DAY": "DD",
     "DOY": "DDD",
-    "HOUR": "HH24",
-    "MINUTE": "MI",
-    "SECOND": "SS",
 }
 
 
-def _oracle_part(name: str, operand: exp.Expr) -> exp.Expr:
-    if name not in _ORACLE_FORMATS:
-        raise _unknown_part("oracle", name, operand)
+def _oracle_part(name: own.PartName, operand: exp.Expr) -> exp.Expr:
     return exp.func(
         "TO_NUMBER", exp.func("TO_CHAR", operand.copy(), _text(_ORACLE_FORMATS[name]))
     )
@@ -519,7 +492,7 @@ def write_date_parts(ast: exp.Expr, target: str) -> exp.Expr:
         elif isinstance(node, own.DatePart):
             operand = node.this.copy()
             if target not in DATES and node.part not in _STANDARD_FIELDS:
-                raise DATES.refusal(target, node)
+                raise DATES.refusal(target, node, what=f"`{node.spelling}`")
             if node.part != "DOW":
                 spelled = dates.part(node.part, operand) or exp.Extract(
                     this=exp.var(node.part), expression=operand

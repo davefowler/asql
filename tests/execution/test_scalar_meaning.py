@@ -9,6 +9,7 @@ import typing as t
 import pytest
 
 import asql
+from asql import units
 from asql.errors import ASQLCompilationError
 from asql.schema import Schema
 
@@ -163,6 +164,32 @@ def test_whole_quarters_and_years() -> None:
         (1826, 59, 19, 4),
         (0, 0, 0, 0),
     ]
+
+
+NOT_ONE_DIFFERENCE = [
+    "e - s - 1",
+    "(e - s) - 1",
+    "e - s + 1",
+    "e - 3 days",
+    "e - (s + 1)",
+    "e - (s - 1 day)",
+    "-(e - s)",
+    "e",
+    "3",
+    "e + s",
+    "e, s",
+]
+
+
+@pytest.mark.parametrize("unit", [unit.plural for unit in units.UNITS])
+@pytest.mark.parametrize("given", NOT_ONE_DIFFERENCE)
+def test_a_unit_is_of_one_subtraction_of_two_values(unit: str, given: str) -> None:
+    """`days(...)` is of `end - start` and nothing else: a longer
+    expression is not read as some difference inside it."""
+    with pytest.raises(ASQLCompilationError) as refused:
+        asql.transpile(f"from spans select {unit}({given}) as d")
+    assert refused.value.code == "ERR-UNIT-OF-DIFFERENCE"
+    assert asql.transpile(f"from spans select {unit}((e) - s) as d")
 
 
 def test_a_unit_of_something_else_is_refused_with_what_to_write() -> None:

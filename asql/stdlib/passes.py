@@ -16,6 +16,7 @@ import typing as t
 from sqlglot import exp
 
 from asql.core import Context, Plugin, macros
+from asql.core.passes import NO_TARGET
 from asql.core.targets import expand_for_target
 from asql.stdlib.rewrites import (
     carried_order,
@@ -72,6 +73,17 @@ def _parse(name: str, fn: Pass, **order: t.Any) -> None:
 
 def _compile(name: str, fn: Pass, **order: t.Any) -> None:
     plugin.rewrite(name, stage="compile", **order)(fn)
+
+
+def _write(name: str, fn: Pass, **order: t.Any) -> None:
+    """A compile pass that writes one of ASQL's forms as the target's SQL.
+    ASQL written out has no target: the form stays, and nothing is refused
+    for one."""
+    _compile(
+        name,
+        lambda ast, ctx: None if ctx.state.get(NO_TARGET) else fn(ast, ctx),
+        **order,
+    )
 
 
 # =============================================================================
@@ -159,12 +171,12 @@ _compile(
 # What ASQL spells itself, in the target's SQL: `contains`, `starts with`
 # and `ends with`, `max(a, b)`, `matches`, slices. After the metrics are in
 # the query, so that one written in a metric is written the same way.
-_compile(
+_write(
     "text_matches",
     lambda ast, ctx: text_match.write_text_matches(ast, ctx.target or "", ctx.schema),
     after=["semantic_references"],
 )
-_compile(
+_write(
     "extremes",
     lambda ast, ctx: scalars.write_extremes(ast, ctx.target or ""),
     after=["semantic_references"],
@@ -174,12 +186,12 @@ _compile(
     lambda ast, ctx: scalars.write_round_decimals(ast),
     targets=["tsql", "fabric"],
 )
-_compile(
+_write(
     "left_and_right",
     lambda ast, ctx: scalars.write_first_and_last_characters(ast, ctx.target or ""),
     after=["extremes"],
 )
-_compile(
+_write(
     "regular_expression_search",
     lambda ast, ctx: scalars.search_with_regular_expressions(ast, ctx.target or ""),
     after=["semantic_references"],
@@ -211,7 +223,7 @@ _compile(
     targets=["bigquery"],
 )
 # Date parts, truncations and time zones, as each target writes them.
-_compile(
+_write(
     "date_parts",
     lambda ast, ctx: date_parts.write_date_parts(ast, ctx.target or ""),
     after=["semantic_references"],
@@ -242,7 +254,7 @@ _compile(
 )
 # `days_since`, `months_until`, `datediff(end, start, unit)`: the whole units
 # elapsed, in each target's own SQL (see the module).
-_compile(
+_write(
     "whole_unit_differences",
     lambda ast, ctx: date_diff.transform_whole_unit_differences(ast, ctx.target or ""),
     after=["semantic_references"],

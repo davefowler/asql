@@ -18,10 +18,9 @@ from __future__ import annotations
 import typing as t
 
 from sqlglot import exp
-from sqlglot.dialects.dialect import Dialect
 from sqlglot.helper import seq_get
 
-from asql import date_differences, expressions as own, units
+from asql import date_differences, units
 from asql.core.diagnostics import ARGUMENT_COUNT
 from asql.errors import ASQLCompilationError
 
@@ -100,7 +99,12 @@ def build_unit_of_difference(unit: units.Unit) -> t.Callable[[list[t.Any]], exp.
         from asql.stdlib.diagnostics.functions import UNIT_OF_DIFFERENCE
 
         difference = args[0].unnest() if len(args) == 1 else None
-        if not isinstance(difference, exp.Sub):
+        # One subtraction of two values: `e - s - 1` is `(e - s) - 1`, and
+        # `e - 3 days` is a date, neither of which is two dates apart.
+        if not isinstance(difference, exp.Sub) or any(
+            isinstance(side.unnest(), (exp.Sub, exp.Add, exp.Interval, exp.Neg))
+            for side in (difference.this, difference.expression)
+        ):
             raise ASQLCompilationError.from_code(
                 UNIT_OF_DIFFERENCE,
                 node=seq_get(args, 0),
@@ -125,24 +129,6 @@ def build_extreme(
         return aggregate(this=seq_get(args, 0))
 
     return builder
-
-
-def read_extremes(tree: exp.Expr, read: t.Any) -> exp.Expr:
-    """On SQL read from `read`: a GREATEST is that database's own, and is
-    printed as one. One the database spells apart as ignoring NULL
-    (Snowflake's GREATEST_IGNORE_NULLS) is ASQL's `max(a, b)`."""
-    if Dialect.get_or_raise(read).LEAST_GREATEST_IGNORES_NULLS:
-        return tree
-    for node in list(tree.find_all(exp.Greatest, exp.Least)):
-        if node.args.get("ignore_nulls"):
-            largest = isinstance(node, exp.Greatest)
-            ours = (own.Largest if largest else own.Smallest)(
-                this=node.this, expressions=node.expressions
-            )
-            if node is tree:
-                return ours
-            node.replace(ours)
-    return tree
 
 
 def _unit_argument(arg: t.Any, last: bool = False) -> tuple[str | None, int]:

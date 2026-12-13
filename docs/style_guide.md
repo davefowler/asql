@@ -633,7 +633,7 @@ select sum(amount) over (order by date rows unbounded preceding) as cumulative
 select max(price1, price2, price3) as highest_price
 select min(start_date, end_date) as earliest_date
 
--- The database's function: NULL for a NULL argument on MySQL, BigQuery, Snowflake
+-- SQL's function, with no rule of ASQL's: NULL for a NULL argument on MySQL and BigQuery
 select greatest(price1, price2, price3) as highest_price
 ```
 

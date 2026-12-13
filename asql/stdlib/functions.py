@@ -287,7 +287,8 @@ for _aggregate in _AGGREGATES:
         f"`{_written}_amount`."
         + (
             f" With several arguments, `{_written}(a, b)`, the "
-            f"{_aggregate.word[:-4]}est of them in each row, nulls ignored."
+            f"{'largest' if _aggregate.node is exp.Max else 'smallest'} of them "
+            "in each row, nulls ignored."
             if _values
             else ""
         ),

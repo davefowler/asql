@@ -79,6 +79,10 @@ class _Way:
     position: bool = True
     # The name of its position function, where sqlglot prints another.
     position_function: str = ""
+    # The type an operand that is not text is cast to, in the target's own
+    # spelling; "TEXT" is the one sqlglot writes for it (VARCHAR(MAX),
+    # STRING, CHAR). None: no cast, the target converts as it does.
+    text: str | None = "TEXT"
 
 
 WAYS = TargetTable(
@@ -95,7 +99,9 @@ WAYS = TargetTable(
         ("tsql", "fabric"): _Way(wildcards="[", position=False),
         # '' is NULL there, so INSTR(x, '') is NULL where LIKE '%%' is true
         # (Oracle SQL Language Reference, "Nulls").
-        "oracle": _Way(position=False),
+        # CAST takes no LOB type (SQL Language Reference, CAST), which is
+        # what sqlglot writes TEXT as there; VARCHAR2's limit is 4000 bytes.
+        "oracle": _Way(position=False, text="VARCHAR2(4000)"),
         # LOCATE compares as LIKE does, by collation, so the value is BINARY
         # (MySQL manual, "String Comparison Functions"). The manual does not
         # say what LOCATE('', x) is; MySQL gives 1, as LIKE '%%' matches.
@@ -126,7 +132,7 @@ WAYS = TargetTable(
     },
     # A dialect with no entry: by position, as sqlglot writes it there (not
     # every one has REPLACE or `||` for text: Teradata, Solr).
-    standard=_Way(),
+    standard=_Way(text=None),
 )
 
 _ESCAPE = "!"
@@ -233,10 +239,17 @@ def _by_position(
     return exp.EQ(this=position, expression=exp.Literal.number(1))
 
 
-def _cast_what_is_not_text(ast: exp.Expr, nodes: list[exp.Expr], schema: t.Any) -> None:
+def _cast_what_is_not_text(
+    ast: exp.Expr, nodes: list[exp.Expr], schema: t.Any, target: str
+) -> None:
     """`zip contains 94`: an operand known to be something other than text
     (a number written out, a column the schema types) is cast to text, which
-    is what the match is of. One whose type is not known stays as written."""
+    is what the match is of. One whose type is not known stays as written,
+    and so does every one on a target whose text type is not in `WAYS`."""
+    text = WAYS.of(target, nodes[0]).text
+    if text is None:
+        return
+    kind_of_text = exp.DataType.build(text, dialect=target)
     operands = [
         side.this if isinstance(side, exp.Lower) else side
         for node in nodes
@@ -246,7 +259,7 @@ def _cast_what_is_not_text(ast: exp.Expr, nodes: list[exp.Expr], schema: t.Any) 
         operands, types_on_copy(ast, operands, schema, "duckdb"), strict=True
     ):
         if kind is not None and not kind.is_type(*exp.DataType.TEXT_TYPES, "null"):
-            operand.replace(exp.cast(operand.copy(), exp.DataType.Type.TEXT))
+            operand.replace(exp.cast(operand.copy(), kind_of_text.copy()))
 
 
 def write_text_matches(ast: exp.Expr, target: str, schema: t.Any = None) -> exp.Expr:
@@ -255,7 +268,7 @@ def write_text_matches(ast: exp.Expr, target: str, schema: t.Any = None) -> exp.
     nodes = list(written.each(ast, *_WRAPS))
     if not nodes:
         return ast
-    _cast_what_is_not_text(ast, nodes, schema)
+    _cast_what_is_not_text(ast, nodes, schema, target)
     for node in nodes:
         way = WAYS.of(target, node)
         text, value = node.this.copy(), node.expression.copy()

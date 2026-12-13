@@ -12,7 +12,6 @@ For non-ASQL input dialects, this is a passthrough to sqlglot.transpile().
 
 from __future__ import annotations
 
-import contextlib
 import typing as t
 from dataclasses import dataclass, field
 
@@ -23,11 +22,10 @@ from sqlglot.errors import ErrorLevel, ParseError, TokenError, UnsupportedError
 from asql.core import Context, Diagnostic, Plugin, Registry
 from asql.core.diagnostics import ignored_codes
 from asql.core.macros import nested_too_deeply
-from asql.core.passes import run_passes
+from asql.core.passes import NO_TARGET, run_passes
 from asql.core.targets import TARGET_ALIASES
 from asql.date_differences import mark_source_differences
-from asql.errors import ASQLDialectError, ASQLSyntaxError
-from asql.functions import read_extremes
+from asql.errors import ASQLSyntaxError
 
 if t.TYPE_CHECKING:
     from asql.schema import Schema
@@ -220,11 +218,7 @@ def transpile_sql(
             **opts,
         )
     return [
-        writer.generate(
-            read_extremes(mark_source_differences(tree, read), read),
-            copy=False,
-            **opts,
-        )
+        writer.generate(mark_source_differences(tree, read), copy=False, **opts)
         if tree
         else ""
         for tree in sqlglot.parse(sql, read, error_level=error_level)
@@ -281,11 +275,11 @@ def _compile(
             # they have to say about the query: an error is raised and a
             # warning reported whatever the query is written out as.
             # No target is being written, so they check against the default
-            # one, and what it refuses as a target (a value its SQL would
-            # evaluate twice) is not about the query.
+            # one, which refuses nothing for being DuckDB, and the passes
+            # that write a target's SQL do not run (`NO_TARGET`).
             checking = Context.from_dialect(asql_dialect, target=_CHECK_TARGET)
-            with contextlib.suppress(ASQLDialectError):
-                run_passes(ast.copy(), registry.passes, "compile", checking)
+            checking.state[NO_TARGET] = True
+            run_passes(ast.copy(), registry.passes, "compile", checking)
         else:
             ast = run_passes(ast, registry.passes, "compile", ctx)
         try:

@@ -32,7 +32,7 @@ from sqlglot.errors import ErrorLevel, SqlglotError
 import asql
 from asql import expressions as own
 from asql.dialect import ASQL
-from asql.errors import ASQLCompilationError, ASQLDialectError, ASQLError
+from asql.errors import ASQLDialectError, ASQLError
 
 TARGETS = ["duckdb", "postgres", "mysql", "sqlite", "snowflake", "bigquery"]
 REGISTERED = set(ASQL.REGISTRY.functions)
@@ -181,25 +181,11 @@ def test_every_exception_still_is_one() -> None:
 
 # -- SQL → ASQL → SQL, on the same database ------------------------------------
 
-# Refusals this change makes, each because the ASQL text would mean
-# something else than the SQL did.
-REFUSED_ON_THE_WAY_IN = {
-    "MonthsBetween": "fractional months; ASQL's `months_between` is whole months",
-    "Max": "DuckDB's MAX(x, n), the n largest; ASQL's `max(a, b)` is of two values",
-    "Min": "DuckDB's MIN(x, n), the n smallest; ASQL's `min(a, b)` is of two values",
-}
-# Written as ASQL, then refused for the database it came from.
-REFUSED_ON_THE_WAY_BACK = {
-    ("ConvertTimezone", "sqlite"): (
-        "sqlglot writes AT TIME ZONE for SQLite, which has no time zones and "
-        "does not parse it: ERR-TARGET-NO-TIME-ZONES"
-    ),
-}
 
-
-def _round_trip(name: str, dialect: str) -> tuple[object, object] | None:
-    """(the tree sqlglot gives, the tree back from ASQL), or None where
-    sqlglot cannot write the function for the dialect and read it back."""
+def _comes_back(name: str, dialect: str) -> str | None:
+    """How the function comes back from ASQL where that is not the tree
+    sqlglot gives: the SQL, or the code or kind of the error. None where it
+    is that tree, or sqlglot cannot write the function for the dialect."""
     try:
         text = _filled(getattr(exp, name)).sql(
             dialect=dialect, unsupported_level=ErrorLevel.RAISE
@@ -215,38 +201,106 @@ def _round_trip(name: str, dialect: str) -> tuple[object, object] | None:
         return None
     try:
         written = asql.transpile(sql, read=dialect, write="asql")[0]
-    except ASQLCompilationError as refused:
-        return want, refused.code
-    try:
         back = asql.transpile(written, write=dialect)[0]
-        return want, sqlglot.parse_one(back, read=dialect)
-    except (ASQLError, SqlglotError) as failed:
-        return want, type(failed).__name__
+        if sqlglot.parse_one(back, read=dialect) == want:
+            return None
+    except ASQLError as refused:
+        return refused.code or type(refused).__name__
+    except SqlglotError as failed:
+        return type(failed).__name__
+    return back
 
 
-def _comes_back_otherwise() -> set[tuple[str, str]]:
+def comes_back_otherwise() -> dict[tuple[str, str], str]:
     return {
-        (name, dialect)
+        (name, dialect): outcome
         for name in FUNCTIONS
         for dialect in TARGETS
-        if (trip := _round_trip(name, dialect)) is not None and trip[0] != trip[1]
+        if (outcome := _comes_back(name, dialect)) is not None
     }
+
+
+# What this change makes of a round trip, where the base branch made
+# something else of it: (function, dialect) → (the outcome now, why).
+CHANGED_HERE: dict[tuple[str, str], tuple[str, str]] = {
+    ("ConvertTimezone", "sqlite"): (
+        "ERR-TARGET-NO-TIME-ZONES",
+        "sqlglot writes AT TIME ZONE for SQLite, which does not parse it",
+    ),
+    ("Day", "sqlite"): (
+        "SELECT CAST(STRFTIME('%d', a) AS INTEGER) AS x FROM t",
+        "`day(d)` is ASQL's; SQLite has no EXTRACT, which was written before",
+    ),
+    ("DayOfMonth", "sqlite"): (
+        "SELECT CAST(STRFTIME('%d', a) AS INTEGER) AS x FROM t",
+        "`day of month d` is ASQL's; SQLite has no EXTRACT",
+    ),
+    ("DayOfYear", "sqlite"): (
+        "SELECT CAST(STRFTIME('%j', a) AS INTEGER) AS x FROM t",
+        "`day of year d` is ASQL's; SQLite has no EXTRACT",
+    ),
+    ("Max", "duckdb"): (
+        "ERR-NO-ASQL-SPELLING",
+        "DuckDB's MAX(x, n), the n largest; in ASQL two arguments are two values",
+    ),
+    ("Min", "duckdb"): (
+        "ERR-NO-ASQL-SPELLING",
+        "DuckDB's MIN(x, n), the n smallest; in ASQL two arguments are two values",
+    ),
+    ("Month", "sqlite"): (
+        "SELECT CAST(STRFTIME('%m', a) AS INTEGER) AS x FROM t",
+        "`month of year d` is ASQL's; SQLite has no EXTRACT",
+    ),
+    ("MonthsBetween", "bigquery"): (
+        "ERR-NO-ASQL-SPELLING",
+        "fractional months; ASQL's `months_between` is whole months",
+    ),
+    ("MonthsBetween", "mysql"): (
+        "ERR-NO-ASQL-SPELLING",
+        "fractional months; ASQL's `months_between` is whole months",
+    ),
+    ("MonthsBetween", "postgres"): (
+        "ERR-NO-ASQL-SPELLING",
+        "fractional months; ASQL's `months_between` is whole months",
+    ),
+    ("MonthsBetween", "snowflake"): (
+        "ERR-NO-ASQL-SPELLING",
+        "fractional months; ASQL's `months_between` is whole months",
+    ),
+    ("MonthsBetween", "sqlite"): (
+        "ERR-NO-ASQL-SPELLING",
+        "fractional months; ASQL's `months_between` is whole months",
+    ),
+    ("Quarter", "sqlite"): (
+        "SELECT ((CAST(STRFTIME('%m', a) AS INTEGER) + 2) / 3) AS x FROM t",
+        "`quarter of year d` is ASQL's; SQLite has no EXTRACT",
+    ),
+    ("WeekOfYear", "mysql"): (
+        "SELECT WEEKOFYEAR(CAST(a AS DATE)) AS x FROM t",
+        "the ISO week by name, so `week of year d`, written as the target's ISO week",
+    ),
+    ("WeekOfYear", "snowflake"): (
+        "SELECT DATE_PART(WEEKISO, a) AS x FROM t",
+        "the ISO week by name, so `week of year d`, written as the target's ISO week",
+    ),
+    ("WeekOfYear", "sqlite"): (
+        "SELECT ((CAST(STRFTIME('%j', DATE(a, '-3 days', 'weekday 4')) AS INTEGER) - 1) / 7 + 1) AS x FROM t",
+        "the ISO week by name, so `week of year d`, written as the target's ISO week",
+    ),
+}
 
 
 def test_sql_read_into_asql_comes_back_the_same() -> None:
     """Every function sqlglot can write for a dialect, read into ASQL and
-    compiled for that dialect again, is the tree sqlglot gives; or it is
-    refused on the way in; or it is one the base branch's SQL → ASQL
-    printer already brought back otherwise (`ON_THE_BASE_BRANCH`)."""
+    compiled for that dialect again, is the tree sqlglot gives. Where it is
+    not, the outcome is the one recorded from the base branch
+    (`ON_THE_BASE_BRANCH`: its SQL → ASQL printer's own differences), or
+    the one `CHANGED_HERE` names with its reason. A pair that comes back
+    another way than recorded fails, and so does one that now comes back
+    right: its entry is to be removed."""
     from .passthrough_on_base import ON_THE_BASE_BRANCH
 
-    otherwise = _comes_back_otherwise()
-    refused = {
-        (name, dialect)
-        for name, dialect in otherwise
-        if name in REFUSED_ON_THE_WAY_IN
-        and _round_trip(name, dialect)[1] == "ERR-NO-ASQL-SPELLING"  # type: ignore[index]
-    }
-    assert otherwise - refused - set(REFUSED_ON_THE_WAY_BACK) - ON_THE_BASE_BRANCH == (
-        set()
-    )
+    expected = dict(ON_THE_BASE_BRANCH)
+    for pair, (outcome, _why) in CHANGED_HERE.items():
+        expected[pair] = outcome
+    assert comes_back_otherwise() == expected

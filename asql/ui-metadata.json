@@ -221,7 +221,7 @@
     },
     "max": {
       "label": "max",
-      "description": "Largest value of a column; also written `max amount` or `max_amount`. With several arguments, `max(a, b)`, the maxest of them in each row, nulls ignored.",
+      "description": "Largest value of a column; also written `max amount` or `max_amount`. With several arguments, `max(a, b)`, the largest of them in each row, nulls ignored.",
       "args": [
         "any"
       ],
@@ -234,7 +234,7 @@
     },
     "min": {
       "label": "min",
-      "description": "Smallest value of a column; also written `min amount` or `min_amount`. With several arguments, `min(a, b)`, the minest of them in each row, nulls ignored.",
+      "description": "Smallest value of a column; also written `min amount` or `min_amount`. With several arguments, `min(a, b)`, the smallest of them in each row, nulls ignored.",
       "args": [
         "any"
       ],
