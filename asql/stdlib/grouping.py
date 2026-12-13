@@ -20,7 +20,6 @@ from asql.core.pipeline import Pipeline
 from asql.dialect import staging
 from asql.dialect.lowering import Lowering
 from asql.dialect.staging import (
-    GROUP_STAGE,
     expression_list,
     has_aggregate,
     unwrap_spine,
@@ -40,18 +39,22 @@ class Grouping:
     aggregates: list[exp.Expr] | None
 
 
-def group_by(_: Lowering, query: exp.Select, written: Grouping) -> exp.Select:
+def group_by(lowering: Lowering, query: exp.Select, written: Grouping) -> exp.Select:
     """`group by key, ... [( aggregate, ... )]`. Without a block the stage
     is "bare": the next `select` is its projection."""
     query.group_by(*written.keys, copy=False)
-    return project(query, written.keys, written.aggregates)
+    return project(lowering, query, written.keys, written.aggregates)
 
 
 def project(
-    query: exp.Select, keys: list[exp.Expr], aggregates: list[exp.Expr] | None
+    lowering: Lowering,
+    query: exp.Select,
+    keys: list[exp.Expr],
+    aggregates: list[exp.Expr] | None,
 ) -> exp.Select:
-    """Record the stage, and for a block make the projection keys + aggregates."""
-    query.meta[GROUP_STAGE] = "bare" if aggregates is None else "block"
+    """Say what the grouping awaits, and for a block make the projection
+    keys + aggregates."""
+    lowering.built.group = "bare" if aggregates is None else "block"
     if aggregates is not None:
         # spine(x) marks the GROUP BY key only; the projection selects x.
         # Copies: a key shared by GROUP BY and the projection would only be

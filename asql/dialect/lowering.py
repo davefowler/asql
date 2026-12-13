@@ -12,13 +12,13 @@ from __future__ import annotations
 
 import copy
 import typing as t
+from dataclasses import dataclass
 
 from sqlglot import exp
 
 from asql.core.checked import PASSES_THROUGH
 from asql.core.pipeline import PIPELINE_META, Pipeline, Step
 from asql.dialect import diagnostics as dx, staging
-from asql.dialect.staging import GROUP_STAGE
 from asql.errors import ASQLCompilationError, ASQLError, ASQLSyntaxError
 
 if t.TYPE_CHECKING:
@@ -28,11 +28,37 @@ if t.TYPE_CHECKING:
     from asql.dialect.parser import ASQLParser
 
 
+@dataclass
+class Built:
+    """What lowering knows of the SELECT being built that the SELECT does
+    not say. It is the state of one stage: a new stage starts with none.
+
+    - `group`: "bare" after a `group by k` with no block, which awaits its
+      `select`; "selected" after that; "block" once an aggregate block
+      fixed the grouped projection.
+    - `paged_by_step`: a step other than `limit` and `offset` ran since the
+      LIMIT or OFFSET was written (or wrote it), so it is no half of SQL's
+      pair any more.
+    - `own_stage`: it is the `select * from` a stage this pipeline closed,
+      not a pipeline started `from` a stage by name.
+    - `stashed`: a `stash as` left it. `stashed_as` is its SQL then, when
+      that is not `select * from name` (the stage's rows are sorted by a
+      helper column): while it still reads so, no step has followed.
+    """
+
+    group: str | None = None
+    paged_by_step: bool = False
+    own_stage: bool = False
+    stashed: bool = False
+    stashed_as: str | None = None
+
+
 class Lowering:
     """One pipeline being lowered: what a step's `apply` half is given.
 
     - `pipeline`, `index`, `step`: the whole pipeline, and the step being
       applied in it;
+    - `built`: what is known of the SELECT being built (`Built`);
     - `close_stage`, `stage_for`: end the SELECT built so far and read it as
       a stage;
     - `setting`, `dialect`: the settings the query is read under;
@@ -45,6 +71,7 @@ class Lowering:
         self.index = -1
         self.dialect = parser.dialect
         self.registry = parser.REGISTRY
+        self.built = Built()
         # The SELECTs the step being applied closed the query into, if it did.
         self._closed: list[exp.Select] = []
 
@@ -90,14 +117,36 @@ class Lowering:
 
     # -- the pipeline -----------------------------------------------------------
 
-    def lower(self) -> exp.Query:
-        """The query the pipeline's steps make of its source."""
+    def lower(self, *, whole: bool = True) -> exp.Query:
+        """The query the pipeline's steps make of its source. Not `whole`:
+        as the steps leave it, for a reader of one step (`alone`), without
+        what the end of a pipeline adds."""
         query = self.pipeline.source.copy()
         for index in range(len(self.pipeline.steps)):
             self.index = index
             query = self._apply(query, self.step)
+        if whole:
+            self._complete_bare_group(query)
+        # A `from` after it starts another pipeline, which can read the stash.
+        self.pipeline.stashed = self.built.stashed and (
+            staging.passthrough_cte_name(query) is not None
+            or self.built.stashed_as == query.sql()
+        )
         query.meta[PIPELINE_META] = self.pipeline
         return query
+
+    def _complete_bare_group(self, query: exp.Query) -> None:
+        """`group by a` with nothing reading it: the distinct keys. (After a
+        pivot the keys are the pivot's own, set by its pass.)"""
+        group = query.args.get("group")
+        if self.built.group != "bare" or group is None or staging.reads_a_pivot(query):
+            return
+        query.select(
+            *(staging.unwrap_spine(key).copy() for key in group.expressions),
+            append=False,
+            copy=False,
+        )
+        self.built.group = "selected"
 
     def _apply(self, query: exp.Query, step: Step) -> exp.Query:
         """Run one step.
@@ -122,11 +171,9 @@ class Lowering:
         # A `group by k` without a block awaits its `select`. (Not after a
         # pivot: the pivot makes the columns, so the grouped rows are
         # complete as they are.)
-        bare = query.meta.get(GROUP_STAGE) == "bare" and not staging.reads_a_pivot(
-            query
-        )
+        bare = self.built.group == "bare" and not staging.reads_a_pivot(query)
         if bare and "group" in blocking and definition.keyword == "SELECT":
-            query.meta[GROUP_STAGE] = "selected"
+            self.built.group = "selected"
         elif bare and "group" in blocking:
             self.raise_coded(
                 dx.STEP_AFTER_BARE_GROUP,
@@ -177,13 +224,15 @@ class Lowering:
                 t.cast(exp.Select, reader),
                 self.setting("schema"),
             )
+        if result is not query and not any(result is each for each in self._closed):
+            self.built = Built()  # a SELECT of the step's own making
         if definition.keyword not in ("LIMIT", "OFFSET") and (
             result.args.get("limit") or result.args.get("offset")
         ):
             # `limit N offset M` is a pair when one follows the other. After
             # any other step (`limit 3 select a offset 2`, a plugin's
             # `top 2 by x offset 1`) the second reads the rows the first kept.
-            result.meta[staging.PAGED_BY_STEP] = True
+            self.built.paged_by_step = True
         if (
             order is not None
             # `query` itself, which a step may have closed into a stage
@@ -230,7 +279,7 @@ class Lowering:
         rows it reads when what it keeps depends on it (`... limit 2 group
         by k`: the two rows are the first two).
         """
-        staging.complete_bare_group(query)
+        self._complete_bare_group(query)
         if not ordered or not isinstance(query, exp.Select):
             if not staging.uses_its_order(query):
                 staging.end_stage_order(query)
@@ -274,9 +323,6 @@ class Lowering:
         """`select * from` a new CTE holding `query`, which takes the WITH
         of `query` before it. The name is `name`, or the next `__tmpN` no
         CTE of the statement has (a `stash as __tmpN` may have taken one)."""
-        # `group by k stash as s`: the stage holds the keys, as the query
-        # would if it ended there.
-        staging.complete_bare_group(query)
         first = query
         while isinstance(first, exp.SetOperation):
             first = first.this
@@ -297,7 +343,7 @@ class Lowering:
             staged.set("with_", ctes)
         staged = staged.with_(name, as_=query, copy=False)
         staged.args["with_"].expressions[-1].meta[staging.STAGE] = True
-        staged.meta[staging.READS_ITS_STAGE] = True
+        self.built = Built(own_stage=True)
         if recursive:
             staged.args["with_"].set("recursive", True)
         self._closed.append(staged)
@@ -410,9 +456,10 @@ def alone(dialect: t.Any, step: Step) -> exp.Query:
     to follow, marked `GIVEN`."""
     source = staging.select_all(exp.to_table("_"))
     try:
-        return Lowering(dialect.parser(), Pipeline(source, [step])).lower()
+        return Lowering(dialect.parser(), Pipeline(source, [step])).lower(whole=False)
     except ASQLError:
         grouped = source.group_by("_", copy=False)
         grouped.args["group"].meta[GIVEN] = True
-        grouped.meta[GROUP_STAGE] = "block"
-        return Lowering(dialect.parser(), Pipeline(grouped, [step])).lower()
+        lowering = Lowering(dialect.parser(), Pipeline(grouped, [step]))
+        lowering.built.group = "block"
+        return lowering.lower(whole=False)

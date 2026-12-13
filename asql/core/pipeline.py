@@ -107,12 +107,15 @@ class Pipeline:
     - `from_first`: it starts at `from`.
     - `text`: the pipeline as written, `from` to its last step; with the
       pipelines a `stash as` put before it.
+    - `stashed`: said by its lowering: it ends as the rows a `stash as`
+      named, so a `from` after it starts another pipeline.
     """
 
     source: exp.Query
     steps: list[Step] = field(default_factory=list)
     from_first: bool = True
     text: str = ""
+    stashed: bool = False
 
     def sources(self) -> set[str]:
         """The names a column of the rows so far can be qualified with: the

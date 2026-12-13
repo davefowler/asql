@@ -21,7 +21,7 @@ from sqlglot.tokens import TokenType
 from asql.core import Plugin
 from asql.dialect import staging
 from asql.dialect.parser import ASQLParser
-from asql.dialect.staging import AUTO_CTE_RE, STASHED
+from asql.dialect.staging import AUTO_CTE_RE
 from asql.errors import ASQLCompilationError
 from asql.stdlib import grouping, joins
 from asql.stdlib.diagnostics import syntax as dx
@@ -65,7 +65,7 @@ def limit(lowering: Lowering, query: exp.Query, limit_: exp.Expr) -> exp.Query:
     """
     if (
         query.args.get("limit")
-        or query.meta.get(staging.PAGED_BY_STEP)
+        or lowering.built.paged_by_step
         or (query.args.get("offset") and _is_a_share(limit_))
     ):
         query = lowering.close_stage(query)
@@ -91,7 +91,7 @@ def offset(lowering: Lowering, query: exp.Query, number: exp.Expr) -> exp.Query:
     (skip N, then keep); a second offset skips rows of what the first left."""
     if (
         query.args.get("offset")
-        or query.meta.get(staging.PAGED_BY_STEP)
+        or lowering.built.paged_by_step
         or _is_a_share(query.args.get("limit"))
     ):
         query = lowering.close_stage(query)
@@ -256,8 +256,8 @@ def stash(lowering: Lowering, query: exp.Query, alias: exp.Expr) -> exp.Query:
     own_stage = (
         passthrough is not None
         and AUTO_CTE_RE.fullmatch(passthrough) is not None
-        and bool(query.meta.get(staging.READS_ITS_STAGE))
-        and not query.meta.get(STASHED)
+        and lowering.built.own_stage
+        and not lowering.built.stashed
     )
     # `order by x select -x as x stash as s`: the rows are sorted by a key
     # they do not have. The stage that carries it is the compiler's
@@ -270,7 +270,7 @@ def stash(lowering: Lowering, query: exp.Query, alias: exp.Expr) -> exp.Query:
     if own_stage and hides:
         # The stage that carries the key is closed already.
         stashed = query
-        _name_the_rows(stashed, alias)
+        lowering.built.stashed_as = _name_the_rows(stashed, alias)
     elif own_stage:
         # `extend x as y stash as foo`: the extend already closed its stage
         # into __tmpN, so name that CTE instead of chaining `foo AS (SELECT *
@@ -283,17 +283,18 @@ def stash(lowering: Lowering, query: exp.Query, alias: exp.Expr) -> exp.Query:
         stashed = query
     elif hides:
         stashed = lowering.close_stage(query)
-        _name_the_rows(stashed, alias)
+        lowering.built.stashed_as = _name_the_rows(stashed, alias)
     else:
         stashed = lowering.close_stage(query, alias_name)
-    stashed.meta[STASHED] = True
+    lowering.built.stashed = True
     return stashed
 
 
-def _name_the_rows(stashed: exp.Query, name: exp.Expr) -> None:
+def _name_the_rows(stashed: exp.Query, name: exp.Expr) -> str:
     """Add `name AS (SELECT * FROM stage)` for the stage `stashed` reads in
     order, as the rows of that stage without the columns the compiler gave
-    it to be sorted by (`staging.HIDES_HELPERS_OF`)."""
+    it to be sorted by (`staging.HIDES_HELPERS_OF`). Returns the SQL of
+    `stashed` as that leaves it."""
     rows = stashed.copy()
     rows.set("with_", None)
     rows.meta.pop(staging.ORDER_OF_STAGE, None)
@@ -305,7 +306,7 @@ def _name_the_rows(stashed: exp.Query, name: exp.Expr) -> None:
     # The pipeline goes on reading the stage as `name`: `s.id` after
     # `stash as s` is a column of these rows.
     stashed.args["from_"].this.set("alias", exp.TableAlias(this=name.copy()))
-    stashed.meta[staging.STASHED_AS_IS] = stashed.sql()
+    return stashed.sql()
 
 
 _JOIN = "orders.customer_id = customers.id"

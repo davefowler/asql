@@ -2,11 +2,10 @@
 
 What this class keeps for itself is the pipeline skeleton:
 
-- starting a query at `from` and telling where one step ends and the next
-  begins;
-- staging: closing the query so far into a CTE when the next step has to
-  read its output (`_apply_pipeline_transform`, `_build_pipe_cte`);
-- the payload readers a step uses to take its part of the token stream
+- starting a query at `from`, telling where one step ends and the next
+  begins, and reading each step into a pipeline (`asql/core/pipeline.py`),
+  which `asql/dialect/lowering.py` makes the SELECT;
+- the payload readers a step's `parse` uses to take its part of the token stream
   (`parse_step_expression`, `parse_within`);
 - set operations between pipelines;
 - `def` and `SET` statements;
@@ -68,7 +67,6 @@ from asql.core.targets import building
 from asql.dialect import diagnostics as dx, staging
 from asql.dialect.lowering import Lowering
 from asql.dialect.staging import (
-    STASHED,
     folded,
     select_all,
     unwrap_spine,
@@ -122,8 +120,8 @@ class ASQLParser(Parser):
 
     What steps and syntax layers (asql/stdlib, plugins) call besides
     sqlglot's own methods has no underscore: `raise_coded`, `coded_error`,
-    `expect`, `expect_word`, `unexpected`, `setting`, `close_stage`,
-    `stage_for`, `pivots_as_steps`,
+    `expect`, `expect_word`, `unexpected`, `setting`, `sources`,
+    `stage_name`, `pivots_as_steps`,
     `aggregate_block` / `in_aggregate_block`, `step_end`, `parse_within`,
     `parse_step_expression`, `parse_step_projections`, `word_starts_step`,
     `starts_join_step`, `parenthesis_ends_step`,
@@ -753,8 +751,6 @@ class ASQLParser(Parser):
     # from asql/stdlib/steps.py. A step is found by its token type when it
     # has one (WHERE, `&`), else by its word.
     STEPS: t.ClassVar[dict[str, StepDef]]
-    # The steps a query defined with `def name() = ...`, on the instance.
-    DEFINED_STEPS: frozenset[str] = frozenset()
     TOKEN_STEPS: t.ClassVar[dict[TokenType, StepDef]]
     WORD_STEPS: t.ClassVar[frozenset[str]]
     # Step words are never read as a table alias (`from orders sample 10`).
@@ -1700,7 +1696,6 @@ class ASQLParser(Parser):
             query.set("with_", with_)
 
         query = self._parse_steps(query)
-        staging.complete_bare_group(query)
 
         following = self._parse_pipeline_after_stash(
             query, nested=nested, parse_set_operation=parse_set_operation
@@ -2051,14 +2046,12 @@ class ASQLParser(Parser):
         It can read x: the stashed CTEs are carried over to it. None when the
         query does not end in a stash followed by `from`.
         """
+        pipeline = query.meta.get(PIPELINE_META)
         if not (
-            query.meta.get(STASHED)
+            pipeline is not None
+            and pipeline.stashed
             and self._curr
             and self._curr.token_type == TokenType.FROM
-            and (
-                staging.passthrough_cte_name(query) is not None
-                or query.meta.get(staging.STASHED_AS_IS) == query.sql()
-            )
         ):
             return None
         # The pipeline that ends here is found at its `stash as`.

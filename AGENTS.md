@@ -65,7 +65,10 @@ recipes pin the locked environment (`uv run --all-extras --locked`).
   `grouping.py` and `joins.py` for the two larger ones),
   `steps.py` (sugar steps), `operators.py` (word operators) and `passes.py`
   (which AST passes run, in what order, for which targets). A new function, step, operator, pass
-  or setting is a registration here, not a new parser table.
+  or setting is a registration here, not a new parser table. A step is two
+  halves (`StepDef`): `parse(parser)` returns its operands and builds no
+  query, `apply(lowering, query, operands)` writes them onto the SELECT
+  when the pipeline is lowered.
 - `asql/stdlib/writing/` holds how each step prints as ASQL and goes into
   and out of the Visual ASQL JSON (`print`, `to_json`, `from_json`,
   `recognise`), attached where the step is registered. The writers
@@ -80,7 +83,10 @@ recipes pin the locked environment (`uv run --all-extras --locked`).
   and `asql/stdlib/spellings.py` how nodes print back as ASQL.
 - `asql/dialect/` is the sqlglot dialect: `tokenizer.py`, `parser.py` (the
   FROM-first pipeline skeleton and the dispatchers that consult the
-  registry), `staging.py` (what the parser and the steps share),
+  registry; it reads a pipeline, `asql/core/pipeline.py`: a source and
+  steps with their operands), `lowering.py` (the pipeline made into a
+  SELECT: where a stage starts, what it is called, what is known of the
+  SELECT being built), `staging.py` (the rules lowering and the steps share),
   `generator.py` (SQL → ASQL), `diagnostics.py` (the codes those raise) and
   `language.py` (the language installed in it: `asql/stdlib/__init__.py`
   builds the registry and calls `asql.dialect.dialect.install`; the skeleton

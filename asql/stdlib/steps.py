@@ -254,7 +254,9 @@ def read_spine(p: ASQLParser) -> grouping.Grouping:
     return grouping.read_keys_and_block(p, "spine by")
 
 
-def spine_by(_: Lowering, query: exp.Select, written: grouping.Grouping) -> exp.Select:
+def spine_by(
+    lowering: Lowering, query: exp.Select, written: grouping.Grouping
+) -> exp.Select:
     """`spine by key, ... [( aggregate, ... )]`: a `group by` whose keys are
     marked for gap filling.
 
@@ -269,7 +271,7 @@ def spine_by(_: Lowering, query: exp.Select, written: grouping.Grouping) -> exp.
         for key in written.keys
     ]
     query.set("group", exp.Group(expressions=marked))
-    return grouping.project(query, marked, written.aggregates)
+    return grouping.project(lowering, query, marked, written.aggregates)
 
 
 def read_pivot(p: ASQLParser) -> exp.Expr:
