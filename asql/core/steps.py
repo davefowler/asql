@@ -1,24 +1,20 @@
 """Stages, and finding the steps that wrote them.
 
-The parser merges steps into SELECTs: `where a order by b limit 5` is one
-SELECT with three clauses filled. A *stage* is one such SELECT, read as the
-*slots* its steps filled. Everything that writes a query back (ASQL text, the
-visual JSON) walks a stage's slots in order and asks the registry which step
-each one is, so a step is written the way its registration says and no writer
-knows a step by name.
+A *stage* is one SELECT, read as the *slots* its clauses fill. Whatever
+writes a SELECT back (ASQL text, the visual JSON) walks a stage's slots in
+order and asks the registry which step each one is, so a step is written
+the way its registration says and no writer knows a step by name.
 
-Which step a slot is, for a tree that is not being written from its record
-(SQL read from another dialect, or a tree changed since it was parsed):
+Which step a slot is:
 
 1. a step registered for the slot with a `recognise` hook that says yes
    (`CROSS JOIN UNNEST(a) AS x(x)` is `explode a as x` by its shape);
 2. else the step registered for the slot without one: its owner (`where` for
    the WHERE clause).
 
-A tree the ASQL parser read, and nothing changed since, is written from the
-record the parser kept (`asql.core.provenance.Pipeline`): its steps in the
-order they were written, each as its text, or by its own hook where the
-clauses it filled are its alone (`Stage.written_by`).
+A query the ASQL parser read has its pipeline (`asql.core.pipeline`), and
+nothing is looked for: each step is written by its own registration, from
+the stage that step lowers to by itself.
 """
 
 from __future__ import annotations
@@ -26,8 +22,6 @@ from __future__ import annotations
 import typing as t
 
 from sqlglot import exp
-
-from asql.core.provenance import PROJECTION_STEP_META, STEP_META, StepOrigin
 
 if t.TYPE_CHECKING:
     from asql.core.hooks import StepDef
@@ -133,9 +127,9 @@ class Stage:
         # What the hooks running now took: the nodes a writer's comments
         # are collected from.
         self.touched: list[exp.Expr] = []
-        # The stage is written from the record of its pipeline: what a
-        # clause says of the step that wrote it holds.
-        self.recorded = False
+        # The step this stage is what lowers to by itself, when it is
+        # written for a step of a pipeline (its keyword).
+        self.step: str | None = None
 
     def pieces(self) -> list[tuple[str, exp.Expr]]:
         """Every filled slot with its node, in the order they are written."""
@@ -198,10 +192,7 @@ class Stage:
             node
             for key, nodes in on_source.items()
             for node in nodes
-            if key == "joins"
-            or self.is_taken(node)
-            # A step of the record wrote it, and is written for it.
-            or (self.recorded and node.meta.get(STEP_META) is not None)
+            if key == "joins" or self.is_taken(node)
         ]
         if not gone:
             return source
@@ -214,35 +205,9 @@ class Stage:
                 left.set(key, [left.args[key][i] for i in kept] or None)
         return left
 
-    def origin(self, slot: str, node: exp.Expr | None = None) -> StepOrigin | None:
-        """The step that filled `slot` (that put `node` there), as parsed."""
-        if node is None:
-            nodes = self._nodes[slot]
-            node = nodes[0] if nodes else None
-        if node is None:
-            return None
-        key = PROJECTION_STEP_META if slot == "expressions" else STEP_META
-        origin = node.meta.get(key)
-        return origin if isinstance(origin, StepOrigin) else None
-
-    def written_as(self, slot: str, keyword: str) -> bool:
-        """Whether `slot` was filled by the step `keyword`, and by it alone,
-        in a stage that is written from its record."""
-        origin = self.origin(slot)
-        return (
-            self.recorded
-            and origin is not None
-            and origin.whole
-            and origin.keyword == keyword.upper()
-        )
-
-    def written_by(self, origin: StepOrigin) -> list[tuple[str, exp.Expr]]:
-        """The filled slots that point back to the step `origin`."""
-        return [
-            (slot, node)
-            for slot, node in self.pieces()
-            if self.origin(slot, node) is origin
-        ]
+    def written_as(self, keyword: str) -> bool:
+        """Whether the stage is what the step `keyword` lowers to."""
+        return self.step == keyword.upper()
 
     # -- which step ---------------------------------------------------------
 
@@ -258,99 +223,6 @@ class Stage:
             hook = self.registry.hook(step).of("`recognise` hook")
             return bool(hook.call(step.recognise, self, node))
         return slot in step.slots or not step.slots
-
-
-# -- recording, as a query is parsed ------------------------------------------
-
-# For each slot, every node in it: the node (by id), what it holds (a step
-# may change a clause in place) and the step it points back to.
-Snapshot = dict[str, tuple[tuple[int, int, StepOrigin | None], ...]]
-
-
-def snapshot(query: exp.Expr) -> Snapshot:
-    """What fills each slot of `query` now, to compare after a step ran."""
-    if not isinstance(query, exp.Select):
-        return {}
-    taken: Snapshot = {
-        slot: tuple((id(node), hash(node), node.meta.get(STEP_META)) for node in nodes)
-        for slot, nodes in slot_nodes(query).items()
-    }
-    if taken["expressions"]:
-        wrote = query.meta.get(PROJECTION_STEP_META)
-        taken["expressions"] = tuple((id(e), hash(e), wrote) for e in query.expressions)
-    return taken
-
-
-def record_step(
-    origin: StepOrigin,
-    query: exp.Expr,
-    before: Snapshot,
-    result: exp.Expr | None,
-    alone: bool = True,
-) -> None:
-    """Point every slot the step `origin` filled back to it.
-
-    `query` is what the step was given and `before` its `snapshot`;
-    `result` is what the step returned. A step that closed the stage itself
-    returns a new SELECT: what it filled is then in both. `alone` is False
-    for a step out of a `def`'s body: the call is the origin of all of them.
-    """
-    filled: list[tuple[exp.Expr, str, list[exp.Expr]]] = []
-    closes = result is not query and _reads_stage_of(result, query)
-    origin.rebuilt = result is not query and not closes
-    whole = alone and (result is query or closes)
-    touched = False  # the step changed the SELECT it was given
-    if isinstance(query, exp.Select) and before:
-        now = slot_nodes(query)
-        after = snapshot(query)
-        for slot in SLOTS:
-            if after[slot] == before[slot]:
-                continue
-            touched = True
-            for _, _, wrote in set(before[slot]) - set(after[slot]):
-                # What another step wrote is now this one's too.
-                if wrote is not None and wrote is not origin:
-                    wrote.taken_by = [*wrote.taken_by, origin]
-            if slot in _LISTS:
-                kept = {(at, holds) for at, holds, _ in before[slot]}
-                fresh = [n for n in now[slot] if (id(n), hash(n)) not in kept]
-                whole = whole and set(before[slot]) <= set(after[slot])
-            else:
-                fresh = now[slot]
-                whole = whole and not before[slot]
-            if fresh:
-                filled.append((query, slot, fresh))
-            else:
-                whole = False  # it emptied a slot: no clause is left to say so
-    beyond: list[tuple[exp.Expr, str, list[exp.Expr]]] = []
-    if result is not query and isinstance(result, exp.Select):
-        beyond = [
-            (result, slot, nodes) for slot, nodes in slot_nodes(result).items() if nodes
-        ]
-    # Written on both sides of a stage it closed: no one place for its text.
-    origin.whole = whole and not (touched and beyond)
-    for select, slot, nodes in filled + beyond:
-        key = PROJECTION_STEP_META if slot == "expressions" else STEP_META
-        for node in [select] if slot == "expressions" else nodes:
-            if node.meta.get(key) is not origin:
-                node.meta[key] = origin
-                origin.marked += 1
-
-
-def _reads_stage_of(result: exp.Expr | None, query: exp.Expr) -> bool:
-    """`result` reads the stage `query` was closed into, and nothing else:
-    the step closed its own stage."""
-    if not isinstance(result, exp.Select):
-        return False
-    with_ = result.args.get("with_")
-    source = _source(result)
-    return bool(
-        with_
-        and with_.expressions
-        and with_.expressions[-1].this is query
-        and isinstance(source, exp.Table)
-        and source.name == with_.expressions[-1].alias
-    )
 
 
 def lines(written: str | t.Sequence[str] | None) -> list[str]:

@@ -1083,7 +1083,7 @@ def _plugin_steps() -> asql.Plugin:
 
     @plugin.step(
         "recent",
-        recognise=lambda stage, node: stage.written_as("where", "recent"),
+        recognise=lambda stage, node: stage.written_as("recent"),
         print=lambda stage, node, w: f"recent {days_of(node)}",
         json="recent",
         to_json=lambda stage, node, g: {"type": "recent", "days": days_of(node)},

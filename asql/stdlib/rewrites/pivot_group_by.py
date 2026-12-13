@@ -12,7 +12,6 @@ from __future__ import annotations
 
 from sqlglot import exp
 
-from asql.core.provenance import absorb
 from asql.errors import ASQLCompilationError
 from asql.stdlib.diagnostics.grouping import (
     PIVOT_GROUP_KEY_NOT_COLUMN,
@@ -64,8 +63,6 @@ def apply_pivot_group_by(stmt: exp.Expr) -> exp.Expr:
             source.set("alias", exp.TableAlias(this=exp.to_identifier(PIVOTED)))
         inner = exp.select(*needed.values()).from_(source)
         pivoted = exp.Subquery(this=inner, pivots=[p.copy() for p in pivots])
-        # The `group by` step is now part of the pivot.
-        absorb(pivoted.args["pivots"][0], group)
         table.replace(pivoted)
         select.set("group", None)
     return stmt

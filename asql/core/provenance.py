@@ -6,16 +6,15 @@ form on the expansion as an `Origin`, for every function call and word
 operator, whichever plugin defined it. The printers that give ASQL back
 (SQL → ASQL, the visual editor) read it to spell what was written.
 
-A pipeline is recorded beside the tree: the parser folds its steps into
-SELECTs, and keeps the steps as written in a `Pipeline` on the query, each a
-`StepOrigin` that the clauses it filled point back to, and the statement's
-text in a `Written`.
+A pipeline is kept whole beside the tree it was lowered to
+(`asql.core.pipeline`); here is the statement's text, in a `Written`, with
+the hash that tells whether the tree is still the one that was read.
 """
 
 from __future__ import annotations
 
 import typing as t
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from sqlglot import exp
 
@@ -91,60 +90,6 @@ def origin_of(node: exp.Expr, kind: Kind | None = None) -> Origin | None:
     if isinstance(origin, Origin) and (kind is None or origin.kind == kind):
         return origin
     return None
-
-
-# On a clause node (Where, Order, Join, ...): the step that put it there.
-STEP_META = "asql_step"
-
-# On a Select: the step that set its projection, which has no node of its own.
-PROJECTION_STEP_META = "asql_projection_step"
-
-
-@dataclass(eq=False)
-class StepOrigin:
-    """A pipeline step as written: an entry of its pipeline's record
-    (`Pipeline.steps`), and what every clause it filled points back to.
-
-    - `keyword`: the step, as the registry names it (`SAMPLE`); for a step
-      `def` called in the query, the name of the `def`.
-    - `text`: the step as written (`sample 5`), its tokens a space apart.
-    - `args`: the operands read for a step registered with a `shape`
-      (`asql.core.shapes`), by name, as copies.
-    - `marked`: how many clauses point back to it.
-    - `whole`: those clauses are the step's alone: it filled only parts
-      that were empty, on one side of a stage. A step that added to a
-      clause another wrote (`where a` then `where b` is one WHERE) is not
-      what its clauses say, only what its text says.
-    - `taken_by`: the later steps that changed a clause of this one, which
-      then points back to them.
-    - `rebuilt`: it returned another query than the one it was given, and
-      not that one closed into a stage: a SELECT of its own making, which
-      only its text accounts for.
-    """
-
-    keyword: str
-    text: str
-    args: t.Mapping[str, t.Any] | None = None
-    marked: int = 0
-    whole: bool = False
-    rebuilt: bool = False
-    taken_by: list[StepOrigin] = field(default_factory=list)
-
-    def __deepcopy__(self, memo: dict[int, t.Any]) -> StepOrigin:
-        """A copied clause shares its origin, as a copied call does."""
-        return self
-
-
-# On a clause: the steps whose own clauses a pass folded into it (`pivot ...
-# group by k` is one pivoted source), which it now stands for as well.
-ABSORBED_META = "asql_steps_absorbed"
-
-
-def absorb(into: exp.Expr, clause: exp.Expr) -> None:
-    """Note on `into` that it now stands for the step that wrote `clause`."""
-    origin = clause.meta.get(STEP_META)
-    if origin is not None:
-        into.meta[ABSORBED_META] = [*into.meta.get(ABSORBED_META, ()), origin]
 
 
 # On a statement the ASQL parser read: its `Written`.

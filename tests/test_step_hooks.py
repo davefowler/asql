@@ -21,9 +21,6 @@ import asql
 from asql import ASQL, Plugin
 from asql.core.pipeline import PIPELINE_META
 from asql.core.provenance import (
-    PROJECTION_STEP_META,
-    STEP_META,
-    StepOrigin,
     written as text_read,
 )
 from asql.core.shapes import Shape
@@ -70,19 +67,15 @@ def _top(shape: str = "<n:number> by <key:ordering> [as <name:name>]") -> Plugin
     return plugin
 
 
-class TestTheParserRecordsTheStep:
-    def test_on_the_clause_a_step_wrote(self) -> None:
+class TestTheParserReadsAPipeline:
+    def test_a_step_is_its_registration_and_its_operands(self) -> None:
         tree = ASQL().parse("from orders where a > 1 limit 3")[0]
         assert tree is not None
-        where = tree.args["where"].meta[STEP_META]
-        assert isinstance(where, StepOrigin)
-        assert (where.keyword, where.text, where.marked, where.whole) == (
-            "WHERE",
-            "where a > 1",
-            1,
-            True,
-        )
-        assert tree.args["limit"].meta[STEP_META].text == "limit 3"
+        where, limit = tree.meta[PIPELINE_META].steps
+        assert (where.keyword, where.text) == ("WHERE", "where a > 1")
+        assert where.definition is ASQL.REGISTRY.steps["WHERE"]
+        assert isinstance(where.operands, exp.GT)
+        assert limit.text == "limit 3"
 
     def test_on_the_pipeline_in_the_order_written(self) -> None:
         query = "from orders where a > 1 limit 3"
@@ -107,37 +100,39 @@ class TestTheParserRecordsTheStep:
         tree.where("b > 2", copy=False)
         assert text_read(tree) is None
 
-    def test_on_the_select_for_its_projection(self) -> None:
-        tree = ASQL().parse("from orders extend b * 2 as c")[0]
+    def test_the_tree_does_not_share_the_operands(self) -> None:
+        # What a pass does to the tree is not done to the pipeline.
+        tree = ASQL().parse("from orders group by region (sum(amount))")[0]
         assert tree is not None
-        origins = [
-            select.meta[PROJECTION_STEP_META]
-            for select in tree.find_all(exp.Select)
-            if PROJECTION_STEP_META in select.meta
-        ]
-        assert [(o.keyword, o.text) for o in origins] == [
-            ("EXTEND", "extend b * 2 as c")
-        ]
+        (group,) = tree.meta[PIPELINE_META].steps
+        assert group.operands.aggregates[0].sql() == "SUM(amount)"
+        assert tree.expressions[1].alias == "sum_amount"
+        assert not any(node is group.operands.keys[0] for node in tree.walk())
 
-    def test_a_step_that_adds_to_a_clause_is_not_its_text_alone(self) -> None:
-        tree = ASQL().parse("from orders where a > 1 where b > 2")[0]
+    def test_the_source_is_what_the_steps_read(self) -> None:
+        tree = ASQL().parse("from orders where a > 1 limit 3 where b > 2")[0]
         assert tree is not None
-        assert tree.args["where"].meta[STEP_META].whole is False
+        assert tree.meta[PIPELINE_META].source.sql() == "SELECT * FROM orders"
 
-    def test_a_copy_keeps_the_record(self) -> None:
+    def test_a_copy_keeps_the_pipeline(self) -> None:
         tree = ASQL().parse("from orders where a > 1")[0]
         assert tree is not None
-        origin = tree.args["where"].meta[STEP_META]
-        assert tree.copy().args["where"].meta[STEP_META] is origin
+        assert tree.copy().meta[PIPELINE_META] is tree.meta[PIPELINE_META]
 
     def test_the_operands_of_a_shape(self) -> None:
         tree = ASQL.with_plugins([_top()])().parse("from orders top 5 by -revenue")[0]
         assert tree is not None
-        origin = tree.args["limit"].meta[STEP_META]
-        assert origin is tree.args["order"].meta[STEP_META]
-        assert (origin.marked, origin.whole) == (2, True)
-        assert origin.args["n"].name == "5"
-        assert origin.args["name"] is None
+        (top,) = tree.meta[PIPELINE_META].steps
+        assert top.operands.n.name == "5"
+        assert top.operands.name is None
+
+    def test_a_step_def_is_its_steps_which_say_the_call(self) -> None:
+        query = "def firsts(n) = order by id limit n\nfrom orders firsts(3)"
+        tree = ASQL().parse(query)[0]
+        assert tree is not None
+        order, limit = tree.meta[PIPELINE_META].steps
+        assert (order.keyword, limit.keyword) == ("ORDER BY", "LIMIT")
+        assert order.call is limit.call and order.call.text == "firsts(3)"
 
 
 class TestStepsAreFoundInSQL:
@@ -487,14 +482,14 @@ class TestAHookStepThatSharesAClause:
         tree = dialect().parse("from orders where a = 1 positive")[0]
         assert isinstance(tree, exp.Select)
         stage = Stage(tree, dialect.REGISTRY)
-        assert not stage.written_as("where", "positive")
+        assert not stage.written_as("positive")
         alone = dialect().parse("from orders positive")[0]
         assert isinstance(alone, exp.Select)
         stage = Stage(alone, dialect.REGISTRY)
-        # Only in a stage that is written from its record.
-        assert not stage.written_as("where", "positive")
-        stage.recorded = True
-        assert stage.written_as("where", "positive")
+        # Only in the stage a step of a pipeline lowers to by itself.
+        assert not stage.written_as("positive")
+        stage.step = "POSITIVE"
+        assert stage.written_as("positive")
 
 
 class TestAStepWithNoHookAndADef:

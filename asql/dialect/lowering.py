@@ -15,10 +15,8 @@ import typing as t
 
 from sqlglot import exp
 
-from asql.core import steps as stage_steps
 from asql.core.checked import PASSES_THROUGH
 from asql.core.pipeline import PIPELINE_META, Pipeline, Step
-from asql.core.provenance import StepOrigin
 from asql.dialect import diagnostics as dx, staging
 from asql.dialect.staging import GROUP_STAGE
 from asql.errors import ASQLCompilationError, ASQLError, ASQLSyntaxError
@@ -47,7 +45,6 @@ class Lowering:
         self.index = -1
         self.dialect = parser.dialect
         self.registry = parser.REGISTRY
-        self._calls: dict[int, StepOrigin] = {}
         # The SELECTs the step being applied closed the query into, if it did.
         self._closed: list[exp.Select] = []
 
@@ -93,10 +90,9 @@ class Lowering:
 
     # -- the pipeline -----------------------------------------------------------
 
-    def lower(self, query: exp.Query) -> exp.Query:
-        """The query the pipeline's steps make of `query`, its source."""
-        with_ = query.args.get("with_")
-        self.pipeline.stages = len(with_.expressions) if with_ else 0
+    def lower(self) -> exp.Query:
+        """The query the pipeline's steps make of its source."""
+        query = self.pipeline.source.copy()
         for index in range(len(self.pipeline.steps)):
             self.index = index
             query = self._apply(query, self.step)
@@ -152,7 +148,6 @@ class Lowering:
         )
         carried = staging.stage_order(query)
         self._closed.clear()
-        before = stage_steps.snapshot(query)
         operands = copy.deepcopy(step.operands)
         # Called from this frame, not through `hook.call`: a step is on the
         # Python stack for every query nested in its operands.
@@ -164,7 +159,6 @@ class Lowering:
             self.registry.hook(definition).fail(error)
         if not isinstance(result, exp.Query):
             self.registry.hook(definition).query(result)
-        self._record(step, query, before, result)
         # The rows the step read: the query, or the stage it closed it into.
         given = self._closed[-1] if self._closed else query
         if (
@@ -208,26 +202,6 @@ class Lowering:
                 self.setting("schema"),
             )
         return result
-
-    def _record(
-        self, step: Step, query: exp.Query, before: t.Any, result: exp.Query
-    ) -> None:
-        """INTERIM: the record the writers still read (`StepOrigin`)."""
-        call = step.call
-        if call is not None:
-            origin = self._calls.get(id(call))
-            if origin is None:
-                origin = self._calls[id(call)] = StepOrigin(
-                    call.name.upper(), call.text
-                )
-                self.pipeline.origins.append(origin)
-        else:
-            shaped = step.definition.shape is not None and step.definition.parse is None
-            origin = StepOrigin(
-                step.keyword, step.text, vars(step.operands) if shaped else None
-            )
-            self.pipeline.origins.append(origin)
-        stage_steps.record_step(origin, query, before, result, alone=call is None)
 
     # -- stages -----------------------------------------------------------------
 
@@ -423,3 +397,22 @@ class Lowering:
                     why="the `distinct` rows it returns do not have the key",
                     remedy=remedy,
                 )
+
+
+# Meta key of a clause `alone` put on the source for a step that needs it.
+GIVEN = "asql_given"
+
+
+def alone(dialect: t.Any, step: Step) -> exp.Query:
+    """What `step` lowers to by itself, over `select * from _`: the SELECT
+    a writer hands the step's hooks, which read clauses. A step that is
+    refused there because it reads groups (`having`) is given a `group by`
+    to follow, marked `GIVEN`."""
+    source = staging.select_all(exp.to_table("_"))
+    try:
+        return Lowering(dialect.parser(), Pipeline(source, [step])).lower()
+    except ASQLError:
+        grouped = source.group_by("_", copy=False)
+        grouped.args["group"].meta[GIVEN] = True
+        grouped.meta[GROUP_STAGE] = "block"
+        return Lowering(dialect.parser(), Pipeline(grouped, [step])).lower()

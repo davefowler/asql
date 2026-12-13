@@ -47,7 +47,7 @@ def _is_extend(stage: Stage, select: exp.Select) -> bool:
         return False
     if stage.filled("order") and not ordered_before_projection(stage.select):
         return False
-    return stage.written_as("expressions", "EXTEND") or bool(
+    return stage.written_as("EXTEND") or bool(
         stage.name and AUTO_CTE_RE.fullmatch(stage.name)
     )
 

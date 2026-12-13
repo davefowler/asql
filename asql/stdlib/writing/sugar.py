@@ -172,16 +172,19 @@ def _pivoted(stage: Stage, pivot: exp.Pivot) -> _Pivot | None:
         keys: tuple[exp.Column, ...] = ()
     else:
         inner = source.this
+        if source.alias:
+            return None
+        below = inner.args["from_"].this if inner.args.get("from_") else source
         if (
-            source.alias
-            or not isinstance(inner, exp.Select)
+            not isinstance(inner, exp.Select)
             or set(inner.args) - {"expressions", "from_"}
-            or not inner.args.get("from_")
             or not all(_bare(c) for c in inner.expressions)
         ):
-            return None
-        below = inner.args["from_"].this
-        if isinstance(below, exp.Subquery) and below.alias == PIVOTED:
+            # `from (query) pivot ...`: the query is what is pivoted.
+            below = source.copy()
+            below.set("pivots", None)
+            inner = exp.Select()
+        elif isinstance(below, exp.Subquery) and below.alias == PIVOTED:
             # `from (query) pivot ... group by k`: the query, as written.
             below = below.copy()
             below.set("alias", None)
@@ -193,7 +196,7 @@ def _pivoted(stage: Stage, pivot: exp.Pivot) -> _Pivot | None:
             for column in node.find_all(exp.Column)
         }
         keys = tuple(c for c in inner.expressions if c.name not in read)
-        if not keys:
+        if not keys and below is not source and inner.expressions:
             return None
 
     if pivot.args.get("unpivot"):

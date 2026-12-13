@@ -268,7 +268,7 @@ class TestHooksThatWriteAStepBack:
 
     def test_to_json_that_raises(self) -> None:
         plugin = _where_step(
-            recognise=lambda stage, node: stage.written_as("where", "recent"),
+            recognise=lambda stage, node: stage.written_as("recent"),
             print=lambda stage, node, w: "recent",
             json="recent",
             to_json=_boom,

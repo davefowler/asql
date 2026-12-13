@@ -1511,7 +1511,7 @@ class ASQLParser(Parser):
                     pipeline.steps.append(step)
         finally:
             self._pipeline = outer
-        return Lowering(self, pipeline).lower(query)
+        return Lowering(self, pipeline).lower()
 
     def _parse_step(self, keyword: str) -> Step | None:
         """The step whose keyword was just read: its operands, and where it

@@ -107,16 +107,12 @@ class Pipeline:
     - `from_first`: it starts at `from`.
     - `text`: the pipeline as written, `from` to its last step; with the
       pipelines a `stash as` put before it.
-    - `stages`: how many CTEs the statement had before it: the ones from
-      there on are the stages its lowering closed.
     """
 
     source: exp.Query
     steps: list[Step] = field(default_factory=list)
     from_first: bool = True
     text: str = ""
-    stages: int = 0
-    origins: list[t.Any] = field(default_factory=list)  # INTERIM
 
     def sources(self) -> set[str]:
         """The names a column of the rows so far can be qualified with: the

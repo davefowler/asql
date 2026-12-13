@@ -71,7 +71,7 @@ def _print(stage: Stage, group: exp.Group, w: t.Any) -> list[str]:
 def _all_spined(stage: Stage, group: exp.Group) -> bool:
     keys = group.expressions
     return (
-        stage.written_as("group", "SPINE")
+        stage.written_as("SPINE")
         and bool(keys)
         and not any(value for key, value in group.args.items() if key != "expressions")
         and all(unwrap_spine(key) is not key for key in keys)
@@ -112,7 +112,9 @@ def _aggregate(expr: exp.Expr, g: t.Any) -> dict[str, t.Any]:
         return {"expression": g.text(expr), "alias": None}
     alias = g.alias_name(expr) if isinstance(expr, exp.Alias) else None
     core = expr.this if isinstance(expr, exp.Alias) else expr
-    if isinstance(core, exp.AggFunc):
+    # (An entry of function and column with no alias is read back with the
+    # default one, `sum_amount`: an aggregate written without one is its text.)
+    if isinstance(core, exp.AggFunc) and alias is not None:
         this = core.this
         distinct = False
         if (
