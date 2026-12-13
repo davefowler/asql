@@ -296,7 +296,12 @@ class TestConfigSettings:
 
     def test_alias_forms_are_passed_as_settings(self):
         config = ASQLConfig.from_dict(
-            {"compile": {"count_alias_prefix": "num", "alias_template": "{prefix}"}}
+            {
+                "compile": {
+                    "alias_prefixes": {"count": "num"},
+                    "alias_template": "{prefix}",
+                }
+            }
         )
         assert config.compile_kwargs() == {
             "alias_prefixes": {"count": "num"},
@@ -399,11 +404,17 @@ class TestAValidatorRunsOncePerValueGiven:
         assert SCALED_SEEN == []
 
     def test_a_refused_value_in_the_config_names_the_key(self):
-        config = ASQLConfig.from_dict(
-            {
-                "plugins": ["tests.test_plugin_loading:FISCAL"],
-                "compile": {"fiscal_year_start": 99},
-            }
+        with pytest.raises(ValueError, match="compile.fiscal_year_start.*1 to 12"):
+            ASQLConfig.from_dict(
+                {
+                    "plugins": ["tests.test_plugin_loading:FISCAL"],
+                    "compile": {"fiscal_year_start": 99},
+                }
+            )
+        # One built in Python is checked when it is asked for its settings.
+        config = ASQLConfig(plugins=["tests.test_plugin_loading:FISCAL"])
+        config.compile = asql.CompileSettings.from_dict(
+            {"fiscal_year_start": 99}, asql.ASQL.with_plugins([FISCAL]).REGISTRY
         )
         with pytest.raises(ValueError, match="compile.fiscal_year_start.*1 to 12"):
             config.compile_kwargs()

@@ -824,7 +824,7 @@ class TestAggregates:
     def test_the_alias_follows_the_function_s_template(self):
         # The written name is the function's name to every alias setting.
         sql = self._compile(
-            "SET revenue_alias_template = '{prefix}';\n"
+            "SET alias_templates.revenue = '{prefix}';\n"
             "from orders group by region (revenue(amount, status)) order by -revenue"
         )
         assert _same(

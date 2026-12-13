@@ -292,6 +292,12 @@ from orders
 | `max_def_expansion` | number | `50000` | Most syntax nodes the `def`s used by one statement (or one `def` body) may expand to; `0` for no limit. Set by the caller (`asql.transpile(..., max_def_expansion=...)`), not with `SET` |
 | `include_transpilation_comments` | bool | `false` | Add explanatory comments about ASQL transformations |
 | `passthrough_comments` | bool | `true` | Preserve source comments in output |
+| `alias_prefixes.<function>` | string | function name | Prefix of the automatic name of an unaliased call: `SET alias_prefixes.count = 'num'` |
+| `alias_templates.<function>` | string | `alias_template` | Template of that name for one function: `SET alias_templates.count = '{prefix}'` |
+
+`alias_prefixes` and `alias_templates` are mappings: `SET` gives one entry
+at a time, by its path (`name.entry`), on top of the entries given before.
+See [auto-aliasing](auto-aliasing.md).
 
 #### Comment Settings
 

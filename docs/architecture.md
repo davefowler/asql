@@ -36,16 +36,35 @@ asql/stdlib/    the language, registered through the framework's hooks
 builds its registry and installs it in the skeleton, where
 `asql/stdlib/__init__.py` ends (`asql.dialect.dialect.install`); `import asql`
 imports both, so the dialect always has its language.
-`tests/test_layering.py` reads every import of `asql/core/` and
-`asql/dialect/` (at the top of a module, inside a function or under
-`TYPE_CHECKING`) and fails on one that points up.
+
+Every module directly under `asql/` is in a layer too, the lowest first:
+
+| Layer | Modules |
+|---|---|
+| base | `expressions`, `inflection`, `date_differences`, `dialect_features` |
+| framework | `core/`, `_settings_fields`, `errors`, `plugins`, `schema`, `semantic`, `column_tracking` |
+| skeleton | `dialect/`, `functions` |
+| language | `stdlib/` |
+| visual | `json_schema`, `visual_dialect/` |
+| api | `config`, `transpile`, `asql/__init__.py` |
+| tools | `cli`, `editor`, `ui_schema`, `settings_fields`, `skills/`, `playground/`, `testing/` |
+
+`tests/test_layering.py` reads every import (at the top of a module, inside
+a function or under `TYPE_CHECKING`) and fails on one that points up a
+layer, and on any group of modules that import each other, however far
+round. What is left of either is listed in that file by name
+(`KNOWN_UPWARD`, `KNOWN_CYCLES`) and is to be removed, not added to.
+
+The settings objects (`CompileSettings`, `StyleConfig`) are part of the
+framework (`asql/core/settings.py`): a mapping of name to value over a
+registry's declarations. `asql/config.py` is the config file only.
 
 **`asql/core/`** is the framework. It knows no ASQL syntax.
 
 | Module | Holds |
 |---|---|
 | `hooks.py` | The records a plugin registers: `FunctionDef`, `StepDef`, `OperatorDef`, `PassDef`, `SpellingDef`, and the escape hatches `SyntaxDef` and `TableDef` |
-| `settings.py` | `Setting`: a declared option and its validation |
+| `settings.py` | `Setting`: a declared option and its validation; `CompileSettings` and `StyleConfig`, the settings of a group as an object |
 | `plugin.py` | `Plugin` (a bundle of registrations) and `Registry` (an ordered, conflict-checked set of plugins) |
 | `context.py` | `Context`: settings, schema, target and scratch state for one statement |
 | `passes.py` | Ordering passes by their `after` / `before` constraints, and running them |
@@ -238,7 +257,7 @@ that needs its own ASQL spelling gets one through the `spelling` hook.
 | `tests/test_visual_roundtrip.py` | ASQL → JSON → ASQL keeps a query's meaning, on three dialects |
 | `tests/test_asql_output_keeps_meaning.py` | Every query of that corpus printed as ASQL, and its SQL read back as ASQL and through the JSON, compiles to the same query; what does not is listed with its reason |
 | `tests/test_baseline.py` | Compiler output for the round-trip corpus against a recorded baseline. A difference is to be assessed, not assumed wrong |
-| `tests/test_layering.py` | `asql/core/` imports nothing of the dialect or the language, and `asql/dialect/` nothing of `asql/stdlib/` |
+| `tests/test_layering.py` | Every module is in a layer and imports nothing above it; no modules import each other |
 | `tests/test_docs_examples.py`, `tests/test_docs_execute.py` | Every runnable docs example compiles and executes |
 | `tests/test_schema_sync.py`, `tests/test_ui_metadata_generated.py` | The editor metadata covers what the registry registers, and the committed file is what the registry gives |
 | `tests/test_settings_registry.py` | The settings objects and the config file read names, defaults and validation from the registered settings |

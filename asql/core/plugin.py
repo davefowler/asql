@@ -40,7 +40,7 @@ from asql.core.hooks import (
 )
 from asql.core.passes import order_passes
 from asql.core.provenance import remember_call
-from asql.core.settings import Group, Setting, SettingError
+from asql.core.settings import Group, Setting
 from asql.core.shapes import Shape
 from asql.core.steps import RAW_TRANSFORM
 from asql.core.targets import (
@@ -131,13 +131,11 @@ class Plugin:
         choices: t.Sequence[str] = (),
         boolean: bool = False,
         group: Group = "compile",
-        inline: bool = True,
         description: str = "",
         doc: str | None = None,
         example: str = "",
         validate: t.Callable[[t.Any], t.Any] | None = None,
         annotation: str = "",
-        entry_suffix: str = "",
     ) -> Setting:
         """Declare an option, readable as `ctx.get(name)` and settable with
         `SET name = value`, as a dialect keyword argument, or under
@@ -159,10 +157,9 @@ class Plugin:
         `annotation` is the Python type of the value as source text, when
         the choices and the default do not say it (`"str | None"`).
 
-        `entry_suffix` on a setting whose value is a mapping lets one entry
-        be set by a name of its own: `entry_suffix="_alias_prefix"` on
-        `alias_prefixes` reads `SET count_alias_prefix = 'num'` as its entry
-        `count`.
+        A setting whose default is a mapping (`plugin.setting("labels", {})`)
+        is given as one, and inline one entry at a time:
+        `SET labels.tax = 'VAT'`.
         """
         declared = Setting(
             name=name,
@@ -170,12 +167,10 @@ class Plugin:
             choices=tuple(choices),
             boolean=boolean or isinstance(default, bool),
             group=group,
-            inline=inline,
             description=doc if doc is not None else description,
             example=example,
             validate=validate,
             annotation=annotation,
-            entry_suffix=entry_suffix,
         )
         self.settings.append(declared)
         return declared
@@ -879,7 +874,6 @@ class Registry:
             self._hooks[id(record)] = Hook(plugin.name, kind, name)
 
         all_passes: list[PassDef] = []
-        suffixed: list[tuple[Setting, str]] = []
         for plugin in self.plugins:
             for layer in plugin.syntax_layers:
                 self._hooks[id(layer)] = Hook(
@@ -892,7 +886,6 @@ class Registry:
                 named(spelling, plugin, "spelling", spelling.node.__name__)
             for setting in plugin.settings:
                 claim("setting", setting.name, plugin)
-                _check_entry_suffixes(setting, plugin.name, suffixed)
                 named(setting, plugin, "setting", setting.name)
                 self.settings[setting.name] = setting
             for diagnostic in plugin.diagnostics:
@@ -1281,74 +1274,6 @@ class Registry:
         except Exception as error:  # noqa: BLE001 (`fail` raises)
             hook = self.hook(setting).of("`validate` hook")
             hook.fail(error)
-
-    def filed(
-        self,
-        values: t.Mapping[str, t.Any],
-        group: str | None = None,
-        onto: t.Mapping[str, t.Any] | None = None,
-    ) -> dict[str, t.Any]:
-        """`values` with each entry key filed in its mapping:
-        `{"count_alias_prefix": "num"}` is `{"alias_prefixes": {"count":
-        "num"}}`, on top of the mapping `values` gives or the default.
-
-        The one place settings given together are filed, by `entry_setting`
-        of this registry: whoever gives settings to a dialect hands the keys
-        on as written, and the dialect, which has the plugins, asks here.
-        `group` leaves the entries of another group's settings alone. An
-        entry that is not text is a `SettingError`.
-
-        Where an entry is given both ways (`count_alias_prefix` and `count`
-        in `alias_prefixes`), the key is its value, in whichever order they
-        were given: the key is the more particular of the two, and the order
-        of keyword arguments or of a file's keys says nothing.
-
-        `onto` is settings already filed that `values` are given over (the
-        base of a merge): a mapping of `values` goes over the mapping `onto`
-        has entry by entry, and anything else replaces.
-        """
-        filed: dict[str, t.Any] = dict(onto or {})
-        entries: list[tuple[str, str, str, t.Any]] = []
-        for key, value in values.items():
-            form = None if key in self.settings else self.entry_setting(key)
-            if form is None or (
-                group is not None and self.settings[form[0]].group != group
-            ):
-                under = filed.get(key)
-                if isinstance(under, dict) and isinstance(value, dict):
-                    value = {**under, **value}
-                filed[key] = value
-            else:
-                entries.append((key, *form, value))
-        for key, name, entry, value in entries:
-            if not isinstance(value, str):
-                raise SettingError(
-                    f"{key} (the entry `{entry}` of `{name}`): expected text, "
-                    f"got {value!r}"
-                )
-            mapping = filed.get(name)
-            if mapping is None:
-                mapping = self.settings[name].default or {}
-            if not isinstance(mapping, dict):
-                filed[key] = value  # a bad value for the mapping: reported as that
-                continue
-            filed[name] = {**mapping, entry: value}
-        return filed
-
-    def entry_setting(self, key: str) -> tuple[str, str] | None:
-        """`count_alias_prefix` → `("alias_prefixes", "count")`: the mapping
-        setting `key` is the flat spelling of one entry of, and the entry
-        (`Setting.entry_suffix`). Where the key ends with the suffix of
-        several (`_prefix` and `_alias_prefix`), it is the entry of the
-        longest. None for any other key."""
-        found: tuple[str, str] | None = None
-        longest = 0
-        for name, setting in self.settings.items():
-            suffix = setting.entry_suffix
-            if suffix and key.endswith(suffix) and len(suffix) > longest:
-                if len(key) > len(suffix):
-                    found, longest = (name, key[: -len(suffix)]), len(suffix)
-        return found
 
 
 def _check_operator_spelling(words: str) -> None:

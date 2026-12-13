@@ -52,11 +52,14 @@ recipes pin the locked environment (`uv run --all-extras --locked`).
 ## Where things live
 
 - The three packages below import one way, `asql/core/` ← `asql/dialect/` ←
-  `asql/stdlib/`; `tests/test_layering.py` fails on an import that points up
-  (also one inside a function or under `TYPE_CHECKING`).
+  `asql/stdlib/`, and every other module of `asql/` is in a named layer
+  around them (`LAYERS` in `tests/test_layering.py`, which fails on an import
+  that points up, also one inside a function or under `TYPE_CHECKING`, and
+  on modules that import each other). A new top-level module goes in a layer
+  there.
 - `asql/core/` is the plugin framework: `Plugin`, `Registry`, the hook records
-  (`FunctionDef`, `StepDef`, `OperatorDef`, `PassDef`, `Setting`), `Context`
-  and the pass runner. It knows no ASQL syntax.
+  (`FunctionDef`, `StepDef`, `OperatorDef`, `PassDef`, `Setting`), `Context`,
+  the settings objects (`CompileSettings`, `StyleConfig`) and the pass runner. It knows no ASQL syntax.
 - `asql/stdlib/` is the language, registered through those hooks:
   `settings.py`, `functions.py`, `pipeline.py` (the clauses SQL has, with
   `grouping.py` and `joins.py` for the two larger ones),
