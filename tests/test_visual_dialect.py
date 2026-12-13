@@ -12,6 +12,7 @@ import pytest
 import sqlglot
 from sqlglot.schema import MappingSchema
 
+from asql.errors import ASQLCompilationError
 from asql.visual_dialect import VisualASQLGenerator
 
 
@@ -517,16 +518,16 @@ class TestErrorCases:
             sqlglot.transpile(json_input, read="visual_asql", write="postgres")
 
     def test_malformed_transform(self):
-        """Test malformed transform is skipped gracefully."""
+        """An unknown transform is an error: skipping it would compile a
+        different query than the JSON describes."""
         json_input = json.dumps(
             {
                 "from": {"table": "users"},
                 "transforms": [{"type": "nonexistent_transform"}],
             }
         )
-        # Unknown transform types are skipped
-        result = sqlglot.transpile(json_input, read="visual_asql", write="postgres")
-        assert result is not None
+        with pytest.raises(ASQLCompilationError, match="nonexistent_transform"):
+            sqlglot.transpile(json_input, read="visual_asql", write="postgres")
 
 
 class TestHavingClause:
@@ -923,3 +924,54 @@ class TestArrayFormat:
         assert result[0]["name"] == "active"
         assert result[1]["name"] == "orders_2024"
         assert result[2]["name"] is None  # Main query
+
+
+class TestTranspileToVisualKeepsTheWrittenForm:
+    """`asql.transpile(q, write=VisualASQL)` is `sqlglot.transpile(q,
+    read=ASQL, write=VisualASQL)`: the JSON holds the query as written. The
+    compile-stage passes prepare SQL for a target; there is none here."""
+
+    QUERIES = (
+        "from orders spine by month(created_at) (sum(amount) as revenue)",
+        "from orders group by region (sum(amount) as revenue) "
+        "select region, revenue, revenue * 2 as doubled",
+        "from orders per customer_id first by -created_at limit 3",
+    )
+
+    @pytest.mark.parametrize("query", QUERIES)
+    def test_same_json_as_sqlglot(self, query):
+        import asql
+        from asql import ASQL, VisualASQL
+
+        through_asql = asql.transpile(query, write=VisualASQL)
+        assert through_asql == sqlglot.transpile(query, read=ASQL, write=VisualASQL)
+        assert through_asql == asql.transpile(query, write="visual_asql")
+
+    def test_a_plugin_rewrite_is_not_applied(self):
+        from sqlglot import exp
+
+        import asql
+        from asql import ASQL, VisualASQL
+
+        plugin = asql.Plugin("limits")
+
+        @plugin.rewrite()
+        def default_limit(ast, ctx):
+            if isinstance(ast, exp.Select) and not ast.args.get("limit"):
+                return ast.limit(1000)
+
+        query = "from orders spine by month(created_at) (sum(amount) as revenue)"
+        dialect = ASQL.with_plugins([plugin])
+        visual = VisualASQL.with_plugins([plugin])
+        assert "LIMIT 1000" in asql.transpile(query, plugins=[plugin])[0]
+        (written,) = asql.transpile(query, plugins=[plugin], write=visual)
+        assert written == sqlglot.transpile(query, read=dialect, write=visual)[0]
+        (stage,) = json.loads(written)
+        assert [step["type"] for step in stage["transforms"]] == ["group_by"]
+
+    def test_asql_text_too(self):
+        import asql
+
+        query = "from orders spine by month(created_at) (sum(amount) as revenue)"
+        (text,) = asql.transpile(query, write="asql")
+        assert "spine by month(created_at)" in text and "GENERATE_SERIES" not in text

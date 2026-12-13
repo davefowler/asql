@@ -77,12 +77,15 @@
     ],
     "description": "JOIN clause"
   },
-  "WITH variable": {
-    "prefix": "with",
+  "Stash a stage": {
+    "prefix": "stash",
     "body": [
-      "with ${1:variable_name} = from ${2:table_name}",
-      "where ${3:condition}"
+      "from ${1:table_name}",
+      "where ${2:condition}",
+      "stash as ${3:name}",
+      "",
+      "from ${3:name}"
     ],
-    "description": "WITH variable (CTE) - supports both '=' and 'as'"
+    "description": "Name a stage with `stash as`, then read it with a fresh `from`"
   }
 }

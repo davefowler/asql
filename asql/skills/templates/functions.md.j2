@@ -1,0 +1,48 @@
+# ASQL functions
+
+The functions ASQL adds. Every function of the target dialect also works,
+written as in SQL (`coalesce`, `upper`, `row_number() over (...)`).
+
+"Also written" lists other names for the function and its paren-free forms,
+where `x` is the argument: `month x` and `month_x` both mean `month(x)`.
+
+## Date truncation
+
+Each gives the start of the period as a date or timestamp. For the number
+(month 1-12), use `month of year x` and the other `... of ...` operators.
+
+{{ functions("year", "quarter", "month", "week", "week_monday", "week_sunday", "day", "hour", "minute", "second") }}
+
+## Time since and until
+
+{{ functions(
+  "days_since", "days_until", "weeks_since", "weeks_until",
+  "months_since", "months_until", "years_since", "years_until",
+  "hours_since", "hours_until", "minutes_since", "minutes_until",
+  "seconds_since", "seconds_until",
+) }}
+
+## Aggregates
+
+Inside `group by keys ( ... )`, or in `select` for a total over all rows.
+`#` is `count(*)` and `## x` is `count(distinct x)`.
+
+{{ functions("sum", "avg", "count", "min", "max", "uniq", "last", "arg_max", "arg_min") }}
+
+`first(x order by k)` is the counterpart of `last`.
+
+## Over ordered rows
+
+Window functions that follow the query's `order by`; put that step first.
+
+{{ functions(
+  "running_sum", "running_avg", "running_count", "running_min", "running_max",
+  "rolling_sum", "rolling_avg", "rolling_count", "rolling_min", "rolling_max",
+  "prior", "next", "fill_forward", "fill_backward",
+) }}
+
+## Other
+
+{{ functions("bucket", "key", "slugify", "now", "spine", "day_of_week") }}
+
+{{ other_functions() }}

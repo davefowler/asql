@@ -409,7 +409,7 @@ class TestCountEntityInference(ASQLValidator):
     def test_entity_missing_key_with_schema_errors(self) -> None:
         from asql.config import CompileSettings
 
-        with pytest.raises(ASQLResolutionError, match=r"products.*#\(distinct"):
+        with pytest.raises(ASQLResolutionError, match=r"(?s)products.*#\(distinct"):
             transpile(
                 "from orders select # products",
                 settings=CompileSettings(schema=_schema()),
@@ -419,7 +419,7 @@ class TestCountEntityInference(ASQLValidator):
         from asql.config import CompileSettings
 
         with pytest.raises(
-            ASQLResolutionError, match=r"typo.*orders.*#\(col\).*#\(distinct"
+            ASQLResolutionError, match=r"(?s)typo.*orders.*#\(col\).*#\(distinct"
         ):
             transpile(
                 "from orders select # typo",

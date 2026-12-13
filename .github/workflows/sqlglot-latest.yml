@@ -1,0 +1,105 @@
+name: sqlglot latest
+
+# asql subclasses sqlglot's parser and generator, private methods included, so
+# any sqlglot release can break it. Once a week this runs the test suite on
+# the newest sqlglot release, whether or not the pin in pyproject.toml allows
+# it yet, and opens an issue (or adds to the open one) when the suite fails.
+# The break is then seen the week it lands, not at the next manual upgrade.
+#
+# Nothing is committed: the looser pin and the new lock live in the job only.
+# A schedule runs on the default branch alone.
+
+on:
+  schedule:
+    - cron: "23 6 * * 1"  # Mondays 06:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sqlglot-latest
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990  # v8.3.2
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - uses: taiki-e/install-action@7623a79cdfecb99d681017af368ca353d9f49bb5  # v2.87.19
+        with:
+          tool: just
+
+      # `just test` runs `uv run --locked`, which would put the locked sqlglot
+      # back over a `uv pip install -U`. So the upper bound goes from
+      # pyproject.toml and the lock is re-resolved for sqlglot alone: every
+      # other package stays at its locked version.
+      - name: Upgrade sqlglot past the pin
+        id: upgrade
+        shell: bash
+        run: |
+          locked=$(uv run --all-extras --locked python -c "import sqlglot; print(sqlglot.__version__)")
+          sed -i -E 's/^( *"sqlglot>=[0-9.]+),<[0-9.]+",/\1",/' pyproject.toml
+          if grep -E '"sqlglot[^"]*<' pyproject.toml; then
+            echo "pyproject.toml still bounds sqlglot from above; update the sed in this workflow"
+            exit 1
+          fi
+          grep -E '^ *"sqlglot>=[0-9.]+",' pyproject.toml
+          uv lock --upgrade-package sqlglot
+          version=$(uv run --all-extras --locked python -c "import sqlglot; print(sqlglot.__version__)")
+          echo "locked=$locked" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sqlglot $locked (locked) -> $version (latest)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Test on the newest sqlglot
+        id: test
+        shell: bash  # with pipefail, so a failing suite fails through tee
+        run: just test 2>&1 | tee test-output.txt
+
+      - name: Open or update the issue
+        if: failure() && steps.test.outcome == 'failure'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.upgrade.outputs.version }}
+          LOCKED: ${{ steps.upgrade.outputs.locked }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="sqlglot $VERSION breaks asql"
+          # pytest's own list of failures; the last lines if it never got there.
+          summary=$(sed -n '/short test summary info/,$p' test-output.txt)
+          if [ -z "$summary" ]; then
+            summary=$(tail -n 80 test-output.txt)
+          fi
+          {
+            echo "\`just test\` fails on sqlglot $VERSION (the lock has $LOCKED)."
+            echo
+            echo "Run: $RUN_URL"
+            echo
+            echo '```text'
+            # Colour codes out; GitHub caps an issue body at 65536 characters.
+            printf '%s\n' "$summary" | sed -E 's/\x1b\[[0-9;]*m//g' | head -c 55000
+            echo
+            echo '```'
+            echo
+            echo "Opened by \`.github/workflows/sqlglot-latest.yml\`. To reproduce:"
+            echo "drop the upper bound on sqlglot in \`pyproject.toml\`,"
+            echo "\`uv lock --upgrade-package sqlglot\`, \`just test\`."
+          } > issue-body.md
+          number=$(gh issue list --state open --limit 500 --json number,title \
+            | jq -r --arg title "$title" 'map(select(.title == $title)) | .[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body-file issue-body.md
+          else
+            gh issue create --title "$title" --body-file issue-body.md
+          fi

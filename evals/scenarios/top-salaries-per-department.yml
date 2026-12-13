@@ -1,0 +1,21 @@
+id: top-salaries-per-department
+tags: [window, rank, per]
+task: >
+  In each department, the employees whose salary is among the two highest
+  ranks, where equal salaries share a rank and the next rank is skipped
+  (1, 2, 2, 4). More than two people can qualify.
+  Columns: department, employee name, salary, rank.
+requires: ['\brank by\b']
+reference:
+  sql: |
+    SELECT department, name, salary, rnk
+    FROM (
+      SELECT *, RANK() OVER (PARTITION BY department ORDER BY salary DESC) AS rnk
+      FROM employees
+    )
+    WHERE rnk <= 2
+solution: |
+  from employees
+    per department rank by -salary
+    where rank <= 2
+    select department, name, salary, rank

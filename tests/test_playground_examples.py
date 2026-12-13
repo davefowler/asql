@@ -26,7 +26,7 @@ from asql.playground.examples import (
     VISUAL_ASQL_EXAMPLES,
     get_all_examples_flat,
 )
-from asql.playground.schema import PLAYGROUND_SCHEMA
+from asql.playground.schema import PLAYGROUND_SCHEMA, playground_schema
 
 from .fixtures import transpile
 
@@ -66,6 +66,32 @@ _COLUMN_OP_EXAMPLES = [
 DIALECT_LIMITATIONS = {
     # "per...first by" uses QUALIFY which Trino doesn't support
     ("trino", "First Event per User"): "QUALIFY not supported in Trino",
+    # The target has no PIVOT / TABLESAMPLE; the query is refused
+    **{
+        (dialect, example): f"{dialect} has no PIVOT"
+        for dialect in ("mysql", "postgres", "sqlite", "trino")
+        for example in ("Pivot Rows to Columns", "Unpivot Columns to Rows")
+    },
+    **{
+        (dialect, "Percentage Sample"): f"{dialect} has no TABLESAMPLE"
+        for dialect in ("mysql", "redshift", "sqlite")
+    },
+    # SQLite has no UNNEST
+    **{
+        ("sqlite", example): "sqlite has no UNNEST"
+        for example in ("Explode Array", "Explode and Aggregate")
+    },
+    # A date spine needs a series generator
+    **{
+        (dialect, example): f"{dialect} has no date series generator"
+        for dialect in ("mysql", "sqlite")
+        for example in (
+            "Date Spine",
+            "Spine with Multiple Dimensions",
+            "Weekly Spine",
+            "Spine with Filters",
+        )
+    },
     # Column operators limitations (generated) - see TODO above for Issue #80
     **{
         (dialect, example): f"Column operators not supported in {dialect}"
@@ -136,7 +162,9 @@ class TestPlaygroundExamplesAllDialects:
             pytest.skip(f"Known limitation: {DIALECT_LIMITATIONS[limitation_key]}")
 
         try:
-            result = transpile(query, dialect=dialect, pretty=True)
+            result = transpile(
+                query, dialect=dialect, pretty=True, schema=playground_schema()
+            )
             assert result is not None, "Compilation returned None"
             assert len(result) > 0, "Compilation returned empty string"
         except Exception as e:  # noqa: BLE001
@@ -158,7 +186,9 @@ class TestGeneratedSQLIsValid:
 
         sql = ""
         try:
-            sql = transpile(query, dialect=dialect, pretty=True)
+            sql = transpile(
+                query, dialect=dialect, pretty=True, schema=playground_schema()
+            )
             parsed = sqlglot.parse(sql, dialect=dialect)
 
             assert parsed is not None, "SQLGlot returned None"

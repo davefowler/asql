@@ -1,0 +1,18 @@
+id: status-stats
+tags: [group-by, aggregates]
+task: >
+  For each order status: how many orders there are, their average shipping
+  cost and their largest shipping cost.
+  Columns: status, orders, average shipping cost, largest shipping cost.
+reference:
+  sql: |
+    SELECT status, COUNT(*), AVG(shipping_cost), MAX(shipping_cost)
+    FROM orders
+    GROUP BY status
+solution: |
+  from orders
+    group by status (
+      # as orders,
+      avg(shipping_cost) as avg_shipping,
+      max(shipping_cost) as max_shipping
+    )

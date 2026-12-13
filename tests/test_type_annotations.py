@@ -161,17 +161,18 @@ class TestCompileToAstTypeAnnotations:
 class TestCompileWithSchemaPreservesOutput:
     """Test that adding type annotations produces valid SQL output."""
 
-    def test_compile_with_schema_qualifies_columns(
+    def test_schema_does_not_rewrite_a_query_without_star_operators(
         self, settings: CompileSettings
     ) -> None:
-        """With schema, columns get qualified with table names."""
+        """A schema is used to expand `* except ...` where the target cannot;
+        a query with no such star compiles the same on every target. (It used
+        to come back fully qualified on PostgreSQL and untouched on DuckDB.)"""
         query = "from users where id = 1 select name"
-
-        # Compile with schema - columns should be qualified
-        result = transpile(query, dialect="postgres", settings=settings)
-
-        # Should have qualified column names
-        assert "users.name" in result.lower() or "users.id" in result.lower()
+        assert (
+            transpile(query, dialect="postgres", settings=settings)
+            == transpile(query, dialect="duckdb", settings=settings)
+            == "SELECT name FROM users WHERE id = 1"
+        )
 
     def test_compile_without_schema_works(self) -> None:
         """Without schema, compilation still works."""

@@ -1,0 +1,22 @@
+id: numeric-readings
+tags: [try-cast, cast, group-by]
+task: >
+  For each sensor: the average of its readings that are numbers, and how
+  many of its readings are numbers. raw_value is text; a reading that is
+  not a number is ignored, not an error. A sensor with no numeric reading
+  has a null average and a count of 0.
+  Columns: sensor, average, numeric readings.
+requires: ['\btry_cast\s*\(|::\s*\w+\s*\?']
+reference:
+  sql: |
+    SELECT sensor,
+           AVG(TRY_CAST(raw_value AS DOUBLE)),
+           COUNT(TRY_CAST(raw_value AS DOUBLE))
+    FROM readings
+    GROUP BY sensor
+solution: |
+  from readings
+    group by sensor (
+      avg(try_cast(raw_value as double)) as average,
+      count(try_cast(raw_value as double)) as numeric_readings
+    )

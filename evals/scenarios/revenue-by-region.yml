@@ -1,0 +1,26 @@
+id: revenue-by-region
+tags: [join, join-inference, multi-join, group-by, order-by]
+task: >
+  Revenue of paid orders per customer region, the largest first. A line's
+  revenue is its quantity times its unit price. Columns: region, revenue.
+  The row order matters.
+compare:
+  ordered: true
+reference:
+  sql: |
+    SELECT c.region, SUM(i.quantity * i.unit_price) AS revenue
+    FROM order_items AS i
+    JOIN orders AS o ON o.id = i.order_id
+    JOIN customers AS c ON c.id = o.customer_id
+    WHERE o.status = 'paid'
+    GROUP BY c.region
+    ORDER BY revenue DESC
+solution: |
+  from order_items
+    & orders
+    & customers
+    where orders.status = 'paid'
+    group by customers.region (
+      sum(order_items.quantity * order_items.unit_price) as revenue
+    )
+    order by -revenue

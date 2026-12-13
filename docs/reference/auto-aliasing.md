@@ -93,6 +93,11 @@ No explicit aliases needed—ASQL generates clean, predictable names automatical
    - `count(*)` / `#` → `num` (not `count` — analytics-friendly)
    - `row_number()` → `row_num`
    - `running_count(*)` → `running_num`
+5. **Same name twice**: when two columns of one `select` would get the same
+   name, the argument's table joins it: `sum(orders.amount), sum(refunds.amount)`
+   → `sum_orders_amount`, `sum_refunds_amount` (and `# users, # orders` over a
+   join → `num_users_id`, `num_orders_id`). A column that is alone keeps the
+   short name.
 
 ---
 
@@ -125,7 +130,7 @@ compile:
 Override settings per-query:
 
 ```asql
-SET sum_alias_prefix = 'total';
+SET alias_prefixes.sum = 'total';
 SET alias_template = '{prefix}_{col}';
 
 from orders
@@ -168,8 +173,8 @@ compile:
 ## Precedence Rules
 
 1. **Explicit alias** — `sum(amount) as total` uses `total`
-2. **Function-specific template** — `count_alias_template: "{prefix}"`
-3. **Function-specific prefix** — `count_alias_prefix: "num"`
+2. **Function-specific template** — `alias_templates: {count: "{prefix}"}`
+3. **Function-specific prefix** — `alias_prefixes: {count: "num"}`
 4. **Default template** — `alias_template: "{prefix}_{col}"`
 5. **Fallback** — Uses function name as prefix
 

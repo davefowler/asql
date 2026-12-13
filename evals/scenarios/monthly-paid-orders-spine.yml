@@ -1,0 +1,19 @@
+id: monthly-paid-orders-spine
+tags: [spine, guaranteed-groups, dates, date-truncation, group-by]
+task: >
+  The number of paid orders in every month from January 2024 to June 2024.
+  A month without paid orders must still have a row, with 0. Give the month
+  as its first day. Columns: month, paid orders.
+requires: ['\bspine\b']
+reference:
+  sql: |
+    SELECT CAST(m.month AS DATE) AS month, COUNT(o.id) AS paid_orders
+    FROM generate_series(DATE '2024-01-01', DATE '2024-06-01', INTERVAL 1 MONTH) AS m(month)
+    LEFT JOIN orders AS o
+      ON DATE_TRUNC('month', o.order_date) = m.month AND o.status = 'paid'
+    GROUP BY m.month
+solution: |
+  from orders
+    where status = 'paid'
+      and order_date >= @2024-01-01 and order_date < @2024-07-01
+    spine by month(order_date) as month (# ?? 0 as paid_orders)

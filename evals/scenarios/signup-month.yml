@@ -1,0 +1,16 @@
+id: signup-month
+tags: [filter, dates, date-literal, date-truncation]
+task: >
+  Customers who signed up on or after 1 February 2024, with the month they
+  signed up in, given as the first day of that month.
+  Columns: name, signup month.
+requires: ['@2024-02-01', '\bmonth\s*\(']
+reference:
+  sql: |
+    SELECT name, CAST(DATE_TRUNC('month', signup_date) AS DATE) AS signup_month
+    FROM customers
+    WHERE signup_date >= DATE '2024-02-01'
+solution: |
+  from customers
+    where signup_date >= @2024-02-01
+    select name, month(signup_date) as signup_month

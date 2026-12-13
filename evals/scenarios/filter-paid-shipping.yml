@@ -1,0 +1,11 @@
+id: filter-paid-shipping
+tags: [filter]
+task: >
+  List the paid orders whose shipping cost is at least 8.
+  Columns: order id, shipping cost.
+reference:
+  sql: SELECT id, shipping_cost FROM orders WHERE status = 'paid' AND shipping_cost >= 8
+solution: |
+  from orders
+    where status = 'paid' and shipping_cost >= 8
+    select id, shipping_cost

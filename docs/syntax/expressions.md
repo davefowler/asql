@@ -74,26 +74,32 @@ where filename iends with ".pdf"     -- Case-insensitive ends with
 
 ### Pattern Matching
 
-The `matches` operator supports SQL `LIKE` syntax with `%` and `_` wildcards:
+The `matches` operator takes a regular expression. For a `LIKE` pattern with `%` and `_` wildcards, use `like`:
 
 ```asql
-where email matches "%@gmail.com"
-where phone matches "555-___-____"
+where email matches "@gmail\.com$"
+where phone like "555-___-____"
 ```
 
-**Note**: `matches` uses LIKE syntax (with `%` and `_` wildcards), not regex.
+**Note**: the regular expression is passed to the target database, so its flavor is the target's (`REGEXP_MATCHES` on DuckDB, `~` on PostgreSQL, `REGEXP_CONTAINS` on BigQuery).
 
 ### SQL Equivalents
 
 | ASQL | SQL Equivalent |
 |------|---------------|
 | `contains "pattern"` | `LIKE '%pattern%'` |
-| `icontains "pattern"` | `ILIKE '%pattern%'` (PostgreSQL) or `LOWER(column) LIKE LOWER('%pattern%')` |
+| `icontains "pattern"` | `LOWER(column) LIKE LOWER('%pattern%')` |
 | `starts with "pattern"` | `LIKE 'pattern%'` |
-| `istarts with "pattern"` | `ILIKE 'pattern%'` or `LOWER(column) LIKE LOWER('pattern%')` |
+| `istarts with "pattern"` | `LOWER(column) LIKE LOWER('pattern%')` |
 | `ends with "pattern"` | `LIKE '%pattern'` |
-| `iends with "pattern"` | `ILIKE '%pattern'` or `LOWER(column) LIKE LOWER('%pattern')` |
-| `matches "%pattern%"` | `LIKE '%pattern%'` |
+| `iends with "pattern"` | `LOWER(column) LIKE LOWER('%pattern')` |
+| `matches "^pat"` | `REGEXP_MATCHES(column, '^pat')` (DuckDB), `column ~ '^pat'` (PostgreSQL) |
+
+The value is text, not a pattern: `%` and `_` in it are escaped, and a
+column on the right (`a contains b`) is found by position (`STRPOS(a, b) >
+0`). The case counts, SQLite and MySQL included; SQL Server alone follows
+the column's collation, which ignores case by default. See
+[the spec](../spec.md#45-string-matching-operators).
 
 ### Examples
 
@@ -166,11 +172,12 @@ select timestamp::DATE as date_only
 select amount::DECIMAL as decimal_amount
 ```
 
-For safe casting that returns NULL on failure (instead of erroring):
+For a cast that returns NULL on failure (instead of erroring), use
+`try_cast`. It compiles to `TRY_CAST` on DuckDB, Snowflake and Redshift and `SAFE_CAST` on BigQuery. PostgreSQL, MySQL and SQLite have no such cast, and `try_cast` raises `ERR-TARGET-NO-TRY-CAST` there (see [Dialect Limitations](../dialect-limitations.md)):
 
 ```asql
-select value::INTEGER? as safe_int    -- Returns NULL if cast fails
-select value::INTEGER? ?? 0 as int_or_zero
+select try_cast(value as INTEGER) as safe_int    -- Returns NULL if cast fails
+select try_cast(value as INTEGER) ?? 0 as int_or_zero
 ```
 
 ## Conditional Expressions (`when`)

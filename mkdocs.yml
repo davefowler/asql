@@ -67,6 +67,7 @@ extra_javascript:
   - https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/sql.min.js
   - https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/python.min.js
   - https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/bash.min.js
+  - static/asql-vocabulary.js
   - static/asql-lang.js
   - static/docs.js
 
@@ -100,6 +101,11 @@ markdown_extensions:
       permalink: true
       toc_depth: 2  # Only show H1 and H2 headings in TOC
 
+# Publishes the pages as Markdown for AI agents: a .md twin beside every page
+# and llms-full.txt (docs/llms.txt is the hand-written index).
+hooks:
+  - scripts/mkdocs_agent_markdown.py
+
 # Plugins
 plugins:
   - search
@@ -131,6 +137,7 @@ nav:
     - Dates & Time: syntax/dates.md
     - Window Functions: syntax/window-functions.md
     - CTEs & Variables: syntax/ctes.md
+    - Definitions (def): syntax/definitions.md
     - Cohorts: syntax/cohorts.md
     - Sampling: syntax/sampling.md
     - Pivot, Unpivot & Explode: syntax/pivot-unpivot.md
@@ -144,9 +151,12 @@ nav:
     - Metrics and Relationships: concepts/semantic-layer.md
   - Reference:
     - Reference: reference/index.md
+    - Cheat Sheet: reference/cheatsheet.md
     - Functions: reference/functions.md
     - Operators: reference/operators.md
     - Keywords: reference/keywords.md
+    - Errors: reference/errors.md
+    - Warnings: reference/warnings.md
     - Dialect Limitations: dialect-limitations.md
     - Full Specification: spec.md
   - Coming From:
@@ -163,4 +173,5 @@ nav:
     - Design Principles: design.md
     - Syntax Decisions: learn-more/syntax-decisions.md
     - Integrating ASQL: integrating.md
+    - Extending ASQL: learn-more/plugins.md
     - Architecture: architecture.md

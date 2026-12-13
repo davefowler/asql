@@ -1,0 +1,33 @@
+# ASQL steps
+
+Every pipeline step. A step reads the rows the step before it produced; steps
+repeat, in any order. A note like (postgres: `ERR-...`) marks an example one
+target refuses, with the error.
+
+## Rows
+
+{{ steps("where", "distinct", "order by", "limit", "offset", "sample", "qualify", examples=True) }}
+
+## Columns
+
+{{ steps("select", "extend", "except", "rename", "replace", examples=True) }}
+
+## Grouping and reshaping
+
+{{ steps("group by", "having", "spine", "pivot", "unpivot", "explode", examples=True) }}
+
+## Joins
+
+{{ steps("join", "left", "right", "full", "cross", examples=True) }}
+
+## Ranking within groups
+
+The ordering takes several columns and `desc`: `first by -created_at, -id`.
+
+{{ steps("per", "deduplicate", "number", "rank", "dense", examples=True) }}
+
+## Naming and recursion
+
+{{ steps("stash", "recurse", examples=True) }}
+
+{{ other_steps(examples=True) }}

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from asql.compiler.sqlglot_schema_adapter import to_sqlglot_schema
 from asql.schema import Schema
+from asql.stdlib.targets.sqlglot_schema_adapter import to_sqlglot_schema
 
 
 def test_sqlglot_schema_adapter_converts_tables_and_columns() -> None:

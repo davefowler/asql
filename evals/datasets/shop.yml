@@ -1,0 +1,185 @@
+# The dataset every scenario runs on: a small shop. All values are fixed, so
+# a reference query has one answer. A date written as {days_ago: N} is N days
+# before the day the database is built (at noon for a TIMESTAMP), which keeps
+# "the last 7 days" meaningful whenever the evals run.
+#
+# The shape is deliberate:
+#   - orders has two child tables (order_items, payments), so a join to either
+#     repeats the order's own columns (shipping_cost): the fan-out trap;
+#   - no order was placed in March 2024, so a plain group by month has a gap;
+#   - one customer has no orders and one product was never ordered;
+#   - readings.raw_value is text, some of it not a number.
+name: shop
+tables:
+  customers:
+    note: One row per customer.
+    columns:
+      - {name: id, type: INTEGER, note: primary key}
+      - {name: name, type: VARCHAR}
+      - {name: region, type: VARCHAR, note: "north, south, east or west"}
+      - {name: tier, type: VARCHAR, note: "gold, silver or bronze"}
+      - {name: signup_date, type: DATE}
+      - {name: email, type: VARCHAR}
+    rows:
+      - [1, Acme Corp, north, gold, "2023-11-05", ops@acme.example]
+      - [2, Birch Ltd, north, silver, "2024-01-12", hello@birch.example]
+      - [3, Cedar Inc, south, gold, "2024-01-20", buy@cedar.example]
+      - [4, Dune LLC, south, bronze, "2024-02-02", info@dune.test]
+      - [5, Elm Co, west, silver, "2024-02-18", orders@elm.example]
+      - [6, Fir Group, east, bronze, "2024-04-01", team@fir.test]
+  orders:
+    note: One row per order. shipping_cost is charged once per order.
+    columns:
+      - {name: id, type: INTEGER, note: primary key}
+      - {name: customer_id, type: INTEGER, note: customers.id}
+      - {name: order_date, type: DATE}
+      - {name: status, type: VARCHAR, note: "paid, pending or refunded"}
+      - {name: shipping_cost, type: DOUBLE}
+    rows:
+      - [101, 1, "2024-01-05", paid, 10.0]
+      - [102, 1, "2024-01-20", paid, 5.0]
+      - [103, 2, "2024-01-22", paid, 8.0]
+      - [104, 3, "2024-02-03", paid, 12.0]
+      - [105, 3, "2024-02-14", refunded, 6.0]
+      - [106, 4, "2024-02-20", paid, 7.0]
+      - [107, 1, "2024-04-02", paid, 10.0]
+      - [108, 5, "2024-04-15", pending, 9.0]
+      - [109, 2, "2024-05-09", paid, 4.0]
+      - [110, 5, "2024-05-21", paid, 11.0]
+      - [111, 3, "2024-06-11", paid, 6.0]
+      - [112, 1, "2024-06-25", paid, 5.0]
+  products:
+    note: One row per product.
+    columns:
+      - {name: id, type: INTEGER, note: primary key}
+      - {name: name, type: VARCHAR}
+      - {name: category, type: VARCHAR, note: "hardware, books or swag"}
+      - {name: list_price, type: DOUBLE}
+    rows:
+      - [1, Widget, hardware, 20.0]
+      - [2, Gadget, hardware, 35.0]
+      - [3, Manual, books, 12.0]
+      - [4, Poster, books, 8.0]
+      - [5, Sticker, swag, 2.0]
+      - [6, Cap, swag, 15.0]
+  order_items:
+    note: One row per product line of an order; an order has one to three.
+    columns:
+      - {name: id, type: INTEGER, note: primary key}
+      - {name: order_id, type: INTEGER, note: orders.id}
+      - {name: product_id, type: INTEGER, note: products.id}
+      - {name: quantity, type: INTEGER}
+      - {name: unit_price, type: DOUBLE, note: price charged per unit}
+    rows:
+      - [1, 101, 1, 2, 20.0]
+      - [2, 101, 3, 1, 12.0]
+      - [3, 102, 2, 1, 35.0]
+      - [4, 103, 1, 1, 20.0]
+      - [5, 103, 5, 10, 2.0]
+      - [6, 103, 4, 2, 8.0]
+      - [7, 104, 2, 2, 35.0]
+      - [8, 104, 3, 3, 12.0]
+      - [9, 105, 4, 1, 8.0]
+      - [10, 106, 5, 5, 2.0]
+      - [11, 107, 1, 3, 20.0]
+      - [12, 107, 2, 1, 35.0]
+      - [13, 107, 5, 4, 2.0]
+      - [14, 108, 3, 2, 12.0]
+      - [15, 109, 4, 4, 8.0]
+      - [16, 109, 1, 1, 20.0]
+      - [17, 110, 2, 3, 35.0]
+      - [18, 111, 5, 20, 2.0]
+      - [19, 111, 3, 1, 12.0]
+      - [20, 112, 1, 1, 20.0]
+  payments:
+    note: One row per payment; an order can be paid in several instalments.
+    columns:
+      - {name: id, type: INTEGER, note: primary key}
+      - {name: order_id, type: INTEGER, note: orders.id}
+      - {name: method, type: VARCHAR, note: "card, bank or voucher"}
+      - {name: amount, type: DOUBLE}
+    rows:
+      - [1, 101, card, 40.0]
+      - [2, 101, voucher, 22.0]
+      - [3, 102, card, 40.0]
+      - [4, 103, bank, 64.0]
+      - [5, 104, card, 60.0]
+      - [6, 104, card, 58.0]
+      - [7, 105, card, 14.0]
+      - [8, 106, bank, 17.0]
+      - [9, 107, card, 50.0]
+      - [10, 107, bank, 50.0]
+      - [11, 107, voucher, 13.0]
+      - [12, 109, card, 56.0]
+      - [13, 110, bank, 116.0]
+      - [14, 111, card, 58.0]
+      - [15, 112, voucher, 25.0]
+  events:
+    note: One row per thing a customer did on the site.
+    columns:
+      - {name: id, type: INTEGER, note: primary key}
+      - {name: customer_id, type: INTEGER, note: customers.id}
+      - {name: event_type, type: VARCHAR, note: "login, view or purchase"}
+      - {name: occurred_at, type: TIMESTAMP}
+    rows:
+      - [1, 1, login, {days_ago: 1}]
+      - [2, 1, view, {days_ago: 1}]
+      - [3, 2, login, {days_ago: 2}]
+      - [4, 3, login, {days_ago: 3}]
+      - [5, 1, login, {days_ago: 5}]
+      - [6, 3, purchase, {days_ago: 5}]
+      - [7, 4, login, {days_ago: 9}]
+      - [8, 2, login, {days_ago: 12}]
+      - [9, 5, login, {days_ago: 20}]
+      - [10, 1, login, {days_ago: 35}]
+      - [11, 5, view, {days_ago: 2}]
+      - [12, 3, login, {days_ago: 6}]
+  employees:
+    note: One row per employee; manager_id is another employee, or null.
+    columns:
+      - {name: id, type: INTEGER, note: primary key}
+      - {name: name, type: VARCHAR}
+      - {name: department, type: VARCHAR, note: "sales, support or warehouse"}
+      - {name: salary, type: INTEGER}
+      - {name: manager_id, type: INTEGER, note: employees.id}
+    rows:
+      - [1, Ines, sales, 9000, null]
+      - [2, Jorge, sales, 6200, 1]
+      - [3, Kim, sales, 6200, 1]
+      - [4, Lars, sales, 5100, 2]
+      - [5, Mona, support, 7000, 1]
+      - [6, Nils, support, 4800, 5]
+      - [7, Olga, support, 5300, 5]
+      - [8, Pavel, warehouse, 4500, 1]
+  readings:
+    note: Sensor readings as they arrived; raw_value is text and not always a number.
+    columns:
+      - {name: id, type: INTEGER, note: primary key}
+      - {name: sensor, type: VARCHAR}
+      - {name: raw_value, type: VARCHAR}
+    rows:
+      - [1, alpha, "12.5"]
+      - [2, alpha, "n/a"]
+      - [3, alpha, "7.5"]
+      - [4, beta, "3"]
+      - [5, beta, "error"]
+      - [6, beta, "5"]
+      - [7, beta, "10"]
+      - [8, gamma, "offline"]
+  newsletter:
+    note: Addresses subscribed to the newsletter; some belong to customers.
+    columns:
+      - {name: email, type: VARCHAR}
+      - {name: subscribed_on, type: DATE}
+    rows:
+      - [ops@acme.example, "2024-01-02"]
+      - [buy@cedar.example, "2024-02-11"]
+      - [reader@pine.example, "2024-02-20"]
+      - [team@fir.test, "2024-04-03"]
+      - [news@oak.example, "2024-05-30"]
+relationships:
+  - {from: orders.customer_id, to: customers.id}
+  - {from: order_items.order_id, to: orders.id}
+  - {from: order_items.product_id, to: products.id}
+  - {from: payments.order_id, to: orders.id}
+  - {from: events.customer_id, to: customers.id}

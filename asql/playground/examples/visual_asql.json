@@ -1072,15 +1072,108 @@
           "alias": null,
           "output_columns": [
             {
-              "name": "id",
+              "name": "customers.id",
+              "type": "BIGINT",
               "source": "customers"
             },
             {
-              "name": "name",
+              "name": "customers.customer_id",
+              "type": "BIGINT",
               "source": "customers"
             },
             {
-              "name": "email",
+              "name": "customers.name",
+              "type": "VARCHAR",
+              "source": "customers"
+            },
+            {
+              "name": "customers.email",
+              "type": "VARCHAR",
+              "source": "customers"
+            },
+            {
+              "name": "customers.phone",
+              "type": "VARCHAR",
+              "source": "customers"
+            },
+            {
+              "name": "customers.company",
+              "type": "VARCHAR",
+              "source": "customers"
+            },
+            {
+              "name": "customers.country",
+              "type": "VARCHAR",
+              "source": "customers"
+            },
+            {
+              "name": "customers.region",
+              "type": "VARCHAR",
+              "source": "customers"
+            },
+            {
+              "name": "customers.city",
+              "type": "VARCHAR",
+              "source": "customers"
+            },
+            {
+              "name": "customers.address",
+              "type": "VARCHAR",
+              "source": "customers"
+            },
+            {
+              "name": "customers.status",
+              "type": "VARCHAR",
+              "source": "customers"
+            },
+            {
+              "name": "customers.is_active",
+              "type": "BOOLEAN",
+              "source": "customers"
+            },
+            {
+              "name": "customers.tier",
+              "type": "VARCHAR",
+              "source": "customers"
+            },
+            {
+              "name": "customers.lifetime_value",
+              "type": "DOUBLE",
+              "source": "customers"
+            },
+            {
+              "name": "customers.total_orders",
+              "type": "INT",
+              "source": "customers"
+            },
+            {
+              "name": "customers.created_at",
+              "type": "TIMESTAMP",
+              "source": "customers"
+            },
+            {
+              "name": "customers.updated_at",
+              "type": "TIMESTAMP",
+              "source": "customers"
+            },
+            {
+              "name": "customers.signup_date",
+              "type": "DATE",
+              "source": "customers"
+            },
+            {
+              "name": "customers.first_order_date",
+              "type": "DATE",
+              "source": "customers"
+            },
+            {
+              "name": "customers.last_order_date",
+              "type": "DATE",
+              "source": "customers"
+            },
+            {
+              "name": "customers.internal_id",
+              "type": "VARCHAR",
               "source": "customers"
             }
           ]
@@ -1108,27 +1201,218 @@
             },
             "output_columns": [
               {
-                "name": "id",
+                "name": "customers.id",
+                "type": "BIGINT",
                 "source": "customers"
               },
               {
-                "name": "name",
+                "name": "customers.customer_id",
+                "type": "BIGINT",
                 "source": "customers"
               },
               {
-                "name": "email",
+                "name": "customers.name",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "total",
+                "name": "customers.email",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.phone",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.company",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.country",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.region",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.city",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.address",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.status",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.is_active",
+                "type": "BOOLEAN",
+                "source": "customers"
+              },
+              {
+                "name": "customers.tier",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.lifetime_value",
+                "type": "DOUBLE",
+                "source": "customers"
+              },
+              {
+                "name": "customers.total_orders",
+                "type": "INT",
+                "source": "customers"
+              },
+              {
+                "name": "customers.created_at",
+                "type": "TIMESTAMP",
+                "source": "customers"
+              },
+              {
+                "name": "customers.updated_at",
+                "type": "TIMESTAMP",
+                "source": "customers"
+              },
+              {
+                "name": "customers.signup_date",
+                "type": "DATE",
+                "source": "customers"
+              },
+              {
+                "name": "customers.first_order_date",
+                "type": "DATE",
+                "source": "customers"
+              },
+              {
+                "name": "customers.last_order_date",
+                "type": "DATE",
+                "source": "customers"
+              },
+              {
+                "name": "customers.internal_id",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "orders.id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "created_at",
+                "name": "orders.order_id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "customer_id",
+                "name": "orders.user_id",
+                "type": "BIGINT",
+                "source": "orders"
+              },
+              {
+                "name": "orders.customer_id",
+                "type": "BIGINT",
+                "source": "orders"
+              },
+              {
+                "name": "orders.product_id",
+                "type": "BIGINT",
+                "source": "orders"
+              },
+              {
+                "name": "orders.status",
+                "type": "VARCHAR",
+                "source": "orders"
+              },
+              {
+                "name": "orders.amount",
+                "type": "DOUBLE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.total",
+                "type": "DOUBLE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.subtotal",
+                "type": "DOUBLE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.tax",
+                "type": "DOUBLE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.discount",
+                "type": "DOUBLE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.shipping",
+                "type": "DOUBLE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.region",
+                "type": "VARCHAR",
+                "source": "orders"
+              },
+              {
+                "name": "orders.country",
+                "type": "VARCHAR",
+                "source": "orders"
+              },
+              {
+                "name": "orders.created_at",
+                "type": "TIMESTAMP",
+                "source": "orders"
+              },
+              {
+                "name": "orders.updated_at",
+                "type": "TIMESTAMP",
+                "source": "orders"
+              },
+              {
+                "name": "orders.order_date",
+                "type": "DATE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.shipped_date",
+                "type": "DATE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.delivered_date",
+                "type": "DATE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.estimated_delivery",
+                "type": "DATE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.payment_method",
+                "type": "VARCHAR",
+                "source": "orders"
+              },
+              {
+                "name": "orders.payment_status",
+                "type": "VARCHAR",
                 "source": "orders"
               }
             ]
@@ -1152,27 +1436,218 @@
             },
             "output_columns": [
               {
-                "name": "id",
+                "name": "customers.id",
+                "type": "BIGINT",
                 "source": "customers"
               },
               {
-                "name": "name",
+                "name": "customers.customer_id",
+                "type": "BIGINT",
                 "source": "customers"
               },
               {
-                "name": "email",
+                "name": "customers.name",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "total",
+                "name": "customers.email",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.phone",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.company",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.country",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.region",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.city",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.address",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.status",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.is_active",
+                "type": "BOOLEAN",
+                "source": "customers"
+              },
+              {
+                "name": "customers.tier",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.lifetime_value",
+                "type": "DOUBLE",
+                "source": "customers"
+              },
+              {
+                "name": "customers.total_orders",
+                "type": "INT",
+                "source": "customers"
+              },
+              {
+                "name": "customers.created_at",
+                "type": "TIMESTAMP",
+                "source": "customers"
+              },
+              {
+                "name": "customers.updated_at",
+                "type": "TIMESTAMP",
+                "source": "customers"
+              },
+              {
+                "name": "customers.signup_date",
+                "type": "DATE",
+                "source": "customers"
+              },
+              {
+                "name": "customers.first_order_date",
+                "type": "DATE",
+                "source": "customers"
+              },
+              {
+                "name": "customers.last_order_date",
+                "type": "DATE",
+                "source": "customers"
+              },
+              {
+                "name": "customers.internal_id",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "orders.id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "created_at",
+                "name": "orders.order_id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "customer_id",
+                "name": "orders.user_id",
+                "type": "BIGINT",
+                "source": "orders"
+              },
+              {
+                "name": "orders.customer_id",
+                "type": "BIGINT",
+                "source": "orders"
+              },
+              {
+                "name": "orders.product_id",
+                "type": "BIGINT",
+                "source": "orders"
+              },
+              {
+                "name": "orders.status",
+                "type": "VARCHAR",
+                "source": "orders"
+              },
+              {
+                "name": "orders.amount",
+                "type": "DOUBLE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.total",
+                "type": "DOUBLE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.subtotal",
+                "type": "DOUBLE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.tax",
+                "type": "DOUBLE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.discount",
+                "type": "DOUBLE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.shipping",
+                "type": "DOUBLE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.region",
+                "type": "VARCHAR",
+                "source": "orders"
+              },
+              {
+                "name": "orders.country",
+                "type": "VARCHAR",
+                "source": "orders"
+              },
+              {
+                "name": "orders.created_at",
+                "type": "TIMESTAMP",
+                "source": "orders"
+              },
+              {
+                "name": "orders.updated_at",
+                "type": "TIMESTAMP",
+                "source": "orders"
+              },
+              {
+                "name": "orders.order_date",
+                "type": "DATE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.shipped_date",
+                "type": "DATE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.delivered_date",
+                "type": "DATE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.estimated_delivery",
+                "type": "DATE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.payment_method",
+                "type": "VARCHAR",
+                "source": "orders"
+              },
+              {
+                "name": "orders.payment_status",
+                "type": "VARCHAR",
                 "source": "orders"
               }
             ]
@@ -1181,9 +1656,9 @@
             "id": "t2",
             "type": "group_by",
             "dimensions": [
-              "id",
-              "name",
-              "email"
+              "customers.id",
+              "customers.name",
+              "customers.email"
             ],
             "aggregates": [
               {
@@ -1193,17 +1668,17 @@
               },
               {
                 "function": "sum",
-                "column": "total",
+                "column": "orders.total",
                 "alias": "total_spent"
               },
               {
                 "function": "avg",
-                "column": "total",
+                "column": "orders.total",
                 "alias": "avg_order"
               },
               {
                 "function": "max",
-                "column": "created_at",
+                "column": "orders.created_at",
                 "alias": "last_order"
               }
             ],
@@ -1221,24 +1696,16 @@
                 "source": "customers"
               },
               {
-                "name": "order_count",
-                "function": "count",
-                "source_column": "*"
+                "name": "order_count"
               },
               {
-                "name": "total_spent",
-                "function": "sum",
-                "source_column": "total"
+                "name": "total_spent"
               },
               {
-                "name": "avg_order",
-                "function": "avg",
-                "source_column": "total"
+                "name": "avg_order"
               },
               {
-                "name": "last_order",
-                "function": "max",
-                "source_column": "created_at"
+                "name": "last_order"
               }
             ]
           }
@@ -1250,10 +1717,6 @@
           "table": "__tmp1",
           "alias": null,
           "output_columns": [
-            {
-              "name": "*",
-              "source": "__tmp1"
-            },
             {
               "name": "total_spent",
               "source": "__tmp1"
@@ -1270,7 +1733,7 @@
               "left": {
                 "type": "column",
                 "name": "total_spent",
-                "table": "__tmp1"
+                "data_type": "UNKNOWN"
               },
               "right": {
                 "type": "literal",
@@ -1280,10 +1743,6 @@
             },
             "output_columns": [
               {
-                "name": "*",
-                "source": "__tmp1"
-              },
-              {
                 "name": "total_spent",
                 "source": "__tmp1"
               }
@@ -1291,30 +1750,6 @@
           },
           {
             "id": "t1",
-            "type": "select",
-            "columns": [
-              {
-                "name": "*",
-                "expression": "__tmp1.*"
-              },
-              {
-                "name": "*",
-                "expression": "orders.*"
-              }
-            ],
-            "output_columns": [
-              {
-                "name": "*",
-                "expression": "__tmp1.*"
-              },
-              {
-                "name": "*",
-                "expression": "orders.*"
-              }
-            ]
-          },
-          {
-            "id": "t2",
             "type": "order_by",
             "expressions": [
               {
@@ -1324,27 +1759,19 @@
             ],
             "output_columns": [
               {
-                "name": "*",
-                "expression": "__tmp1.*"
-              },
-              {
-                "name": "*",
-                "expression": "orders.*"
+                "name": "total_spent",
+                "source": "__tmp1"
               }
             ]
           },
           {
-            "id": "t3",
+            "id": "t2",
             "type": "limit",
             "count": 50,
             "output_columns": [
               {
-                "name": "*",
-                "expression": "__tmp1.*"
-              },
-              {
-                "name": "*",
-                "expression": "orders.*"
+                "name": "total_spent",
+                "source": "__tmp1"
               }
             ]
           }
@@ -1364,91 +1791,113 @@
           "alias": null,
           "output_columns": [
             {
-              "name": "id",
+              "name": "orders.id",
+              "type": "BIGINT",
               "source": "orders"
             },
             {
-              "name": "order_id",
+              "name": "orders.order_id",
+              "type": "BIGINT",
               "source": "orders"
             },
             {
-              "name": "user_id",
+              "name": "orders.user_id",
+              "type": "BIGINT",
               "source": "orders"
             },
             {
-              "name": "customer_id",
+              "name": "orders.customer_id",
+              "type": "BIGINT",
               "source": "orders"
             },
             {
-              "name": "product_id",
+              "name": "orders.product_id",
+              "type": "BIGINT",
               "source": "orders"
             },
             {
-              "name": "status",
+              "name": "orders.status",
+              "type": "VARCHAR",
               "source": "orders"
             },
             {
-              "name": "amount",
+              "name": "orders.amount",
+              "type": "DOUBLE",
               "source": "orders"
             },
             {
-              "name": "total",
+              "name": "orders.total",
+              "type": "DOUBLE",
               "source": "orders"
             },
             {
-              "name": "subtotal",
+              "name": "orders.subtotal",
+              "type": "DOUBLE",
               "source": "orders"
             },
             {
-              "name": "tax",
+              "name": "orders.tax",
+              "type": "DOUBLE",
               "source": "orders"
             },
             {
-              "name": "discount",
+              "name": "orders.discount",
+              "type": "DOUBLE",
               "source": "orders"
             },
             {
-              "name": "shipping",
+              "name": "orders.shipping",
+              "type": "DOUBLE",
               "source": "orders"
             },
             {
-              "name": "region",
+              "name": "orders.region",
+              "type": "VARCHAR",
               "source": "orders"
             },
             {
-              "name": "country",
+              "name": "orders.country",
+              "type": "VARCHAR",
               "source": "orders"
             },
             {
-              "name": "created_at",
+              "name": "orders.created_at",
+              "type": "TIMESTAMP",
               "source": "orders"
             },
             {
-              "name": "updated_at",
+              "name": "orders.updated_at",
+              "type": "TIMESTAMP",
               "source": "orders"
             },
             {
-              "name": "order_date",
+              "name": "orders.order_date",
+              "type": "DATE",
               "source": "orders"
             },
             {
-              "name": "shipped_date",
+              "name": "orders.shipped_date",
+              "type": "DATE",
               "source": "orders"
             },
             {
-              "name": "delivered_date",
+              "name": "orders.delivered_date",
+              "type": "DATE",
               "source": "orders"
             },
             {
-              "name": "estimated_delivery",
+              "name": "orders.estimated_delivery",
+              "type": "DATE",
               "source": "orders"
             },
             {
-              "name": "payment_method",
+              "name": "orders.payment_method",
+              "type": "VARCHAR",
               "source": "orders"
             },
             {
-              "name": "payment_status",
+              "name": "orders.payment_status",
+              "type": "VARCHAR",
               "source": "orders"
             }
           ]
@@ -1476,175 +1925,218 @@
             },
             "output_columns": [
               {
-                "name": "id",
+                "name": "orders.id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "order_id",
+                "name": "orders.order_id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "user_id",
+                "name": "orders.user_id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "customer_id",
+                "name": "orders.customer_id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "product_id",
+                "name": "orders.product_id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "status",
+                "name": "orders.status",
+                "type": "VARCHAR",
                 "source": "orders"
               },
               {
-                "name": "amount",
+                "name": "orders.amount",
+                "type": "DOUBLE",
                 "source": "orders"
               },
               {
-                "name": "total",
+                "name": "orders.total",
+                "type": "DOUBLE",
                 "source": "orders"
               },
               {
-                "name": "subtotal",
+                "name": "orders.subtotal",
+                "type": "DOUBLE",
                 "source": "orders"
               },
               {
-                "name": "tax",
+                "name": "orders.tax",
+                "type": "DOUBLE",
                 "source": "orders"
               },
               {
-                "name": "discount",
+                "name": "orders.discount",
+                "type": "DOUBLE",
                 "source": "orders"
               },
               {
-                "name": "shipping",
+                "name": "orders.shipping",
+                "type": "DOUBLE",
                 "source": "orders"
               },
               {
-                "name": "region",
+                "name": "orders.region",
+                "type": "VARCHAR",
                 "source": "orders"
               },
               {
-                "name": "country",
+                "name": "orders.country",
+                "type": "VARCHAR",
                 "source": "orders"
               },
               {
-                "name": "created_at",
+                "name": "orders.created_at",
+                "type": "TIMESTAMP",
                 "source": "orders"
               },
               {
-                "name": "updated_at",
+                "name": "orders.updated_at",
+                "type": "TIMESTAMP",
                 "source": "orders"
               },
               {
-                "name": "order_date",
+                "name": "orders.order_date",
+                "type": "DATE",
                 "source": "orders"
               },
               {
-                "name": "shipped_date",
+                "name": "orders.shipped_date",
+                "type": "DATE",
                 "source": "orders"
               },
               {
-                "name": "delivered_date",
+                "name": "orders.delivered_date",
+                "type": "DATE",
                 "source": "orders"
               },
               {
-                "name": "estimated_delivery",
+                "name": "orders.estimated_delivery",
+                "type": "DATE",
                 "source": "orders"
               },
               {
-                "name": "payment_method",
+                "name": "orders.payment_method",
+                "type": "VARCHAR",
                 "source": "orders"
               },
               {
-                "name": "payment_status",
+                "name": "orders.payment_status",
+                "type": "VARCHAR",
                 "source": "orders"
               },
               {
-                "name": "id",
+                "name": "customers.id",
+                "type": "BIGINT",
                 "source": "customers"
               },
               {
-                "name": "customer_id",
+                "name": "customers.customer_id",
+                "type": "BIGINT",
                 "source": "customers"
               },
               {
-                "name": "name",
+                "name": "customers.name",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "email",
+                "name": "customers.email",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "phone",
+                "name": "customers.phone",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "company",
+                "name": "customers.company",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "country",
+                "name": "customers.country",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "region",
+                "name": "customers.region",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "city",
+                "name": "customers.city",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "address",
+                "name": "customers.address",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "status",
+                "name": "customers.status",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "is_active",
+                "name": "customers.is_active",
+                "type": "BOOLEAN",
                 "source": "customers"
               },
               {
-                "name": "tier",
+                "name": "customers.tier",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "lifetime_value",
+                "name": "customers.lifetime_value",
+                "type": "DOUBLE",
                 "source": "customers"
               },
               {
-                "name": "total_orders",
+                "name": "customers.total_orders",
+                "type": "INT",
                 "source": "customers"
               },
               {
-                "name": "created_at",
+                "name": "customers.created_at",
+                "type": "TIMESTAMP",
                 "source": "customers"
               },
               {
-                "name": "updated_at",
+                "name": "customers.updated_at",
+                "type": "TIMESTAMP",
                 "source": "customers"
               },
               {
-                "name": "signup_date",
+                "name": "customers.signup_date",
+                "type": "DATE",
                 "source": "customers"
               },
               {
-                "name": "first_order_date",
+                "name": "customers.first_order_date",
+                "type": "DATE",
                 "source": "customers"
               },
               {
-                "name": "last_order_date",
+                "name": "customers.last_order_date",
+                "type": "DATE",
                 "source": "customers"
               },
               {
-                "name": "internal_id",
+                "name": "customers.internal_id",
+                "type": "VARCHAR",
                 "source": "customers"
               }
             ]
@@ -1671,247 +2163,308 @@
             },
             "output_columns": [
               {
-                "name": "id",
+                "name": "orders.id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "order_id",
+                "name": "orders.order_id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "user_id",
+                "name": "orders.user_id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "customer_id",
+                "name": "orders.customer_id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "product_id",
+                "name": "orders.product_id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "status",
+                "name": "orders.status",
+                "type": "VARCHAR",
                 "source": "orders"
               },
               {
-                "name": "amount",
+                "name": "orders.amount",
+                "type": "DOUBLE",
                 "source": "orders"
               },
               {
-                "name": "total",
+                "name": "orders.total",
+                "type": "DOUBLE",
                 "source": "orders"
               },
               {
-                "name": "subtotal",
+                "name": "orders.subtotal",
+                "type": "DOUBLE",
                 "source": "orders"
               },
               {
-                "name": "tax",
+                "name": "orders.tax",
+                "type": "DOUBLE",
                 "source": "orders"
               },
               {
-                "name": "discount",
+                "name": "orders.discount",
+                "type": "DOUBLE",
                 "source": "orders"
               },
               {
-                "name": "shipping",
+                "name": "orders.shipping",
+                "type": "DOUBLE",
                 "source": "orders"
               },
               {
-                "name": "region",
+                "name": "orders.region",
+                "type": "VARCHAR",
                 "source": "orders"
               },
               {
-                "name": "country",
+                "name": "orders.country",
+                "type": "VARCHAR",
                 "source": "orders"
               },
               {
-                "name": "created_at",
+                "name": "orders.created_at",
+                "type": "TIMESTAMP",
                 "source": "orders"
               },
               {
-                "name": "updated_at",
+                "name": "orders.updated_at",
+                "type": "TIMESTAMP",
                 "source": "orders"
               },
               {
-                "name": "order_date",
+                "name": "orders.order_date",
+                "type": "DATE",
                 "source": "orders"
               },
               {
-                "name": "shipped_date",
+                "name": "orders.shipped_date",
+                "type": "DATE",
                 "source": "orders"
               },
               {
-                "name": "delivered_date",
+                "name": "orders.delivered_date",
+                "type": "DATE",
                 "source": "orders"
               },
               {
-                "name": "estimated_delivery",
+                "name": "orders.estimated_delivery",
+                "type": "DATE",
                 "source": "orders"
               },
               {
-                "name": "payment_method",
+                "name": "orders.payment_method",
+                "type": "VARCHAR",
                 "source": "orders"
               },
               {
-                "name": "payment_status",
+                "name": "orders.payment_status",
+                "type": "VARCHAR",
                 "source": "orders"
               },
               {
-                "name": "id",
+                "name": "customers.id",
+                "type": "BIGINT",
                 "source": "customers"
               },
               {
-                "name": "customer_id",
+                "name": "customers.customer_id",
+                "type": "BIGINT",
                 "source": "customers"
               },
               {
-                "name": "name",
+                "name": "customers.name",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "email",
+                "name": "customers.email",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "phone",
+                "name": "customers.phone",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "company",
+                "name": "customers.company",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "country",
+                "name": "customers.country",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "region",
+                "name": "customers.region",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "city",
+                "name": "customers.city",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "address",
+                "name": "customers.address",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "status",
+                "name": "customers.status",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "is_active",
+                "name": "customers.is_active",
+                "type": "BOOLEAN",
                 "source": "customers"
               },
               {
-                "name": "tier",
+                "name": "customers.tier",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "lifetime_value",
+                "name": "customers.lifetime_value",
+                "type": "DOUBLE",
                 "source": "customers"
               },
               {
-                "name": "total_orders",
+                "name": "customers.total_orders",
+                "type": "INT",
                 "source": "customers"
               },
               {
-                "name": "created_at",
+                "name": "customers.created_at",
+                "type": "TIMESTAMP",
                 "source": "customers"
               },
               {
-                "name": "updated_at",
+                "name": "customers.updated_at",
+                "type": "TIMESTAMP",
                 "source": "customers"
               },
               {
-                "name": "signup_date",
+                "name": "customers.signup_date",
+                "type": "DATE",
                 "source": "customers"
               },
               {
-                "name": "first_order_date",
+                "name": "customers.first_order_date",
+                "type": "DATE",
                 "source": "customers"
               },
               {
-                "name": "last_order_date",
+                "name": "customers.last_order_date",
+                "type": "DATE",
                 "source": "customers"
               },
               {
-                "name": "internal_id",
+                "name": "customers.internal_id",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "id",
+                "name": "products.id",
+                "type": "BIGINT",
                 "source": "products"
               },
               {
-                "name": "product_id",
+                "name": "products.product_id",
+                "type": "BIGINT",
                 "source": "products"
               },
               {
-                "name": "name",
+                "name": "products.name",
+                "type": "VARCHAR",
                 "source": "products"
               },
               {
-                "name": "description",
+                "name": "products.description",
+                "type": "VARCHAR",
                 "source": "products"
               },
               {
-                "name": "sku",
+                "name": "products.sku",
+                "type": "VARCHAR",
                 "source": "products"
               },
               {
-                "name": "category",
+                "name": "products.category",
+                "type": "VARCHAR",
                 "source": "products"
               },
               {
-                "name": "subcategory",
+                "name": "products.subcategory",
+                "type": "VARCHAR",
                 "source": "products"
               },
               {
-                "name": "brand",
+                "name": "products.brand",
+                "type": "VARCHAR",
                 "source": "products"
               },
               {
-                "name": "price",
+                "name": "products.price",
+                "type": "DOUBLE",
                 "source": "products"
               },
               {
-                "name": "cost",
+                "name": "products.cost",
+                "type": "DOUBLE",
                 "source": "products"
               },
               {
-                "name": "sale_price",
+                "name": "products.sale_price",
+                "type": "DOUBLE",
                 "source": "products"
               },
               {
-                "name": "msrp",
+                "name": "products.msrp",
+                "type": "DOUBLE",
                 "source": "products"
               },
               {
-                "name": "stock_quantity",
+                "name": "products.stock_quantity",
+                "type": "INT",
                 "source": "products"
               },
               {
-                "name": "is_available",
+                "name": "products.is_available",
+                "type": "BOOLEAN",
                 "source": "products"
               },
               {
-                "name": "status",
+                "name": "products.status",
+                "type": "VARCHAR",
                 "source": "products"
               },
               {
-                "name": "is_active",
+                "name": "products.is_active",
+                "type": "BOOLEAN",
                 "source": "products"
               },
               {
-                "name": "created_at",
+                "name": "products.created_at",
+                "type": "TIMESTAMP",
                 "source": "products"
               },
               {
-                "name": "updated_at",
+                "name": "products.updated_at",
+                "type": "TIMESTAMP",
                 "source": "products"
               }
             ]
@@ -1953,775 +2506,401 @@
             },
             "output_columns": [
               {
-                "name": "id",
+                "name": "orders.id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "order_id",
+                "name": "orders.order_id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "user_id",
+                "name": "orders.user_id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "customer_id",
+                "name": "orders.customer_id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "product_id",
+                "name": "orders.product_id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "status",
+                "name": "orders.status",
+                "type": "VARCHAR",
                 "source": "orders"
               },
               {
-                "name": "amount",
+                "name": "orders.amount",
+                "type": "DOUBLE",
                 "source": "orders"
               },
               {
-                "name": "total",
+                "name": "orders.total",
+                "type": "DOUBLE",
                 "source": "orders"
               },
               {
-                "name": "subtotal",
+                "name": "orders.subtotal",
+                "type": "DOUBLE",
                 "source": "orders"
               },
               {
-                "name": "tax",
+                "name": "orders.tax",
+                "type": "DOUBLE",
                 "source": "orders"
               },
               {
-                "name": "discount",
+                "name": "orders.discount",
+                "type": "DOUBLE",
                 "source": "orders"
               },
               {
-                "name": "shipping",
+                "name": "orders.shipping",
+                "type": "DOUBLE",
                 "source": "orders"
               },
               {
-                "name": "region",
+                "name": "orders.region",
+                "type": "VARCHAR",
                 "source": "orders"
               },
               {
-                "name": "country",
+                "name": "orders.country",
+                "type": "VARCHAR",
                 "source": "orders"
               },
               {
-                "name": "created_at",
+                "name": "orders.created_at",
+                "type": "TIMESTAMP",
                 "source": "orders"
               },
               {
-                "name": "updated_at",
+                "name": "orders.updated_at",
+                "type": "TIMESTAMP",
                 "source": "orders"
               },
               {
-                "name": "order_date",
+                "name": "orders.order_date",
+                "type": "DATE",
                 "source": "orders"
               },
               {
-                "name": "shipped_date",
+                "name": "orders.shipped_date",
+                "type": "DATE",
                 "source": "orders"
               },
               {
-                "name": "delivered_date",
+                "name": "orders.delivered_date",
+                "type": "DATE",
                 "source": "orders"
               },
               {
-                "name": "estimated_delivery",
+                "name": "orders.estimated_delivery",
+                "type": "DATE",
                 "source": "orders"
               },
               {
-                "name": "payment_method",
+                "name": "orders.payment_method",
+                "type": "VARCHAR",
                 "source": "orders"
               },
               {
-                "name": "payment_status",
+                "name": "orders.payment_status",
+                "type": "VARCHAR",
                 "source": "orders"
               },
               {
-                "name": "id",
+                "name": "customers.id",
+                "type": "BIGINT",
                 "source": "customers"
               },
               {
-                "name": "customer_id",
+                "name": "customers.customer_id",
+                "type": "BIGINT",
                 "source": "customers"
               },
               {
-                "name": "name",
+                "name": "customers.name",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "email",
+                "name": "customers.email",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "phone",
+                "name": "customers.phone",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "company",
+                "name": "customers.company",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "country",
+                "name": "customers.country",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "region",
+                "name": "customers.region",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "city",
+                "name": "customers.city",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "address",
+                "name": "customers.address",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "status",
+                "name": "customers.status",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "is_active",
+                "name": "customers.is_active",
+                "type": "BOOLEAN",
                 "source": "customers"
               },
               {
-                "name": "tier",
+                "name": "customers.tier",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "lifetime_value",
+                "name": "customers.lifetime_value",
+                "type": "DOUBLE",
                 "source": "customers"
               },
               {
-                "name": "total_orders",
+                "name": "customers.total_orders",
+                "type": "INT",
                 "source": "customers"
               },
               {
-                "name": "created_at",
+                "name": "customers.created_at",
+                "type": "TIMESTAMP",
                 "source": "customers"
               },
               {
-                "name": "updated_at",
+                "name": "customers.updated_at",
+                "type": "TIMESTAMP",
                 "source": "customers"
               },
               {
-                "name": "signup_date",
+                "name": "customers.signup_date",
+                "type": "DATE",
                 "source": "customers"
               },
               {
-                "name": "first_order_date",
+                "name": "customers.first_order_date",
+                "type": "DATE",
                 "source": "customers"
               },
               {
-                "name": "last_order_date",
+                "name": "customers.last_order_date",
+                "type": "DATE",
                 "source": "customers"
               },
               {
-                "name": "internal_id",
+                "name": "customers.internal_id",
+                "type": "VARCHAR",
                 "source": "customers"
               },
               {
-                "name": "id",
+                "name": "products.id",
+                "type": "BIGINT",
                 "source": "products"
               },
               {
-                "name": "product_id",
+                "name": "products.product_id",
+                "type": "BIGINT",
                 "source": "products"
               },
               {
-                "name": "name",
+                "name": "products.name",
+                "type": "VARCHAR",
                 "source": "products"
               },
               {
-                "name": "description",
+                "name": "products.description",
+                "type": "VARCHAR",
                 "source": "products"
               },
               {
-                "name": "sku",
+                "name": "products.sku",
+                "type": "VARCHAR",
                 "source": "products"
               },
               {
-                "name": "category",
+                "name": "products.category",
+                "type": "VARCHAR",
                 "source": "products"
               },
               {
-                "name": "subcategory",
+                "name": "products.subcategory",
+                "type": "VARCHAR",
                 "source": "products"
               },
               {
-                "name": "brand",
+                "name": "products.brand",
+                "type": "VARCHAR",
                 "source": "products"
               },
               {
-                "name": "price",
+                "name": "products.price",
+                "type": "DOUBLE",
                 "source": "products"
               },
               {
-                "name": "cost",
+                "name": "products.cost",
+                "type": "DOUBLE",
                 "source": "products"
               },
               {
-                "name": "sale_price",
+                "name": "products.sale_price",
+                "type": "DOUBLE",
                 "source": "products"
               },
               {
-                "name": "msrp",
+                "name": "products.msrp",
+                "type": "DOUBLE",
                 "source": "products"
               },
               {
-                "name": "stock_quantity",
+                "name": "products.stock_quantity",
+                "type": "INT",
                 "source": "products"
               },
               {
-                "name": "is_available",
+                "name": "products.is_available",
+                "type": "BOOLEAN",
                 "source": "products"
               },
               {
-                "name": "status",
+                "name": "products.status",
+                "type": "VARCHAR",
                 "source": "products"
               },
               {
-                "name": "is_active",
+                "name": "products.is_active",
+                "type": "BOOLEAN",
                 "source": "products"
               },
               {
-                "name": "created_at",
+                "name": "products.created_at",
+                "type": "TIMESTAMP",
                 "source": "products"
               },
               {
-                "name": "updated_at",
+                "name": "products.updated_at",
+                "type": "TIMESTAMP",
                 "source": "products"
               }
             ]
           },
           {
             "id": "t3",
-            "type": "select",
-            "columns": [
+            "type": "group_by",
+            "dimensions": [
               {
-                "name": "id",
-                "expression": "orders.id"
+                "expression": "year(orders.created_at)",
+                "alias": "order_year"
               },
               {
-                "name": "order_id",
-                "expression": "orders.order_id"
+                "expression": "month(orders.created_at)",
+                "alias": "order_month"
               },
               {
-                "name": "user_id",
-                "expression": "orders.user_id"
+                "expression": "UPPER(customers.country)",
+                "alias": "country_code"
+              },
+              "products.category"
+            ],
+            "aggregates": [
+              {
+                "function": "count",
+                "column": "*",
+                "alias": "total_orders"
               },
               {
-                "name": "customer_id",
-                "expression": "orders.customer_id"
+                "function": "sum",
+                "column": "orders.total",
+                "alias": "revenue"
               },
               {
-                "name": "product_id",
-                "expression": "orders.product_id"
+                "function": "avg",
+                "column": "orders.total",
+                "alias": "avg_order_value"
               },
               {
-                "name": "status",
-                "expression": "orders.status"
+                "function": "min",
+                "column": "orders.total",
+                "alias": "smallest_order"
               },
               {
-                "name": "amount",
-                "expression": "orders.amount"
+                "function": "max",
+                "column": "orders.total",
+                "alias": "largest_order"
               },
               {
-                "name": "total",
-                "expression": "orders.total"
-              },
-              {
-                "name": "subtotal",
-                "expression": "orders.subtotal"
-              },
-              {
-                "name": "tax",
-                "expression": "orders.tax"
-              },
-              {
-                "name": "discount",
-                "expression": "orders.discount"
-              },
-              {
-                "name": "shipping",
-                "expression": "orders.shipping"
-              },
-              {
-                "name": "region",
-                "expression": "orders.region"
-              },
-              {
-                "name": "country",
-                "expression": "orders.country"
-              },
-              {
-                "name": "created_at",
-                "expression": "orders.created_at"
-              },
-              {
-                "name": "updated_at",
-                "expression": "orders.updated_at"
-              },
-              {
-                "name": "order_date",
-                "expression": "orders.order_date"
-              },
-              {
-                "name": "shipped_date",
-                "expression": "orders.shipped_date"
-              },
-              {
-                "name": "delivered_date",
-                "expression": "orders.delivered_date"
-              },
-              {
-                "name": "estimated_delivery",
-                "expression": "orders.estimated_delivery"
-              },
-              {
-                "name": "payment_method",
-                "expression": "orders.payment_method"
-              },
-              {
-                "name": "payment_status",
-                "expression": "orders.payment_status"
-              },
-              {
-                "name": "id",
-                "expression": "customers.id"
-              },
-              {
-                "name": "customer_id",
-                "expression": "customers.customer_id"
-              },
-              {
-                "name": "name",
-                "expression": "customers.name"
-              },
-              {
-                "name": "email",
-                "expression": "customers.email"
-              },
-              {
-                "name": "phone",
-                "expression": "customers.phone"
-              },
-              {
-                "name": "company",
-                "expression": "customers.company"
-              },
-              {
-                "name": "country",
-                "expression": "customers.country"
-              },
-              {
-                "name": "region",
-                "expression": "customers.region"
-              },
-              {
-                "name": "city",
-                "expression": "customers.city"
-              },
-              {
-                "name": "address",
-                "expression": "customers.address"
-              },
-              {
-                "name": "status",
-                "expression": "customers.status"
-              },
-              {
-                "name": "is_active",
-                "expression": "customers.is_active"
-              },
-              {
-                "name": "tier",
-                "expression": "customers.tier"
-              },
-              {
-                "name": "lifetime_value",
-                "expression": "customers.lifetime_value"
-              },
-              {
-                "name": "total_orders",
-                "expression": "customers.total_orders"
-              },
-              {
-                "name": "created_at",
-                "expression": "customers.created_at"
-              },
-              {
-                "name": "updated_at",
-                "expression": "customers.updated_at"
-              },
-              {
-                "name": "signup_date",
-                "expression": "customers.signup_date"
-              },
-              {
-                "name": "first_order_date",
-                "expression": "customers.first_order_date"
-              },
-              {
-                "name": "last_order_date",
-                "expression": "customers.last_order_date"
-              },
-              {
-                "name": "internal_id",
-                "expression": "customers.internal_id"
-              },
-              {
-                "name": "id",
-                "expression": "products.id"
-              },
-              {
-                "name": "product_id",
-                "expression": "products.product_id"
-              },
-              {
-                "name": "name",
-                "expression": "products.name"
-              },
-              {
-                "name": "description",
-                "expression": "products.description"
-              },
-              {
-                "name": "sku",
-                "expression": "products.sku"
-              },
-              {
-                "name": "category",
-                "expression": "products.category"
-              },
-              {
-                "name": "subcategory",
-                "expression": "products.subcategory"
-              },
-              {
-                "name": "brand",
-                "expression": "products.brand"
-              },
-              {
-                "name": "price",
-                "expression": "products.price"
-              },
-              {
-                "name": "cost",
-                "expression": "products.cost"
-              },
-              {
-                "name": "sale_price",
-                "expression": "products.sale_price"
-              },
-              {
-                "name": "msrp",
-                "expression": "products.msrp"
-              },
-              {
-                "name": "stock_quantity",
-                "expression": "products.stock_quantity"
-              },
-              {
-                "name": "is_available",
-                "expression": "products.is_available"
-              },
-              {
-                "name": "status",
-                "expression": "products.status"
-              },
-              {
-                "name": "is_active",
-                "expression": "products.is_active"
-              },
-              {
-                "name": "created_at",
-                "expression": "products.created_at"
-              },
-              {
-                "name": "updated_at",
-                "expression": "products.updated_at"
-              },
-              {
-                "name": "order_year",
-                "expression": "YEAR(orders.created_at)"
-              },
-              {
-                "name": "order_month",
-                "expression": "MONTH(orders.created_at)"
-              },
-              {
-                "name": "country_code",
-                "expression": "UPPER(customers.country)"
+                "function": "count",
+                "column": "customers.id",
+                "alias": "unique_customers",
+                "distinct": true
               }
             ],
             "output_columns": [
               {
-                "name": "id",
-                "expression": "orders.id"
+                "name": "order_year"
               },
               {
-                "name": "order_id",
-                "expression": "orders.order_id"
+                "name": "order_month"
               },
               {
-                "name": "user_id",
-                "expression": "orders.user_id"
-              },
-              {
-                "name": "customer_id",
-                "expression": "orders.customer_id"
-              },
-              {
-                "name": "product_id",
-                "expression": "orders.product_id"
-              },
-              {
-                "name": "status",
-                "expression": "orders.status"
-              },
-              {
-                "name": "amount",
-                "expression": "orders.amount"
-              },
-              {
-                "name": "total",
-                "expression": "orders.total"
-              },
-              {
-                "name": "subtotal",
-                "expression": "orders.subtotal"
-              },
-              {
-                "name": "tax",
-                "expression": "orders.tax"
-              },
-              {
-                "name": "discount",
-                "expression": "orders.discount"
-              },
-              {
-                "name": "shipping",
-                "expression": "orders.shipping"
-              },
-              {
-                "name": "region",
-                "expression": "orders.region"
-              },
-              {
-                "name": "country",
-                "expression": "orders.country"
-              },
-              {
-                "name": "created_at",
-                "expression": "orders.created_at"
-              },
-              {
-                "name": "updated_at",
-                "expression": "orders.updated_at"
-              },
-              {
-                "name": "order_date",
-                "expression": "orders.order_date"
-              },
-              {
-                "name": "shipped_date",
-                "expression": "orders.shipped_date"
-              },
-              {
-                "name": "delivered_date",
-                "expression": "orders.delivered_date"
-              },
-              {
-                "name": "estimated_delivery",
-                "expression": "orders.estimated_delivery"
-              },
-              {
-                "name": "payment_method",
-                "expression": "orders.payment_method"
-              },
-              {
-                "name": "payment_status",
-                "expression": "orders.payment_status"
-              },
-              {
-                "name": "id",
-                "expression": "customers.id"
-              },
-              {
-                "name": "customer_id",
-                "expression": "customers.customer_id"
-              },
-              {
-                "name": "name",
-                "expression": "customers.name"
-              },
-              {
-                "name": "email",
-                "expression": "customers.email"
-              },
-              {
-                "name": "phone",
-                "expression": "customers.phone"
-              },
-              {
-                "name": "company",
-                "expression": "customers.company"
-              },
-              {
-                "name": "country",
-                "expression": "customers.country"
-              },
-              {
-                "name": "region",
-                "expression": "customers.region"
-              },
-              {
-                "name": "city",
-                "expression": "customers.city"
-              },
-              {
-                "name": "address",
-                "expression": "customers.address"
-              },
-              {
-                "name": "status",
-                "expression": "customers.status"
-              },
-              {
-                "name": "is_active",
-                "expression": "customers.is_active"
-              },
-              {
-                "name": "tier",
-                "expression": "customers.tier"
-              },
-              {
-                "name": "lifetime_value",
-                "expression": "customers.lifetime_value"
-              },
-              {
-                "name": "total_orders",
-                "expression": "customers.total_orders"
-              },
-              {
-                "name": "created_at",
-                "expression": "customers.created_at"
-              },
-              {
-                "name": "updated_at",
-                "expression": "customers.updated_at"
-              },
-              {
-                "name": "signup_date",
-                "expression": "customers.signup_date"
-              },
-              {
-                "name": "first_order_date",
-                "expression": "customers.first_order_date"
-              },
-              {
-                "name": "last_order_date",
-                "expression": "customers.last_order_date"
-              },
-              {
-                "name": "internal_id",
-                "expression": "customers.internal_id"
-              },
-              {
-                "name": "id",
-                "expression": "products.id"
-              },
-              {
-                "name": "product_id",
-                "expression": "products.product_id"
-              },
-              {
-                "name": "name",
-                "expression": "products.name"
-              },
-              {
-                "name": "description",
-                "expression": "products.description"
-              },
-              {
-                "name": "sku",
-                "expression": "products.sku"
+                "name": "country_code"
               },
               {
                 "name": "category",
-                "expression": "products.category"
+                "source": "products"
               },
               {
-                "name": "subcategory",
-                "expression": "products.subcategory"
+                "name": "total_orders"
               },
               {
-                "name": "brand",
-                "expression": "products.brand"
+                "name": "revenue"
               },
               {
-                "name": "price",
-                "expression": "products.price"
+                "name": "avg_order_value"
               },
               {
-                "name": "cost",
-                "expression": "products.cost"
+                "name": "smallest_order"
               },
               {
-                "name": "sale_price",
-                "expression": "products.sale_price"
+                "name": "largest_order"
               },
               {
-                "name": "msrp",
-                "expression": "products.msrp"
-              },
-              {
-                "name": "stock_quantity",
-                "expression": "products.stock_quantity"
-              },
-              {
-                "name": "is_available",
-                "expression": "products.is_available"
-              },
-              {
-                "name": "status",
-                "expression": "products.status"
-              },
-              {
-                "name": "is_active",
-                "expression": "products.is_active"
-              },
-              {
-                "name": "created_at",
-                "expression": "products.created_at"
-              },
-              {
-                "name": "updated_at",
-                "expression": "products.updated_at"
-              },
-              {
-                "name": "order_year",
-                "expression": "YEAR(orders.created_at)"
-              },
-              {
-                "name": "order_month",
-                "expression": "MONTH(orders.created_at)"
-              },
-              {
-                "name": "country_code",
-                "expression": "UPPER(customers.country)"
+                "name": "unique_customers"
               }
             ]
           }
         ]
       },
       {
-        "name": "__tmp2",
+        "name": null,
         "from": {
           "table": "__tmp1",
           "alias": null,
@@ -2735,129 +2914,12 @@
               "source": "__tmp1"
             },
             {
-              "name": "country_code",
+              "name": "revenue",
               "source": "__tmp1"
-            }
-          ]
-        },
-        "transforms": [
-          {
-            "id": "t0",
-            "type": "group_by",
-            "dimensions": [
-              "order_year",
-              "order_month",
-              "country_code",
-              "category"
-            ],
-            "aggregates": [
-              {
-                "function": "count",
-                "column": "*",
-                "alias": "total_orders"
-              },
-              {
-                "function": "sum",
-                "column": "total",
-                "alias": "revenue"
-              },
-              {
-                "function": "avg",
-                "column": "total",
-                "alias": "avg_order_value"
-              },
-              {
-                "function": "min",
-                "column": "total",
-                "alias": "smallest_order"
-              },
-              {
-                "function": "max",
-                "column": "total",
-                "alias": "largest_order"
-              },
-              {
-                "function": "count",
-                "column": "DISTINCT customers.id",
-                "alias": "unique_customers"
-              }
-            ],
-            "output_columns": [
-              {
-                "name": "order_year",
-                "source": "__tmp1"
-              },
-              {
-                "name": "order_month",
-                "source": "__tmp1"
-              },
-              {
-                "name": "country_code",
-                "source": "__tmp1"
-              },
-              {
-                "name": "category",
-                "source": "products"
-              },
-              {
-                "name": "total_orders",
-                "function": "count",
-                "source_column": "*"
-              },
-              {
-                "name": "revenue",
-                "function": "sum",
-                "source_column": "total"
-              },
-              {
-                "name": "avg_order_value",
-                "function": "avg",
-                "source_column": "total"
-              },
-              {
-                "name": "smallest_order",
-                "function": "min",
-                "source_column": "total"
-              },
-              {
-                "name": "largest_order",
-                "function": "max",
-                "source_column": "total"
-              },
-              {
-                "name": "unique_customers",
-                "function": "count",
-                "source_column": "DISTINCT customers.id"
-              }
-            ]
-          }
-        ]
-      },
-      {
-        "name": null,
-        "from": {
-          "table": "__tmp2",
-          "alias": null,
-          "output_columns": [
-            {
-              "name": "*",
-              "source": "__tmp2"
             },
             {
               "name": "total_orders",
-              "source": "__tmp2"
-            },
-            {
-              "name": "revenue",
-              "source": "__tmp2"
-            },
-            {
-              "name": "order_year",
-              "source": "__tmp2"
-            },
-            {
-              "name": "order_month",
-              "source": "__tmp2"
+              "source": "__tmp1"
             }
           ]
         },
@@ -2874,7 +2936,7 @@
                 "left": {
                   "type": "column",
                   "name": "total_orders",
-                  "table": "__tmp2"
+                  "data_type": "UNKNOWN"
                 },
                 "right": {
                   "type": "literal",
@@ -2888,7 +2950,7 @@
                 "left": {
                   "type": "column",
                   "name": "revenue",
-                  "table": "__tmp2"
+                  "data_type": "UNKNOWN"
                 },
                 "right": {
                   "type": "literal",
@@ -2899,61 +2961,25 @@
             },
             "output_columns": [
               {
-                "name": "*",
-                "source": "__tmp2"
-              },
-              {
-                "name": "total_orders",
-                "source": "__tmp2"
-              },
-              {
-                "name": "revenue",
-                "source": "__tmp2"
-              },
-              {
                 "name": "order_year",
-                "source": "__tmp2"
+                "source": "__tmp1"
               },
               {
                 "name": "order_month",
-                "source": "__tmp2"
+                "source": "__tmp1"
+              },
+              {
+                "name": "revenue",
+                "source": "__tmp1"
+              },
+              {
+                "name": "total_orders",
+                "source": "__tmp1"
               }
             ]
           },
           {
             "id": "t1",
-            "type": "select",
-            "columns": [
-              {
-                "name": "*",
-                "expression": "__tmp2.*"
-              },
-              {
-                "name": "*",
-                "expression": "customers.*"
-              },
-              {
-                "name": "*",
-                "expression": "products.*"
-              }
-            ],
-            "output_columns": [
-              {
-                "name": "*",
-                "expression": "__tmp2.*"
-              },
-              {
-                "name": "*",
-                "expression": "customers.*"
-              },
-              {
-                "name": "*",
-                "expression": "products.*"
-              }
-            ]
-          },
-          {
-            "id": "t2",
             "type": "order_by",
             "expressions": [
               {
@@ -2971,35 +2997,43 @@
             ],
             "output_columns": [
               {
-                "name": "*",
-                "expression": "__tmp2.*"
+                "name": "order_year",
+                "source": "__tmp1"
               },
               {
-                "name": "*",
-                "expression": "customers.*"
+                "name": "order_month",
+                "source": "__tmp1"
               },
               {
-                "name": "*",
-                "expression": "products.*"
+                "name": "revenue",
+                "source": "__tmp1"
+              },
+              {
+                "name": "total_orders",
+                "source": "__tmp1"
               }
             ]
           },
           {
-            "id": "t3",
+            "id": "t2",
             "type": "limit",
             "count": 100,
             "output_columns": [
               {
-                "name": "*",
-                "expression": "__tmp2.*"
+                "name": "order_year",
+                "source": "__tmp1"
               },
               {
-                "name": "*",
-                "expression": "customers.*"
+                "name": "order_month",
+                "source": "__tmp1"
               },
               {
-                "name": "*",
-                "expression": "products.*"
+                "name": "revenue",
+                "source": "__tmp1"
+              },
+              {
+                "name": "total_orders",
+                "source": "__tmp1"
               }
             ]
           }
@@ -3019,19 +3053,113 @@
           "alias": null,
           "output_columns": [
             {
-              "name": "created_at",
+              "name": "orders.id",
+              "type": "BIGINT",
               "source": "orders"
             },
             {
-              "name": "total",
+              "name": "orders.order_id",
+              "type": "BIGINT",
               "source": "orders"
             },
             {
-              "name": "customer_id",
+              "name": "orders.user_id",
+              "type": "BIGINT",
               "source": "orders"
             },
             {
-              "name": "status",
+              "name": "orders.customer_id",
+              "type": "BIGINT",
+              "source": "orders"
+            },
+            {
+              "name": "orders.product_id",
+              "type": "BIGINT",
+              "source": "orders"
+            },
+            {
+              "name": "orders.status",
+              "type": "VARCHAR",
+              "source": "orders"
+            },
+            {
+              "name": "orders.amount",
+              "type": "DOUBLE",
+              "source": "orders"
+            },
+            {
+              "name": "orders.total",
+              "type": "DOUBLE",
+              "source": "orders"
+            },
+            {
+              "name": "orders.subtotal",
+              "type": "DOUBLE",
+              "source": "orders"
+            },
+            {
+              "name": "orders.tax",
+              "type": "DOUBLE",
+              "source": "orders"
+            },
+            {
+              "name": "orders.discount",
+              "type": "DOUBLE",
+              "source": "orders"
+            },
+            {
+              "name": "orders.shipping",
+              "type": "DOUBLE",
+              "source": "orders"
+            },
+            {
+              "name": "orders.region",
+              "type": "VARCHAR",
+              "source": "orders"
+            },
+            {
+              "name": "orders.country",
+              "type": "VARCHAR",
+              "source": "orders"
+            },
+            {
+              "name": "orders.created_at",
+              "type": "TIMESTAMP",
+              "source": "orders"
+            },
+            {
+              "name": "orders.updated_at",
+              "type": "TIMESTAMP",
+              "source": "orders"
+            },
+            {
+              "name": "orders.order_date",
+              "type": "DATE",
+              "source": "orders"
+            },
+            {
+              "name": "orders.shipped_date",
+              "type": "DATE",
+              "source": "orders"
+            },
+            {
+              "name": "orders.delivered_date",
+              "type": "DATE",
+              "source": "orders"
+            },
+            {
+              "name": "orders.estimated_delivery",
+              "type": "DATE",
+              "source": "orders"
+            },
+            {
+              "name": "orders.payment_method",
+              "type": "VARCHAR",
+              "source": "orders"
+            },
+            {
+              "name": "orders.payment_status",
+              "type": "VARCHAR",
               "source": "orders"
             }
           ]
@@ -3059,27 +3187,218 @@
             },
             "output_columns": [
               {
-                "name": "created_at",
+                "name": "orders.id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "total",
+                "name": "orders.order_id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "customer_id",
+                "name": "orders.user_id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "status",
+                "name": "orders.customer_id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "country",
+                "name": "orders.product_id",
+                "type": "BIGINT",
+                "source": "orders"
+              },
+              {
+                "name": "orders.status",
+                "type": "VARCHAR",
+                "source": "orders"
+              },
+              {
+                "name": "orders.amount",
+                "type": "DOUBLE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.total",
+                "type": "DOUBLE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.subtotal",
+                "type": "DOUBLE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.tax",
+                "type": "DOUBLE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.discount",
+                "type": "DOUBLE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.shipping",
+                "type": "DOUBLE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.region",
+                "type": "VARCHAR",
+                "source": "orders"
+              },
+              {
+                "name": "orders.country",
+                "type": "VARCHAR",
+                "source": "orders"
+              },
+              {
+                "name": "orders.created_at",
+                "type": "TIMESTAMP",
+                "source": "orders"
+              },
+              {
+                "name": "orders.updated_at",
+                "type": "TIMESTAMP",
+                "source": "orders"
+              },
+              {
+                "name": "orders.order_date",
+                "type": "DATE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.shipped_date",
+                "type": "DATE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.delivered_date",
+                "type": "DATE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.estimated_delivery",
+                "type": "DATE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.payment_method",
+                "type": "VARCHAR",
+                "source": "orders"
+              },
+              {
+                "name": "orders.payment_status",
+                "type": "VARCHAR",
+                "source": "orders"
+              },
+              {
+                "name": "customers.id",
+                "type": "BIGINT",
                 "source": "customers"
               },
               {
-                "name": "id",
+                "name": "customers.customer_id",
+                "type": "BIGINT",
+                "source": "customers"
+              },
+              {
+                "name": "customers.name",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.email",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.phone",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.company",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.country",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.region",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.city",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.address",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.status",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.is_active",
+                "type": "BOOLEAN",
+                "source": "customers"
+              },
+              {
+                "name": "customers.tier",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.lifetime_value",
+                "type": "DOUBLE",
+                "source": "customers"
+              },
+              {
+                "name": "customers.total_orders",
+                "type": "INT",
+                "source": "customers"
+              },
+              {
+                "name": "customers.created_at",
+                "type": "TIMESTAMP",
+                "source": "customers"
+              },
+              {
+                "name": "customers.updated_at",
+                "type": "TIMESTAMP",
+                "source": "customers"
+              },
+              {
+                "name": "customers.signup_date",
+                "type": "DATE",
+                "source": "customers"
+              },
+              {
+                "name": "customers.first_order_date",
+                "type": "DATE",
+                "source": "customers"
+              },
+              {
+                "name": "customers.last_order_date",
+                "type": "DATE",
+                "source": "customers"
+              },
+              {
+                "name": "customers.internal_id",
+                "type": "VARCHAR",
                 "source": "customers"
               }
             ]
@@ -3109,27 +3428,218 @@
             },
             "output_columns": [
               {
-                "name": "created_at",
+                "name": "orders.id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "total",
+                "name": "orders.order_id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "customer_id",
+                "name": "orders.user_id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "status",
+                "name": "orders.customer_id",
+                "type": "BIGINT",
                 "source": "orders"
               },
               {
-                "name": "country",
+                "name": "orders.product_id",
+                "type": "BIGINT",
+                "source": "orders"
+              },
+              {
+                "name": "orders.status",
+                "type": "VARCHAR",
+                "source": "orders"
+              },
+              {
+                "name": "orders.amount",
+                "type": "DOUBLE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.total",
+                "type": "DOUBLE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.subtotal",
+                "type": "DOUBLE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.tax",
+                "type": "DOUBLE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.discount",
+                "type": "DOUBLE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.shipping",
+                "type": "DOUBLE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.region",
+                "type": "VARCHAR",
+                "source": "orders"
+              },
+              {
+                "name": "orders.country",
+                "type": "VARCHAR",
+                "source": "orders"
+              },
+              {
+                "name": "orders.created_at",
+                "type": "TIMESTAMP",
+                "source": "orders"
+              },
+              {
+                "name": "orders.updated_at",
+                "type": "TIMESTAMP",
+                "source": "orders"
+              },
+              {
+                "name": "orders.order_date",
+                "type": "DATE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.shipped_date",
+                "type": "DATE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.delivered_date",
+                "type": "DATE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.estimated_delivery",
+                "type": "DATE",
+                "source": "orders"
+              },
+              {
+                "name": "orders.payment_method",
+                "type": "VARCHAR",
+                "source": "orders"
+              },
+              {
+                "name": "orders.payment_status",
+                "type": "VARCHAR",
+                "source": "orders"
+              },
+              {
+                "name": "customers.id",
+                "type": "BIGINT",
                 "source": "customers"
               },
               {
-                "name": "id",
+                "name": "customers.customer_id",
+                "type": "BIGINT",
+                "source": "customers"
+              },
+              {
+                "name": "customers.name",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.email",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.phone",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.company",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.country",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.region",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.city",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.address",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.status",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.is_active",
+                "type": "BOOLEAN",
+                "source": "customers"
+              },
+              {
+                "name": "customers.tier",
+                "type": "VARCHAR",
+                "source": "customers"
+              },
+              {
+                "name": "customers.lifetime_value",
+                "type": "DOUBLE",
+                "source": "customers"
+              },
+              {
+                "name": "customers.total_orders",
+                "type": "INT",
+                "source": "customers"
+              },
+              {
+                "name": "customers.created_at",
+                "type": "TIMESTAMP",
+                "source": "customers"
+              },
+              {
+                "name": "customers.updated_at",
+                "type": "TIMESTAMP",
+                "source": "customers"
+              },
+              {
+                "name": "customers.signup_date",
+                "type": "DATE",
+                "source": "customers"
+              },
+              {
+                "name": "customers.first_order_date",
+                "type": "DATE",
+                "source": "customers"
+              },
+              {
+                "name": "customers.last_order_date",
+                "type": "DATE",
+                "source": "customers"
+              },
+              {
+                "name": "customers.internal_id",
+                "type": "VARCHAR",
                 "source": "customers"
               }
             ]
@@ -3138,13 +3648,16 @@
             "id": "t2",
             "type": "group_by",
             "dimensions": [
-              "MONTH(orders.created_at)",
-              "country"
+              {
+                "expression": "month(orders.created_at)",
+                "alias": "order_month"
+              },
+              "customers.country"
             ],
             "aggregates": [
               {
                 "function": "sum",
-                "column": "total",
+                "column": "orders.total",
                 "alias": "revenue"
               },
               {
@@ -3154,42 +3667,35 @@
               },
               {
                 "function": "count",
-                "column": "DISTINCT orders.customer_id",
-                "alias": "unique_customers"
+                "column": "orders.customer_id",
+                "alias": "unique_customers",
+                "distinct": true
               },
               {
                 "function": "avg",
-                "column": "total",
+                "column": "orders.total",
                 "alias": "avg_order_value"
               }
             ],
             "output_columns": [
               {
-                "name": "MONTH(orders.created_at)"
+                "name": "order_month"
               },
               {
                 "name": "country",
                 "source": "customers"
               },
               {
-                "name": "revenue",
-                "function": "sum",
-                "source_column": "total"
+                "name": "revenue"
               },
               {
-                "name": "order_count",
-                "function": "count",
-                "source_column": "*"
+                "name": "order_count"
               },
               {
-                "name": "unique_customers",
-                "function": "count",
-                "source_column": "DISTINCT orders.customer_id"
+                "name": "unique_customers"
               },
               {
-                "name": "avg_order_value",
-                "function": "avg",
-                "source_column": "total"
+                "name": "avg_order_value"
               }
             ]
           }
@@ -3202,11 +3708,11 @@
           "alias": null,
           "output_columns": [
             {
-              "name": "*",
+              "name": "order_count",
               "source": "__tmp1"
             },
             {
-              "name": "order_count",
+              "name": "order_month",
               "source": "__tmp1"
             },
             {
@@ -3225,7 +3731,7 @@
               "left": {
                 "type": "column",
                 "name": "order_count",
-                "table": "__tmp1"
+                "data_type": "UNKNOWN"
               },
               "right": {
                 "type": "literal",
@@ -3235,11 +3741,11 @@
             },
             "output_columns": [
               {
-                "name": "*",
+                "name": "order_count",
                 "source": "__tmp1"
               },
               {
-                "name": "order_count",
+                "name": "order_month",
                 "source": "__tmp1"
               },
               {
@@ -3250,34 +3756,10 @@
           },
           {
             "id": "t1",
-            "type": "select",
-            "columns": [
-              {
-                "name": "*",
-                "expression": "__tmp1.*"
-              },
-              {
-                "name": "*",
-                "expression": "customers.*"
-              }
-            ],
-            "output_columns": [
-              {
-                "name": "*",
-                "expression": "__tmp1.*"
-              },
-              {
-                "name": "*",
-                "expression": "customers.*"
-              }
-            ]
-          },
-          {
-            "id": "t2",
             "type": "order_by",
             "expressions": [
               {
-                "column": "",
+                "column": "order_month",
                 "direction": "asc"
               },
               {
@@ -3287,12 +3769,16 @@
             ],
             "output_columns": [
               {
-                "name": "*",
-                "expression": "__tmp1.*"
+                "name": "order_count",
+                "source": "__tmp1"
               },
               {
-                "name": "*",
-                "expression": "customers.*"
+                "name": "order_month",
+                "source": "__tmp1"
+              },
+              {
+                "name": "revenue",
+                "source": "__tmp1"
               }
             ]
           }

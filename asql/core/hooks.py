@@ -1,0 +1,512 @@
+"""The hook records a plugin registers.
+
+- `FunctionDef`: a name that expands to an expression (`days_since(x)`).
+- `StepDef`: a pipeline keyword (`deduplicate by ...`).
+- `OperatorDef`: expression syntax that is not a function call (`x contains y`).
+- `PassDef`: an AST pass, at parse stage or at compile stage.
+- `SpellingDef`: how one node type prints back as ASQL.
+- `SyntaxDef`: a layer around one of the parser's methods.
+- `TableDef`: one entry in one of the parser's lookup tables.
+
+`Setting` (in `asql.core.settings`) is the remaining record; it declares an
+option.
+"""
+
+from __future__ import annotations
+
+import inspect
+import typing as t
+from dataclasses import dataclass, field
+
+from sqlglot import exp
+
+from asql.core.steps import NAME_SLOT, SLOTS
+
+if t.TYPE_CHECKING:
+    from asql.core.context import Context
+    from asql.core.shapes import Shape
+
+# A builder is build(args), or build(args, dialect) when it has a `dialect`
+# parameter. (sqlglot finds out by calling build(args) and retrying with the
+# dialect on a TypeError; the registry hands it wrappers that always take the
+# dialect, so that retry never hides a TypeError raised inside a plugin.)
+Builder = t.Callable[..., t.Any]
+Stage = t.Literal["parse", "compile"]
+
+
+# On a node a function built: the call's argument count was checked against
+# the function's own parameters (see `FunctionDef.checks_arguments`).
+ARGUMENTS_CHECKED_META = "asql_arguments_checked"
+
+
+def arguments_checked(node: exp.Expr) -> exp.Expr:
+    """Mark `node` as built by a function that checked the call's arguments."""
+    node.meta[ARGUMENTS_CHECKED_META] = True
+    return node
+
+
+# On a node a function declared `aggregate=True` built: "call" when the
+# node is one aggregate call, "parts" when it is an expression made of
+# sqlglot aggregates (see `declare_aggregate`).
+AGGREGATE_META = "asql_aggregate"
+
+
+def declare_aggregate(built: exp.Expr, args: t.Sequence[t.Any]) -> exp.Expr:
+    """Mark what a function declared `aggregate=True` built from `args`.
+
+    Decided here, where the arguments can still be told from what the
+    function wrote around them: `exp.Anonymous("MY_AGG", [x])` is one
+    aggregate call whatever `x` is (`my_agg(cost + (from t select max(c)))`
+    has an aggregate in its argument, not in itself), and
+    `(sum(r) - sum(c)) / sum(r)` is an expression whose parts are aggregates.
+    """
+    given = [arg for arg in args if isinstance(arg, exp.Expr)]
+
+    def own(node: exp.Expr) -> t.Iterator[exp.Expr]:
+        # The nodes of `node` the function wrote: not an argument (the node
+        # it was given, or a copy of it), nor anything in one.
+        if any(node is arg or node == arg for arg in given):
+            return
+        yield node
+        for child in node.iter_expressions():
+            yield from own(child)
+
+    made_of_aggregates = any(isinstance(node, exp.AggFunc) for node in own(built))
+    built.meta[AGGREGATE_META] = "parts" if made_of_aggregates else "call"
+    return built
+
+
+def is_declared_aggregate(node: exp.Expr) -> bool:
+    """Whether a function declared `aggregate=True` built `node`, be it one
+    aggregate call or an expression of several (what names it: its call)."""
+    meta = node._meta
+    return bool(meta and meta.get(AGGREGATE_META))
+
+
+def is_aggregate(node: exp.Expr) -> bool:
+    """Whether `node` is an aggregate call: the one answer for every pass.
+
+    It is a sqlglot `AggFunc`, or what a function registered `aggregate=True`
+    built when the function wrote no `AggFunc` of its own
+    (`exp.Anonymous("MY_AGG", ...)`, a warehouse's own aggregate). A declared
+    expansion made of sqlglot aggregates (`(sum(r) - sum(c)) / sum(r)`) is
+    not one aggregate: its parts are, and they are found as such.
+    """
+    if isinstance(node, exp.AggFunc):
+        return True
+    meta = node._meta
+    return meta is not None and meta.get(AGGREGATE_META) == "call"
+
+
+def find_aggregates(node: exp.Expr) -> t.Iterator[exp.Expr]:
+    """The aggregate calls in `node`, itself included (see `is_aggregate`)."""
+    return (found for found in node.walk() if is_aggregate(found))
+
+
+def has_aggregates(node: exp.Expr) -> bool:
+    """Whether there is an aggregate call anywhere in `node`."""
+    return next(find_aggregates(node), None) is not None
+
+
+def aggregate_above(node: exp.Expr, *also: type[exp.Expr]) -> exp.Expr | None:
+    """The nearest ancestor of `node` that is an aggregate call, or one of
+    the classes in `also`."""
+    parent = node.parent
+    while parent is not None:
+        if is_aggregate(parent) or (also and isinstance(parent, also)):
+            return parent
+        parent = parent.parent
+    return None
+
+
+def takes_dialect(build: Builder) -> bool:
+    """Whether a builder has a `dialect` parameter."""
+    try:
+        return "dialect" in inspect.signature(build).parameters
+    except (TypeError, ValueError):  # a builtin without a signature
+        return False
+
+
+@dataclass(frozen=True)
+class FunctionDef:
+    """`name(args)` → expression.
+
+    `build` receives the parsed argument list and returns the node, or None
+    when it has no reading for those arguments (`ERR-ARGUMENTS-REFUSED`;
+    not for a builder that `checks_arguments`, where None is a `return`
+    left out). `parse` replaces argument parsing altogether, for functions
+    with their own argument grammar (`bucket(x, start=0, end=100,
+    width=10)`); it is called after the opening parenthesis has been
+    consumed.
+
+    Besides `name(args)`, a one-argument function can be given two paren-free
+    spellings:
+
+    - `natural`: the name as a prefix word, `sum amount` / `sum of amount`,
+      and as an identifier prefix, `sum_amount`.
+    - `spoken`: the underscores of the name written as spaces,
+      `days since created_at` for `days_since`, and `days_since_created_at`.
+
+    `call=False` registers only those spellings, for a name whose call form
+    sqlglot already parses (`sum`, `count`).
+    """
+
+    name: str
+    build: Builder | None = None
+    parse: t.Callable[[t.Any], exp.Expr | None] | None = None
+    aliases: tuple[str, ...] = ()
+    natural: bool = False
+    spoken: bool = False
+    call: bool = True
+    # The function folds a group of rows into one value. Its name opens an
+    # aggregate block (`group by region (revenue(amount, status))`) and an
+    # unaliased call is named after it. A function whose builder returns a
+    # sqlglot `AggFunc` needs no declaration; this is for one that returns
+    # something else (`exp.Anonymous("SUM", ...)`, an expression of several
+    # aggregates) and for the paren-free spellings in a block (`net amount`).
+    aggregate: bool = False
+    # Target dialect → `build(args, ctx)`, the expansion on that target; the
+    # function's own builder is the one for every other (asql/core/targets.py).
+    targets: t.Mapping[str, t.Callable[..., exp.Expr]] = field(default_factory=dict)
+    # Another registered function this one is a second name for (`total` for
+    # `sum`), when the two cannot share one registration. Descriptive only.
+    alias_of: str | None = None
+    # Tag the built node with the written call so SQL → ASQL and the visual
+    # editor print `name(args)` and not its expansion.
+    remember: bool = False
+    # The builder checks the number of arguments of the call itself (as the
+    # ones `Plugin.function` and `Plugin.macro` make do, against the
+    # function's parameters). The node it returns is then validated for what
+    # that node requires, not against the call: sqlglot would refuse
+    # `revenue(amount, status)` returning a one-argument SUM.
+    checks_arguments: bool = False
+    # One line for editors and generated documentation.
+    doc: str = ""
+    # One runnable ASQL query that uses it, for the same readers.
+    example: str = ""
+    # For an editor that lists functions (`asql/ui_schema.py`): the group it
+    # is filed under ("date", "window", "aggregate", ...), the name shown
+    # (default: the name, underscores as spaces), what each argument is
+    # (`("column", "window_size")`, `"labels?"` for an optional one) and the
+    # type of the result.
+    category: str = ""
+    label: str = ""
+    args: tuple[str, ...] = ()
+    returns: str = ""
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return (self.name, *self.aliases)
+
+
+# The parts of a SELECT a step can say it writes (`StepDef.writes`). What
+# each one is staged after is ASQL's to say: `asql.dialect.staging.STAGE_BEFORE`.
+WRITES: t.Final = frozenset(
+    {
+        "where",
+        "joins",
+        "group",
+        "window",
+        "projection",
+        "having",
+        "qualify",
+        "distinct",
+        "order",
+        "limit",
+        "offset",
+        "source",
+    }
+)
+
+
+# The parts of a stage a step can be found in when a query is written back
+# (`StepDef.slot`): the slots of a SELECT, and the name of the stage.
+STEP_SLOTS: t.Final = (*SLOTS, NAME_SLOT)
+
+
+@dataclass(frozen=True)
+class StepDef:
+    """A pipeline step: `keyword ...` after a source.
+
+    `parse(parser, query)` consumes the step's tokens (the keyword itself is
+    already consumed) and returns the transformed query: the SELECT it was
+    given, another, or a set operation. Anything else, None included, is
+    the plugin's mistake (`ERR-PLUGIN-HOOK-RESULT`): the keyword is consumed
+    by then, so there is nothing left to decline. A word that is not always
+    the step says where it is with `guard` (below).
+
+    How the step is staged against the query built so far:
+
+    - `writes`: the parts of the SELECT the step writes, in the names of
+      `asql.dialect.staging.STAGE_BEFORE` ("source", "where", "joins",
+      "group", "window", "projection", "having", "qualify", "distinct",
+      "order", "limit", "offset"). A step reads the rows of the step before it, so
+      where the SELECT already has something those parts cannot be merged
+      past (a `where` after a `limit`), the query is closed into a stage
+      first and the step gets `select * from` it. `()` for a step that
+      writes none of them, or that stages the query itself
+      (`parser.stage_for`, `parser.close_stage`).
+    - A step without `writes` (None) is given a stage of its own after
+      anything but a join and a `where`
+      (`asql.dialect.staging.undeclared_stage_before`). The ordering of a
+      stage the query reads is not on the SELECT a step is handed (it is
+      written at the compile stage); a step that returns another SELECT
+      keeps it by reading the query it was given as its FROM (and, for a
+      SELECT DISTINCT, holding the key); one that reads it some other way
+      is ERR-ORDER-NOT-KEPT, and one that does not read it at all has no
+      order to keep. `reads_output=False` is its
+      word that it completes the SELECT it follows (staged after an ORDER
+      BY or a DISTINCT only), `after_limit=True` that it may follow a
+      `limit` or `offset`.
+    - `trailing`: the step may also follow a SELECT-first SQL query.
+
+    `token`: the keyword is a SQL keyword token (WHERE, `&`), recognized by
+    token type; without it the keyword is matched as a word.
+
+    A keyword can mean something else too. Two hooks say where it is the
+    step; both are called with the parser standing on the keyword (`_curr`),
+    and neither may consume anything:
+
+    - `guard(parser)`: whether the keyword starts the step here at all. For a
+      token with another meaning (`*` is also multiplication), and for a word
+      that is as good a column name as a step (`rank`, `number`): where the
+      guard says no, the word is read as a name.
+    - `starts_with`: what follows the keyword when it starts its step, as
+      words (`("BY",)`, `("AS",)`) or as a check like `guard`. It is asked
+      where a column of that name could be meant just as well, which is
+      after a paren-free function: `max sample` is `max(sample)`, and
+      `max price sample 10` a step. Without it the step is taken to start
+      with an operand (`extend total * 2 as double`).
+
+    `followed_by("BY")` makes a check from words.
+
+    How the step is written back, as ASQL text and as the visual editor's
+    JSON (`asql.core.steps` has the model: a stage, its slots, and how the
+    step of each slot is found):
+
+    - `print(stage, node, writer)`: the step as ASQL, one string or a list
+      of lines; None to leave the node to another step. `writer.sql(x)`
+      prints an expression. Without it the step is written as the text it
+      was parsed from, and refused (`ERR-STEP-NOT-WRITTEN`) where that text
+      would not say all that is there.
+    - `to_json(stage, node, writer)`: the step as transforms of the visual
+      JSON, one dict or a list; None when the form has none for what is
+      there. Without it the JSON carries the `print`ed text in a `raw`
+      transform, which reads back as it is.
+    - `json` and `from_json(transform, reader)`: the transform type this
+      step reads back, and the ASQL text for one.
+    - `slot`: the part of a stage the step's result is found in when
+      nothing says which step wrote it (SQL read from another dialect):
+      one of `asql.core.steps.SLOTS` ("where", "joins", "expressions" for
+      the projection, ...) or "name", or several. Any other name is
+      refused.
+      With `recognise(stage, node)`, the step is asked whether what is
+      there is its own; without, it is the slot's own step (`where` for a
+      WHERE), and a registry holds one such step per slot.
+    - `shape`: parsing, `print` and the JSON from one description, for a
+      step that is words and operands in a fixed order
+      (`asql.core.shapes`). `parse(parser, query, **operands)` then only
+      builds the query.
+    """
+
+    keyword: str
+    parse: t.Callable[[t.Any, t.Any], t.Any]
+    writes: tuple[str, ...] | None = None
+
+    def __post_init__(self) -> None:
+        writes: t.Any = self.writes
+        # A str would be read as its letters.
+        if writes is not None and (
+            isinstance(writes, str)
+            or not all(isinstance(part, str) and part in WRITES for part in writes)
+        ):
+            names = ", ".join(repr(name) for name in sorted(WRITES))
+            raise ValueError(
+                f"step {self.keyword.lower()!r}: writes={writes!r} is not a "
+                f"tuple of the parts of a SELECT a step can write: {names}"
+            )
+        # A slot no stage has is a step that is never found when a query is
+        # written back, whatever its `print` hook says.
+        if not all(at in STEP_SLOTS for at in self.slots):
+            names = ", ".join(repr(name) for name in STEP_SLOTS)
+            raise ValueError(
+                f"step {self.keyword.lower()!r}: slot={self.slot!r} is not a "
+                f"part of a stage a step is found in: {names}"
+            )
+
+    reads_output: bool = True
+    after_limit: bool = False
+    trailing: bool = False
+    token: t.Any = None
+    guard: t.Callable[[t.Any], bool] | None = None
+    starts_with: tuple[str, ...] | t.Callable[[t.Any], bool] | None = None
+    # One line for editors and generated documentation.
+    doc: str = ""
+    # One runnable ASQL query that uses it, for the same readers.
+    example: str = ""
+    # False: another spelling of a step that is listed (a symbol for a word),
+    # left out of what the registry describes to those readers.
+    listed: bool = True
+    # Writing the step back (see above).
+    slot: str | tuple[str, ...] | None = None
+    recognise: t.Callable[[t.Any, t.Any], bool] | None = None
+    print: t.Callable[[t.Any, t.Any, t.Any], str | t.Sequence[str] | None] | None = None
+    json: str | None = None
+    to_json: t.Callable[[t.Any, t.Any, t.Any], t.Any] | None = None
+    from_json: t.Callable[[dict[str, t.Any], t.Any], str | t.Sequence[str]] | None = (
+        None
+    )
+
+    # What follows the keyword, when it is words and operands in a fixed
+    # order: `parse` is then called with the operands by name.
+    shape: Shape | None = None
+
+    @property
+    def slots(self) -> tuple[str, ...]:
+        if self.slot is None:
+            return ()
+        return (self.slot,) if isinstance(self.slot, str) else tuple(self.slot)
+
+    @property
+    def written(self) -> bool:
+        """Whether the registration says how the step is written back."""
+        return self.print is not None or self.to_json is not None
+
+
+def followed_by(*words: str) -> t.Callable[[t.Any], bool]:
+    """A step's `guard` or `starts_with` check: these words follow the keyword.
+
+    @plugin.step("score", guard=followed_by("BY"))      # score by points
+    """
+    expected = [word.upper() for word in words]
+
+    def check(parser: t.Any) -> bool:
+        first = parser._index + 1
+        following = parser._tokens[first : first + len(expected)]
+        return [token.text.upper() for token in following] == expected
+
+    return check
+
+
+@dataclass(frozen=True)
+class OperatorDef:
+    """Expression syntax keyed by words, at one precedence level.
+
+    position="infix":  `left WORDS right`, build(left, right)
+    position="prefix": `WORDS operand`,    build(operand)
+
+    `level` is the sqlglot precedence level the operator binds at:
+    "comparison" for infix, "unary" for prefix.
+    """
+
+    words: tuple[str, ...]
+    build: t.Callable[..., exp.Expr]
+    position: t.Literal["infix", "prefix"] = "infix"
+    level: t.Literal["comparison", "unary"] = "comparison"
+    # Target dialect → `build(args, ctx)`, as for a function.
+    targets: t.Mapping[str, t.Callable[..., exp.Expr]] = field(default_factory=dict)
+    # One line for editors and generated documentation.
+    doc: str = ""
+    # One runnable ASQL query that uses it, for the same readers.
+    example: str = ""
+    # The group an editor lists it under ("string"); "words" when not given.
+    category: str = ""
+
+    @property
+    def spelling(self) -> str:
+        return " ".join(self.words).lower()
+
+
+@dataclass(frozen=True)
+class PassDef:
+    """An AST pass: `fn(ast, ctx) -> ast` (returning None keeps `ast`).
+    Given a query it returns a query; a statement that is not one (a
+    `CREATE` written in SQL) may become any expression.
+
+    stage="parse" passes run inside the ASQL parser, with no target dialect,
+    so SQL → ASQL and the visual editor see their effect too. stage="compile"
+    passes run in `asql.transpile()` once the target is known.
+
+    `after` / `before` name passes this one must follow / precede; the runner
+    sorts on them and refuses a cycle. `targets` limits a compile pass to
+    those target dialects; `skip_targets` excludes some.
+    """
+
+    name: str
+    fn: t.Callable[[exp.Expr, Context], exp.Expr | None]
+    stage: Stage = "compile"
+    after: tuple[str, ...] = ()
+    before: tuple[str, ...] = ()
+    targets: tuple[str, ...] = ()
+    skip_targets: tuple[str, ...] = ()
+
+    def applies_to(self, target: str | None) -> bool:
+        if self.targets and target not in self.targets:
+            return False
+        return target not in self.skip_targets
+
+
+@dataclass(frozen=True)
+class SyntaxDef:
+    """A layer around one of the parser's methods: the escape hatch for
+    grammar that is neither a function, a step nor a word operator.
+
+    `fn(parser, parse_next, *args)` is called in place of the method;
+    `parse_next(*args)` continues to the layer below and finally to the
+    parser's own method. Layers apply in registration order, the last
+    registered outermost.
+
+    The method names are sqlglot's (`_parse_unary`, `_parse_bracket`, ...) and
+    are not a stable API across sqlglot releases.
+    """
+
+    method: str
+    fn: t.Callable[..., t.Any]
+    # What the layer lets a query say, in one line, and a query that says
+    # it: for editors and generated documentation. No one can tell from the
+    # method's name.
+    doc: str = ""
+    example: str = ""
+
+
+@dataclass(frozen=True)
+class SpellingDef:
+    """How to print one node type back as ASQL: `fn(node, generator) -> str`,
+    or None to leave the node to the spelling registered for the type before
+    this one, and at last to the default way of printing it. Used wherever
+    ASQL text is written: SQL → ASQL and the text carried in the visual
+    editor's JSON.
+
+    Function calls and word operators need none: their written form is
+    recorded when they are parsed (`asql.core.provenance`).
+    """
+
+    node: type[exp.Expr]
+    fn: t.Callable[[t.Any, t.Any], str | None]
+    # One line and one query, for the same readers as a function's.
+    doc: str = ""
+    example: str = ""
+
+
+# Marks a parser-table entry to delete (see `TableDef`).
+REMOVE: t.Final = object()
+
+
+@dataclass(frozen=True)
+class TableDef:
+    """One entry in one of the parser's lookup tables (`PRIMARY_PARSERS`,
+    `COLUMN_OPERATORS`, ...): set `key` to `value`, or delete it when `value`
+    is `REMOVE`. The second escape hatch, for syntax keyed by a single token.
+    """
+
+    table: str
+    key: t.Any
+    value: t.Any
+
+
+def summary(func: t.Any, doc: str | None = None) -> str:
+    """`doc` if given, else the first line of the function's docstring."""
+    if doc is not None:
+        return doc
+    text = (getattr(func, "__doc__", None) or "").strip()
+    return text.splitlines()[0].strip() if text else ""

@@ -135,6 +135,17 @@ class TestStarColumnOverride(ASQLValidator):
             dialect="bigquery",
         )
 
+    def test_an_override_keeps_the_columns_the_star_leaves_out(self) -> None:
+        """`* except (zz), 100 - val as val` leaves out `zz` and `val`: the
+        override adds to the star's list (it replaced it, dropping `zz`)."""
+        import asql
+
+        for query, excluded in [
+            ("from t select * except (val, zz), 100 - val as val", "val, zz"),
+            ("from t select * except (zz), 100 - val as val", "zz, val"),
+        ]:
+            assert f"EXCLUDE ({excluded})" in asql.transpile(query)[0]
+
     def test_multiple_overrides(self) -> None:
         """Multiple column overrides."""
         # Use bigquery for EXCEPT syntax

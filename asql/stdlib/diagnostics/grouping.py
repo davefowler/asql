@@ -1,0 +1,99 @@
+"""Grouping: `spine`, and `group by` on a pivot."""
+
+from asql.stdlib.diagnostics import plugin
+
+SPINE_UNITS_DO_NOT_NEST = plugin.diagnostic(
+    "ERR-SPINE-UNITS-DO-NOT-NEST",
+    title="Two spine keys truncate one column to units that do not nest",
+    message=(
+        "spine by {unit} and {fine_unit} of the same column: {fine_unit}s do "
+        "not nest in {unit}s"
+    ),
+    fix="Spine by one unit and derive the other in the projection.",
+    doc=(
+        "Two spine keys over the same date column are filled from one series: "
+        "the finer unit is generated and the coarser one is derived from it, "
+        "as a month is from its days. A week can span two months or two "
+        "years, so no single series of weeks gives each month its rows."
+    ),
+)
+
+SPINE_WITH_ROLLUP = plugin.diagnostic(
+    "ERR-SPINE-WITH-ROLLUP",
+    title="`spine` in a `group by` that also has ROLLUP or CUBE",
+    message="spine cannot be combined with ROLLUP or CUBE in one `group by`",
+    fix=(
+        "Fill the gaps in one stage (`spine by ...`) and add the subtotals in the next."
+    ),
+    doc=(
+        "A spine joins the grouped rows to the full list of key values so that "
+        "missing combinations appear with zeros. ROLLUP and CUBE add subtotal "
+        "rows whose keys are NULL, which the join to the spine would drop or "
+        "duplicate."
+    ),
+)
+
+SPINE_OUTSIDE_GROUP_BY = plugin.diagnostic(
+    "ERR-SPINE-OUTSIDE-GROUP-BY",
+    title="`spine(...)` used where it is not a grouping key",
+    message=(
+        "spine(...) marks a `group by` key to fill gaps for; it cannot be used "
+        "anywhere else"
+    ),
+    fix=(
+        "Write it as a grouping key, `group by spine(month(created_at)) (...)` "
+        "or `spine by month(created_at) (...)`."
+    ),
+    doc=(
+        "`spine(x)` is not a function with a value: it tells the grouping to "
+        "emit a row for every value of `x`, including those with no data. In a "
+        "`select`, a `where` or an aggregate there is no grouping for it to act "
+        "on."
+    ),
+)
+
+SPINE_NO_SOURCE = plugin.diagnostic(
+    "ERR-SPINE-NO-SOURCE",
+    title="`spine` in a query that reads no table",
+    message="spine needs a source to read its values from, and the query has none",
+    fix="Start the query with `from <table>`.",
+    doc=(
+        "The values a spine fills in come from the query's own source: the "
+        "first and last date in it, or the distinct values of a column. A "
+        "query without a FROM has nothing to read them from."
+    ),
+)
+
+PIVOT_GROUP_KEY_NOT_COLUMN = plugin.diagnostic(
+    "ERR-PIVOT-GROUP-KEY-NOT-COLUMN",
+    title="`group by` after `pivot` has a key that is not a plain column",
+    message="pivot ... group by only accepts plain key columns; got {keys}",
+    fix=(
+        "Compute the expression under a name in a step before the pivot, and "
+        "group by that name."
+    ),
+    doc=(
+        "A `group by` after a pivot names the columns that stay as rows; ASQL "
+        "compiles it by selecting those columns into the pivot's source. An "
+        "expression has no column in that source to select."
+    ),
+)
+
+PIVOT_GROUP_WITH_AGGREGATES = plugin.diagnostic(
+    "ERR-PIVOT-GROUP-WITH-AGGREGATES",
+    title="`group by` after `pivot` has its own aggregates or select list",
+    message=(
+        "pivot ... group by cannot be combined with an aggregate block or "
+        "select list; the pivot's aggregate already defines the values"
+    ),
+    fix=(
+        "Write the keys alone, `pivot ... group by region`, and aggregate "
+        "further in a following step."
+    ),
+    doc=(
+        "In `pivot sum(amount) by status ... group by region` the pivot "
+        "computes one value per region and status. A second set of aggregates "
+        "on the same `group by` would have to be computed over the pivoted "
+        "rows, which is a different query."
+    ),
+)

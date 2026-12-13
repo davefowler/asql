@@ -418,14 +418,17 @@ class TestFanoutProtection(ASQLValidator):
         )
         assert "__fanout_sum_quantity_1" not in sql
 
-    def test_having_on_many_side_skips_rewrite(self) -> None:
+    def test_having_aggregate_on_many_side_is_preaggregated(self) -> None:
+        """Was `..._skips_rewrite`: an aggregate in HAVING was read as a use of
+        raw order_items rows. It crosses the pre-aggregation like any other
+        (audit 2026-11-30, P13)."""
         settings = CompileSettings(
             schema=_fanout_schema(),
             fanout_protection=True,
             include_transpilation_comments=False,
         )
 
-        sql = self.validate_contains(
+        self.validate_contains(
             """
             from orders
               & order_items on orders.order_id = order_items.order_id
@@ -434,10 +437,10 @@ class TestFanoutProtection(ASQLValidator):
               )
               having sum(order_items.quantity) > 1
             """,
-            "SUM(order_items.quantity)",
+            "SUM(order_items.__fanout_sum_quantity_1) AS quantity",
+            "HAVING SUM(order_items.__fanout_sum_quantity_2) > 1",
             settings=settings,
         )
-        assert "__fanout_sum_quantity_1" not in sql
 
 
 class TestFanoutRiskDiagnostics(ASQLValidator):
@@ -483,8 +486,10 @@ class TestFanoutRiskDiagnostics(ASQLValidator):
             settings=self._settings(),
         )
 
-    def test_reverse_direction_with_having_still_warns(self) -> None:
-        sql = self.validate_contains(
+    def test_reverse_direction_with_having_is_reaggregated(self) -> None:
+        """Was `..._still_warns`: the inflated sum compiled with a comment.
+        HAVING stays on the outer stage (audit 2026-11-30, P14)."""
+        self.validate_contains(
             """
             from order_items
               & orders on order_items.order_id = orders.order_id
@@ -493,13 +498,16 @@ class TestFanoutRiskDiagnostics(ASQLValidator):
               )
               having sum(orders.shipping_cost) > 1
             """,
-            "ASQL fanout warning: order_items fans out orders",
+            "re-aggregated through order_items.order_id",
+            "HAVING SUM(__fanout_one_shipping_cost_2) > 1",
             settings=self._settings(),
         )
-        assert "__fanout_" not in sql
 
-    def test_reverse_direction_count_distinct_still_warns(self) -> None:
-        sql = self.validate_contains(
+    def test_reverse_direction_count_distinct_is_reaggregated(self) -> None:
+        """Was `..._still_warns`: the inflated sum compiled with a comment.
+        A DISTINCT aggregate of the one side is applied to the captured
+        values (audit 2026-11-30, P14)."""
+        self.validate_contains(
             """
             from order_items
               & orders on order_items.order_id = orders.order_id
@@ -508,10 +516,10 @@ class TestFanoutRiskDiagnostics(ASQLValidator):
                 count(distinct orders.shipping_cost) as distinct_costs
               )
             """,
-            "ASQL fanout warning: order_items fans out orders",
+            "SUM(__fanout_one_shipping_cost_1) AS shipping",
+            "COUNT(DISTINCT __fanout_one_shipping_cost_2) AS distinct_costs",
             settings=self._settings(),
         )
-        assert "__fanout_" not in sql
 
     def test_join_as_filter_collapses_to_distinct_keys(self) -> None:
         sql = self.validate_contains(
@@ -856,9 +864,12 @@ class TestSqlStyleOuterJoins:
             )
             assert self._rows(sql) == expected, side
 
-    def test_reverse_outer_join_is_not_stage2_rewritten(self) -> None:
-        """From the many side, an outer join's unmatched one-side rows would share
-        a NULL key in stage 2 and collapse; the rewrite is skipped and warns."""
+    def test_reverse_outer_join_is_reaggregated_by_the_one_side_key(self) -> None:
+        """Was `..._is_not_stage2_rewritten`, which compared the output with the
+        raw join, i.e. pinned the inflated sums (audit 2026-11-30, P14). From
+        the many side, an outer join's unmatched one-side rows would share a
+        NULL foreign key in stage 2, so the stage is keyed by the one side's
+        column; the result is each order's cost counted once."""
         from asql import transpile
 
         asql_queries = {
@@ -881,13 +892,13 @@ class TestSqlStyleOuterJoins:
         }
         for side, query in {**asql_queries, **sql_queries}.items():
             sql = transpile(query, schema=_fanout_schema(), fanout_protection=True)[0]
-            assert "__fanout_stage2" not in sql, side
-            assert "ASQL fanout warning" in sql, side
+            assert "__fanout_stage2" in sql, side
             sql_side = {"?&": "right", "?&?": "full"}.get(side, side)
             sql_side = sql_side.removeprefix("sql-")
-            raw = (
-                "select o.customer_id, sum(o.shipping_cost) from order_items i "
+            once_per_order = (
+                "select o.customer_id, sum(o.shipping_cost) from "
+                "(select distinct order_id from order_items) i "
                 f"{sql_side} join orders o on i.order_id = o.order_id "
                 "group by o.customer_id"
             )
-            assert self._rows(sql) == self._rows(raw), side
+            assert self._rows(sql) == self._rows(once_per_order), side

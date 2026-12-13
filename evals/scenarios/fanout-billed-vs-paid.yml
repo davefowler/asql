@@ -1,0 +1,26 @@
+id: fanout-billed-vs-paid
+tags: [fanout, chasm-trap, join, left-join, group-by]
+task: >
+  For every order: the amount billed (the sum over its lines of quantity
+  times unit price) and the amount received (the sum of its payments, 0 for
+  an order with no payment). An order has several lines and can have several
+  payments. Columns: order id, billed, received.
+reference:
+  sql: |
+    SELECT o.id, b.billed, COALESCE(p.received, 0) AS received
+    FROM orders AS o
+    LEFT JOIN (
+      SELECT order_id, SUM(quantity * unit_price) AS billed
+      FROM order_items GROUP BY order_id
+    ) AS b ON b.order_id = o.id
+    LEFT JOIN (
+      SELECT order_id, SUM(amount) AS received FROM payments GROUP BY order_id
+    ) AS p ON p.order_id = o.id
+solution: |
+  from orders
+    &? order_items
+    &? payments
+    group by orders.id (
+      sum(order_items.quantity * order_items.unit_price) as billed,
+      sum(payments.amount) ?? 0 as received
+    )

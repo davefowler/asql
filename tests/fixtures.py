@@ -34,37 +34,15 @@ def transpile(
         SQL string for target dialect
     """
     import asql
-    from asql.config import CompileSettings
     from asql.errors import ASQLSyntaxError
 
     if not query or not query.strip():
         raise ASQLSyntaxError("Empty query")
 
-    # Convert CompileSettings to kwargs
+    # What the settings object holds that is not a default, as kwargs
     if settings is not None:
-        defaults = CompileSettings()
-        if settings.schema is not None:
-            kwargs.setdefault("schema", settings.schema)
-        if settings.week_start != defaults.week_start:
-            kwargs.setdefault("week_start", settings.week_start)
-        if settings.relative_date_type != defaults.relative_date_type:
-            kwargs.setdefault("relative_date_type", settings.relative_date_type)
-        if settings.alias_template:
-            kwargs.setdefault("alias_template", settings.alias_template)
-        if settings.alias_prefixes:
-            kwargs.setdefault("alias_prefixes", settings.alias_prefixes)
-        if settings.alias_templates:
-            kwargs.setdefault("alias_templates", settings.alias_templates)
-        if settings.infer_join_keys:
-            kwargs.setdefault("infer_join_keys", settings.infer_join_keys)
-        # Always forward booleans so an explicit False overrides the dialect default
-        kwargs.setdefault("fanout_protection", settings.fanout_protection)
-        kwargs.setdefault(
-            "include_transpilation_comments",
-            settings.include_transpilation_comments,
-        )
-        # Always pass passthrough_comments if it's set (handles False explicitly)
-        kwargs.setdefault("passthrough_comments", settings.passthrough_comments)
+        for name, value in settings.given().items():
+            kwargs.setdefault(name, value)
 
     try:
         # Use asql.transpile() for full pipeline (including dialect-aware transforms)

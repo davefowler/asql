@@ -211,12 +211,12 @@ class TestCastTranspilation:
         assert "value::int" in asql.lower() or "value::integer" in asql.lower()
 
     def test_transpile_try_cast(self) -> None:
-        """TRY_CAST should also use :: syntax (ASQL doesn't distinguish)."""
+        """TRY_CAST stays TRY_CAST: `::` is a cast that fails on bad input."""
         # TRY_CAST is dialect-specific, test with BigQuery syntax
         sql = "SELECT SAFE_CAST(value AS INT64) FROM data"
         asql = sqlglot.transpile(sql, read="bigquery", write="asql")[0]
-        # Should use :: syntax regardless of safe/try prefix
-        assert "::" in asql
+        assert "TRY_CAST(value AS BIGINT)" in asql
+        assert "::" not in asql
 
     def test_transpile_multiple_casts(self) -> None:
         """Multiple CASTs in one query."""

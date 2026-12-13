@@ -40,7 +40,7 @@ from orders
 
 ## Part 1: Configurable Style Settings
 
-These settings are controlled by `StyleConfig` in `asql/config.py` and affect output formatting when generating ASQL via `sqlglot.transpile(..., write='asql')`.
+These are the `style` settings declared in `asql/stdlib/settings.py` (`StyleConfig` in `asql/config.py` reads them from there, as does `style:` in `asql.config.yaml`). They affect output formatting when generating ASQL via `sqlglot.transpile(..., write='asql')`.
 
 ### Equality Operator
 
@@ -626,16 +626,15 @@ select sum(amount) over (order by date rows unbounded preceding) as cumulative
 ### Max/Min: `max()`/`min()` over `greatest()`/`least()`
 
 **Preferred**: `max()`, `min()` for multiple values
-**Alternative**: `greatest()`, `least()` (SQL style, also accepted)
+**SQL's own**: `greatest()`, `least()` are passed to the database, whose rule for NULL they follow
 
 ```asql
 -- Preferred
 select max(price1, price2, price3) as highest_price
 select min(start_date, end_date) as earliest_date
 
--- Also works (SQL style)
+-- SQL's function, with no rule of ASQL's: NULL for a NULL argument on MySQL, BigQuery and Oracle
 select greatest(price1, price2, price3) as highest_price
-select least(start_date, end_date) as earliest_date
 ```
 
 **Rationale**: `max()` and `min()` are more intuitive and consistent with aggregation functions.
@@ -708,7 +707,7 @@ where delivery_date = DATEADD(day, 3, order_date)
 | **FK traversal** | `.owner.name` | Explicit joins | Leverages conventions |
 | **Date literals** | `@2025-01-10` | `"2025-01-10"` | Clearer type |
 | **Window helpers** | `prior()`, `running_sum()` | `LAG()`, `SUM() OVER()` | More concise |
-| **Max/Min** | `max()`, `min()` | `greatest()`, `least()` | More intuitive |
+| **Max/Min** | `max()`, `min()` | `greatest()`, `least()` | Ignore NULL on every database |
 | **Column ops** | `except`, `rename` | Explicit SELECT | More concise |
 | **Date arithmetic** | `+ 7 days` | `DATEADD()`, `INTERVAL` | More readable |
 | **Function shorthand** | `sum_amount` (no alias) / `sum amount` or `sum(amount)` (with alias) | All equivalent | Underscore preferred when not aliasing |
@@ -738,6 +737,6 @@ This style guide applies to **documentation and examples**. In practice:
 
 ## Related Documentation
 
-- [Configuration System](https://github.com/davefowler/asql/blob/main/asql/config.py) - StyleConfig implementation
+- [Settings](https://github.com/davefowler/asql/blob/main/asql/stdlib/settings.py) - where every setting is declared; [`asql/config.py`](https://github.com/davefowler/asql/blob/main/asql/config.py) reads the config file against them
 - [Language Specification](spec.md) - Full ASQL syntax reference
 - [Quick Start](quick_start.md) - Getting started with ASQL

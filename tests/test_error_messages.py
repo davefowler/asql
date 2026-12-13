@@ -52,3 +52,15 @@ class TestErrorMessages:
             transpile('from users where status == "active')
         # Any error is acceptable - the query is clearly invalid
         assert exc_info.value is not None
+
+
+@pytest.mark.parametrize("call", ["uniq(id, name)", "uniq()"])
+def test_uniq_takes_one_column_and_drops_none(call):
+    """`uniq(id, name)` used to compile to COUNT(DISTINCT id)."""
+    import asql
+    from asql.errors import ASQLError
+
+    with pytest.raises(ASQLError) as raised:
+        asql.compile(f"from users group by country ( {call} as n )")
+    assert raised.value.code == "ERR-ARGUMENT-COUNT"
+    assert "uniq() takes 1 argument (column)" in str(raised.value)

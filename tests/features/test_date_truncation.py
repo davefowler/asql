@@ -15,7 +15,7 @@ import sqlglot
 
 import asql
 from asql.dialect import ASQL
-from asql.errors import ASQLCompilationError
+from asql.errors import ASQLCompilationError, ASQLError
 
 DIALECTS = ("duckdb", "postgres", "snowflake", "bigquery")
 
@@ -349,7 +349,7 @@ def test_kwarg_week_start_unknown_raises() -> None:
 
 
 def test_set_week_start_unknown_raises() -> None:
-    with pytest.raises(ValueError, match="week_start"):
+    with pytest.raises(ASQLError, match="ERR-SETTING-VALUE.*week_start"):
         _sql(
             "SET week_start = 'tuesday';\nfrom orders select week(created_at)", "duckdb"
         )
@@ -370,7 +370,12 @@ def _extract_sql(part: str, column: str, dialect: str) -> str:
     [
         ("day of year", dict.fromkeys(DIALECTS, "DAYOFYEAR") | {"postgres": "DOY"}),
         ("day of month", dict.fromkeys(DIALECTS, "DAY")),
-        ("week of year", dict.fromkeys(DIALECTS, "WEEK")),
+        # The ISO week, under the name each dialect has for it.
+        (
+            "week of year",
+            dict.fromkeys(DIALECTS, "WEEK")
+            | {"snowflake": "WEEKISO", "bigquery": "ISOWEEK"},
+        ),
         ("month of year", dict.fromkeys(DIALECTS, "MONTH")),
         ("quarter of year", dict.fromkeys(DIALECTS, "QUARTER")),
     ],

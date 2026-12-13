@@ -8,12 +8,20 @@ import pytest
 
 
 def test_all_functions_have_docstrings() -> None:
-    """Test that all public functions in compiler module have docstrings."""
-    from asql import compiler
+    """Every public function of the pass modules has a docstring."""
+    import importlib
+    import pkgutil
 
-    for name, obj in inspect.getmembers(compiler):
-        if inspect.isfunction(obj) and not name.startswith("_"):
-            assert obj.__doc__ is not None, f"compiler.{name} missing docstring"
+    from asql.stdlib import rewrites, targets
+
+    for package in (rewrites, targets):
+        for info in pkgutil.iter_modules(package.__path__):
+            module = importlib.import_module(f"{package.__name__}.{info.name}")
+            for name, obj in inspect.getmembers(module, inspect.isfunction):
+                if obj.__module__ == module.__name__ and not name.startswith("_"):
+                    assert obj.__doc__ is not None, (
+                        f"{module.__name__}.{name} missing docstring"
+                    )
 
 
 def test_error_classes_exist() -> None:

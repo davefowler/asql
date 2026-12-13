@@ -1,0 +1,12 @@
+id: text-match
+tags: [filter, string-operators]
+task: >
+  Customers whose email address ends in ".test" or whose name contains
+  "Corp". Columns: name, email.
+requires: ['\bends with\b', '\bcontains\b']
+reference:
+  sql: SELECT name, email FROM customers WHERE email LIKE '%.test' OR name LIKE '%Corp%'
+solution: |
+  from customers
+    where email ends with '.test' or name contains 'Corp'
+    select name, email
