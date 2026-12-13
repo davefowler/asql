@@ -459,7 +459,7 @@ class TestRepeatedOperands:
         message = str(raised.value)
         assert f"A difference in months on {write}" in message
         assert reason in message
-        assert "in an earlier step" in message
+        assert raised.value.code == "ERR-TARGET-EVALUATES-TWICE"
 
     @pytest.mark.parametrize("write", REPEATING)
     def test_years_too(self, write: str) -> None:
@@ -782,9 +782,9 @@ class TestNestingIsBounded:
 
     @pytest.mark.parametrize("write", REPEATING)
     def test_three_deep_is_refused(self, write: str) -> None:
-        with pytest.raises(ASQLDialectError, match="in an earlier step") as raised:
+        with pytest.raises(ASQLDialectError, match="inside one another") as raised:
             _compile(self.THREE, write)
-        assert "inside one another" in str(raised.value)
+        assert raised.value.code == "ERR-TARGET-NESTED-DIFFERENCES"
 
     def test_mysql_writes_each_once_at_any_depth(self) -> None:
         assert len(_compile(self.THREE, "mysql")) < 300

@@ -96,14 +96,8 @@ No explicit aliases needed—ASQL generates clean, predictable names automatical
 5. **Same name twice**: when two columns of one `select` would get the same
    name, the argument's table joins it: `sum(orders.amount), sum(refunds.amount)`
    → `sum_orders_amount`, `sum_refunds_amount` (and `# users, # orders` over a
-   join → `num_distinct_users_id`, `num_distinct_orders_id`). A column that is alone keeps the
+   join → `num_users_id`, `num_orders_id`). A column that is alone keeps the
    short name.
-6. **Still the same name**: where the table does not tell two different
-   columns apart (`coalesce(a, 0), coalesce(a, 1)` are both `coalesce_a`),
-   neither gets a name: write `as`. The same expression twice keeps its name.
-7. **What was written**: `days_since(d)` is `days_since_d` and
-   `months_between(e, s)` is `months_between_e_s`, not the `DATEDIFF` they
-   compile to; `datediff(e, s, day)` is `datediff_e_s`.
 
 ---
 

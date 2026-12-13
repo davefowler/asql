@@ -26,7 +26,27 @@ plugin = Plugin("asql.spellings")
 
 # `month of year d`, or EXTRACT(MONTH FROM ...) for anything but a column.
 for _node in EXTRACTION_SPELLINGS:
-    plugin.spelling(_node)(extraction_sql)
+    if _node is not exp.Week:
+        plugin.spelling(_node)(extraction_sql)
+
+
+@plugin.spelling(exp.Week)
+def _week_sql(node: exp.Expr, generator: t.Any) -> str:
+    """MySQL's `WEEK(d, mode)`: mode 3 is the ISO week, which is `week of
+    year d`; without a mode it is that database's week, as its EXTRACT is;
+    any other mode is a numbering ASQL has no spelling for."""
+    mode = node.args.get("mode")
+    if mode is None:
+        return extraction_sql(node, generator)
+    if isinstance(mode, exp.Literal) and mode.name == "3":
+        return extraction_sql(exp.WeekOfYear(this=node.this), generator)
+    raise no_spelling(
+        f"WEEK with the mode {mode.sql(dialect='mysql')}",
+        "Write `week of year d` for the ISO 8601 week (mode 3), or keep "
+        "this query in SQL.",
+        node=node,
+    )
+
 
 # `month(d)`, `week_monday(d)`, ... for DATE_TRUNC.
 plugin.spelling(exp.DateTrunc)(trunc_sql)

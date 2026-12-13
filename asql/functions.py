@@ -122,7 +122,7 @@ def build_extreme(
     def builder(args: list[t.Any]) -> exp.Expr:
         if len(args) > 1:
             largest = of_values(this=args[0], expressions=args[1:], ignore_nulls=True)
-            # Named for what was written: `max_a_b`, not `greatest_a_b`.
+            # What was written: the mark of ASQL's `max`, and its name.
             largest.meta[ALIAS_FUNC_META] = aggregate.sql_names()[0].lower()
             return largest
         return aggregate(this=seq_get(args, 0))
@@ -230,8 +230,8 @@ def build_two_date_diff(args: list[t.Any]) -> exp.DateDiff | None:
         f"`datediff({first.sql(dialect='asql')}, {second.sql(dialect='asql')}, "
         f"{third.sql(dialect='asql')})` names no unit. Write it last "
         "(`datediff(end, start, day)`) or first (`datediff('day', start, "
-        "end)`): second, minute, hour, day, week, month or year for the "
-        "whole units elapsed; quarter, decade, century, millennium, "
+        "end)`): second, minute, hour, day, week, month, quarter or year "
+        "for the whole units elapsed; decade, century, millennium, "
         "millisecond, microsecond and nanosecond are left to the database."
     )
 

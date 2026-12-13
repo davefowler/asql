@@ -184,7 +184,7 @@ order by -sum_amount         -- Reference auto-aliased column directly!
 | `sum(amount)` | `sum_amount` |
 | `avg(price)` | `avg_price` |
 | `count(*)` / `#` | `num` |
-| `# users` (entity count, schema required) | `num_distinct_user_id` |
+| `# users` (entity count, schema required) | `num_user_id` |
 | `month(created_at)` | `month_created_at` |
 | `upper(name)` | `upper_name` |
 

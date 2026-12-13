@@ -328,3 +328,49 @@ TARGET_NO_TIME_ZONES = plugin.diagnostic(
         "query would return other hours on another machine."
     ),
 )
+
+TARGET_EVALUATES_TWICE = plugin.diagnostic(
+    "ERR-TARGET-EVALUATES-TWICE",
+    title="The target's SQL would evaluate a value more than once",
+    message=(
+        "{what} on {target} evaluates each value more than once, and "
+        "`{value}` is {reason}"
+    ),
+    fix=(
+        "Compute it in a step before, under a name, and use the name: "
+        "`select *, {value} as once`, then `once` where `{value}` stood."
+    ),
+    doc=(
+        "Some databases have no function for what ASQL means, and the SQL "
+        "that gives the same answer names a value several times: `max(a, b)` "
+        "on MySQL is `GREATEST(COALESCE(a, b), COALESCE(b, a))`, so that a "
+        "NULL is ignored, and a difference in months compares its two dates "
+        "part by part. A column or `now()` is the same each time. "
+        "`random()`, `uuid()` and a subquery are not: two calls of "
+        "`random()` are two numbers, and the larger of two draws is not "
+        "the draw. ASQL counts the value in the SQL the target is given and "
+        "stops when it stands there more often than in the query. A column "
+        "computed in an earlier step is evaluated once per row."
+    ),
+)
+
+TARGET_NESTED_DIFFERENCES = plugin.diagnostic(
+    "ERR-TARGET-NESTED-DIFFERENCES",
+    title="Date differences inside one another, on a target that spells them out",
+    message=(
+        "Differences in months or years inside one another, {depth} deep: "
+        "on {target} each one writes its values several times, so the SQL "
+        "multiplies at every level"
+    ),
+    fix=(
+        "Compute the inner difference in a step before, under a name: "
+        "`select *, datediff(end_date, start_date, month) as x`, then use `x`."
+    ),
+    doc=(
+        "Where the database has no function that counts whole months, ASQL "
+        "writes the count out from the parts of both dates, naming each "
+        "date some seven times. A month difference whose own argument is a "
+        "month difference is that many times the SQL again; past two "
+        "levels ASQL stops and asks for the inner one as a column."
+    ),
+)

@@ -27,6 +27,7 @@ from sqlglot import exp
 from asql import date_differences, units
 from asql.core.targets import TargetTable
 from asql.errors import ASQLDialectError
+from asql.stdlib.diagnostics.targets import TARGET_NESTED_DIFFERENCES
 from asql.stdlib.targets import written
 
 ELAPSED_SECONDS = {unit.key: unit.seconds for unit in units.UNITS if unit.seconds}
@@ -508,12 +509,8 @@ def _depth(target: str, *operands: exp.Expr) -> int:
         default=0,
     )
     if depth > _MAX_DEPTH:
-        raise ASQLDialectError(
-            f"Differences in months or years inside one another, "
-            f"{depth} deep: on {target} each one writes its values several "
-            "times, so the SQL multiplies at every level. Compute the inner "
-            "difference in an earlier step (`select ..., datediff(end, start, "
-            "month) as x`) and use that column."
+        raise ASQLDialectError.from_code(
+            TARGET_NESTED_DIFFERENCES, depth=depth, target=target
         )
     return depth
 
@@ -546,11 +543,11 @@ def transform_whole_unit_differences(ast: exp.Expr, target: str) -> exp.Expr:
             spelled = whole_units(unit, end, start)
         what = f"A difference in {unit.lower()}s"
         if spelled is None:
-            # The target's own function is the whole-unit count already.
-            if depth:
-                written.repeated(what, target, end, start)
+            # The target's own function is the whole-unit count already,
+            # however sqlglot spells it.
             _native(node)
             node.meta[_DEPTH_META] = depth
+            ast = written.put(ast, node, node, what, target)
             continue
         spelled.meta[_DEPTH_META] = depth
         ast = written.put(ast, node, spelled, what, target)

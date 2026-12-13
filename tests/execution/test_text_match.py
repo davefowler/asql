@@ -249,42 +249,68 @@ PARENTS: dict[str, tuple[str, str, t.Callable[[Truth], t.Any]]] = {
     ),
     "not": ("not {m}", "NOT {m}", lambda m: m if m is None else not m),
 }
-GRID = [(spelling, parent) for spelling in INFIX for parent in PARENTS]
+# `matches` is a function the application registers on SQLite.
+GRID = [
+    (spelling, parent, engine)
+    for spelling in INFIX
+    for parent in PARENTS
+    for engine in ("duckdb", "sqlite")
+    if (spelling, engine) != ("matches", "sqlite")
+]
 
 
-def _duckdb(sql: str) -> list[tuple[t.Any, ...]]:
-    return normalized(run_sql("duckdb", TABLES, sql)[1])
+def _rows(engine: str, query: str) -> list[tuple[t.Any, ...]]:
+    sql = asql.transpile(query, write=engine)[0]
+    return normalized(run_sql(engine, TABLES, sql)[1])
 
 
-@pytest.mark.parametrize(("spelling", "parent"), GRID)
-def test_a_match_under_another_operator_is_printed_as_it_was_read(
-    spelling: str, parent: str
+def _expected(spelling: str, parent: str, engine: str) -> list[tuple[t.Any, ...]]:
+    """What the parent makes of the match, computed from the match alone."""
+    alone = _rows(engine, f"from users select id, part, {INFIX[spelling][0]} as v")
+    over = PARENTS[parent][2]
+    return normalized((i, part, over(_truth(m))) for i, part, m in alone)
+
+
+@pytest.mark.parametrize(("spelling", "parent", "engine"), GRID)
+def test_a_match_written_under_another_operator(
+    spelling: str, parent: str, engine: str
 ) -> None:
-    """ASQL → ASQL → SQL: the printed text has the parentheses the query
-    had, so the match is still what the operator over it applies to."""
-    written, _, expected = PARENTS[parent]
-    match = INFIX[spelling][0]
-    alone = _duckdb(
-        asql.transpile(f"from users select id, part, {match} as v", write="duckdb")[0]
-    )
-    query = f"from users select id, part, {written.format(m=match)} as v"
-    rows = _duckdb(asql.transpile(query, write="duckdb")[0])
-    assert rows == normalized((i, part, expected(_truth(m))) for i, part, m in alone)
+    """Inline, and ASQL → ASQL → SQL: the printed text has the parentheses
+    the query had, so the match is still what the operator applies to."""
+    over = PARENTS[parent][0].format(m=INFIX[spelling][0])
+    query = f"from users select id, part, {over} as v"
+    expected = _expected(spelling, parent, engine)
+    assert _rows(engine, query) == expected
     printed = sqlglot.parse_one(query, read="asql").sql(dialect="asql")
     assert spelling in printed
-    assert _duckdb(asql.transpile(printed, write="duckdb")[0]) == rows
+    assert _rows(engine, printed) == expected
 
 
-@pytest.mark.parametrize(("spelling", "parent"), GRID)
-def test_sql_under_another_operator_is_written_as_asql_that_means_it(
-    spelling: str, parent: str
+@pytest.mark.parametrize(("spelling", "parent", "engine"), GRID)
+def test_a_match_passed_to_a_definition_is_one_operand(
+    spelling: str, parent: str, engine: str
+) -> None:
+    """`def wrap(x) = x between false and true`, called with a match: the
+    definition's body has no parentheses around `x`, and what is written
+    for the match is still one operand of the operator there."""
+    body = PARENTS[parent][0].format(m="x").replace("(x)", "x")
+    query = (
+        f"def wrap(x) = {body}\n"
+        f"from users select id, part, wrap({INFIX[spelling][0]}) as v"
+    )
+    assert _rows(engine, query) == _expected(spelling, parent, engine)
+
+
+@pytest.mark.parametrize(("spelling", "parent", "engine"), GRID)
+def test_a_match_read_from_sql_under_another_operator(
+    spelling: str, parent: str, engine: str
 ) -> None:
     """SQL → ASQL → SQL: a function read from SQL is printed as a call,
-    which needs no parentheses under any operator."""
+    and written for the target as one operand of what stood over it."""
     function = INFIX[spelling][1]
     sql = f"SELECT id, part, {PARENTS[parent][1].format(m=function)} AS v FROM users"
     written = asql.transpile(sql, read="duckdb", write="asql")[0]
-    assert _duckdb(asql.transpile(written, write="duckdb")[0]) == _duckdb(sql)
+    assert _rows(engine, written) == _expected(spelling, parent, engine)
 
 
 def _truth(value: t.Any) -> Truth:

@@ -301,7 +301,7 @@ SHAPES: dict[str, dict[str, dict[str, str]]] = {
         "postgres": {"a matches 'x'": "a ~ 'x'"},
         "presto": {"a matches 'x'": "REGEXP_LIKE(a, 'x')"},
         "redshift": {"a matches 'x'": "a ~ 'x'"},
-        "snowflake": {"a matches 'x'": "(REGEXP_INSTR(a, 'x') > 0)"},
+        "snowflake": {"a matches 'x'": "REGEXP_INSTR(a, 'x') > 0"},
         "spark": {"a matches 'x'": "a RLIKE 'x'"},
         "sqlite": {"a matches 'x'": "a REGEXP 'x'"},
         "trino": {"a matches 'x'": "REGEXP_LIKE(a, 'x')"},

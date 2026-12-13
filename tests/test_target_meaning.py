@@ -12,15 +12,18 @@ from pathlib import Path
 
 import pytest
 import sqlglot
+from sqlglot import exp
 
 import asql
 from asql import units
+from asql.dialect.generator import EXTRACTION_SPELLINGS
 from asql.errors import ASQLCompilationError, ASQLDialectError
 from asql.schema import Schema
 from asql.semantic import load_graph
-from asql.stdlib.targets import scalars
+from asql.stdlib.targets import scalars, written as target_sql
 
 from .execution.engines import normalized, run_sql
+from .test_target_tables import TABLES
 
 
 def _expression(written: str, write: str) -> str:
@@ -67,11 +70,11 @@ def test_day_of_week_is_zero_on_sunday(write: str, expected: str) -> None:
 def test_snowflake_matches_finds_the_pattern_anywhere() -> None:
     # REGEXP_LIKE and RLIKE match the whole text on Snowflake.
     sql = asql.transpile("from t where name matches 'a.c'", write="snowflake")[0]
-    assert sql == "SELECT * FROM t WHERE (REGEXP_INSTR(name, 'a.c') > 0)"
+    assert sql == "SELECT * FROM t WHERE REGEXP_INSTR(name, 'a.c') > 0"
     negated = asql.transpile("from t where not name matches 'a.c'", write="snowflake")[
         0
     ]
-    assert "NOT (REGEXP_INSTR(name, 'a.c') > 0)" in negated
+    assert "NOT REGEXP_INSTR(name, 'a.c') > 0" in negated
 
 
 @pytest.mark.parametrize(
@@ -119,7 +122,7 @@ def test_what_asql_spells_means_the_same_inside_a_definition() -> None:
         ("greatest(a, b)", "GREATEST(a, b)"),
         ("x::INT", "CAST(x AS INT)"),
         # What ASQL spells means one thing.
-        ("a matches 'x'", "(REGEXP_INSTR(a, 'x') > 0)"),
+        ("a matches 'x'", "REGEXP_INSTR(a, 'x') > 0"),
         ("week of year d", "DATE_PART(WEEKISO, d)"),
         ("week_of_year(d)", "DATE_PART(WEEKISO, d)"),
         ("max(a, b)", "GREATEST_IGNORE_NULLS(a, b)"),
@@ -144,98 +147,221 @@ def test_sql_months_between_is_not_written_as_asqls(read: str) -> None:
         asql.transpile("SELECT MONTHS_BETWEEN(a, b) FROM t", read=read, write="asql")
 
 
-def test_default_names_say_what_was_written() -> None:
-    sql = asql.transpile(
-        "from orders group by region (count(distinct user_id), "
-        "first(order_id order by created_at), last(order_id order by created_at), "
-        "sum(distinct amount))",
-        write="duckdb",
-    )[0]
-    names = [column.alias for column in sqlglot.parse_one(sql, read="duckdb").selects]
-    assert names == [
-        "",
-        "num_distinct_user_id",
-        "first_order_id",
-        "last_order_id",
-        "sum_distinct_amount",
-    ]
-    sql = asql.transpile(
-        "from t select max(a, b), min(a, b, c), coalesce(a, b)", write="duckdb"
-    )[0]
-    names = [column.alias for column in sqlglot.parse_one(sql, read="duckdb").selects]
-    assert names == ["max_a_b", "min_a_b_c", "coalesce_a_b"]
+# -- nothing read from SQL is dropped on the way --------------------------------
+
+# The nodes this module's subjects print as ASQL, and what sqlglot's parsers
+# set on them that is a fact about the source dialect, not an argument.
+PRINTED = [
+    exp.Greatest,
+    exp.Least,
+    exp.RegexpLike,
+    exp.Contains,
+    exp.StartsWith,
+    exp.EndsWith,
+    exp.Extract,
+    exp.MonthsBetween,
+    exp.Left,
+    exp.Right,
+    *EXTRACTION_SPELLINGS,
+]
+PARSER_FLAGS = {
+    "ignore_nulls",
+    "full_match",
+    "json_scope",
+    "zero_based",
+    "date_part",
+    "zero_based_dow",
+    "uses_session_timezone",
+    "negative_length_returns_empty",
+}
 
 
-def _names(projections: str) -> list[str]:
-    sql = asql.transpile(f"from t select {projections}", write="duckdb")[0]
-    return [column.alias for column in sqlglot.parse_one(sql, read="duckdb").selects]
+@pytest.mark.parametrize("node", PRINTED, ids=lambda node: node.__name__)
+def test_every_argument_read_from_sql_is_printed_or_refused(
+    node: type[exp.Expr],
+) -> None:
+    """A node with every argument it can hold: each is in the ASQL text, or
+    the node is refused. `WEEK(d, mode)` lost its mode."""
+    names = [name for name in node.arg_types if name not in PARSER_FLAGS]
+    filled = node(
+        **{
+            name: [exp.column(f"c_{name}")]
+            if name == "expressions"
+            else exp.column(f"c_{name}")
+            for name in names
+        }
+    )
+    try:
+        printed = filled.sql(dialect="asql")
+    except ASQLCompilationError as refused:
+        code = refused.code
+    else:
+        assert [name for name in names if f"c_{name}" not in printed] == []
+        return
+    assert code == "ERR-NO-ASQL-SPELLING"
 
 
-def test_a_default_name_has_every_column_argument() -> None:
-    assert _names("datediff(e, s, day), nullif(a, b), left(s, n), round(a, 2)") == [
-        "datediff_e_s",
-        "nullif_a_b",
-        "left_s_n",
-        "round_a",
-    ]
-    # What was written, not the DATEDIFF it is.
-    assert _names("days_since(d), months_between(e, s), days(e - s)") == [
-        "days_since_d",
-        "months_between_e_s",
-        "days_e_s",
-    ]
+@pytest.mark.parametrize(
+    ("sql", "printed"),
+    [
+        # Mode 3 is the ISO week; no mode is MySQL's own week.
+        ("WEEK(d, 3)", "week_of_year(d::DATE)"),
+        ("WEEK(d)", "EXTRACT(WEEK FROM d::DATE)"),
+        ("WEEKOFYEAR(d)", "week_of_year(d::DATE)"),
+    ],
+)
+def test_mysql_week_keeps_its_mode(sql: str, printed: str) -> None:
+    written = asql.transpile(f"SELECT {sql} FROM t", read="mysql", write="asql")[0]
+    assert written == f"from t\nselect {printed}"
 
 
-def test_two_columns_never_share_a_default_name() -> None:
-    # Neither is `coalesce_a`: a later step that wrote it could mean either.
-    assert _names("coalesce(a, 0), coalesce(a, 1), upper(b)") == ["", "", "upper_b"]
-    assert _names("round(a, 1), round(a, 2)") == ["", ""]
-    # A name the query wrote is the query's.
-    assert _names("lower(c) as lower_d, lower(d)") == ["lower_d", ""]
-    # The same expression twice is one column, by either name.
-    assert _names("upper(b), upper(b)") == ["upper_b", "upper_b"]
+@pytest.mark.parametrize("mode", ["0", "1", "5", "m"])
+def test_a_mysql_week_mode_asql_cannot_spell_is_refused(mode: str) -> None:
+    with pytest.raises(ASQLCompilationError) as refused:
+        asql.transpile(f"SELECT WEEK(d, {mode}) FROM t", read="mysql", write="asql")
+    assert refused.value.code == "ERR-NO-ASQL-SPELLING"
 
 
 # -- a value that is not the same twice ----------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("written", "write"),
-    [
-        # COALESCE around each argument writes each one twice.
-        ("max(random(), a)", "mysql"),
-        ("min(a, (from u select max(b)))", "bigquery"),
-        # The suffix is taken by its length, and compared.
-        ("s ends with uuid()::TEXT", "duckdb"),
-        # RIGHT with a count that is not a literal, where there is no RIGHT.
-        ("right(uuid()::TEXT, n)", "sqlite"),
-        ("datediff(d + random(), s, month)", "duckdb"),
-        ("datediff(d + random(), s, month)", "postgres"),
+# One call of each ASQL spelling a target table writes, with `{v}` where a
+# value stands; keyed by the table, so a table added without one fails.
+OPERAND_SLOTS: dict[str, list[str]] = {
+    "`contains`, `starts with` and `ends with`": [
+        "{v} contains b",
+        "a contains {v}",
+        "{v} starts with b",
+        "a starts with {v}",
+        "{v} ends with b",
+        "a ends with {v}",
+        "a iends with {v}",
     ],
+    "A date part or a truncation": [
+        "week of year {v}",
+        "day of week {v}",
+        "day of year {v}",
+        "quarter of year {v}",
+        "month of year {v}",
+        "month({v})",
+        "week({v})",
+        "week_sunday({v})",
+        "quarter({v})",
+    ],
+    "A date difference in whole units": [
+        f"datediff({first}, {second}, {unit})"
+        for unit in ("second", "hour", "day", "week", "month", "quarter", "year")
+        for first, second in (("{v}", "s"), ("e", "{v}"))
+    ]
+    + ["days_since({v})", "months_until({v})"],
+    "`matches`": ["{v} matches 'x'", "a matches {v}"],
+    "`max` and `min` of several values": [
+        "max({v}, a)",
+        "min(a, {v})",
+        "max(a, {v}, b)",
+        "max(max({v}, a), b)",
+    ],
+    "`LEFT` and `RIGHT`": ["{v}[-2:]", "{v}[:2]", "right({v}, n)", "left(s, {v})"],
+}
+UNREPEATABLE = ["random()", "(from u select max(x))"]
+
+
+def _reads_and_writes(target: str, value: str) -> bool:
+    """Whether sqlglot can write `value` for the dialect and read it back:
+    DAX and PRQL are not SQL to read, and its Exasol generator fails on a
+    subquery in a select list."""
+    try:
+        sql = asql.transpile(f"from t select {value} as v", write=target)[0]
+        sqlglot.parse_one(sql, read=target)
+    except ASQLDialectError:
+        raise
+    except Exception:  # noqa: BLE001  (whatever sqlglot raises for it)
+        return False
+    return True
+
+
+EVERY_TARGET = sorted(
+    name for name in sqlglot.Dialect.classes if name not in ("", "asql")
 )
-def test_a_value_that_differs_each_time_is_never_written_twice(
-    written: str, write: str
+COUNTABLE = [
+    (value, target)
+    for value in UNREPEATABLE
+    for target in EVERY_TARGET
+    if _reads_and_writes(target, value)
+]
+
+
+def test_nearly_every_dialect_can_be_counted_in() -> None:
+    left_out = {(v, t) for v in UNREPEATABLE for t in EVERY_TARGET} - set(COUNTABLE)
+    assert {target for _, target in left_out} <= {"dax", "prql", "exasol"}
+
+
+def test_every_table_has_its_spellings_here() -> None:
+    assert set(OPERAND_SLOTS) == set(TABLES)
+
+
+@pytest.mark.parametrize(("value", "target"), COUNTABLE)
+@pytest.mark.parametrize(
+    "spelling", [s for slots in OPERAND_SLOTS.values() for s in slots]
+)
+def test_no_target_evaluates_a_value_twice(
+    spelling: str, value: str, target: str
 ) -> None:
-    with pytest.raises(ASQLDialectError, match="more than once") as refused:
-        asql.transpile(f"from t select {written} as v", write=write)
-    assert "in an earlier step" in str(refused.value)
+    """Every spelling a table writes, on every dialect sqlglot has, with a
+    value that is not the same twice: it stands once in the SQL the target
+    is given, or the query is refused with the code that says why."""
+    query = f"from t select {spelling.format(v=value)} as v"
+    try:
+        sql = asql.transpile(query, write=target)[0]
+    except ASQLDialectError as refused:
+        code = refused.code
+    else:
+        column = sqlglot.parse_one(sql, read=target).selects[0]
+        assert len(target_sql.unrepeatable(column)) == 1, sql
+        return
+    # Or: no entry and no standard form, no time zones and the like.
+    assert code in (
+        "ERR-TARGET-EVALUATES-TWICE",
+        "ERR-TARGET-NOT-COVERED",
+        "ERR-TARGET-UNSUPPORTED",
+    )
 
 
 @pytest.mark.parametrize(
-    ("written", "write"),
+    ("spelling", "target"),
     [
-        ("max(random(), a)", "duckdb"),
-        ("max(random(), a)", "snowflake"),
-        ("s contains uuid()::TEXT", "duckdb"),
-        ("right(uuid()::TEXT, 4)", "sqlite"),
-        ("datediff(d + random(), s, day)", "duckdb"),
-        ("week of year (d + random())", "sqlite"),
+        ("max({v}, a)", "sqlite"),
+        ("max({v}, a)", "mysql"),
+        ("a ends with {v}", "duckdb"),
+        ("datediff({v}, s, month)", "postgres"),
     ],
 )
-def test_it_is_written_where_it_is_written_once(written: str, write: str) -> None:
-    sql = asql.transpile(f"from t select {written} as v", write=write)[0]
-    calls = re.findall(r"\b(?:RANDOM|RAND|UUID|UUID_STRING|GEN_RANDOM_UUID)\(", sql)
-    assert len(calls) == 1, sql
+@pytest.mark.parametrize("value", UNREPEATABLE)
+def test_the_refusal_names_the_value_in_asql_and_its_fix_compiles(
+    spelling: str, target: str, value: str
+) -> None:
+    with pytest.raises(ASQLDialectError) as refused:
+        asql.transpile(f"from t select {spelling.format(v=value)} as v", write=target)
+    assert refused.value.code == "ERR-TARGET-EVALUATES-TWICE"
+    diagnostic = refused.value.diagnostic
+    assert diagnostic is not None
+    named = diagnostic.fields["value"]
+    assert "\n" not in named
+    assert named.startswith(value.split(" ")[0])
+    # What the fix says to write: the value as a column of a step before.
+    assert f"`select *, {named} as once`" in diagnostic.fix
+    fixed = f"from t select *, {named} as once select {spelling.format(v='once')} as v"
+    asql.transpile(fixed, write=target)
+
+
+def test_differences_too_deep_to_spell_out_are_refused_with_a_code() -> None:
+    with pytest.raises(ASQLDialectError) as refused:
+        asql.transpile(
+            "from t select datediff(datediff(datediff(a, b, month), c, month), "
+            "d, month) as v",
+            write="sqlite",
+        )
+    assert refused.value.code == "ERR-TARGET-NESTED-DIFFERENCES"
 
 
 # -- metrics -------------------------------------------------------------------

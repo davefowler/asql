@@ -715,12 +715,26 @@ A `distinct on` sorted by a key PostgreSQL cannot sort by again. PostgreSQL want
 - Message: The rows of `distinct on` are sorted by `{key}`, and PostgreSQL sorts them by the `on` keys first: the rows are sorted again after, by `{key}` read from the rows, where its name could be another column of theirs
 - Fix: Select the key under a name of its own and sort by that (`select ..., t.id as tid order by tid desc distinct on (g)`), or pass `schema=`.
 
+### ERR-TARGET-EVALUATES-TWICE
+
+The target's SQL would evaluate a value more than once. Some databases have no function for what ASQL means, and the SQL that gives the same answer names a value several times: `max(a, b)` on MySQL is `GREATEST(COALESCE(a, b), COALESCE(b, a))`, so that a NULL is ignored, and a difference in months compares its two dates part by part. A column or `now()` is the same each time. `random()`, `uuid()` and a subquery are not: two calls of `random()` are two numbers, and the larger of two draws is not the draw. ASQL counts the value in the SQL the target is given and stops when it stands there more often than in the query. A column computed in an earlier step is evaluated once per row.
+
+- Message: {what} on {target} evaluates each value more than once, and `{value}` is {reason}
+- Fix: Compute it in a step before, under a name, and use the name: `select *, {value} as once`, then `once` where `{value}` stood.
+
 ### ERR-TARGET-INTERVAL-NEEDS-TYPE
 
 An interval added to a value SQLite cannot tell is a date or a timestamp. SQLite has no interval type. `d + 7 days` compiles to `DATE(d, '7 DAY')` when `d` is a date and to `DATETIME(d, '7 DAY')` when it is a timestamp; the first returns a date, so on a timestamp it would drop the time, and the second would add a time to a date. A column says neither, so the cast has to. An interval subtracted from `now()`, as in `created_at >= 7 days ago`, needs none.
 
 - Message: {target} adds an interval with DATE() or DATETIME(), and the type of the value it is added to or subtracted from is not written: DATE() would drop the time of a timestamp
 - Fix: Cast the value: `order_date::date + 7 days` for a date, `created_at::timestamp + 7 days` for a timestamp.
+
+### ERR-TARGET-NESTED-DIFFERENCES
+
+Date differences inside one another, on a target that spells them out. Where the database has no function that counts whole months, ASQL writes the count out from the parts of both dates, naming each date some seven times. A month difference whose own argument is a month difference is that many times the SQL again; past two levels ASQL stops and asks for the inner one as a column.
+
+- Message: Differences in months or years inside one another, {depth} deep: on {target} each one writes its values several times, so the SQL multiplies at every level
+- Fix: Compute the inner difference in a step before, under a name: `select *, datediff(end_date, start_date, month) as x`, then use `x`.
 
 ### ERR-TARGET-NO-ARG-MAX
 

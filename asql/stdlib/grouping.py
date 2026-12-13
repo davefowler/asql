@@ -23,7 +23,6 @@ from asql.dialect.staging import (
     unwrap_spine,
 )
 from asql.errors import ASQLError, ASQLSyntaxError
-from asql.functions import ALIAS_FUNC_META
 from asql.stdlib.diagnostics import syntax as dx
 
 if t.TYPE_CHECKING:
@@ -338,10 +337,7 @@ def ordered_pick(
         return None
     descending = bool(ordered.args.get("desc")) != last
     picker = exp.ArgMax if descending else exp.ArgMin
-    picked = picker(this=value, expression=ordered.this)
-    # Named for what was written: `first_order_id`, not `arg_max_order_id`.
-    picked.meta[ALIAS_FUNC_META] = "last" if last else "first"
-    return picked
+    return picker(this=value, expression=ordered.this)
 
 
 def pipe_group_by(p: ASQLParser, query: exp.Query) -> exp.Query:

@@ -23,11 +23,11 @@ from asql.stdlib.targets import written
 
 # -- max(a, b) / min(a, b) -----------------------------------------------------
 
-Written = t.Callable[[exp.Expr], exp.Expr | None]
+Written = t.Callable[[exp.Expr], exp.Expr]
 
 
-def _as_sqlglot_writes(node: exp.Expr) -> None:
-    return None
+def _as_sqlglot_writes(node: exp.Expr) -> exp.Expr:
+    return node
 
 
 def _each_falls_back(node: exp.Expr) -> exp.Expr:
@@ -65,8 +65,7 @@ def write_extremes(ast: exp.Expr, target: str) -> exp.Expr:
             node.set("ignore_nulls", target == "duckdb")
         elif node.expressions:
             whole = EXTREMES.of(target, node)(node)
-            if whole is not None:
-                ast = written.put(ast, node, whole, EXTREMES.what, target)
+            ast = written.put(ast, node, whole, EXTREMES.what, target)
     return ast
 
 
@@ -89,7 +88,7 @@ def _snowflake_search(node: exp.RegexpLike) -> exp.Expr:
     """REGEXP_LIKE there matches the whole text, as if the pattern stood
     between `^` and `$`; REGEXP_INSTR is the position of a match anywhere."""
     found = exp.func("REGEXP_INSTR", node.this.copy(), node.expression.copy())
-    return exp.paren(exp.GT(this=found, expression=exp.Literal.number(0)))
+    return exp.GT(this=found, expression=exp.Literal.number(0))
 
 
 # How each target says "the pattern is found somewhere in the text". The
@@ -128,8 +127,7 @@ def search_with_regular_expressions(ast: exp.Expr, target: str) -> exp.Expr:
         if not is_matches(node):
             continue
         found = SEARCH.of(target, node)(node)
-        if found is not node:
-            ast = written.put(ast, node, found, "`matches`", target)
+        ast = written.put(ast, node, found, SEARCH.what, target)
     return ast
 
 
@@ -169,6 +167,5 @@ def write_left_and_right(ast: exp.Expr, target: str) -> exp.Expr:
     """`LEFT` and `RIGHT` where the target has neither."""
     for node in list(ast.find_all(exp.Left, exp.Right)):
         shorter = SLICES.of(target, node)(node)
-        if shorter is not None:
-            ast = written.put(ast, node, shorter, SLICES.what, target)
+        ast = written.put(ast, node, shorter, SLICES.what, target)
     return ast

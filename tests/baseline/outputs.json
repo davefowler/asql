@@ -987,7 +987,7 @@
    "SELECT * FROM users WHERE name ~ '^J.*'"
   ],
   "snowflake": [
-   "SELECT * FROM users WHERE (REGEXP_INSTR(name, '^J.*') > 0)"
+   "SELECT * FROM users WHERE REGEXP_INSTR(name, '^J.*') > 0"
   ],
   "bigquery": [
    "SELECT * FROM users WHERE REGEXP_CONTAINS(name, '^J.*')"
@@ -9901,22 +9901,22 @@
  },
  "docs:syntax/dates.md#4": {
   "duckdb": [
-   "SELECT name, email, DATE_SUB('DAY', last_login, CURRENT_TIMESTAMP) AS days_since_last_login FROM users WHERE last_login >= CURRENT_TIMESTAMP - INTERVAL '7' DAY"
+   "SELECT name, email, DATE_SUB('DAY', last_login, CURRENT_TIMESTAMP) FROM users WHERE last_login >= CURRENT_TIMESTAMP - INTERVAL '7' DAY"
   ],
   "postgres": [
-   "SELECT name, email, CAST(TRUNC(CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(last_login AS TIMESTAMP)) AS DOUBLE PRECISION) / 86400) AS BIGINT) AS days_since_last_login FROM users WHERE last_login >= CURRENT_TIMESTAMP - INTERVAL '7 DAY'"
+   "SELECT name, email, CAST(TRUNC(CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(last_login AS TIMESTAMP)) AS DOUBLE PRECISION) / 86400) AS BIGINT) FROM users WHERE last_login >= CURRENT_TIMESTAMP - INTERVAL '7 DAY'"
   ],
   "snowflake": [
-   "SELECT name, email, TRUNC(DATEDIFF(SECOND, last_login, CURRENT_TIMESTAMP()) / 86400) AS days_since_last_login FROM users WHERE last_login >= CURRENT_TIMESTAMP() - INTERVAL '7 DAY'"
+   "SELECT name, email, TRUNC(DATEDIFF(SECOND, last_login, CURRENT_TIMESTAMP()) / 86400) FROM users WHERE last_login >= CURRENT_TIMESTAMP() - INTERVAL '7 DAY'"
   ],
   "bigquery": [
-   "SELECT name, email, DIV(TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), CAST(last_login AS TIMESTAMP), SECOND), 86400) AS days_since_last_login FROM users WHERE last_login >= CURRENT_TIMESTAMP() - INTERVAL '7' DAY"
+   "SELECT name, email, DIV(TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), CAST(last_login AS TIMESTAMP), SECOND), 86400) FROM users WHERE last_login >= CURRENT_TIMESTAMP() - INTERVAL '7' DAY"
   ],
   "mysql": [
-   "SELECT name, email, TIMESTAMPDIFF(DAY, last_login, CURRENT_TIMESTAMP()) AS days_since_last_login FROM users WHERE last_login >= CURRENT_TIMESTAMP() - INTERVAL '7' DAY"
+   "SELECT name, email, TIMESTAMPDIFF(DAY, last_login, CURRENT_TIMESTAMP()) FROM users WHERE last_login >= CURRENT_TIMESTAMP() - INTERVAL '7' DAY"
   ],
   "asql<-duckdb": [
-   "from users\nwhere last_login >= CURRENT_TIMESTAMP() - INTERVAL '7' DAY\nselect name, email, DATE_SUB('DAY', last_login, CURRENT_TIMESTAMP()) AS days_since_last_login"
+   "from users\nwhere last_login >= CURRENT_TIMESTAMP() - INTERVAL '7' DAY\nselect name, email, DATE_SUB('DAY', last_login, CURRENT_TIMESTAMP())"
   ]
  },
  "docs:syntax/definitions.md#1": {

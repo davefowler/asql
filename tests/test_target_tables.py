@@ -22,13 +22,24 @@ from asql.errors import ASQLDialectError
 
 from .target_shapes import SHAPES
 
-TABLES: dict[str, TargetTable[object]] = {
-    value.what: value
+# Each table once, by identity: two modules may hold the same one, and two
+# tables that described themselves alike would still be two.
+_FOUND: dict[int, TargetTable[object]] = {
+    id(value): value
     for name, module in sorted(sys.modules.items())
     if name == "asql" or name.startswith("asql.")
     for value in vars(module).values()
     if isinstance(value, TargetTable)
 }
+TABLES: dict[str, TargetTable[object]] = {
+    table.what: table for table in _FOUND.values()
+}
+
+
+def test_no_two_tables_describe_themselves_alike() -> None:
+    # `what` is the key of the recorded expectations and the subject of
+    # the refusal: one that two tables shared would leave one untested.
+    assert len(TABLES) == len(_FOUND)
 
 
 def _expression(written: str, write: str) -> str:
@@ -86,6 +97,12 @@ def test_the_unlisted_dialect_is_in_no_table() -> None:
         # The standard's EXTRACT has these fields, and AT TIME ZONE.
         ("month of year d", "EXTRACT(MONTH FROM d)"),
         ("day of month d", "EXTRACT(DAY FROM d)"),
+        # A quarter and a day of the year are the same number wherever a
+        # database has the field: sqlglot's EXTRACT for the dialect, as
+        # `extract(dow from d)` is.
+        ("quarter of year d", "CAST(TO_CHAR(d, 'Q') AS INT)"),
+        ("extract(doy from d)", "EXTRACT(DOY FROM d)"),
+        ("extract(dow from d)", "EXTRACT(DOW FROM d)"),
         # A cast is the database's own.
         ("x::INT", "CAST(x AS INT)"),
         ("greatest(a, b)", "GREATEST(a, b)"),
@@ -105,8 +122,6 @@ def test_no_entry_gets_the_standard_form(written: str, expected: str) -> None:
         # No standard form: each database numbers weeks and weekdays its way.
         "week of year d",
         "day of week d",
-        "day of year d",
-        "quarter of year d",
         # The standard has no date difference and no regular expressions
         # any database implements.
         "datediff(e, s, day)",

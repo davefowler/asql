@@ -278,10 +278,8 @@ class TestCountEntityInference(ASQLValidator):
         assert "COUNT(DISTINCT product_id) AS p" in sql
 
     def test_entity_auto_alias_follows_distinct_count_alias(self) -> None:
-        assert "AS num_distinct_user_id" in transpile(
-            "from orders select #(distinct user_id)"
-        )
-        assert "AS num_distinct_user_id" in _t("from orders select # users")
+        assert "AS num_user_id" in transpile("from orders select #(distinct user_id)")
+        assert "AS num_user_id" in _t("from orders select # users")
 
     def test_entity_with_schema_uses_relationship(self) -> None:
         from asql.config import CompileSettings

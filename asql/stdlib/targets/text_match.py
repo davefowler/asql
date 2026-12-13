@@ -25,11 +25,19 @@ that writes them as SQL, and `WAYS` the one table of what each target needs.
   then the standard's, which holds where the database's default collation
   compares case.
 
-Not held, both on SQL Server: it compares by the column's collation too,
-and has no cast that changes it for every column, so under its default
-collation the match ignores case there; and its `LIKE` ignores the trailing
-spaces of the text that is matched (Transact-SQL reference, LIKE, "Pattern
-matching by using LIKE"), so `'ab  ' ends with 'b'` is true there.
+Not held:
+
+- SQL Server compares by the column's collation too, and has no cast that
+  changes it for every column, so under its default collation the match
+  ignores case there.
+- SQL Server's `LIKE` ignores the trailing spaces of the text that is
+  matched (Transact-SQL reference, LIKE, "Pattern matching by using LIKE"),
+  so `'ab  ' ends with 'b'` is true there.
+- Oracle's empty text is NULL, and `'%' || NULL || '%'` is `'%%'` there: a
+  value that is NULL matches every text that is not, where the other
+  targets give NULL. A guard on the value being NULL would make `x
+  contains ''` NULL instead, which is true everywhere else; Oracle cannot
+  tell the two apart.
 """
 
 from __future__ import annotations
@@ -39,7 +47,6 @@ import typing as t
 
 from sqlglot import exp
 
-from asql.core.provenance import origin_of
 from asql.core.targets import TargetTable
 from asql.stdlib.targets import written
 from asql.stdlib.targets.date_parts import types_on_copy
@@ -227,10 +234,5 @@ def write_text_matches(ast: exp.Expr, target: str, schema: t.Any = None) -> exp.
         match = _like(node, text, value, way) or (
             _by_position if way.position else _like_escaped
         )(node, text, value, way)
-        if origin_of(node, "infix") is None:
-            # Written as a call, `contains(a, b)`, it stood where a function
-            # does; the operator stood where a comparison does, and the
-            # query has the parentheses that needs.
-            match = exp.paren(match)
         ast = written.put(ast, node, match, WAYS.what, target)
     return ast

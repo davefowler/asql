@@ -628,9 +628,8 @@ With one argument, `max(x)` and `min(x)` are the aggregates.
 
 `greatest()` and `least()` are SQL's functions and are the database's own: PostgreSQL's ignores NULL, MySQL's and Snowflake's give NULL for a NULL argument. Write `max` and `min` for the same answer everywhere.
 
-An argument that is not the same each time it is evaluated (`max(random(), a)`, a subquery) is refused on the targets where each argument is written twice: compute it in an earlier step.
+An argument that is not the same each time it is evaluated (`max(random(), a)`, a subquery) is refused on the targets where each argument is written twice (`ERR-TARGET-EVALUATES-TWICE`): compute it in an earlier step.
 
-Without an alias the column is named for what was written: `max(a, b)` is `max_a_b`.
 
 ### 4.12 NULL Handling
 
@@ -732,9 +731,7 @@ ASQL automatically generates meaningful column names when functions are used wit
 
 **Pattern rules**:
 - Single-arg functions: `func(col)` → `func_col`
-- Multi-arg functions: `func(a, b)` → `func_a_b` (`coalesce(a, b)` → `coalesce_a_b`). The name is made of the arguments that are columns, in the order written; one that is not has no name to give and is left out (`coalesce(x, 0)` → `coalesce_x`, `coalesce(a + 1, b)` → `coalesce_b`, `round(price, 2)` → `round_price`). With no column among them there is no default name.
-- `distinct` is part of the name: `count(distinct id)` → `num_distinct_id` (so are `uniq(id)` and `## id`, which are the same count), `sum(distinct x)` → `sum_distinct_x`
-- The name is the function written: `first(x order by ...)` → `first_x`, `last(...)` → `last_x`, `max(a, b)` → `max_a_b`
+- Multi-arg functions: `func(a, b)` → `func_a_b`
 - Special cases: `count(*)` → `num`, `row_number()` → `row_num`
 
 **Explicit aliases always win**: If you provide an `as` alias, it overrides the auto-generated name.
@@ -1469,7 +1466,7 @@ month_of_year(created_at)
 quarter_of_year(created_at)
 ```
 
-**The same number on every database.** `week of year` (and `week_of_year(d)`) is the ISO 8601 week: weeks start on Monday and week 1 is the one with the year's first Thursday, so January 1 can be in week 52 or 53 and December 31 in week 1. It does not follow `week_start`, a database's own week numbering (MySQL's `WEEK()`, SQL Server's `DATEPART(week)` and BigQuery's `WEEK` count from Sunday) or a session setting (Snowflake's `WEEK_OF_YEAR_POLICY`): each target gets its ISO form (`EXTRACT(ISOWEEK ...)`, `WEEKISO`, `WEEKOFYEAR`, `DATEPART(ISO_WEEK, ...)`, `TO_CHAR(d, 'IW')`). `day of week` is 0 on Sunday whatever the session's first day is (SQL Server's `DATEFIRST`, Snowflake's `WEEK_START`, Oracle's territory). A dialect with no entry in `asql/stdlib/targets/date_parts.py` gets the SQL standard's `EXTRACT` for the fields the standard has (year, month, day, hour, minute, second) and is refused the week, the quarter and the days of the week and year (`ERR-TARGET-NOT-COVERED`), which every database numbers its own way.
+**The same number on every database.** `week of year` (and `week_of_year(d)`) is the ISO 8601 week: weeks start on Monday and week 1 is the one with the year's first Thursday, so January 1 can be in week 52 or 53 and December 31 in week 1. It does not follow `week_start`, a database's own week numbering (MySQL's `WEEK()`, SQL Server's `DATEPART(week)` and BigQuery's `WEEK` count from Sunday) or a session setting (Snowflake's `WEEK_OF_YEAR_POLICY`): each target gets its ISO form (`EXTRACT(ISOWEEK ...)`, `WEEKISO`, `WEEKOFYEAR`, `DATEPART(ISO_WEEK, ...)`, `TO_CHAR(d, 'IW')`). `day of week` is 0 on Sunday whatever the session's first day is (SQL Server's `DATEFIRST`, Snowflake's `WEEK_START`, Oracle's territory). A dialect with no entry in `asql/stdlib/targets/date_parts.py` gets the SQL standard's `EXTRACT` for the fields the standard has (year, month, day, hour, minute, second) and is refused `week of year` and `day of week` (`ERR-TARGET-NOT-COVERED`), which every database numbers its own way. A quarter or a day of the year is the same number wherever a database has it, and is written as sqlglot writes that dialect's `EXTRACT`.
 
 `EXTRACT(WEEK FROM d)` and `EXTRACT(DOW FROM d)` written as SQL are the database's own week and weekday numbers, passed as they stand. SQL read from a database is written the same way: its `EXTRACT(WEEK ...)`, `DATEPART(week, ...)` and `WEEK()` stay `EXTRACT(WEEK FROM d)`, and only a function that is the ISO week by name (`WEEKOFYEAR`) is written `week of year`. BigQuery's `EXTRACT(WEEK(MONDAY) FROM d)` has no ASQL spelling and is refused.
 

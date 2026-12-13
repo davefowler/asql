@@ -475,9 +475,9 @@ DATES: TargetTable[_Dates] = TargetTable(
     # none, and a start of a month is the same date by any name).
     standard=_Dates(part=_extract()),
 )
-# The fields of the standard's EXTRACT. The week, the day of the week and
-# of the year and the quarter are each database's own, so a target with no
-# entry is refused them.
+# The fields of the standard's EXTRACT. The ISO week and the day of the
+# week counted from Sunday are ASQL's meanings, which a target with no entry
+# is refused; a quarter or a day of the year is its EXTRACT as written.
 _STANDARD_FIELDS = frozenset({"YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND"})
 # The parts that are one number on every database, under whatever name:
 # these are written from the table. Any other EXTRACT (`EXTRACT(WEEK FROM
@@ -532,6 +532,10 @@ def write_date_parts(ast: exp.Expr, target: str) -> exp.Expr:
             if name not in _PARTS and isinstance(node, exp.Extract):
                 continue
             if target not in DATES and name not in _STANDARD_FIELDS:
+                if isinstance(node, exp.Extract):
+                    # A quarter or a day of the year is one number wherever
+                    # a database has the field: its EXTRACT as it stands.
+                    continue
                 raise DATES.refusal(target, node)
             operand = node.args["expression" if name != "WEEK" else "this"]
             spelled = dates.part(name, operand.copy())
@@ -547,6 +551,8 @@ def write_date_parts(ast: exp.Expr, target: str) -> exp.Expr:
                     spelled = exp.paren(exp.Add(this=spelled, expression=_number(1)))
         elif dates.trunc is not None:
             spelled = dates.trunc(*_unit_and_week_start(node), node.this.copy())
-        if spelled is not None:
-            ast = written.put(ast, node, spelled, DATES.what, target)
+        # A part or truncation left as it is is still the target's SQL for
+        # ASQL's spelling, and sqlglot's to write.
+        whole = node if spelled is None else spelled
+        ast = written.put(ast, node, whole, DATES.what, target)
     return ast
