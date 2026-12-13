@@ -30,7 +30,7 @@ from asql.stdlib.rewrites.join_inference import (
 )
 
 if TYPE_CHECKING:
-    from asql.config import CompileSettings
+    from asql.core.settings import CompileSettings
     from asql.schema import Schema
 
 

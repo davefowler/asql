@@ -21,7 +21,7 @@ class TestPhase1PrefixBased:
     def test_custom_prefix_via_set(self):
         """Test custom prefix via SET statement."""
         asql = """
-        SET sum_alias_prefix = 'total';
+        SET alias_prefixes.sum = 'total';
         from orders select sum(amount)
         """
         sql = transpile(asql)
@@ -167,18 +167,6 @@ class TestEdgeCases:
 class TestConfigLoading:
     """Test configuration loading from YAML and SET statements."""
 
-    def test_flat_yaml_format(self):
-        """Test flat YAML format: sum_alias_prefix: 'total'."""
-        config_dict = {
-            "compile": {
-                "sum_alias_prefix": "total",
-                "count_alias_prefix": "num",
-            }
-        }
-        config = ASQLConfig.from_dict(config_dict)
-        assert config.compile.alias_prefixes["sum"] == "total"
-        assert config.compile.alias_prefixes["count"] == "num"
-
     def test_nested_yaml_format(self):
         """Test nested YAML format: alias_prefixes: {sum: 'total'}."""
         config_dict = {
@@ -198,7 +186,7 @@ class TestConfigLoading:
         config_dict = {
             "compile": {
                 "alias_template": "{prefix}_{col}",
-                "count_alias_template": "{prefix}",
+                "alias_templates": {"count": "{prefix}"},
             }
         }
         config = ASQLConfig.from_dict(config_dict)
@@ -208,7 +196,7 @@ class TestConfigLoading:
     def test_set_statement_parsing(self):
         """Test SET statement parsing for alias config."""
         asql = """
-        SET sum_alias_prefix = 'total';
+        SET alias_prefixes.sum = 'total';
         SET alias_template = '{prefix}_{col}';
         from orders select sum(amount)
         """

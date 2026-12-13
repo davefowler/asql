@@ -136,7 +136,7 @@ compile:
 Override settings per-query:
 
 ```asql
-SET sum_alias_prefix = 'total';
+SET alias_prefixes.sum = 'total';
 SET alias_template = '{prefix}_{col}';
 
 from orders
@@ -179,8 +179,8 @@ compile:
 ## Precedence Rules
 
 1. **Explicit alias** — `sum(amount) as total` uses `total`
-2. **Function-specific template** — `count_alias_template: "{prefix}"`
-3. **Function-specific prefix** — `count_alias_prefix: "num"`
+2. **Function-specific template** — `alias_templates: {count: "{prefix}"}`
+3. **Function-specific prefix** — `alias_prefixes: {count: "num"}`
 4. **Default template** — `alias_template: "{prefix}_{col}"`
 5. **Fallback** — Uses function name as prefix
 

@@ -1889,6 +1889,21 @@ from orders
   spine by month(order_date) ( sum(amount) as revenue )
 ```
 
+A setting whose value is a mapping is set one entry at a time, by its path:
+
+```asql
+SET alias_prefixes.count = 'num';
+SET alias_templates.count = '{prefix}';
+
+from orders
+  group by customer_id ( count(*), sum(amount) )
+```
+
+Each `SET` adds its entry to the ones given before. A part of the path may
+be quoted (`SET alias_prefixes."sum" = 'total'`). `SET alias_prefixes = ...`
+(the mapping given one value) and a path into a setting that has no entries
+(`SET week_start.x = ...`) are errors.
+
 **Note**: `set name = <query>` (using `SET` to define a CTE variable) is **not implemented**.
 
 ### 11.2 CTEs via `stash as`
