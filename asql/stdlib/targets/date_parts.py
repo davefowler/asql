@@ -24,6 +24,7 @@ from sqlglot.errors import OptimizeError
 from sqlglot.optimizer.annotate_types import annotate_types
 from sqlglot.optimizer.qualify_columns import qualify_columns
 
+from asql import expressions as own
 from asql.core.targets import TargetTable
 from asql.dialect import ASQL
 from asql.errors import ASQLDialectError
@@ -475,15 +476,11 @@ DATES: TargetTable[_Dates] = TargetTable(
     # none, and a start of a month is the same date by any name).
     standard=_Dates(part=_extract()),
 )
-# The fields of the standard's EXTRACT. The ISO week and the day of the
-# week counted from Sunday are ASQL's meanings, which a target with no entry
-# is refused; a quarter or a day of the year is its EXTRACT as written.
+# The fields of the standard's EXTRACT, which a target with no entry is
+# given. The week, the quarter and the days of the week and of the year are
+# each database's own, and it is refused them. (An `EXTRACT(... FROM d)` the
+# query wrote is not read here: it is the target's own, whatever its field.)
 _STANDARD_FIELDS = frozenset({"YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND"})
-# The parts that are one number on every database, under whatever name:
-# these are written from the table. Any other EXTRACT (`EXTRACT(WEEK FROM
-# d)`, `EXTRACT(DOW FROM d)`) is SQL the query
-# wrote, and is the target's own.
-_PARTS = _STANDARD_FIELDS | {"QUARTER", "DOY", "EPOCH"}
 _TRUNCATIONS = (exp.DateTrunc, exp.TimestampTrunc)
 
 
@@ -498,16 +495,10 @@ def _unit_and_week_start(node: exp.Expr) -> tuple[str, str]:
 def write_date_parts(ast: exp.Expr, target: str) -> exp.Expr:
     """Every date part, truncation and time zone of `ast` as `target`
     writes it (see `DATES`)."""
-    kinds = (
-        exp.Extract,
-        exp.WeekOfYear,
-        exp.DayOfWeek,
-        exp.AtTimeZone,
-        exp.ConvertTimezone,
-    )
-    if ast.find(*kinds, *_TRUNCATIONS) is None:
+    kinds = (own.DatePart, exp.AtTimeZone, exp.ConvertTimezone, *_TRUNCATIONS)
+    if ast.find(*kinds) is None:
         return ast
-    dates = DATES.of(target, ast.find(*kinds, *_TRUNCATIONS))
+    dates = DATES.of(target, ast.find(*kinds))
 
     if dates.trunc is not None:
         # A Sunday week is parsed as a shifted Monday one: written whole,
@@ -518,41 +509,30 @@ def write_date_parts(ast: exp.Expr, target: str) -> exp.Expr:
                 if whole is not None:
                     ast = written.put(ast, paren, whole, DATES.what, target)
 
-    # Innermost first: an operand is written before what holds it copies it.
-    for node in reversed(list(ast.find_all(*kinds, *_TRUNCATIONS))):
+    for node in written.each(ast, *kinds):
         spelled: exp.Expr | None = None
         if isinstance(node, (exp.AtTimeZone, exp.ConvertTimezone)):
             if not dates.zones:
                 raise ASQLDialectError.from_code(
                     TARGET_NO_TIME_ZONES, node=node, target=target
                 )
-        elif isinstance(node, (exp.Extract, exp.WeekOfYear)):
-            # `week of year d` is the ISO week, the part named WEEK here.
-            name = node.name.upper() if isinstance(node, exp.Extract) else "WEEK"
-            if name not in _PARTS and isinstance(node, exp.Extract):
-                continue
-            if target not in DATES and name not in _STANDARD_FIELDS:
-                if isinstance(node, exp.Extract):
-                    # A quarter or a day of the year is one number wherever
-                    # a database has the field: its EXTRACT as it stands.
-                    continue
+        elif isinstance(node, own.DatePart):
+            operand = node.this.copy()
+            if target not in DATES and node.part not in _STANDARD_FIELDS:
                 raise DATES.refusal(target, node)
-            operand = node.args["expression" if name != "WEEK" else "this"]
-            spelled = dates.part(name, operand.copy())
-            if spelled is None and name == "WEEK":
-                spelled = exp.Extract(this=exp.var("WEEK"), expression=operand.copy())
-        elif isinstance(node, exp.DayOfWeek):
-            if target not in DATES:
-                raise DATES.refusal(target, node)
-            if dates.day_of_week is not None:
-                spelled = dates.day_of_week(node.this.copy())
-                if not node.args.get("zero_based"):
-                    # Counted from 1: none of ASQL's own syntax builds it.
-                    spelled = exp.paren(exp.Add(this=spelled, expression=_number(1)))
+            if node.part != "DOW":
+                spelled = dates.part(node.part, operand) or exp.Extract(
+                    this=exp.var(node.part), expression=operand
+                )
+            elif dates.day_of_week is not None:
+                spelled = dates.day_of_week(operand)
+            else:
+                # sqlglot writes each target's own function, adjusted to
+                # count from 0 on Sunday.
+                spelled = exp.DayOfWeek(this=operand, zero_based=True)
         elif dates.trunc is not None:
             spelled = dates.trunc(*_unit_and_week_start(node), node.this.copy())
-        # A part or truncation left as it is is still the target's SQL for
-        # ASQL's spelling, and sqlglot's to write.
+        # A truncation or a zone left as it is is sqlglot's to write.
         whole = node if spelled is None else spelled
         ast = written.put(ast, node, whole, DATES.what, target)
     return ast

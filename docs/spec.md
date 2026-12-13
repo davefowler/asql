@@ -112,7 +112,7 @@ Operators are applied in logical order using the pipe (`|`) symbol:
 
 ## 4. Expressions & Operators
 
-**What ASQL spells means the same on every database; SQL is the database's own.** `a contains b`, `text matches pattern`, `max(a, b)`, `week of year d`, `days_between(end, start)` are ASQL's, and each compiles to whatever SQL gives its one meaning on the target. A SQL function or clause written in a query (`GREATEST(a, b)`, `REGEXP_LIKE(text, pattern)`, `EXTRACT(WEEK FROM d)`, `x::INT`, `LIKE`) is passed to the database as it stands and means what that database says. The same holds for SQL read into ASQL (`asql.transpile(sql, read="snowflake", write="asql")`): what it says is written as the SQL function it was, never as an ASQL spelling that means something else, so it still means what it did on the database it came from.
+**What ASQL spells means the same on every database; SQL is the database's own.** `a contains b`, `text matches pattern`, `max(a, b)`, `week of year d`, `days_between(end, start)` are ASQL's, and each compiles to whatever SQL gives its one meaning on the target. A SQL function or clause written in a query (`CONTAINS(a, b)`, `REGEXP_LIKE(text, pattern)`, `EXTRACT(WEEK FROM d)`, `LEFT(s, 2)`, `x::INT`, `LIKE`) is SQL: no rule of ASQL's is applied to it, it is written for the target exactly as sqlglot writes that function there, and it means what the database says. The same holds for SQL read into ASQL (`asql.transpile(sql, read="snowflake", write="asql")`): what it says is written as the SQL function it was, never as an ASQL spelling that means something else.
 
 ### 4.1 Comparison Operators
 
@@ -221,12 +221,12 @@ Where a database's `LIKE` does not mean this, it gets other SQL for the same ans
 - **SQLite**'s `LIKE` ignores case: every form is written by position (`INSTR(name, 'pat') > 0`).
 - **BigQuery** and **ClickHouse** have no `ESCAPE` clause: a text with `%`, `_` or `\\` in it is found with `STRPOS` / `position`, `STARTS_WITH` and `ENDS_WITH`.
 - **MySQL** compares text by the column's collation, which ignores case by default: the value is cast to `BINARY`, so the bytes are compared. (Text in a character set other than the connection's is then compared byte for byte.)
-- **SQL Server** and **Oracle** match a column with `LIKE` too, its wildcards escaped where it is evaluated (`name LIKE '%' + REPLACE(REPLACE(other, '!', '!!'), '%', '!%') ... + '%' ESCAPE '!'`): SQL Server's `CHARINDEX` finds no empty text and its `LEN` drops trailing spaces, and Oracle's empty text is NULL, so their position functions would disagree with the literal form.
+- **SQL Server**, **Oracle**, **Snowflake**, **Redshift**, **Trino** (Presto, Athena) and **Spark** (Databricks) match a column with `LIKE` too, its wildcards escaped where it is evaluated (`name LIKE '%' + REPLACE(REPLACE(other, '!', '!!'), '%', '!%') ... + '%' ESCAPE '!'`): SQL Server's `CHARINDEX` finds no empty text and its `LEN` drops trailing spaces, and Oracle's empty text is NULL, so their position functions would disagree with the literal form; for the others, `LIKE`, `REPLACE` and `||` are defined for every input, where a position function's answer for an empty text is each vendor's.
 - **SQL Server** also compares by the column's collation, and ASQL does not override it: under a case-insensitive collation, `contains` ignores case there. This is the one target on which the case rule is not held.
 
 `like` and `ilike` are SQL's own: the pattern is passed to the database, wildcards, escapes and case rule included (SQLite's and MySQL's `LIKE` ignore case). A dialect not listed in `asql/stdlib/targets/text_match.py` gets the SQL standard's forms, `LIKE ... ESCAPE` and its position function: the case rule is then the standard's, which holds where the database's default collation compares case.
 
-A text or column that is known not to be text is cast to it: `zip contains 94` is `STRPOS(zip, CAST(94 AS TEXT)) > 0`, and a column the schema types as a number is cast the same way. `contains(a, b)`, `starts_with(a, b)` and `ends_with(a, b)` are the call forms of the operators and mean the same.
+A text or column that is known not to be text is cast to it: `zip contains 94` is `STRPOS(zip, CAST(94 AS TEXT)) > 0`, and a column the schema types as a number is cast the same way. `contains(a, b)`, `starts_with(a, b)` and `ends_with(a, b)` are SQL's functions, not forms of the operators: they are the database's own (DuckDB's `contains` also searches a list), and a database without one refuses the query.
 
 SQL read from a database keeps its meaning: a regular expression function (`REGEXP_LIKE`, `RLIKE`, `~`) is written `REGEXP_LIKE(text, pattern)`, the database's own, not `matches`.
 
@@ -579,7 +579,7 @@ from users
 - `string[:end]` - from beginning to end position
 - `string[-n:]` - last n characters
 
-`email[-5:]` is `RIGHT(email, 5)` and `email[:5]` is `LEFT(email, 5)`; SQLite and Oracle, which have neither, get `SUBSTRING`.
+`email[-5:]` is `RIGHT(email, 5)` and `email[:5]` is `LEFT(email, 5)`; SQLite and Oracle, which have neither, get `SUBSTR`, from a start that is never before the text, so a text shorter than the count is the whole text there too. `left(s, n)` and `right(s, n)` written as functions are SQL's and the database's own.
 
 The traditional `substring()` function is also supported:
 ```asql
@@ -626,7 +626,7 @@ With one argument, `max(x)` and `min(x)` are the aggregates.
 
 **NULL is ignored**, as the aggregates ignore it: `max(5, NULL)` is 5, and the result is NULL only when every argument is. That is the rule of PostgreSQL's and DuckDB's `GREATEST`. MySQL's, BigQuery's, Snowflake's and Oracle's give NULL when any argument is, so on every other target each argument falls back to the others, `GREATEST(COALESCE(a, b), COALESCE(b, a))` (Snowflake: `GREATEST_IGNORE_NULLS`; SQLite: its two-argument `MAX`). For NULL when any argument is missing, write the test: `a is null or b is null ? null : max(a, b)`.
 
-`greatest()` and `least()` are SQL's functions and are the database's own: PostgreSQL's ignores NULL, MySQL's and Snowflake's give NULL for a NULL argument. Write `max` and `min` for the same answer everywhere.
+`greatest()` and `least()` are SQL's functions, written for the target as sqlglot writes them and with no rule of ASQL's: MySQL's and BigQuery's `GREATEST` gives NULL for a NULL argument where PostgreSQL's ignores it. Write `max` and `min` for the same answer everywhere.
 
 An argument that is not the same each time it is evaluated (`max(random(), a)`, a subquery) is refused on the targets where each argument is written twice (`ERR-TARGET-EVALUATES-TWICE`): compute it in an earlier step.
 
@@ -2030,8 +2030,6 @@ from users
 ```
 
 **Compiles to**: `SELECT * EXCEPT(name, email, salary), upper(name) AS name, lower(email) AS email, round(salary, 2) AS salary FROM users`
-
-**Column order**: a replaced column comes after the columns that were kept, in the order the replacements were written, on every database. (SQL's own `select * replace (upper(name) as name)` keeps the column where it was.)
 
 After a join, `*` is one `table.*` per table, and what a step or a SQL
 star modifier names goes to the star of its table: `except users.ssn`,

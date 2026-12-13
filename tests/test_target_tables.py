@@ -97,10 +97,7 @@ def test_the_unlisted_dialect_is_in_no_table() -> None:
         # The standard's EXTRACT has these fields, and AT TIME ZONE.
         ("month of year d", "EXTRACT(MONTH FROM d)"),
         ("day of month d", "EXTRACT(DAY FROM d)"),
-        # A quarter and a day of the year are the same number wherever a
-        # database has the field: sqlglot's EXTRACT for the dialect, as
-        # `extract(dow from d)` is.
-        ("quarter of year d", "CAST(TO_CHAR(d, 'Q') AS INT)"),
+        # An EXTRACT the query wrote is the database's, whatever its field.
         ("extract(doy from d)", "EXTRACT(DOY FROM d)"),
         ("extract(dow from d)", "EXTRACT(DOW FROM d)"),
         # A cast is the database's own.
@@ -122,6 +119,8 @@ def test_no_entry_gets_the_standard_form(written: str, expected: str) -> None:
         # No standard form: each database numbers weeks and weekdays its way.
         "week of year d",
         "day of week d",
+        "day of year d",
+        "quarter of year d",
         # The standard has no date difference and no regular expressions
         # any database implements.
         "datediff(e, s, day)",
@@ -136,3 +135,69 @@ def test_no_entry_and_no_standard_form_is_refused(written: str) -> None:
     # The message names targets that have an entry; one of them compiles.
     assert "duckdb" in str(refused.value)
     _expression(written, "duckdb")
+
+
+# -- one of ASQL's forms inside another ----------------------------------------
+
+# Each with `{v}` where another may stand.
+OUTER = [
+    "max({v}, a)",
+    "{v} contains 'x'",
+    "s ends with {v}",
+    "{v} matches 'x'",
+    "{v}[:2]",
+    "{v}[-2:]",
+    "week of year {v}",
+    "day of week {v}",
+    "month({v})",
+]
+# In parentheses: a prefix or postfix spelling would bind to its neighbour.
+INNER = [
+    "max(e, f)",
+    "(g contains h)",
+    "(g matches 'y')",
+    "(g[-3:])",
+    "(g[:3])",
+    "(week of year g)",
+]
+EVERY_LISTED_TARGET = sorted({target for table in TABLES.values() for target in table})
+
+
+def _tree(written: str, target: str) -> sqlglot.exp.Expr | None:
+    try:
+        sql = _expression(written, target)
+    except ASQLDialectError:
+        return None
+    return sqlglot.parse_one(sql, read=target)
+
+
+def _without_parentheses(tree: sqlglot.exp.Expr) -> sqlglot.exp.Expr:
+    return tree.transform(
+        lambda node: node.this if isinstance(node, sqlglot.exp.Paren) else node
+    )
+
+
+@pytest.mark.parametrize("target", EVERY_LISTED_TARGET)
+@pytest.mark.parametrize("inner", INNER)
+@pytest.mark.parametrize("outer", OUTER)
+def test_a_form_inside_another_is_written_as_each_is_alone(
+    outer: str, inner: str, target: str
+) -> None:
+    """`left`-inside-`right` and every other nesting: the SQL of the whole is
+    the SQL of the outer form with the SQL of the inner one where its
+    operand stands, so no pass leaves an inner form unwritten (the passes
+    walk innermost first, with `written.each`)."""
+    whole = _tree(outer.format(v=inner), target)
+    alone, operand = _tree(outer.format(v="zz"), target), _tree(inner, target)
+    if alone is None or operand is None:
+        assert whole is None
+        return
+    assert whole is not None
+    composed = alone.transform(
+        lambda node: (
+            operand.copy()
+            if isinstance(node, sqlglot.exp.Column) and node.name == "zz"
+            else node
+        )
+    )
+    assert _without_parentheses(whole) == _without_parentheses(composed)

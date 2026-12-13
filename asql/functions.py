@@ -21,7 +21,7 @@ from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.helper import seq_get
 
-from asql import date_differences, units
+from asql import date_differences, expressions as own, units
 from asql.core.diagnostics import ARGUMENT_COUNT
 from asql.errors import ASQLCompilationError
 
@@ -121,39 +121,28 @@ def build_extreme(
 
     def builder(args: list[t.Any]) -> exp.Expr:
         if len(args) > 1:
-            largest = of_values(this=args[0], expressions=args[1:], ignore_nulls=True)
-            # What was written: the mark of ASQL's `max`, and its name.
-            largest.meta[ALIAS_FUNC_META] = aggregate.sql_names()[0].lower()
-            return largest
+            return of_values(this=args[0], expressions=args[1:])
         return aggregate(this=seq_get(args, 0))
 
     return builder
 
 
-def is_extreme(node: exp.Expr) -> bool:
-    """Whether a GREATEST or LEAST was written `max(a, b)` or `min(a, b)`,
-    which ignore NULL; one written as GREATEST is the database's."""
-    return node.meta.get(ALIAS_FUNC_META) in ("max", "min")
-
-
-def mark_read_extremes(tree: exp.Expr, read: t.Any) -> exp.Expr:
+def read_extremes(tree: exp.Expr, read: t.Any) -> exp.Expr:
     """On SQL read from `read`: a GREATEST is that database's own, and is
     printed as one. One the database spells apart as ignoring NULL
-    (Snowflake's GREATEST_IGNORE_NULLS) is `max(a, b)`."""
-    if not Dialect.get_or_raise(read).LEAST_GREATEST_IGNORES_NULLS:
-        for node in tree.find_all(exp.Greatest, exp.Least):
-            if node.args.get("ignore_nulls"):
-                node.meta[ALIAS_FUNC_META] = (
-                    "max" if isinstance(node, exp.Greatest) else "min"
-                )
+    (Snowflake's GREATEST_IGNORE_NULLS) is ASQL's `max(a, b)`."""
+    if Dialect.get_or_raise(read).LEAST_GREATEST_IGNORES_NULLS:
+        return tree
+    for node in list(tree.find_all(exp.Greatest, exp.Least)):
+        if node.args.get("ignore_nulls"):
+            largest = isinstance(node, exp.Greatest)
+            ours = (own.Largest if largest else own.Smallest)(
+                this=node.this, expressions=node.expressions
+            )
+            if node is tree:
+                return ours
+            node.replace(ours)
     return tree
-
-
-def is_matches(node: exp.Expr) -> bool:
-    """Whether a RegexpLike was written `text matches pattern`: the operator
-    says outright that the match is not of the whole text, which a
-    REGEXP_LIKE leaves to the database."""
-    return node.args.get("full_match") is False
 
 
 def _unit_argument(arg: t.Any, last: bool = False) -> tuple[str | None, int]:

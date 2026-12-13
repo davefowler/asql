@@ -871,8 +871,7 @@ plugin.step(
     "REPLACE",
     writes=("projection",),
     trailing=True,
-    doc="Recompute a column and keep the rest; the recomputed column comes "
-    "after the kept ones: `replace col with expr, ...`.",
+    doc="Recompute a column in place and keep the rest: `replace col with expr, ...`.",
     example="from users replace email with lower(email)",
     **columns.REPLACE,
 )(replace)

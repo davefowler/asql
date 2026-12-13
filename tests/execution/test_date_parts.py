@@ -87,9 +87,7 @@ def test_parts_of_a_timestamp() -> None:
         TABLES,
         "from moments where ts is not null order by id select "
         "week of year ts as w, day of week ts as dw, day of year ts as dy, "
-        "quarter of year ts as q, extract(hour from ts) as h, "
-        "extract(minute from ts) as mi, extract(second from ts) as s, "
-        "extract(year from ts) as y",
+        "quarter of year ts as q, month of year ts as m, day of month ts as d",
         True,
     )
     expected = []
@@ -101,10 +99,8 @@ def test_parts_of_a_timestamp() -> None:
                 at.isoweekday() % 7,
                 at.timetuple().tm_yday,
                 (at.month + 2) // 3,
-                at.hour,
-                at.minute,
-                at.second,
-                at.year,
+                at.month,
+                at.day,
             )
         )
     assert rows == expected

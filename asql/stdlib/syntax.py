@@ -22,7 +22,7 @@ from sqlglot import exp
 from sqlglot.parser import Parser
 from sqlglot.tokens import Token, TokenType
 
-from asql import units
+from asql import expressions as own, units
 from asql.core import REMOVE, Plugin
 from asql.core.provenance import remember
 from asql.errors import ASQLCompilationError
@@ -672,7 +672,7 @@ def brackets(
         return base
 
     if start is None and end is not None:
-        return exp.Left(this=base, expression=end)
+        return own.FirstCharacters(this=base, expression=end)
 
     if start is not None and end is None:
         start_num: int | None = None
@@ -692,7 +692,9 @@ def brackets(
                 start_num = None
 
         if start_num is not None and start_num < 0:
-            return exp.Right(this=base, expression=exp.Literal.number(str(-start_num)))
+            return own.LastCharacters(
+                this=base, expression=exp.Literal.number(str(-start_num))
+            )
         return exp.Substring(this=base, start=start)
 
     # start and end are present

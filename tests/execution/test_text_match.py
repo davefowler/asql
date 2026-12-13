@@ -187,11 +187,11 @@ def test_a_literal_and_a_column_of_the_same_text_agree(op: str) -> None:
 
 
 @pytest.mark.parametrize("op", OPERATORS)
-@pytest.mark.parametrize("target", ["oracle", "tsql"])
+@pytest.mark.parametrize("target", ["oracle", "tsql", "snowflake", "trino", "redshift"])
 def test_the_escaped_like_of_a_column_finds_the_same_rows(op: str, target: str) -> None:
-    """SQL Server and Oracle match a column with LIKE and REPLACE. Neither
-    runs here, so the construction does: the one target-specific piece is
-    SQL Server's `+`, written `||`."""
+    """The targets that match a column with LIKE and REPLACE. None runs
+    here, so the construction does: the one target-specific piece is SQL
+    Server's `+`, written `||`."""
     sql = asql.transpile(
         f"from users where name {op} part select id, part", write=target
     )[0]
@@ -259,6 +259,9 @@ GRID = [
 ]
 
 
+SQL_GRID = sorted({(spelling, parent) for spelling, parent, _ in GRID})
+
+
 def _rows(engine: str, query: str) -> list[tuple[t.Any, ...]]:
     sql = asql.transpile(query, write=engine)[0]
     return normalized(run_sql(engine, TABLES, sql)[1])
@@ -301,16 +304,18 @@ def test_a_match_passed_to_a_definition_is_one_operand(
     assert _rows(engine, query) == _expected(spelling, parent, engine)
 
 
-@pytest.mark.parametrize(("spelling", "parent", "engine"), GRID)
-def test_a_match_read_from_sql_under_another_operator(
-    spelling: str, parent: str, engine: str
+@pytest.mark.parametrize(("spelling", "parent"), SQL_GRID)
+def test_a_function_read_from_sql_under_another_operator(
+    spelling: str, parent: str
 ) -> None:
-    """SQL → ASQL → SQL: a function read from SQL is printed as a call,
-    and written for the target as one operand of what stood over it."""
+    """SQL → ASQL → SQL: `contains(a, b)` and the like are the database's
+    functions, printed as the calls they are and passed back to it. On
+    DuckDB, which has each of them; SQLite has none."""
     function = INFIX[spelling][1]
     sql = f"SELECT id, part, {PARENTS[parent][1].format(m=function)} AS v FROM users"
     written = asql.transpile(sql, read="duckdb", write="asql")[0]
-    assert _rows(engine, written) == _expected(spelling, parent, engine)
+    assert spelling not in written
+    assert _rows("duckdb", written) == normalized(run_sql("duckdb", TABLES, sql)[1])
 
 
 def _truth(value: t.Any) -> Truth:

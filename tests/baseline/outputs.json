@@ -867,7 +867,7 @@
    "SELECT * FROM users WHERE POSITION(prefix IN name) = 1"
   ],
   "snowflake": [
-   "SELECT * FROM users WHERE CHARINDEX(prefix, name) = 1"
+   "SELECT * FROM users WHERE name LIKE REPLACE(REPLACE(REPLACE(prefix, '!', '!!'), '%', '!%'), '_', '!_') || '%' ESCAPE '!'"
   ],
   "bigquery": [
    "SELECT * FROM users WHERE STARTS_WITH(name, prefix)"
@@ -887,7 +887,7 @@
    "SELECT * FROM users WHERE NOT POSITION(domain IN SUBSTRING(email FROM LENGTH(email) - LENGTH(domain) + 1 FOR LENGTH(domain))) = 1"
   ],
   "snowflake": [
-   "SELECT * FROM users WHERE NOT CHARINDEX(domain, SUBSTRING(email, LENGTH(email) - LENGTH(domain) + 1, LENGTH(domain))) = 1"
+   "SELECT * FROM users WHERE NOT email LIKE '%' || REPLACE(REPLACE(REPLACE(domain, '!', '!!'), '%', '!%'), '_', '!_') ESCAPE '!'"
   ],
   "bigquery": [
    "SELECT * FROM users WHERE NOT ENDS_WITH(email, domain)"
@@ -947,7 +947,7 @@
    "SELECT * FROM users WHERE POSITION(LOWER(LOWER(nick)) IN LOWER(name)) > 0"
   ],
   "snowflake": [
-   "SELECT * FROM users WHERE CHARINDEX(LOWER(LOWER(nick)), LOWER(name)) > 0"
+   "SELECT * FROM users WHERE LOWER(name) LIKE '%' || REPLACE(REPLACE(REPLACE(LOWER(LOWER(nick)), '!', '!!'), '%', '!%'), '_', '!_') || '%' ESCAPE '!'"
   ],
   "bigquery": [
    "SELECT * FROM users WHERE STRPOS(LOWER(name), LOWER(LOWER(nick))) > 0"
@@ -1027,7 +1027,7 @@
    "SELECT GREATEST(a, b) AS g, GREATEST(a, b) AS m FROM t"
   ],
   "snowflake": [
-   "SELECT GREATEST(a, b) AS g, GREATEST_IGNORE_NULLS(a, b) AS m FROM t"
+   "SELECT GREATEST_IGNORE_NULLS(a, b) AS g, GREATEST_IGNORE_NULLS(a, b) AS m FROM t"
   ],
   "bigquery": [
    "SELECT GREATEST(a, b) AS g, GREATEST(COALESCE(a, b), COALESCE(b, a)) AS m FROM t"

@@ -1,14 +1,16 @@
 """Values that databases compute differently, written so each gives ASQL's.
 
-What ASQL spells itself means one thing on every target; the SQL function
-of the same family is the database's own and is written as it stands.
+Each pass here writes one of ASQL's own nodes (`asql/expressions.py`) as a
+target's SQL. The SQL function of the same family is sqlglot's node, which
+these do not read: it is the database's own and is written as it stands.
 
 - `max(a, b)` and `min(a, b)` ignore NULL: the largest of the values there
   are, NULL when there is none. `GREATEST(a, b)` is the target's GREATEST.
 - `text matches pattern` is true when the pattern is found anywhere in the
   text. `REGEXP_LIKE(text, pattern)` is the target's REGEXP_LIKE.
-- `name[-2:]` and `name[:2]` are RIGHT and LEFT, which SQLite and Oracle
-  lack, and `round(x)` takes its number of decimals on SQL Server.
+- `name[:2]` and `name[-2:]` are the first and the last characters, which
+  are LEFT and RIGHT where a target has them.
+- `round(x)` takes its number of decimals on SQL Server.
 """
 
 from __future__ import annotations
@@ -17,8 +19,8 @@ import typing as t
 
 from sqlglot import exp
 
+from asql import expressions as own
 from asql.core.targets import TargetTable
-from asql.functions import is_extreme, is_matches
 from asql.stdlib.targets import written
 
 # -- max(a, b) / min(a, b) -----------------------------------------------------
@@ -26,8 +28,20 @@ from asql.stdlib.targets import written
 Written = t.Callable[[exp.Expr], exp.Expr]
 
 
-def _as_sqlglot_writes(node: exp.Expr) -> exp.Expr:
-    return node
+def _sql_function(node: exp.Expr) -> type[exp.Func]:
+    return exp.Greatest if isinstance(node, own.Largest) else exp.Least
+
+
+def _ignoring_null(node: exp.Expr) -> exp.Expr:
+    """A GREATEST that says it ignores NULL, which sqlglot writes for the
+    targets below: the bare function on PostgreSQL and DuckDB, whose own
+    does; GREATEST_IGNORE_NULLS on Snowflake; `MAX(COALESCE(a, b),
+    COALESCE(b, a))` on SQLite, whose two-argument MAX is NULL for a NULL."""
+    return _sql_function(node)(
+        this=node.this.copy(),
+        expressions=[value.copy() for value in node.expressions],
+        ignore_nulls=True,
+    )
 
 
 def _each_falls_back(node: exp.Expr) -> exp.Expr:
@@ -41,31 +55,23 @@ def _each_falls_back(node: exp.Expr) -> exp.Expr:
         )
         for at, value in enumerate(values)
     ]
-    return type(node)(this=covered[0], expressions=covered[1:], ignore_nulls=True)
+    return _sql_function(node)(
+        this=covered[0], expressions=covered[1:], ignore_nulls=True
+    )
 
 
-# Where sqlglot writes a GREATEST that ignores NULL from the node saying
-# so: PostgreSQL's and DuckDB's own do, and it spells one for SQLite and
-# Snowflake.
 EXTREMES: TargetTable[Written] = TargetTable(
     "`max` and `min` of several values",
-    {("duckdb", "postgres", "sqlite", "snowflake"): _as_sqlglot_writes},
+    {("duckdb", "postgres", "sqlite", "snowflake"): _ignoring_null},
     standard=_each_falls_back,
 )
 
 
 def write_extremes(ast: exp.Expr, target: str) -> exp.Expr:
-    """`max(a, b)` as a GREATEST that ignores NULL on `target`. A GREATEST
-    written as one is the target's function, whichever rule that follows."""
-    # Innermost first: an operand is written before what holds it copies it.
-    for node in reversed(list(ast.find_all(exp.Greatest, exp.Least))):
-        if not is_extreme(node):
-            # The bare function: sqlglot writes a CASE around DuckDB's,
-            # which ignores NULL, for a node that says it does not.
-            node.set("ignore_nulls", target == "duckdb")
-        elif node.expressions:
-            whole = EXTREMES.of(target, node)(node)
-            ast = written.put(ast, node, whole, EXTREMES.what, target)
+    """`max(a, b)` as a GREATEST that ignores NULL on `target`."""
+    for node in written.each(ast, own.Largest, own.Smallest):
+        whole = EXTREMES.of(target, node)(node)
+        ast = written.put(ast, node, whole, EXTREMES.what, target)
     return ast
 
 
@@ -80,11 +86,11 @@ def write_round_decimals(ast: exp.Expr) -> exp.Expr:
 # -- matches -------------------------------------------------------------------
 
 
-def _as_written(node: exp.RegexpLike) -> exp.Expr:
-    return node
+def _regexp_like(node: exp.Expr) -> exp.Expr:
+    return exp.RegexpLike(this=node.this.copy(), expression=node.expression.copy())
 
 
-def _snowflake_search(node: exp.RegexpLike) -> exp.Expr:
+def _snowflake_search(node: exp.Expr) -> exp.Expr:
     """REGEXP_LIKE there matches the whole text, as if the pattern stood
     between `^` and `$`; REGEXP_INSTR is the position of a match anywhere."""
     found = exp.func("REGEXP_INSTR", node.this.copy(), node.expression.copy())
@@ -93,7 +99,7 @@ def _snowflake_search(node: exp.RegexpLike) -> exp.Expr:
 
 # How each target says "the pattern is found somewhere in the text". The
 # regular expression itself is the target's flavor.
-SEARCH: TargetTable[t.Callable[[exp.RegexpLike], exp.Expr]] = TargetTable(
+SEARCH: TargetTable[Written] = TargetTable(
     "`matches`",
     {
         (
@@ -115,7 +121,7 @@ SEARCH: TargetTable[t.Callable[[exp.RegexpLike], exp.Expr]] = TargetTable(
             "sqlite",
             # SQL Server 2025's REGEXP_LIKE; earlier versions have none.
             "tsql",
-        ): _as_written,
+        ): _regexp_like,
         "snowflake": _snowflake_search,
     },
 )
@@ -123,27 +129,39 @@ SEARCH: TargetTable[t.Callable[[exp.RegexpLike], exp.Expr]] = TargetTable(
 
 def search_with_regular_expressions(ast: exp.Expr, target: str) -> exp.Expr:
     """Each `matches` as the target's test for a match anywhere in the text."""
-    for node in list(ast.find_all(exp.RegexpLike)):
-        if not is_matches(node):
-            continue
+    for node in written.each(ast, own.Matches):
         found = SEARCH.of(target, node)(node)
         ast = written.put(ast, node, found, SEARCH.what, target)
     return ast
 
 
-# -- left / right --------------------------------------------------------------
+# -- text[:n] / text[-n:] ------------------------------------------------------
+
+
+def _left_and_right(node: exp.Expr) -> exp.Expr:
+    """LEFT and RIGHT, the same on every database that has them."""
+    function = exp.Left if isinstance(node, own.FirstCharacters) else exp.Right
+    return function(this=node.this.copy(), expression=node.expression.copy())
 
 
 def _substring(node: exp.Expr) -> exp.Expr:
-    """`LEFT(x, n)` as `SUBSTRING(x, 1, n)` and `RIGHT(x, n)` as
-    `SUBSTRING(x, -n)`: SUBSTR counts a negative start from the end."""
+    """`SUBSTR(x, 1, n)` for the first `n` characters, and for the last
+    `SUBSTR(x, MAX(LENGTH(x) - n + 1, 1))`: from the position they start
+    at, and from the first where the text is shorter than `n`.
+
+    A negative start is not used, though both have one. SQLite's counts
+    from the end and stops at the start of the text (sqlite.org,
+    lang_corefunc, substr); Oracle's returns NULL when it would start
+    before the text (Oracle SQL Language Reference, SUBSTR), so `'a'[-2:]`
+    would be NULL there and not `'a'`. The form here asks neither.
+
+    Edge inputs. A count of 0 gives a start past the end: the empty text on
+    SQLite; NULL on Oracle, whose empty text is NULL. A NULL text or count
+    is NULL on both. Oracle's LENGTH of an empty text is NULL, as the text
+    is."""
     text, count = node.this.copy(), node.expression.copy()
-    if isinstance(node, exp.Left):
+    if isinstance(node, own.FirstCharacters):
         return exp.Substring(this=text, start=exp.Literal.number(1), length=count)
-    if isinstance(count, exp.Literal) and count.is_int and int(count.this) > 0:
-        return exp.Substring(this=text, start=exp.Neg(this=count))
-    # A count of 0 is no characters, and `-0` would be all of them: from the
-    # position the last `count` characters start at.
     start = exp.Add(
         this=exp.Sub(this=exp.Length(this=text.copy()), expression=count),
         expression=exp.Literal.number(1),
@@ -154,18 +172,18 @@ def _substring(node: exp.Expr) -> exp.Expr:
     return exp.Substring(this=text, start=first)
 
 
-# The targets with no LEFT and RIGHT that sqlglot prints them for all the
-# same. The two functions are the same on every database that has them.
+# The targets with no LEFT and RIGHT.
 SLICES: TargetTable[Written] = TargetTable(
-    "`LEFT` and `RIGHT`",
+    "The first and the last characters",
     {("sqlite", "oracle"): _substring},
-    standard=_as_sqlglot_writes,
+    standard=_left_and_right,
 )
 
 
-def write_left_and_right(ast: exp.Expr, target: str) -> exp.Expr:
-    """`LEFT` and `RIGHT` where the target has neither."""
-    for node in list(ast.find_all(exp.Left, exp.Right)):
+def write_first_and_last_characters(ast: exp.Expr, target: str) -> exp.Expr:
+    """`text[:n]` and `text[-n:]` as LEFT and RIGHT, or SUBSTR where the
+    target has neither."""
+    for node in written.each(ast, own.FirstCharacters, own.LastCharacters):
         shorter = SLICES.of(target, node)(node)
         ast = written.put(ast, node, shorter, SLICES.what, target)
     return ast

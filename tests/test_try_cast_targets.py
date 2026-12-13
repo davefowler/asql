@@ -39,8 +39,7 @@ class TestTryCastTargets:
         guard = "a::INT::TEXT = a" if write == "sqlite" else "a matches '^-?[0-9]+$'"
         for fix in ("a::INT", f"{guard} ? a::INT : null"):
             sql = asql.transpile(f"from t select {fix} as b", write=write)[0]
-            # SQLite's cast drops a fraction, so a REAL is rounded first.
-            assert "CAST(a AS" in sql or "THEN ROUND(a) ELSE a END AS" in sql
+            assert "CAST(a AS" in sql
             sqlglot.parse_one(sql, read=write)
 
     def test_targets_that_have_it(self) -> None:

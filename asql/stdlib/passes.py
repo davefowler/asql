@@ -176,7 +176,7 @@ _compile(
 )
 _compile(
     "left_and_right",
-    lambda ast, ctx: scalars.write_left_and_right(ast, ctx.target or ""),
+    lambda ast, ctx: scalars.write_first_and_last_characters(ast, ctx.target or ""),
     after=["extremes"],
 )
 _compile(

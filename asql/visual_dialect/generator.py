@@ -42,6 +42,7 @@ from sqlglot.generator import Generator
 from sqlglot.optimizer.annotate_types import annotate_types
 from sqlglot.schema import MappingSchema
 
+from asql import expressions as own
 from asql.core import Registry
 from asql.core.checked import Signal
 from asql.core.macros import nested_too_deeply
@@ -69,7 +70,6 @@ from asql.expressions import Spine
 from asql.functions import (
     ALIAS_FUNC_META,
     OVER_META,
-    is_matches,
     unit_function_arg,
 )
 from asql.json_schema import name_sql, quote_identifier
@@ -86,9 +86,9 @@ _TEXT_DIALECT = ASQL(
 
 # The text matches (`name contains 'x'`) and their JSON node types.
 _TEXT_MATCHES: dict[type[exp.Expr], str] = {
-    exp.Contains: "contains",
-    exp.StartsWith: "starts_with",
-    exp.EndsWith: "ends_with",
+    own.TextContains: "contains",
+    own.TextStartsWith: "starts_with",
+    own.TextEndsWith: "ends_with",
 }
 
 # Word operators the JSON models with node types of its own; any other
@@ -1301,7 +1301,7 @@ class VisualASQLGenerator(Generator):
         if isinstance(expr, (exp.Like, exp.ILike)):
             return self._like_json(expr)
 
-        if isinstance(expr, exp.RegexpLike) and is_matches(expr):
+        if isinstance(expr, own.Matches):
             return {
                 "type": "matches",
                 "operand": self.expression(expr.this),

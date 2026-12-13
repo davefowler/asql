@@ -1,7 +1,9 @@
 """`contains`, `starts with`, `ends with`: the text as written, in each
 target's SQL.
 
-The operators parse to `Contains`, `StartsWith` and `EndsWith`, which say
+The operators parse to ASQL's `TextContains`, `TextStartsWith` and
+`TextEndsWith` (the SQL functions `contains(a, b)`, `starts_with(a, b)` are
+sqlglot's nodes and the database's own), which say
 what is asked and nothing about how: the value is text, not a pattern, and
 its case counts (the `i` forms lower both sides). This is the one place
 that writes them as SQL, and `WAYS` the one table of what each target needs.
@@ -19,11 +21,16 @@ that writes them as SQL, and `WAYS` the one table of what each target needs.
   CHARINDEX finds no empty text and its LEN drops trailing spaces; Oracle's
   empty text is NULL), a column is matched with `LIKE` too, its wildcards
   escaped with REPLACE.
-- An operand known not to be text (`zip contains 94`) is cast to it.
-- A target with no entry gets the standard's own: `LIKE ... ESCAPE` and the
+- So is it on the other targets the tests cannot run (Snowflake, Redshift,
+  Trino, Spark and theirs): `LIKE ... ESCAPE`, REPLACE and `||` are the
+  standard's for every input, where a position function's answer for an
+  empty value is each vendor's. The same SQL is run on DuckDB and
+  PostgreSQL by `tests/execution/test_text_match.py`.
+- A target with no entry gets `LIKE ... ESCAPE` for a literal and the
   position function as sqlglot writes it for that dialect. The case rule is
   then the standard's, which holds where the database's default collation
   compares case.
+- An operand known not to be text (`zip contains 94`) is cast to it.
 
 Not held:
 
@@ -47,6 +54,7 @@ import typing as t
 
 from sqlglot import exp
 
+from asql import expressions as own
 from asql.core.targets import TargetTable
 from asql.stdlib.targets import written
 from asql.stdlib.targets.date_parts import types_on_copy
@@ -76,29 +84,48 @@ class _Way:
 WAYS = TargetTable(
     "`contains`, `starts with` and `ends with`",
     {
+        # By position, each run by the execution tests with an empty value,
+        # a NULL, and a value longer than the text: STRPOS(x, '') is 1 and
+        # a SUBSTRING that starts before the text is cut to the text.
+        ("duckdb", "postgres"): _Way(),
+        # Its LIKE ignores case; INSTR(x, '') is 1 (run by the tests).
+        "sqlite": _Way(like=False),
+        # `[a-z]` is a set of characters there. CHARINDEX('', x) is 0 and
+        # LEN('b ') is 1 (Transact-SQL reference, CHARINDEX and LEN).
+        ("tsql", "fabric"): _Way(wildcards="[", position=False),
+        # '' is NULL there, so INSTR(x, '') is NULL where LIKE '%%' is true
+        # (Oracle SQL Language Reference, "Nulls").
+        "oracle": _Way(position=False),
+        # LOCATE compares as LIKE does, by collation, so the value is BINARY
+        # (MySQL manual, "String Comparison Functions"). The manual does not
+        # say what LOCATE('', x) is; MySQL gives 1, as LIKE '%%' matches.
+        "mysql": _Way(binary=True),
+        # No ESCAPE clause on either, so the LIKE of the standard is not
+        # theirs. BigQuery: STARTS_WITH and ENDS_WITH are the question
+        # asked, and STRPOS is "0 if not found" (functions reference),
+        # which an empty value is not; sqlglot prints INSTR, which takes
+        # more arguments. ClickHouse: startsWith and endsWith, and
+        # position() is 1 for an empty needle (functions reference,
+        # "Functions for Searching in Strings").
+        "bigquery": _Way(escape=False, affixes=True, position_function="STRPOS"),
+        "clickhouse": _Way(escape=False, affixes=True),
+        # None of these runs in the tests, and each documents LIKE with an
+        # ESCAPE clause, REPLACE and `||` on text: only those are used, and
+        # no position function, whose answer for an empty value, and no
+        # SUBSTRING from before the text, whose answer is each vendor's and
+        # not always documented.
         (
-            "duckdb",
-            "postgres",
-            "redshift",
             "snowflake",
+            "redshift",
             "trino",
             "presto",
             "athena",
             "spark",
             "databricks",
-        ): _Way(),
-        # `[a-z]` is a set of characters there. CHARINDEX('', x) is 0 and
-        # LEN('b ') is 1 (Transact-SQL reference, CHARINDEX and LEN).
-        ("tsql", "fabric"): _Way(wildcards="[", position=False),
-        # '' is NULL there, so INSTR(x, '') is NULL where LIKE '%%' is true.
-        "oracle": _Way(position=False),
-        "mysql": _Way(binary=True),
-        "sqlite": _Way(like=False),
-        # STRPOS(x, '') is 1; sqlglot prints INSTR, which takes more
-        # arguments and says less about an empty one.
-        "bigquery": _Way(escape=False, affixes=True, position_function="STRPOS"),
-        "clickhouse": _Way(escape=False, affixes=True),
+        ): _Way(position=False),
     },
+    # A dialect with no entry: by position, as sqlglot writes it there (not
+    # every one has REPLACE or `||` for text: Teradata, Solr).
     standard=_Way(),
 )
 
@@ -109,9 +136,9 @@ _WILDCARDS = "%_"
 _NEEDS_CLAUSE = _WILDCARDS + _ESCAPE + "\\"
 
 _WRAPS: dict[type[exp.Expr], tuple[str, str]] = {
-    exp.Contains: ("%", "%"),
-    exp.StartsWith: ("", "%"),
-    exp.EndsWith: ("%", ""),
+    own.TextContains: ("%", "%"),
+    own.TextStartsWith: ("", "%"),
+    own.TextEndsWith: ("%", ""),
 }
 
 
@@ -179,9 +206,10 @@ def _like_escaped(
 def _by_position(
     node: exp.Expr, text: exp.Expr, value: exp.Expr, way: _Way
 ) -> exp.Expr:
-    if isinstance(node, (exp.StartsWith, exp.EndsWith)) and way.affixes:
-        return type(node)(this=text, expression=value)
-    if isinstance(node, exp.EndsWith):
+    if way.affixes and not isinstance(node, own.TextContains):
+        affix = exp.StartsWith if isinstance(node, own.TextStartsWith) else exp.EndsWith
+        return affix(this=text, expression=value)
+    if isinstance(node, own.TextEndsWith):
         # The last LENGTH(value) characters. A value longer than the text
         # gives a start before it, and whatever a target makes of that is
         # shorter than the value.
@@ -200,7 +228,7 @@ def _by_position(
     position: exp.Expr = exp.StrPosition(this=text, substr=value)
     if way.position_function:
         position = exp.Anonymous(this=way.position_function, expressions=[text, value])
-    if isinstance(node, exp.Contains):
+    if isinstance(node, own.TextContains):
         return exp.GT(this=position, expression=exp.Literal.number(0))
     return exp.EQ(this=position, expression=exp.Literal.number(1))
 
@@ -223,12 +251,12 @@ def _cast_what_is_not_text(ast: exp.Expr, nodes: list[exp.Expr], schema: t.Any) 
 
 def write_text_matches(ast: exp.Expr, target: str, schema: t.Any = None) -> exp.Expr:
     """`ast` with every text match written as `target`'s SQL."""
-    nodes = list(ast.find_all(*_WRAPS))
+    # Innermost first: an operand may hold a match of its own.
+    nodes = list(written.each(ast, *_WRAPS))
     if not nodes:
         return ast
     _cast_what_is_not_text(ast, nodes, schema)
-    # Innermost first: an operand may hold a match of its own.
-    for node in reversed(nodes):
+    for node in nodes:
         way = WAYS.of(target, node)
         text, value = node.this.copy(), node.expression.copy()
         match = _like(node, text, value, way) or (

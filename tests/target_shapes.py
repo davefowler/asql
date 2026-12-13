@@ -16,8 +16,8 @@ SHAPES: dict[str, dict[str, dict[str, str]]] = {
         "athena": {
             "a contains 'x'": "a LIKE '%x%'",
             "a starts with '5%_[!'": "a LIKE '5!%!_[!!%' ESCAPE '!'",
-            "a ends with b": "STRPOS(SUBSTR(a, LENGTH(a) - LENGTH(b) + 1, LENGTH(b)), b) = 1",
-            "not a contains b": "NOT STRPOS(a, b) > 0",
+            "a ends with b": "a LIKE '%' || REPLACE(REPLACE(REPLACE(b, '!', '!!'), '%', '!%'), '_', '!_') ESCAPE '!'",
+            "not a contains b": "NOT a LIKE '%' || REPLACE(REPLACE(REPLACE(b, '!', '!!'), '%', '!%'), '_', '!_') || '%' ESCAPE '!'",
         },
         "bigquery": {
             "a contains 'x'": "a LIKE '%x%'",
@@ -34,8 +34,8 @@ SHAPES: dict[str, dict[str, dict[str, str]]] = {
         "databricks": {
             "a contains 'x'": "a LIKE '%x%'",
             "a starts with '5%_[!'": "a LIKE '5!%!_[!!%' ESCAPE '!'",
-            "a ends with b": "LOCATE(b, SUBSTRING(a, LENGTH(a) - LENGTH(b) + 1, LENGTH(b))) = 1",
-            "not a contains b": "NOT LOCATE(b, a) > 0",
+            "a ends with b": "a LIKE '%' || REPLACE(REPLACE(REPLACE(b, '!', '!!'), '%', '!%'), '_', '!_') ESCAPE '!'",
+            "not a contains b": "NOT a LIKE '%' || REPLACE(REPLACE(REPLACE(b, '!', '!!'), '%', '!%'), '_', '!_') || '%' ESCAPE '!'",
         },
         "duckdb": {
             "a contains 'x'": "a LIKE '%x%'",
@@ -70,26 +70,26 @@ SHAPES: dict[str, dict[str, dict[str, str]]] = {
         "presto": {
             "a contains 'x'": "a LIKE '%x%'",
             "a starts with '5%_[!'": "a LIKE '5!%!_[!!%' ESCAPE '!'",
-            "a ends with b": "STRPOS(SUBSTR(a, LENGTH(a) - LENGTH(b) + 1, LENGTH(b)), b) = 1",
-            "not a contains b": "NOT STRPOS(a, b) > 0",
+            "a ends with b": "a LIKE '%' || REPLACE(REPLACE(REPLACE(b, '!', '!!'), '%', '!%'), '_', '!_') ESCAPE '!'",
+            "not a contains b": "NOT a LIKE '%' || REPLACE(REPLACE(REPLACE(b, '!', '!!'), '%', '!%'), '_', '!_') || '%' ESCAPE '!'",
         },
         "redshift": {
             "a contains 'x'": "a LIKE '%x%'",
             "a starts with '5%_[!'": "a LIKE '5!%!_[!!%' ESCAPE '!'",
-            "a ends with b": "POSITION(b IN SUBSTRING(a FROM LENGTH(a) - LENGTH(b) + 1 FOR LENGTH(b))) = 1",
-            "not a contains b": "NOT POSITION(b IN a) > 0",
+            "a ends with b": "a LIKE '%' || REPLACE(REPLACE(REPLACE(b, '!', '!!'), '%', '!%'), '_', '!_') ESCAPE '!'",
+            "not a contains b": "NOT a LIKE '%' || REPLACE(REPLACE(REPLACE(b, '!', '!!'), '%', '!%'), '_', '!_') || '%' ESCAPE '!'",
         },
         "snowflake": {
             "a contains 'x'": "a LIKE '%x%'",
             "a starts with '5%_[!'": "a LIKE '5!%!_[!!%' ESCAPE '!'",
-            "a ends with b": "CHARINDEX(b, SUBSTRING(a, LENGTH(a) - LENGTH(b) + 1, LENGTH(b))) = 1",
-            "not a contains b": "NOT CHARINDEX(b, a) > 0",
+            "a ends with b": "a LIKE '%' || REPLACE(REPLACE(REPLACE(b, '!', '!!'), '%', '!%'), '_', '!_') ESCAPE '!'",
+            "not a contains b": "NOT a LIKE '%' || REPLACE(REPLACE(REPLACE(b, '!', '!!'), '%', '!%'), '_', '!_') || '%' ESCAPE '!'",
         },
         "spark": {
             "a contains 'x'": "a LIKE '%x%'",
             "a starts with '5%_[!'": "a LIKE '5!%!_[!!%' ESCAPE '!'",
-            "a ends with b": "LOCATE(b, SUBSTRING(a, LENGTH(a) - LENGTH(b) + 1, LENGTH(b))) = 1",
-            "not a contains b": "NOT LOCATE(b, a) > 0",
+            "a ends with b": "a LIKE '%' || REPLACE(REPLACE(REPLACE(b, '!', '!!'), '%', '!%'), '_', '!_') ESCAPE '!'",
+            "not a contains b": "NOT a LIKE '%' || REPLACE(REPLACE(REPLACE(b, '!', '!!'), '%', '!%'), '_', '!_') || '%' ESCAPE '!'",
         },
         "sqlite": {
             "a contains 'x'": "INSTR(a, 'x') > 0",
@@ -100,8 +100,8 @@ SHAPES: dict[str, dict[str, dict[str, str]]] = {
         "trino": {
             "a contains 'x'": "a LIKE '%x%'",
             "a starts with '5%_[!'": "a LIKE '5!%!_[!!%' ESCAPE '!'",
-            "a ends with b": "STRPOS(SUBSTR(a, LENGTH(a) - LENGTH(b) + 1, LENGTH(b)), b) = 1",
-            "not a contains b": "NOT STRPOS(a, b) > 0",
+            "a ends with b": "a LIKE '%' || REPLACE(REPLACE(REPLACE(b, '!', '!!'), '%', '!%'), '_', '!_') ESCAPE '!'",
+            "not a contains b": "NOT a LIKE '%' || REPLACE(REPLACE(REPLACE(b, '!', '!!'), '%', '!%'), '_', '!_') || '%' ESCAPE '!'",
         },
         "tsql": {
             "a contains 'x'": "a LIKE '%x%'",
@@ -319,8 +319,14 @@ SHAPES: dict[str, dict[str, dict[str, str]]] = {
             "min(a, b, c)": "MIN(COALESCE(a, b, c), COALESCE(b, c, a), COALESCE(c, a, b))",
         },
     },
-    "`LEFT` and `RIGHT`": {
-        "oracle": {"s[-2:]": "SUBSTR(s, -2)", "s[:2]": "SUBSTR(s, 1, 2)"},
-        "sqlite": {"s[-2:]": "SUBSTRING(s, -2)", "s[:2]": "SUBSTRING(s, 1, 2)"},
+    "The first and the last characters": {
+        "oracle": {
+            "s[-2:]": "SUBSTR(s, GREATEST(LENGTH(s) - 2 + 1, 1))",
+            "s[:2]": "SUBSTR(s, 1, 2)",
+        },
+        "sqlite": {
+            "s[-2:]": "SUBSTRING(s, MAX(LENGTH(s) - 2 + 1, 1))",
+            "s[:2]": "SUBSTRING(s, 1, 2)",
+        },
     },
 }

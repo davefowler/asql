@@ -12,6 +12,7 @@ For non-ASQL input dialects, this is a passthrough to sqlglot.transpile().
 
 from __future__ import annotations
 
+import contextlib
 import typing as t
 from dataclasses import dataclass, field
 
@@ -25,8 +26,8 @@ from asql.core.macros import nested_too_deeply
 from asql.core.passes import run_passes
 from asql.core.targets import TARGET_ALIASES
 from asql.date_differences import mark_source_differences
-from asql.errors import ASQLSyntaxError
-from asql.functions import mark_read_extremes
+from asql.errors import ASQLDialectError, ASQLSyntaxError
+from asql.functions import read_extremes
 
 if t.TYPE_CHECKING:
     from asql.schema import Schema
@@ -220,7 +221,7 @@ def transpile_sql(
         )
     return [
         writer.generate(
-            mark_read_extremes(mark_source_differences(tree, read), read),
+            read_extremes(mark_source_differences(tree, read), read),
             copy=False,
             **opts,
         )
@@ -280,9 +281,11 @@ def _compile(
             # they have to say about the query: an error is raised and a
             # warning reported whatever the query is written out as.
             # No target is being written, so they check against the default
-            # one, which refuses nothing for being DuckDB.
+            # one, and what it refuses as a target (a value its SQL would
+            # evaluate twice) is not about the query.
             checking = Context.from_dialect(asql_dialect, target=_CHECK_TARGET)
-            run_passes(ast.copy(), registry.passes, "compile", checking)
+            with contextlib.suppress(ASQLDialectError):
+                run_passes(ast.copy(), registry.passes, "compile", checking)
         else:
             ast = run_passes(ast, registry.passes, "compile", ctx)
         try:

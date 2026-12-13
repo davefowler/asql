@@ -11,8 +11,8 @@ import typing as t
 
 from sqlglot import exp
 
+from asql import expressions as own
 from asql.core import Plugin
-from asql.core.provenance import origin_of
 from asql.dialect.generator import (
     EXTRACTION_SPELLINGS,
     extraction_sql,
@@ -20,14 +20,36 @@ from asql.dialect.generator import (
     paren_sql,
     trunc_sql,
 )
-from asql.functions import ALIAS_FUNC_META, is_extreme, is_matches
 
 plugin = Plugin("asql.spellings")
 
 # `month of year d`, or EXTRACT(MONTH FROM ...) for anything but a column.
 for _node in EXTRACTION_SPELLINGS:
-    if _node is not exp.Week:
+    if _node not in (exp.Week, exp.WeekOfYear):
         plugin.spelling(_node)(extraction_sql)
+
+
+def _part_sql(node: type[own.DatePart], operand: exp.Expr, generator: t.Any) -> str:
+    """`week of year d` for a column, the call form for anything else."""
+    if isinstance(operand, exp.Column):
+        return f"{node.spelling} {generator.sql(operand)}"
+    return f"{node.sql_name().lower()}({generator.sql(operand)})"
+
+
+def _date_part_sql(node: exp.Expr, generator: t.Any) -> str:
+    assert isinstance(node, own.DatePart)
+    return _part_sql(type(node), node.this, generator)
+
+
+for _part in own.DatePart.__subclasses__():
+    plugin.spelling(_part)(_date_part_sql)
+
+
+@plugin.spelling(exp.WeekOfYear)
+def _week_of_year_sql(node: exp.Expr, generator: t.Any) -> str:
+    """WEEKOFYEAR is the ISO week on the databases that have it (MySQL,
+    Spark, DuckDB), which is what ASQL spells."""
+    return _part_sql(own.WeekOfYear, node.this, generator)
 
 
 @plugin.spelling(exp.Week)
@@ -37,9 +59,9 @@ def _week_sql(node: exp.Expr, generator: t.Any) -> str:
     any other mode is a numbering ASQL has no spelling for."""
     mode = node.args.get("mode")
     if mode is None:
-        return extraction_sql(node, generator)
+        return f"EXTRACT(WEEK FROM {generator.sql(node.this)})"
     if isinstance(mode, exp.Literal) and mode.name == "3":
-        return extraction_sql(exp.WeekOfYear(this=node.this), generator)
+        return _part_sql(own.WeekOfYear, node.this, generator)
     raise no_spelling(
         f"WEEK with the mode {mode.sql(dialect='mysql')}",
         "Write `week of year d` for the ISO 8601 week (mode 3), or keep "
@@ -56,54 +78,83 @@ plugin.spelling(exp.TimestampTrunc)(trunc_sql)
 plugin.spelling(exp.Paren)(paren_sql)
 
 
-# `a contains b`, for a match written with the operator: the query has the
-# parentheses that needs. One written as a call, or read from SQL, prints as
-# the call it is.
-def _text_match_sql(node: exp.Expr, generator: t.Any) -> str | None:
-    origin = origin_of(node, "infix")
-    if origin is None:
-        return None
-    text, value = node.this, node.expression
-    if origin.name.startswith("i"):
-        text, value = text.this, value.this
-    return f"{generator.sql(text)} {origin.name} {generator.sql(value)}"
+# -- ASQL's own nodes, as they are written -------------------------------------
+
+_MATCH_WORDS: dict[type[exp.Expr], str] = {
+    own.TextContains: "contains",
+    own.TextStartsWith: "starts with",
+    own.TextEndsWith: "ends with",
+}
 
 
-for _match in (exp.Contains, exp.StartsWith, exp.EndsWith):
+def _text_match_sql(node: exp.Expr, generator: t.Any) -> str:
+    """`a contains b`; `a icontains b` when both sides are lowered, which
+    is what it means."""
+    text, value, word = node.this, node.expression, _MATCH_WORDS[type(node)]
+    if isinstance(text, exp.Lower) and isinstance(value, exp.Lower):
+        text, value, word = text.this, value.this, f"i{word}"
+    return f"{generator.sql(text)} {word} {generator.sql(value)}"
+
+
+for _match in _MATCH_WORDS:
     plugin.spelling(_match)(_text_match_sql)
 
 
-# `max(a, b)` ignores NULL; a GREATEST is the database's, and prints as one.
-def _extreme_sql(node: exp.Expr, generator: t.Any) -> str | None:
-    if not is_extreme(node):
-        return None
-    values = ", ".join(generator.sql(value) for value in (node.this, *node.expressions))
-    return f"{node.meta[ALIAS_FUNC_META]}({values})"
-
-
-plugin.spelling(exp.Greatest)(_extreme_sql)
-plugin.spelling(exp.Least)(_extreme_sql)
-
-
-# `a matches b` is a match anywhere; a REGEXP_LIKE is the database's.
-@plugin.spelling(exp.RegexpLike)
-def _matches_sql(node: exp.Expr, generator: t.Any) -> str | None:
-    if not is_matches(node):
-        return None
+@plugin.spelling(own.Matches)
+def _matches_sql(node: exp.Expr, generator: t.Any) -> str:
     return f"{generator.sql(node.this)} matches {generator.sql(node.expression)}"
+
+
+def _extreme_sql(node: exp.Expr, generator: t.Any) -> str:
+    values = ", ".join(generator.sql(value) for value in (node.this, *node.expressions))
+    return f"{'max' if isinstance(node, own.Largest) else 'min'}({values})"
+
+
+plugin.spelling(own.Largest)(_extreme_sql)
+plugin.spelling(own.Smallest)(_extreme_sql)
+
+
+@plugin.spelling(own.FirstCharacters)
+def _first_characters_sql(node: exp.Expr, generator: t.Any) -> str:
+    return f"{generator.sql(node.this)}[:{generator.sql(node.expression)}]"
+
+
+@plugin.spelling(own.LastCharacters)
+def _last_characters_sql(node: exp.Expr, generator: t.Any) -> str:
+    return f"{generator.sql(node.this)}[-{generator.sql(node.expression)}:]"
 
 
 @plugin.spelling(exp.Extract)
 def _extract_sql(node: exp.Expr, generator: t.Any) -> str | None:
-    """`EXTRACT(WEEK(MONDAY) FROM d)` (BigQuery) has no ASQL: ASQL's
-    `week(monday)` is a truncation of a column."""
-    if isinstance(node.this, exp.Var):
+    """`EXTRACT(WEEK(MONDAY) FROM d)` (BigQuery): a part that takes an
+    argument, which the ASQL text would drop. A name or a string for the
+    part is printed as any EXTRACT is."""
+    if not isinstance(node.this, exp.WeekStart):
         return None
     raise no_spelling(
         f"EXTRACT of {node.this.sql(dialect='bigquery')}, a part that takes an argument",
-        "Write `week of year d` for the ISO 8601 week.",
+        "Keep this query in SQL: ASQL's `week of year d` is the ISO 8601 "
+        "week, which starts on Monday and is numbered otherwise.",
         node=node,
     )
+
+
+def _several_of_an_aggregate_sql(node: exp.Expr, generator: t.Any) -> str | None:
+    """DuckDB's `MAX(x, n)`, the n largest of a column: in ASQL two
+    arguments are the larger of two values."""
+    if not node.args.get("count") and not node.expressions:
+        return None
+    name = "MAX" if isinstance(node, exp.Max) else "MIN"
+    raise no_spelling(
+        f"{name} with a second argument, an aggregate of several rows",
+        "Keep this query in SQL: ASQL's two-argument "
+        f"`{name.lower()}` compares values of one row.",
+        node=node,
+    )
+
+
+plugin.spelling(exp.Max)(_several_of_an_aggregate_sql)
+plugin.spelling(exp.Min)(_several_of_an_aggregate_sql)
 
 
 @plugin.spelling(exp.MonthsBetween)

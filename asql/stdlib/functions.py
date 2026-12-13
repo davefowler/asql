@@ -11,11 +11,10 @@ from __future__ import annotations
 import typing as t
 
 from sqlglot import exp
-from sqlglot.dialects.dialect import build_dayofweek_zero_based
 from sqlglot.helper import seq_get
 from sqlglot.tokens import TokenType
 
-from asql import functions as f, units
+from asql import expressions as own, functions as f, units
 from asql.core import Plugin
 from asql.core.provenance import remember_call
 from asql.errors import ASQLCompilationError
@@ -67,7 +66,7 @@ for _name, _build in f.DATE_TRUNC_FUNCS.items():
 
 plugin.builder(
     "DAY_OF_WEEK",
-    build_dayofweek_zero_based,
+    lambda args: own.DayOfWeek(this=seq_get(args, 0)),
     aliases=["DAYOFWEEK"],
     category="date",
     args=["date"],
@@ -263,8 +262,8 @@ plugin.builder(
 # `max(a, b)` and `min(a, b)`: the largest and smallest of the values in a
 # row, which SQL calls GREATEST and LEAST. One argument is the aggregate.
 _OF_VALUES: dict[type[exp.AggFunc], type[exp.Func]] = {
-    exp.Max: exp.Greatest,
-    exp.Min: exp.Least,
+    exp.Max: own.Largest,
+    exp.Min: own.Smallest,
 }
 
 for _aggregate in _AGGREGATES:

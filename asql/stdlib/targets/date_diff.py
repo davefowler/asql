@@ -523,7 +523,8 @@ def transform_whole_unit_differences(ast: exp.Expr, target: str) -> exp.Expr:
     Innermost first: a difference inside another's operand is rewritten
     before the outer one copies that operand into its own SQL.
     """
-    for node in reversed(list(ast.find_all(exp.DateDiff))):
+    for node in written.each(ast, exp.DateDiff):
+        assert isinstance(node, exp.DateDiff)
         unit = unit_of(node)
         end, start = node.this, node.expression
         spelled: exp.Expr | None

@@ -111,7 +111,7 @@
       },
       "day of week": {
         "label": "day of week",
-        "description": "The day of the week of a date, as a number: 0 is Sunday, 6 Saturday.",
+        "description": "0 on Sunday to 6 on Saturday.",
         "position": "prefix"
       },
       "day of year": {
@@ -131,7 +131,7 @@
       },
       "week of year": {
         "label": "week of year",
-        "description": "Week of year of a date, as a number.",
+        "description": "The ISO 8601 week.",
         "position": "prefix"
       }
     }
@@ -1845,7 +1845,7 @@
       ],
       "label": "Replace",
       "category": "transform",
-      "description": "Recompute a column and keep the rest; the recomputed column comes after the kept ones: `replace col with expr, ...`.",
+      "description": "Recompute a column in place and keep the rest: `replace col with expr, ...`.",
       "parameters": [
         {
           "name": "columns",

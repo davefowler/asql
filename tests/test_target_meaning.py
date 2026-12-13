@@ -20,7 +20,7 @@ from asql.dialect.generator import EXTRACTION_SPELLINGS
 from asql.errors import ASQLCompilationError, ASQLDialectError
 from asql.schema import Schema
 from asql.semantic import load_graph
-from asql.stdlib.targets import scalars, written as target_sql
+from asql.stdlib.targets import written as target_sql
 
 from .execution.engines import normalized, run_sql
 from .test_target_tables import TABLES
@@ -91,15 +91,6 @@ def test_the_largest_value_ignores_null(write: str, expected: str) -> None:
     assert _expression("max(a, b)", write) == expected
 
 
-@pytest.mark.parametrize(
-    "write", sorted(scalars.EXTREMES) + ["mysql", "oracle", "tsql"]
-)
-def test_a_greatest_is_the_targets_own(write: str) -> None:
-    # Whichever rule it follows for NULL: the bare function, no CASE around it.
-    own = "MAX(a, b)" if write == "sqlite" else "GREATEST(a, b)"
-    assert _expression("greatest(a, b)", write) == own
-
-
 def test_what_asql_spells_means_the_same_inside_a_definition() -> None:
     """A `def` body keeps no record of how its parts were spelled; the
     nodes themselves say what they mean."""
@@ -119,7 +110,7 @@ def test_what_asql_spells_means_the_same_inside_a_definition() -> None:
         # What the query wrote as SQL is the database's own.
         ("regexp_like(a, 'x')", "REGEXP_LIKE(a, 'x')"),
         ("extract(week from d)", "DATE_PART(WEEK, d)"),
-        ("greatest(a, b)", "GREATEST(a, b)"),
+        ("contains(a, b)", "CONTAINS(a, b)"),
         ("x::INT", "CAST(x AS INT)"),
         # What ASQL spells means one thing.
         ("a matches 'x'", "REGEXP_INSTR(a, 'x') > 0"),
@@ -261,7 +252,7 @@ OPERAND_SLOTS: dict[str, list[str]] = {
         "max(a, {v}, b)",
         "max(max({v}, a), b)",
     ],
-    "`LEFT` and `RIGHT`": ["{v}[-2:]", "{v}[:2]", "right({v}, n)", "left(s, {v})"],
+    "The first and the last characters": ["{v}[-2:]", "{v}[:2]"],
 }
 UNREPEATABLE = ["random()", "(from u select max(x))"]
 
@@ -281,7 +272,9 @@ def _reads_and_writes(target: str, value: str) -> bool:
 
 
 EVERY_TARGET = sorted(
-    name for name in sqlglot.Dialect.classes if name not in ("", "asql")
+    name
+    for name in sqlglot.Dialect.classes
+    if name not in ("", "asql", "visual_asql", "visualasql")
 )
 COUNTABLE = [
     (value, target)
@@ -308,23 +301,56 @@ def test_no_target_evaluates_a_value_twice(
     spelling: str, value: str, target: str
 ) -> None:
     """Every spelling a table writes, on every dialect sqlglot has, with a
-    value that is not the same twice: it stands once in the SQL the target
-    is given, or the query is refused with the code that says why."""
-    query = f"from t select {spelling.format(v=value)} as v"
-    try:
-        sql = asql.transpile(query, write=target)[0]
-    except ASQLDialectError as refused:
-        code = refused.code
-    else:
+    value that is not the same twice. What must happen is told by the same
+    spelling with a column there: where the target's SQL names that column
+    once, the query compiles and the value stands once; where it names it
+    more often, the query is refused as evaluating twice; where the column
+    is refused too, so is the value, with the same code. A refusal of
+    anything that would stand once fails here."""
+    outcomes = []
+    for operand in ("zz", value):
+        query = f"from t select {spelling.format(v=operand)} as v"
+        try:
+            sql = asql.transpile(query, write=target)[0]
+        except ASQLDialectError as refused:
+            outcomes.append((refused.code, 0))
+            continue
         column = sqlglot.parse_one(sql, read=target).selects[0]
-        assert len(target_sql.unrepeatable(column)) == 1, sql
-        return
-    # Or: no entry and no standard form, no time zones and the like.
-    assert code in (
-        "ERR-TARGET-EVALUATES-TWICE",
-        "ERR-TARGET-NOT-COVERED",
-        "ERR-TARGET-UNSUPPORTED",
-    )
+        if operand == "zz":
+            times = sum(1 for c in column.find_all(exp.Column) if c.name == "zz")
+        else:
+            times = len(target_sql.unrepeatable(column))
+        outcomes.append((None, times))
+    (refused_alone, columns), outcome = outcomes
+    if refused_alone is not None:
+        assert outcome == (refused_alone, 0)
+    elif columns > 1:
+        assert outcome == ("ERR-TARGET-EVALUATES-TWICE", 0)
+    else:
+        assert outcome == (None, 1)
+
+
+@pytest.mark.parametrize("write", ["asql", "visual_asql"])
+@pytest.mark.parametrize("spelling", ["a ends with {v}", "months_until({v})"])
+def test_asql_written_out_is_no_targets_to_refuse(spelling: str, write: str) -> None:
+    """ASQL out is the query as written: nothing is evaluated, twice or once."""
+    query = f"from t select {spelling.format(v='random()')} as v"
+    assert asql.transpile(query, write=write)[0]
+
+
+@pytest.mark.parametrize(
+    ("query", "target"),
+    [
+        # The value's text is found again in text that is not the value.
+        ("from t select name contains concat(random(), myrandom()) as v", "duckdb"),
+        ("from t select cast(random() as text) contains 'RANDOM()' as v", "postgres"),
+        ("from t select max(random(), my_random()) as v", "postgres"),
+    ],
+)
+def test_a_value_is_not_counted_in_text_that_is_not_it(query: str, target: str) -> None:
+    sql = asql.transpile(query, write=target)[0]
+    column = sqlglot.parse_one(sql, read=target).selects[0]
+    assert len(target_sql.unrepeatable(column)) == 1
 
 
 @pytest.mark.parametrize(
@@ -368,10 +394,9 @@ def test_differences_too_deep_to_spell_out_are_refused_with_a_code() -> None:
 
 
 def test_a_metric_is_written_for_the_target_as_the_query_is(tmp_path: Path) -> None:
-    """A metric is SQL in the graph's dialect: what sqlglot reads as a node
-    that means one thing (WEEKOFYEAR, the ISO week; STARTS_WITH) is written
-    by the same tables as the query's own, and its GREATEST is the
-    target's. The target passes run once the metrics are in the query."""
+    """A metric is SQL in the graph's dialect, and is the database's own
+    like any SQL in a query: sqlglot writes it for the target, and no table
+    of ASQL's reads it."""
     graph = (Path(__file__).parent / "semantic" / "marketplace.graph.yaml").read_text()
     metrics = (
         "      volume: SUM(amount)\n"
@@ -387,9 +412,18 @@ def test_a_metric_is_written_for_the_target_as_the_query_is(tmp_path: Path) -> N
         write="snowflake",
         schema=Schema.from_graph(load_graph(path)),
     )[0]
-    assert "MAX(GREATEST(transactions.amount, 0)) AS top" in sql
-    assert "transactions.status LIKE '5!%%' ESCAPE '!'" in sql
-    assert "MAX(DATE_PART(WEEKISO, transactions.created_at)) AS last_week" in sql
+    for metric in (
+        "MAX(GREATEST(amount, 0))",
+        "starts_with(status, '5%')",
+        "MAX(weekofyear(created_at))",
+    ):
+        as_sqlglot_writes = sqlglot.transpile(
+            f"SELECT {metric} FROM transactions", write="snowflake"
+        )[0].removeprefix("SELECT ")
+        qualified = as_sqlglot_writes.removesuffix(" FROM transactions")
+        for column in ("amount", "status", "created_at"):
+            qualified = qualified.replace(column, f"transactions.{column}")
+        assert qualified in sql
 
 
 # -- quarters ------------------------------------------------------------------
@@ -470,8 +504,6 @@ SOURCE = {
 # What a database gives for its own SQL is what the ASQL written from it
 # gives on that database: nothing is read as ASQL's meaning that is not.
 SAME_DATABASE = [
-    ("sqlite", "SELECT id, MAX(a, b) AS v FROM t"),
-    ("sqlite", "SELECT id, MIN(a, b, 3) AS v FROM t"),
     ("sqlite", "SELECT id, CAST(x AS INTEGER) AS v FROM t"),
     ("sqlite", "SELECT id, CAST(x * 2 AS INTEGER) + CAST(a AS INTEGER) AS v FROM t"),
     ("sqlite", "SELECT id, CAST(substr(code, 1, 2) AS INTEGER) AS v FROM t"),
@@ -498,18 +530,6 @@ def test_sql_written_as_asql_returns_the_rows_it_returned(read: str, sql: str) -
 @pytest.mark.parametrize(
     ("read", "sql", "written"),
     [
-        # A GREATEST is the database's, whichever rule it follows for NULL.
-        *(
-            (read, "SELECT GREATEST(a, b) AS v FROM t", "GREATEST(a, b)")
-            for read in (
-                "mysql",
-                "bigquery",
-                "snowflake",
-                "trino",
-                "oracle",
-                "postgres",
-            )
-        ),
         # The one the database spells apart as ignoring NULL is ASQL's.
         ("snowflake", "SELECT GREATEST_IGNORE_NULLS(a, b) AS v FROM t", "max(a, b)"),
         ("snowflake", "SELECT LEAST_IGNORE_NULLS(a, b) AS v FROM t", "min(a, b)"),

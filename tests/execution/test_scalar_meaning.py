@@ -12,7 +12,7 @@ import asql
 from asql.errors import ASQLCompilationError
 from asql.schema import Schema
 
-from .engines import Tables, engines, normalized, rows_by_engine, run_sql, same_rows
+from .engines import Tables, engines, normalized, run_sql, same_rows
 
 PAIRS = [(1, 5, 9), (2, None, 4), (3, 7, None), (4, None, None), (5, 3, 3), (6, -2, -8)]
 NUMBERS: Tables = {
@@ -73,18 +73,6 @@ def test_one_argument_is_still_the_aggregate() -> None:
     ]
 
 
-def test_a_greatest_written_as_one_is_the_databases() -> None:
-    """DuckDB's and PostgreSQL's GREATEST ignore NULL and SQLite's MAX(a, b)
-    is NULL for one: what each gives is its own, not made the same."""
-    by_engine = rows_by_engine(
-        NUMBERS, "from pairs where id = 2 select greatest(a, b) as hi"
-    )
-    assert by_engine["duckdb"] == [(4,)]
-    assert by_engine["sqlite"] == [(None,)]
-    if "postgres" in by_engine:
-        assert by_engine["postgres"] == [(4,)]
-
-
 def test_a_number_is_made_whole_the_way_the_query_says() -> None:
     """A cast to an integer follows the database for a fraction (PostgreSQL
     rounds, SQLite drops it); `round`, `floor`, `trunc` and `ceil` say which,
@@ -114,15 +102,16 @@ def test_slices_from_either_end() -> None:
     rows = same_rows(
         NUMBERS,
         "from words order by id select name[-2:] as last2, name[:3] as first3, "
-        "right(name, n) as last_n, left(name, n) as first_n",
+        "max(name[-3:], name[:1]) as larger",
         True,
     )
+    # A text shorter than the count is the whole text, from either end.
     assert rows == [
-        ("et", "alp", "bet", "alp"),
-        ("ab", "ab", "ab", "ab"),
-        ("", "", "", ""),
-        (None, None, None, None),
-        ("yz", "xyz", "", ""),
+        ("et", "alp", "bet"),
+        ("ab", "ab", "ab"),
+        ("", "", ""),
+        (None, None, None),
+        ("yz", "xyz", "xyz"),
     ]
 
 
