@@ -23,11 +23,17 @@ CASES: dict[str, dict[str, object]] = {
         "sql": "from prices order by day select day, fill_forward(price) as p",
         "write": "postgres",
     },
+    "ERR-TARGET-SAMPLE-NEEDS-ALIAS": {
+        "sql": (
+            "SELECT * FROM main.n TABLESAMPLE BERNOULLI (50 PERCENT) "
+            "JOIN kinds ON kinds.kind = main.n.kind"
+        ),
+        "write": "sqlite",
+    },
     "ERR-TARGET-NO-EXPLODE": {
         "sql": "from posts explode tags as tag",
         "write": "sqlite",
     },
-    "ERR-RENAME-NAME-TAKEN": {"sql": "from users rename id as a, name as a"},
     # Two of its refusals that ASQL says more about.
     "ERR-TARGET-NO-PIVOT": {
         "sql": "from sales pivot sum(amount) by region values ('east', 'west')",

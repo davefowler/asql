@@ -356,15 +356,14 @@ TARGET_NO_FILL = plugin.diagnostic(
     "ERR-TARGET-NO-FILL",
     title="The target dialect cannot skip NULLs in a window",
     message=(
-        "{target} has no IGNORE NULLS in a window function, which `{written}` "
-        "needs: it is the one value of `{value}` in each run of rows that "
-        "`{runs}` numbers"
+        "{target} has no IGNORE NULLS in a window function, which {written} "
+        "needs. The same value is {taken}, once the runs of rows a value "
+        "fills are numbered: {runs}"
     ),
     fix=(
         "Number the runs in a step of their own, then take each run's value: "
-        "`extend {runs} as run`, and in the next step `max({value}) over "
-        "(partition by run)` in place of `{written}`. Where the function has "
-        "a `partition by` of its own, its keys go before `run`."
+        "{runs}, and in the next step {taken}. Where the function has a "
+        "`partition by` of its own, its keys go before the run."
     ),
     doc=(
         "`fill_forward(x)` is the last value of `x` that is not NULL, up to "
@@ -399,20 +398,24 @@ TARGET_NO_EXPLODE = plugin.diagnostic(
     ),
 )
 
-RENAME_NAME_TAKEN = plugin.diagnostic(
-    "ERR-RENAME-NAME-TAKEN",
-    title="Two columns renamed to one name",
+TARGET_SAMPLE_NEEDS_ALIAS = plugin.diagnostic(
+    "ERR-TARGET-SAMPLE-NEEDS-ALIAS",
+    title="A sampled table beside a join, named with its schema and no alias",
     message=(
-        "`rename {old} as {new}` would give two columns named `{new}`: "
-        "another rename of the step gives that name too"
+        "{target} has no TABLESAMPLE, so `{table}` is sampled in a subquery "
+        "beside the join, and a subquery has a name of one part: a column "
+        "written `{table}.column` would name nothing"
     ),
-    fix="Rename one of them to another name than `{new}`.",
+    fix=(
+        "Give the table an alias and write its columns with it: `{table} AS "
+        "s TABLESAMPLE ...`, `s.column`."
+    ),
     doc=(
-        "`rename a as c, b as c` returns every column, with `a` and `b` "
-        "both under the name `c`: a database either refuses it or returns "
-        "both, and nothing after it can say which `c` it means. The names "
-        "are compared as written. A rename to a name that a column the "
-        "step keeps already has is not checked: the step does not look up "
-        "the columns of its rows."
+        "Where the target has no TABLESAMPLE, a percentage sample is a "
+        "filter on a random number. A sample on one table of a join (which "
+        "SQL read as ASQL can hold) filters that table in a subquery, named "
+        "as the table is, so the rest of the query reads it as before. A "
+        "table written with its schema (`main.orders`) has no one name to "
+        "give the subquery unless it has an alias."
     ),
 )

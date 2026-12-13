@@ -219,7 +219,7 @@ def test_a_fill_is_found_among_the_windows_the_target_refused(
     diagnostic = _refused(query, "postgres")
     assert diagnostic.code == "ERR-TARGET-NO-FILL"
     assert f"`{written}`" in diagnostic.message
-    assert f"`{runs}`" in diagnostic.message
+    assert f"`extend {runs} as run`" in diagnostic.message
 
 
 def test_an_ignore_nulls_that_is_no_fill_keeps_the_general_code() -> None:

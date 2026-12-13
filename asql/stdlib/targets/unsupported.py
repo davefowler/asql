@@ -101,10 +101,12 @@ def _fills(function: exp.Expr, window: exp.Window) -> bool | None:
 
 
 def _a_fill(nodes: list[exp.Expr]) -> dict[str, str] | None:
-    """The first fill among the refused IGNORE NULLS, as the user wrote it,
-    and the running count that numbers the rows each value fills: over the
+    """Every fill among the refused IGNORE NULLS, as the user wrote it, with
+    the running count that numbers the rows each value fills (over the
     window's own partition and order, the order turned round for a fill
-    backward. None when none of them is a fill."""
+    backward) and what takes the value of a run. None when none of them is
+    a fill."""
+    fills: list[tuple[str, str, str]] = []
     for node in nodes:
         window = node.parent
         order = window.args.get("order") if isinstance(window, exp.Window) else None
@@ -129,12 +131,22 @@ def _a_fill(nodes: list[exp.Expr]) -> dict[str, str] | None:
             if origin is not None
             else f"{'first' if backward else 'last'}_value({value} ignore nulls)"
         )
-        return {
-            "written": written,
-            "value": value,
-            "runs": f"count({value}) over ({over})",
-        }
-    return None
+        fills.append((written, value, f"count({value}) over ({over})"))
+    if not fills:
+        return None
+    # One fill numbers its runs `run`; several, `run_1`, `run_2`.
+    names = ["run"] if len(fills) == 1 else [f"run_{n + 1}" for n in range(len(fills))]
+    numbered = ", ".join(
+        f"{count} as {name}" for (_, _, count), name in zip(fills, names, strict=True)
+    )
+    return {
+        "written": " and ".join(f"`{written}`" for written, _, _ in fills),
+        "runs": f"`extend {numbered}`",
+        "taken": " and ".join(
+            f"`max({value}) over (partition by {name})` in place of `{written}`"
+            for (written, value, _), name in zip(fills, names, strict=True)
+        ),
+    }
 
 
 def _an_unnest(nodes: list[exp.Expr]) -> dict[str, str] | None:

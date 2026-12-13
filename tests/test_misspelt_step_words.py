@@ -392,3 +392,12 @@ def test_the_query_is_read_again_with_the_settings_it_started_with(
     assert first[1] is not False
     assert {setting for _, setting, _ in again} == {first[1]}
     assert first[2] not in {warnings for _, _, warnings in again}
+
+
+def test_a_misspelt_step_after_an_aggregate_block_is_the_error() -> None:
+    """It raised `ERR-AGGREGATE-IN-GROUP-BY` at the block, with a fix that
+    said to write what was written."""
+    query = "from orders group by status (sum(amount) as total) wher total > 5"
+    error = _error(query)
+    assert error.code == "ERR-UNKNOWN-STEP"
+    assert _column(error) == (1, query.index("wher") + 1)

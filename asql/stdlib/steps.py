@@ -34,7 +34,6 @@ from asql.stdlib.diagnostics.steps import (
     RECURSE_NEEDS_TABLE,
     RECURSE_OVER_RECURSE,
 )
-from asql.stdlib.diagnostics.targets import RENAME_NAME_TAKEN
 from asql.stdlib.writing import columns, grouping as written_grouping, joins, sugar
 
 if t.TYPE_CHECKING:
@@ -458,16 +457,6 @@ def rename(p: ASQLParser, query: exp.Query) -> exp.Query:
 
         if not p._match(TokenType.COMMA):
             break
-
-    # Two renames to one name are two columns of that name, whatever the
-    # rows hold. Names are compared as written.
-    given: set[str] = set()
-    for old, new in rename_pairs:
-        if new.name in given:
-            raise ASQLCompilationError.from_code(
-                RENAME_NAME_TAKEN, old=old.sql(dialect="asql"), new=new.name
-            )
-        given.add(new.name)
 
     expressions: list[exp.Expr] = list(query.expressions)
     star = next((e for e in expressions if isinstance(e, exp.Star)), None)

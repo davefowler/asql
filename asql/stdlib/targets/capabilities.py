@@ -15,6 +15,9 @@ from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import ErrorLevel, UnsupportedError
 
+from asql.errors import ASQLDialectError
+from asql.stdlib.diagnostics.targets import TARGET_SAMPLE_NEEDS_ALIAS
+
 # What sqlglot writes for a target that the target does not read: ClickHouse
 # samples with `SAMPLE 0.1`, and only a table declared with a sampling key.
 _WRITTEN_WRONG: frozenset[tuple[str, type[exp.Expr]]] = frozenset(
@@ -78,6 +81,12 @@ def _write_percent_sample(sample: exp.TableSample, target: str) -> None:
         select.where(drawn, copy=False)
         return
     # Beside a join the table is sampled, not the joined rows.
+    if isinstance(source, exp.Table) and len(source.parts) > 1 and not source.alias:
+        # `main.n.x` elsewhere in the query would name no subquery.
+        name = exp.Table(**{k: source.args.get(k) for k in ("this", "db", "catalog")})
+        raise ASQLDialectError.from_code(
+            TARGET_SAMPLE_NEEDS_ALIAS, target=target, table=name.sql(dialect=target)
+        )
     source.replace(
         exp.select(exp.Star())
         .from_(source.copy())

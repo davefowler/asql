@@ -223,13 +223,6 @@ A join would inflate an aggregate. The schema says one row of a table matches ma
 - Message: Fanout: {aggregate} would count each {tables} row once per matching {many} row ({many}.{fk_column} references {one}), and the query cannot be rewritten to prevent it: {reason}
 - Fix: {advice} Write `SET fanout_protection = false;` before the query to keep the joined-row result.
 
-### ERR-GROUPING-SETS
-
-ROLLUP, CUBE or GROUPING SETS among the keys. `group by` in ASQL groups at one level: its keys are columns and expressions. `rollup(a, b)`, `cube(a, b)` and `grouping sets ((a), (b))` ask for several levels in one result. They were read as a key called `rollup` and compiled to SQL no database takes.
-
-- Message: `{written} (...)` after `{after}` is SQL's grouping at several levels at once, which the keys of `{after}` are not
-- Fix: Write the query as SQL, whose GROUP BY is kept as written: `select ..., sum(x) as total from ... group by {written} (...)`. Or write one query for each level of grouping and combine them with `union all`.
-
 ### ERR-HAVING-WITHOUT-GROUP
 
 A `having` with no `group by` to filter. `having` belongs to the `group by` (or `spine by`) before it and is applied to that query's groups. Written before the `group by`, after a step that closes the grouped query (`limit`, another `select`), or with no grouping at all, it has no groups to filter; it used to be printed as a HAVING all the same, which the database refused or applied to a `group by` written after it. `where` after a `group by` does what `having` does.
@@ -549,7 +542,7 @@ An attribute is read through a relationship keyed by a predicate. ASQL reads `re
 
 ### ERR-RENAME-NAME-TAKEN
 
-Two columns renamed to one name. `rename a as c, b as c` returns every column, with `a` and `b` both under the name `c`: a database either refuses it or returns both, and nothing after it can say which `c` it means. The names are compared as written. A rename to a name that a column the step keeps already has is not checked: the step does not look up the columns of its rows.
+Two columns renamed to one name. `rename a as c, b as c` returns every column, with `a` and `b` both under the name `c`: a database either refuses it or returns both, and nothing after it can say which `c` it means. Whether two names are one is the target's rule for identifiers: `x` and `X` are one column on DuckDB and on PostgreSQL, `"x"` and `"X"` are two on PostgreSQL and Snowflake. A rename to a name that a column the step keeps already has is not checked: the step does not look up the columns of its rows.
 
 - Message: `rename {old} as {new}` would give two columns named `{new}`: another rename of the step gives that name too
 - Fix: Rename one of them to another name than `{new}`.
@@ -789,8 +782,8 @@ The target dialect has no arrays to turn into rows. `explode tags as tag` gives 
 
 The target dialect cannot skip NULLs in a window. `fill_forward(x)` is the last value of `x` that is not NULL, up to the current row: `LAST_VALUE(x IGNORE NULLS)` over the rows so far, and `fill_backward` is `FIRST_VALUE` over the rows that follow. PostgreSQL, MySQL and SQLite have no IGNORE NULLS, and without it the function returns the current row's own value, NULLs included. The same result takes two steps there: a running `count(x)` goes up by one at each value that is not NULL, so it numbers the runs a value fills, and the one value of a run is its `max`. Partition both windows alike to fill within groups.
 
-- Message: {target} has no IGNORE NULLS in a window function, which `{written}` needs: it is the one value of `{value}` in each run of rows that `{runs}` numbers
-- Fix: Number the runs in a step of their own, then take each run's value: `extend {runs} as run`, and in the next step `max({value}) over (partition by run)` in place of `{written}`. Where the function has a `partition by` of its own, its keys go before `run`.
+- Message: {target} has no IGNORE NULLS in a window function, which {written} needs. The same value is {taken}, once the runs of rows a value fills are numbered: {runs}
+- Fix: Number the runs in a step of their own, then take each run's value: {runs}, and in the next step {taken}. Where the function has a `partition by` of its own, its keys go before the run.
 
 ### ERR-TARGET-NO-PIVOT
 
@@ -819,6 +812,13 @@ The target's REGEXP_REPLACE takes no flags argument. A fourth argument of text i
 
 - Message: `regexp_replace(..., '{flags}')`: {target}'s REGEXP_REPLACE does not take flags as its fourth argument
 - Fix: Say in the pattern what the flag would, which any regular expression reads: for `i`, both cases (`'[A-Za-z]+'`); for `s`, `[\s\S]` where `.` should match a newline. Where the engine's documentation has flags inside the pattern (BigQuery, MySQL 8, Spark, Databricks, Trino, ClickHouse), put them at its start: `'(?{flags})...'`.
+
+### ERR-TARGET-SAMPLE-NEEDS-ALIAS
+
+A sampled table beside a join, named with its schema and no alias. Where the target has no TABLESAMPLE, a percentage sample is a filter on a random number. A sample on one table of a join (which SQL read as ASQL can hold) filters that table in a subquery, named as the table is, so the rest of the query reads it as before. A table written with its schema (`main.orders`) has no one name to give the subquery unless it has an alias.
+
+- Message: {target} has no TABLESAMPLE, so `{table}` is sampled in a subquery beside the join, and a subquery has a name of one part: a column written `{table}.column` would name nothing
+- Fix: Give the table an alias and write its columns with it: `{table} AS s TABLESAMPLE ...`, `s.column`.
 
 ### ERR-TARGET-STAR-COLUMN-CASE
 

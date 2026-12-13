@@ -150,7 +150,7 @@ def _offset(parser: ASQLParser, sql: str, error: Exception) -> int | None:
 
 
 # What writing the step in place of a word comes to.
-_NOT_READ, _READ, _PARSES = 0, 1, 2
+_NOT_READ, _PARSES = 0, 2
 
 
 def _reads_on(

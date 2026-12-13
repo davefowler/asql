@@ -81,6 +81,7 @@ def _two_user_keys() -> Schema:
 
 
 CASES: dict[str, dict[str, object]] = {
+    "ERR-RENAME-NAME-TAKEN": {"sql": "from users rename id as a, name as a"},
     # `paid` adds to the WHERE `where` wrote: its text alone would not say
     # the same. (After an `order by` a step with no `writes` has a stage of
     # its own, and its text is all it did.)

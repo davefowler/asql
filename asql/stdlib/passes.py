@@ -21,6 +21,7 @@ from asql.stdlib.rewrites import (
     carried_order,
     comprehension,
     group_aliases,
+    renamed_names,
     window_order,
 )
 from asql.stdlib.rewrites.alias_reuse import apply_alias_reuse
@@ -263,6 +264,11 @@ _compile(
     lambda ast, ctx: carried_order.hide_carried_helpers(ast, ctx),
     after=["carried_order", "alias_reuse", "arg_max", "spine"],
     before=["column_operators", "qualify_paging"],
+)
+# `rename a as c, b as c`: two columns of one name, by the target's rule for
+# names. Before a pass moves the two into stages of their own.
+plugin.check("rename_name_taken", before=["alias_reuse"])(
+    lambda ast, ctx: renamed_names.reject_renames_to_one_name(ast, ctx.target)
 )
 # `sample N%` for a target without the clause, after the passes that move a
 # SELECT into a chain of CTEs.

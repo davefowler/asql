@@ -142,6 +142,65 @@ def test_a_sample_beside_a_join_samples_the_table_not_the_joined_rows(
     assert "RAND() * 100 < 100" in written and "TABLESAMPLE" not in written
 
 
+# A sampled table by how its name is written (parts), whether it has an
+# alias, how its columns are referred to, and whether it is beside a join.
+SAMPLED = [
+    (parts, aliased, qualified, joined, target)
+    for parts in (1, 2, 3)
+    for aliased in (False, True)
+    for qualified in (False, True)
+    for joined in (False, True)
+    for target in NO_TABLESAMPLE
+]
+
+
+def _sampled(parts: int, aliased: bool, qualified: bool, joined: bool) -> str:
+    table = ".".join(["cat", "main", "n"][3 - parts :])
+    by = "s" if aliased else table
+    x = f"{by}.x" if qualified else "x"
+    kind = f"{by}.kind" if qualified or joined else "kind"
+    source = f"{table}{' AS s' if aliased else ''} TABLESAMPLE BERNOULLI (100 PERCENT)"
+    if joined:
+        return f"SELECT {x}, kinds.name FROM {source} JOIN kinds ON kinds.kind = {kind}"
+    return f"SELECT {x} FROM {source} WHERE {kind} = 1"
+
+
+@pytest.mark.parametrize(("parts", "aliased", "qualified", "joined", "target"), SAMPLED)
+def test_a_sampled_table_by_the_parts_of_its_name(
+    numbers: sqlite3.Connection,
+    parts: int,
+    aliased: bool,
+    qualified: bool,
+    joined: bool,
+    target: str,
+) -> None:
+    """The query compiles to SQL in which every reference still names
+    something, or is refused under its code: beside a join the table is read
+    through a subquery, which a name with a schema and no alias cannot name."""
+    query = _sampled(parts, aliased, qualified, joined)
+    if joined and parts > 1 and not aliased:
+        with pytest.raises(ASQLDialectError) as refused:
+            asql.transpile(query, write=target)
+        assert refused.value.code == "ERR-TARGET-SAMPLE-NEEDS-ALIAS"
+        # What the fix says to write compiles.
+        table = ".".join(["cat", "main", "n"][3 - parts :])
+        assert f"`{table} AS s TABLESAMPLE ...`" in (refused.value.diagnostic.fix or "")
+        assert asql.transpile(_sampled(parts, True, True, joined), write=target)
+        return
+    (written,) = asql.transpile(query, write=target)
+    tree = sqlglot.parse_one(written, read=target)
+    assert tree.find(exp.TableSample) is None
+    # Every qualifier is the name or alias of something in FROM.
+    named = {source.alias_or_name for source in tree.find_all(exp.Table, exp.Subquery)}
+    for column in tree.find_all(exp.Column):
+        if column.table and not column.args.get("db"):
+            assert column.table in named, written
+    if target == "sqlite" and parts < 3:
+        # SQLite has the schema `main`; a sample of 100% keeps every row.
+        rows = numbers.execute(written).fetchall()
+        assert len(rows) == (20000 if joined else 10000), written
+
+
 def test_clickhouse_gets_the_filter_and_not_a_clause_it_does_not_read() -> None:
     (sql,) = asql.transpile("from events sample 10%", write="clickhouse")
     assert sql == "SELECT * FROM events WHERE randCanonical() * 100 < 10"
@@ -235,8 +294,8 @@ def _steps(before: str, step: str, fill: str, target: str) -> str:
     assert numbered.startswith("extend count(") and numbered.endswith(" as run")
     if " over (partition by " in fill:
         # "Where the function has a `partition by` of its own, its keys go
-        # before `run`."
-        assert "its keys go before `run`" in diagnostic.fix
+        # before the run."
+        assert "its keys go before the run" in diagnostic.fix
         value = value.replace("partition by run", "partition by sym, run")
     order = " order by day" if " order by day" in before else ""
     return f"{before.replace(order, '')} {numbered} {step.format(fill=value)}"
@@ -263,6 +322,33 @@ def test_fill_is_refused_with_what_was_written_and_its_own_columns(
     assert "-day" not in diagnostic.fix
     if "order by sym desc, day" in fill:
         assert "(order by sym desc, day) as run`" in diagnostic.fix
+
+
+def test_every_fill_of_the_query_is_named_and_the_fix_covers_them_all(
+    duck: duckdb.DuckDBPyConnection, lite: sqlite3.Connection
+) -> None:
+    import re
+
+    query = (
+        "from prices order by day select sym, day, "
+        "fill_forward(price) over (partition by sym order by day) as f, "
+        "fill_backward(price) over (partition by sym order by day) as b"
+    )
+    diagnostic = _refusal(query, "sqlite")
+    for written in ("fill_forward(price)", "fill_backward(price)"):
+        assert f"`{written}`" in diagnostic.message
+        assert f"in place of `{written}`" in diagnostic.fix
+    numbered, forward, _, backward = re.findall(r"`([^`]+)`", diagnostic.fix)[:4]
+    assert " as run_1, " in numbered and numbered.endswith(" as run_2")
+    fixed = (
+        f"from prices {numbered} select sym, day, "
+        f"{forward.replace('partition by', 'partition by sym,')} as f, "
+        f"{backward.replace('partition by', 'partition by sym,')} as b"
+    )
+    expected = _rows(duck.execute(asql.transpile(query)[0]).fetchall())
+    assert _rows(duck.execute(asql.transpile(fixed)[0]).fetchall()) == expected
+    (sql,) = asql.transpile(fixed, write="sqlite")
+    assert _rows(lite.execute(sql).fetchall()) == expected
 
 
 @pytest.mark.parametrize(
