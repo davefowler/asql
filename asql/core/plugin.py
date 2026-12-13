@@ -1315,27 +1315,6 @@ def _check_function_name(written: str, function: FunctionDef, plugin: str) -> No
     )
 
 
-def _check_entry_suffixes(
-    setting: Setting, plugin: str, seen: list[tuple[Setting, str]]
-) -> None:
-    """One key cannot be the entry of two settings. Two that have the same
-    suffix would both read every key; one whose suffix ends with another's
-    is no clash, as a key is the entry of the longest suffix it ends with
-    (`Registry.entry_setting`)."""
-    suffix = setting.entry_suffix
-    if not suffix:
-        return
-    for other, owner in seen:
-        if suffix == other.entry_suffix:
-            raise ValueError(
-                f"setting {setting.name!r} (plugin {plugin!r}) and setting "
-                f"{other.name!r} (plugin {owner!r}) both have "
-                f"entry_suffix={suffix!r}: a key such as `x{suffix}` would be "
-                f"an entry of both. Give {setting.name!r} a suffix of its own."
-            )
-    seen.append((setting, plugin))
-
-
 def _check_operator_words(words: tuple[str, ...], plugin: str) -> None:
     """An operator is recognized where a plain word can appear, so its first
     word cannot be one the tokenizer already reads as a SQL keyword."""

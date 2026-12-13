@@ -21,6 +21,7 @@ import typing as t
 
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect, NormalizationStrategy
+from sqlglot.dialects.mysql import MySQL
 from sqlglot.errors import ErrorLevel, UnsupportedError
 
 from asql.dialect import staging
@@ -41,6 +42,27 @@ _NAMES = "_unpivot"
 _WRITTEN_WRONG: frozenset[tuple[str, type[exp.Expr]]] = frozenset(
     {("clickhouse", exp.TableSample)}
 )
+
+
+def same_column(target: str | None) -> t.Callable[[exp.Identifier], str] | None:
+    """What makes two names one column on `target`, as a key to compare by;
+    None for a target sqlglot does not know, whose names are not ours to fold.
+
+    The rule is the target's own for identifiers, as sqlglot has it:
+    PostgreSQL lowers a name that is not quoted and keeps a quoted one as
+    written, so `"User_Id"` and `user_id` are two columns there; Snowflake
+    raises the unquoted one; DuckDB, SQLite and BigQuery ignore case, quoted
+    or not; ClickHouse never does. MySQL's rule in sqlglot is the one for
+    its table names: its column names ignore case.
+    """
+    try:
+        dialect = Dialect.get_or_raise(target or "duckdb")
+    except ValueError:
+        return None
+    if isinstance(dialect, MySQL):
+        return lambda name: str(name.name).lower()
+    normalize = dialect.normalize_identifier
+    return lambda name: str(normalize(name.copy()).name)
 
 
 def lacks(target: str, node: exp.Expr) -> bool:
@@ -132,7 +154,6 @@ def reject_unpivot_onto_existing(ast: exp.Expr, schema: t.Any, target: str) -> N
     columns of one name: the table has a `name` or a `value` that is not
     unpivoted, or the two names after `into` are one. On every target,
     where the columns are known."""
-    from asql.stdlib.rewrites.column_operators import same_column
 
     key = same_column(target) or same_column(None)
     assert key is not None

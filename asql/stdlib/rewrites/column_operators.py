@@ -13,7 +13,6 @@ import typing as t
 
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
-from sqlglot.dialects.mysql import MySQL
 from sqlglot.optimizer.qualify_columns import qualify_columns
 
 from asql.core.settings import CompileSettings
@@ -26,31 +25,10 @@ from asql.stdlib.diagnostics.targets import (
     TARGET_ORDER_KEY_NEEDS_SCHEMA,
     TARGET_STAR_NEEDS_SCHEMA,
 )
-from asql.stdlib.targets.capabilities import STAR_REASON_META
+from asql.stdlib.targets.capabilities import STAR_REASON_META, same_column
 from asql.stdlib.targets.sqlglot_schema_adapter import to_sqlglot_schema
 
 COLUMN_OPERATORS_REQUIRE = "Column operators ('except', 'rename', 'replace') require"
-
-
-def same_column(target: str | None) -> t.Callable[[exp.Identifier], str] | None:
-    """What makes two names one column on `target`, as a key to compare by;
-    None for a target sqlglot does not know, whose names are not ours to fold.
-
-    The rule is the target's own for identifiers, as sqlglot has it:
-    PostgreSQL lowers a name that is not quoted and keeps a quoted one as
-    written, so `"User_Id"` and `user_id` are two columns there; Snowflake
-    raises the unquoted one; DuckDB, SQLite and BigQuery ignore case, quoted
-    or not; ClickHouse never does. MySQL's rule in sqlglot is the one for
-    its table names: its column names ignore case.
-    """
-    try:
-        dialect = Dialect.get_or_raise(target or "duckdb")
-    except ValueError:
-        return None
-    if isinstance(dialect, MySQL):
-        return lambda name: str(name.name).lower()
-    normalize = dialect.normalize_identifier
-    return lambda name: str(normalize(name.copy()).name)
 
 
 def _one_exclusion_per_column(stmt: exp.Expr, dialect: str) -> None:
