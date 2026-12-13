@@ -15,6 +15,7 @@ import json
 import typing as t
 
 import pytest
+import sqlglot
 from sqlglot import exp
 
 import asql
@@ -228,14 +229,21 @@ def _where_step(**hooks: t.Any) -> Plugin:
 
 class TestHooksThatWriteAStepBack:
     """`recognise`, `to_json` and `starts_with` are called through the same
-    check as `parse`: each of these fails if its call is made bare."""
+    check as `parse`: each of these fails if its call is made bare.
+
+    `recognise` is asked of a query that has no record of its steps (SQL
+    here): one read from ASQL is written from the record."""
+
+    SQL = "SELECT * FROM orders WHERE fresh"
 
     def test_recognise_that_raises_when_asql_is_written(self) -> None:
         plugin = _where_step(
             slot="where", recognise=_boom, print=lambda stage, node, w: "recent"
         )
         with pytest.raises(ASQLCompilationError) as raised:
-            asql.transpile("from orders recent", write="asql", plugins=[plugin])
+            sqlglot.transpile(
+                self.SQL, read="duckdb", write=asql.ASQL.with_plugins([plugin])
+            )
         assert raised.value.code == RAISED
         assert "`recognise` hook of the step `recent`" in str(raised.value)
         assert isinstance(raised.value.__cause__, KeyError)
@@ -245,9 +253,18 @@ class TestHooksThatWriteAStepBack:
             slot="where", recognise=_boom, print=lambda stage, node, w: "recent"
         )
         with pytest.raises(ASQLCompilationError) as raised:
-            asql.transpile("from orders recent", write="visual_asql", plugins=[plugin])
+            sqlglot.transpile(
+                self.SQL, read="duckdb", write=asql.VisualASQL.with_plugins([plugin])
+            )
         assert raised.value.code == RAISED
         assert "`recognise` hook" in str(raised.value)
+
+    def test_recognise_is_not_asked_of_a_query_read_from_asql(self) -> None:
+        plugin = _where_step(
+            slot="where", recognise=_boom, print=lambda stage, node, w: "recent"
+        )
+        query = "from orders recent"
+        assert asql.transpile(query, write="asql", plugins=[plugin]) == [query]
 
     def test_to_json_that_raises(self) -> None:
         plugin = _where_step(

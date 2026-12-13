@@ -594,14 +594,15 @@ SETTING_PATHS: list[tuple[str, t.Callable[..., str], str, list[object]]] = [
         _SQL_1,
         [],
     ),
-    # Written as ASQL: the query as written, the setting checked all the
-    # same, and the settings `write` carries kept (`equality=double`).
+    # Written as ASQL: the text as it was read, the setting checked all
+    # the same; with settings `write` carries (`equality=double`) the query
+    # is written again, in that style.
     (
         "keyword, written as ASQL",
         lambda: asql.transpile(
             _Q + " where s = 1", write="asql", plugins=[SCALED], scale=2
         )[0],
-        "from t\nselect 20 AS s stash as __tmp1\n\nfrom __tmp1\nwhere s = 1",
+        _Q + " where s = 1",
         [2],
     ),
     (

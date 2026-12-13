@@ -78,11 +78,6 @@ def _all_spined(stage: Stage, group: exp.Group) -> bool:
     )
 
 
-def _spine_print(stage: Stage, group: exp.Group, w: t.Any) -> str:
-    keys = [w.sql(unwrap_spine(key)) for key in group.expressions]
-    return f"spine by {', '.join(keys)}"
-
-
 # -- visual JSON ----------------------------------------------------------------
 
 
@@ -278,6 +273,5 @@ GROUP_BY: Hooks = {
 # them as `spine(k)` keys of a group_by transform, which reads back the same.
 SPINE: Hooks = {
     "recognise": _all_spined,
-    "print": _spine_print,
     "to_json": _to_json,
 }

@@ -572,7 +572,10 @@ def _transforms_to_asql_lines(
                 raise ASQLCompilationError.from_code(
                     dx.JSON_UNKNOWN_TYPE, kind="transform", type=repr(kind)
                 )
-            lines.extend(f"  {line}" for line in written if line)
+            written = [line for line in written if line]
+            if written and lines and _needs_a_pipe(lines[-1], written[0]):
+                written[0] = f"| {written[0]}"
+            lines.extend(f"  {line}" for line in written)
 
             comments = transform.get("comments")
             if comments is not None:
@@ -581,6 +584,14 @@ def _transforms_to_asql_lines(
             raise _Wrong(f"the {kind!r} transform", error) from error
 
     return lines
+
+
+def _needs_a_pipe(before: str, step: str) -> bool:
+    """Whether `step`, written after the line `before`, has to be set off
+    by a `|`: it starts with a symbol (`& t`, `* t`), which the expression
+    before it would take for an operator, or follows a `*`, which would
+    take its word for a star modifier (`select * replace ...`)."""
+    return not (step[0].isalpha() or step[0] == "_") or before.rstrip().endswith("*")
 
 
 def _check_operands(step: Any, kind: Any, transform: dict[str, Any]) -> None:

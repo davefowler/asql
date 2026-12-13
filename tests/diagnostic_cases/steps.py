@@ -7,50 +7,23 @@ import typing as t
 
 from sqlglot import exp
 
-from asql import Plugin
+from asql import ASQL, Plugin
 from asql.schema import Column, Relationship, Schema, Table
 
 
-def _a_step_without_a_print_hook() -> Plugin:
-    """`paid` filters, and does not say how it is written back."""
-    plugin = Plugin("paid")
-
-    @plugin.step("paid", reads_output=False)
-    def paid(p: t.Any, query: exp.Query) -> exp.Query:
-        return query.where("paid", copy=False)
-
-    return plugin
-
-
 def _a_print_hook_that_writes_another_step() -> Plugin:
-    """`positive` filters, and its hook writes a filter it did not build."""
+    """`positive` filters, and its hook writes a filter that is not the one
+    it is given."""
     plugin = Plugin("positive")
 
-    @plugin.step("positive", print=lambda stage, where, w: "where amount > 1")
+    @plugin.step(
+        "positive",
+        slot="where",
+        recognise=lambda stage, where: True,
+        print=lambda stage, where, w: "where amount > 1",
+    )
     def positive(p: t.Any, query: exp.Query) -> exp.Query:
         return query.where("amount > 0", copy=False)
-
-    return plugin
-
-
-def _a_step_with_no_plain_clause() -> Plugin:
-    """`dedupe_on <column>` is DISTINCT ON, and writes itself. The plain
-    clauses for it are a `per ... first by`, which is other SQL."""
-    plugin = Plugin("dedupe")
-
-    def written(stage: t.Any, distinct: exp.Distinct, w: t.Any) -> str:
-        return "dedupe_on " + ", ".join(w.sql(e) for e in distinct.args["on"])
-
-    @plugin.step(
-        "dedupe_on",
-        reads_output=False,
-        slot="distinct",
-        recognise=lambda stage, distinct: distinct.args.get("on") is not None,
-        print=written,
-    )
-    def dedupe_on(p: t.Any, query: exp.Query) -> exp.Query:
-        key = p.expect(p._parse_column(), "a column", after="dedupe_on")
-        return t.cast(exp.Select, query).distinct(key, copy=False)
 
     return plugin
 
@@ -81,29 +54,12 @@ def _two_user_keys() -> Schema:
 
 
 CASES: dict[str, dict[str, object]] = {
-    # `paid` adds to the WHERE `where` wrote: its text alone would not say
-    # the same. (After an `order by` a step with no `writes` has a stage of
-    # its own, and its text is all it did.)
-    "ERR-STEP-NOT-WRITTEN": {
-        "sql": "from orders where region = 'x' paid",
-        "plugins": [_a_step_without_a_print_hook()],
-        "write": "asql",
-    },
+    # A query that was ASQL is written as its text, so a plugin's `print`
+    # hook writes only a query that was not: this one is read as SQL.
     "ERR-STEP-PRINT-HOOK": {
-        "sql": "from orders positive",
-        "plugins": [_a_print_hook_that_writes_another_step()],
-        "write": "asql",
-    },
-    # `(discount ?? 0) / amount` is written without its parentheses (older
-    # than the check), so the text is not the query, and neither are the
-    # plain clauses the step's text could be held to.
-    "ERR-STEP-NOT-VERIFIED": {
-        "sql": (
-            "from orders select (discount ?? 0) / amount as rate, region "
-            "dedupe_on region"
-        ),
-        "plugins": [_a_step_with_no_plain_clause()],
-        "write": "asql",
+        "sql": "SELECT * FROM orders WHERE amount > 0",
+        "read": "duckdb",
+        "write": ASQL.with_plugins([_a_print_hook_that_writes_another_step()]),
     },
     "ERR-ORDER-BEFORE-SELECT-NAMES-OUTPUT": {
         "sql": "from orders order by -total select id, amount * 2 as total",

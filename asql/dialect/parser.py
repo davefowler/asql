@@ -55,8 +55,12 @@ from asql.core.hooks import (
 from asql.core.passes import run_passes
 from asql.core.provenance import (
     DEFINITIONS_META,
+    PIPELINE_META,
     SETTINGS_META,
-    STATEMENT_META,
+    WRITTEN_META,
+    Pipeline,
+    StepOrigin,
+    Written,
     origin_of,
     remember,
     remember_call,
@@ -64,7 +68,7 @@ from asql.core.provenance import (
 from asql.core.settings import SettingError
 from asql.core.shapes import kept
 from asql.core.targets import building
-from asql.dialect import diagnostics as dx, language, staging
+from asql.dialect import diagnostics as dx, staging
 from asql.dialect.staging import (
     GROUP_STAGE,
     STASHED,
@@ -308,6 +312,8 @@ class ASQLParser(Parser):
     # is the table with its first pivot, and the second is the next step,
     # over the rows of the first (SQL reads both with the table).
     _one_pivot = False
+    _semicolons: list[int] = []  # noqa: RUF012 (replaced, never mutated)
+    _pipeline: Pipeline | None = None
 
     def _parse_pivots(self) -> list[exp.Pivot] | None:
         if self._pivots_are_steps:
@@ -365,6 +371,12 @@ class ASQLParser(Parser):
     def _parse_and_transform(
         self, raw_tokens: list[Token], sql: str
     ) -> list[exp.Expr | None]:
+        # Where the statements end, to keep each as it was written.
+        self._semicolons = [
+            token.start
+            for token in raw_tokens
+            if token.token_type == TokenType.SEMICOLON
+        ]
         statements = super().parse(raw_tokens, sql)
         if any("\n" in token.text for token in raw_tokens):
             self._place_multiline_tokens(statements, sql)
@@ -381,6 +393,11 @@ class ASQLParser(Parser):
             else:
                 # Apply ASQL transforms
                 transformed = self._apply_asql_transforms(stmt)
+                record = stmt.meta.get(WRITTEN_META)
+                if record is not None:
+                    # The tree the text stands for is the one the passes left.
+                    transformed.meta[WRITTEN_META] = record
+                    record.tree = hash(transformed)
                 result.append(transformed)
 
         return result
@@ -818,7 +835,11 @@ class ASQLParser(Parser):
             self._advance()
             return step.keyword
 
-        if self._match_texts(self.WORD_STEPS):
+        if (
+            self._curr
+            and self._word_may_start_step(self._index)
+            and self._match_texts(self.WORD_STEPS)
+        ):
             assert self._prev is not None  # _match_texts advanced past the match
             return self._prev.text.upper()
 
@@ -826,7 +847,6 @@ class ASQLParser(Parser):
 
     def _parse_statement(self) -> exp.Expr | None:
         self._chunk_has_definition = False
-        self._plugin_steps: list[str] = []
         while self._at_definition():
             with macros.expansion_scope(self.dialect):
                 self._parse_definition()
@@ -852,8 +872,18 @@ class ASQLParser(Parser):
                 statement.meta[DEFINITIONS_META] = list(self._definitions)
             if self._settings_written:
                 statement.meta[SETTINGS_META] = list(self._settings_written)
-            statement.meta[STATEMENT_META] = tuple(self._plugin_steps)
+            statement.meta[WRITTEN_META] = Written(self._statement_text(first))
         return statement
+
+    def _statement_text(self, first: int) -> str:
+        """The statement that began at token `first` and ends where the
+        parser stands, as written: with its comments, without the `;`."""
+        begins, ends = self._tokens[first].start, self._prev.end
+        start = max((at + 1 for at in self._semicolons if at < begins), default=0)
+        if first:
+            start = max(start, self._tokens[first - 1].end + 1)
+        end = min((at for at in self._semicolons if at > ends), default=len(self.sql))
+        return self.sql[start:end].strip()
 
     # ------------------------------------------------------------------
     # def name(a, b) = expression
@@ -868,11 +898,8 @@ class ASQLParser(Parser):
         # What the plugins' own `def` blocks define is there from the start.
         self.__dict__.update(self._shared_definitions)
         self._definitions: list[str] = []
-        # How many times a `def` of this query was called so far: a step
-        # whose operands call one is not its own text (`_step_text`).
-        self._definition_calls = 0
-        # The plugins' steps that ran for the statement being read.
-        self._plugin_steps = []
+        # The record of the pipeline being read (`Pipeline`).
+        self._pipeline: Pipeline | None = None
         # The SET statements read so far: (definitions before it, its text).
         self._settings_written: list[tuple[int, str]] = []
         self._chunk_has_definition = False
@@ -1084,7 +1111,6 @@ class ASQLParser(Parser):
             if dialect is None:
                 raise TypeError(f"{name}() needs the dialect")
             macros.note_levels(dialect, levels[0])
-            self._definition_calls += 1
             expanded = macros.expand(name, params, body, args, dialect)
             return remember_call(name, args, arguments_checked(expanded))
 
@@ -1248,9 +1274,8 @@ class ASQLParser(Parser):
         A body may use another step definition anywhere, also one defined
         after it, so two can use each other; that would be spliced in
         forever. `_expansions` holds the spliced bodies so far, as
-        [name, start index, end index, the call as written]. The last is
-        there for a `def` of a plugin called in the query's own text: who
-        reads the query back has that `def` (see `_step_text`).
+        [name, start index, end index, the call as written, the call's
+        entry in the pipeline's record].
         """
         inside = [e for e in self._expansions if e[1] <= call < e[2]]
         if any(entry[0] == name for entry in inside):
@@ -1258,12 +1283,9 @@ class ASQLParser(Parser):
             self.raise_coded(dx.DEF_STEP_CYCLE, error=ASQLCompilationError, chain=chain)
         for entry in inside:
             entry[2] += size - (last - call)
-        written = None
-        if not inside and name.upper() in self._shared_definitions.get("STEPS", ()):
-            written = self.sql[
-                self._tokens[call].start : self._tokens[last - 1].end + 1
-            ]
-        self._expansions = [*inside, [name, call, call + size, written]]
+        written = self.written(call, last)
+        origin = inside[0][4] if inside else None
+        self._expansions = [*inside, [name, call, call + size, written, origin]]
 
     def _statement_is_from_first(self, first: int) -> bool:
         """The statement whose first token is at index `first` starts with
@@ -1427,7 +1449,7 @@ class ASQLParser(Parser):
             self.raise_error("Pipeline steps can only follow a query")
             return parsed
         self._consume_tokens_until_index(step_index)
-        query = self._parse_asql_trailing_transforms(parsed)
+        query = self._parse_steps(parsed, Pipeline([], from_first=False))
         return self._parse_pipeline_after_stash(query) or query
 
     def _find_trailing_stash_index(self) -> int | None:
@@ -1512,26 +1534,28 @@ class ASQLParser(Parser):
 
         return None
 
-    def _parse_asql_trailing_transforms(self, query: exp.Query) -> exp.Query:
-        """Parse ASQL pipeline transforms that appear after an already-parsed query."""
-        while True:
-            self._match(TokenType.PIPE_GT)
-
-            transform_name = self._match_transform()
-            if not transform_name:
-                break
-
-            result = self._apply_pipeline_transform(query, transform_name)
-            if result is None:
-                break
-            query = result
-
+    def _parse_steps(self, query: exp.Query, record: Pipeline) -> exp.Query:
+        """The steps that follow `query`, folded into it; `record` keeps
+        them as written, on the query returned."""
+        with_ = query.args.get("with_")
+        record.stages = len(with_.expressions) if with_ else 0
+        outer, self._pipeline = self._pipeline, record
+        try:
+            while True:
+                self._match(TokenType.PIPE_GT)
+                transform_name = self._match_transform()
+                if not transform_name:
+                    break
+                query = self._apply_pipeline_transform(query, transform_name)
+        finally:
+            self._pipeline = outer
+        query.meta[PIPELINE_META] = record
         return query
 
     def _apply_pipeline_transform(
         self, query: exp.Query, transform_name: str
-    ) -> exp.Query | None:
-        """Run one pipeline step; None means fall-through (e.g. rank() without BY).
+    ) -> exp.Query:
+        """Run one pipeline step.
 
         An aggregate block fixes the grouped SELECT's projection, so steps that read
         its output as a table (WHERE, SELECT, EXTEND, joins, windows, ...) first close
@@ -1583,10 +1607,13 @@ class ASQLParser(Parser):
             staging.end_stage_order(query)
         order = query.args.get("order")
         # Copies: a step may change a projection in place (`rename` the `*`).
-        projection = [each.copy() for each in query.expressions]
+        projection = (
+            [each.copy() for each in query.expressions] if order is not None else []
+        )
         carried = staging.stage_order(query)
         keyword_at = self._index - 1
-        calls = self._definition_calls
+        # The call of a step `def` whose body this step is in, if any.
+        called = next((e for e in self._expansions if e[1] <= keyword_at < e[2]), None)
         before = stage_steps.snapshot(query)
         # A step with a shape has its operands read for it.
         operands = step.shape.read(self, step.keyword) if step.shape else None
@@ -1600,20 +1627,24 @@ class ASQLParser(Parser):
             self.REGISTRY.hook(step).fail(error)
         if not isinstance(result, exp.Query):
             self.REGISTRY.hook(step).query(result)
-        if transform_name in self.REGISTRY.steps:
-            own = self.REGISTRY.steps[transform_name]
-            if language.installed().registry.steps.get(transform_name) is not own:
-                self._plugin_steps.append(transform_name)
-            # What the step filled says it was written as this step, for
-            # the printers (a `def`'s steps record themselves as they run).
-            stage_steps.record_step(
+        # The step as written goes on the pipeline's record, and what it
+        # filled points back to it. A step `def` is one step, its call: the
+        # steps of its body point back to that.
+        if called is not None:
+            origin = called[4]
+        elif self._expansions and self._expansions[-1][1] == keyword_at:
+            # A step `def`, just spliced in where its call was.
+            entered = self._expansions[-1]
+            origin = entered[4] = StepOrigin(transform_name, entered[3])
+        else:
+            origin = StepOrigin(
                 transform_name,
-                self._step_text(keyword_at, calls),
-                query,
-                before,
-                result,
+                self.written(keyword_at, self._index),
                 kept(operands) if operands is not None else None,
             )
+        if called is None and self._pipeline is not None:
+            self._pipeline.steps.append(origin)
+        stage_steps.record_step(origin, query, before, result, alone=called is None)
         # A step that ended the order itself (`recurse`, `sample`) has
         # nothing to keep.
         if (
@@ -1623,7 +1654,7 @@ class ASQLParser(Parser):
             and not result.meta.get(staging.ORDER_ENDED)
         ):
             self._order_after_step(t.cast(exp.Select, query), result)
-        reader = result if result is not None and staging.stage_order(result) else None
+        reader = result if staging.stage_order(result) else None
         if reader is not None:
             reader.meta[staging.LAST_STEP] = self._step_word
             self._refuse_lost_order(
@@ -1661,29 +1692,17 @@ class ASQLParser(Parser):
             )
         return result
 
-    def _step_text(self, keyword_at: int, calls: int) -> str | None:
-        """The source text of the step whose keyword is token `keyword_at`
-        and whose last token was just consumed.
-
-        None where the text alone is not the step: out of a `def`'s body,
-        its tokens are not a stretch of the query; and with a `def` called
-        in its operands (`calls`: how many were called before it), the text
-        without the `def` names a function nobody has.
-
-        A step that is the whole body of a plugin's `def` is the call to
-        it, as written: `fresh()` for `def fresh() = newest created_at`.
-        """
-        if self._definition_calls != calls:
-            return None
-        for _, start, end, written in self._expansions:
-            if start <= keyword_at < end:
-                whole = keyword_at == start and self._index == end
-                return t.cast("str | None", written) if whole else None
-        first, last = self._tokens[keyword_at], self._prev
-        if last.end < first.start:
-            return None
-        text = self.sql[first.start : last.end + 1]
-        return text if text.upper().startswith(first.text.upper()) else None
+    def written(self, first: int, end: int) -> str:
+        """The tokens `first` to `end` (not included) as they were written,
+        a space apart where anything was between them."""
+        parts: list[str] = []
+        last: Token | None = None
+        for token in self._tokens[first:end]:
+            if last is not None and token.start != last.end + 1:
+                parts.append(" ")
+            parts.append(self.sql[token.start : token.end + 1])
+            last = token
+        return "".join(parts)
 
     def _order_after_step(self, query: exp.Select, result: exp.Query) -> None:
         """Where the order of a stage that `query` read its rows in goes
@@ -1840,7 +1859,7 @@ class ASQLParser(Parser):
         )
         if self._index != step_index:
             return parsed  # not at the clause: the caller reports what is there
-        return self._parse_asql_trailing_transforms(parsed)
+        return self._parse_steps(parsed, Pipeline([], from_first=False))
 
     def _parse_wrapped_select(self, table: bool = False) -> exp.Expr | None:
         with self._nested_query():
@@ -1918,28 +1937,21 @@ class ASQLParser(Parser):
         if with_:
             query.set("with_", with_)
 
-        # Apply transforms in sequence
-        while True:
-            # Skip pipe operators
-            self._match(TokenType.PIPE_GT)
-
-            # Check for transform keywords
-            transform_name = self._match_transform()
-            if not transform_name:
-                break
-
-            result = self._apply_pipeline_transform(query, transform_name)
-            if result is None:
-                return None
-            query = result
-
+        query = self._parse_steps(query, Pipeline([]))
         staging.complete_bare_group(query)
 
         following = self._parse_pipeline_after_stash(
             query, nested=nested, parse_set_operation=parse_set_operation
         )
         if following is not None:
-            return following
+            query = following
+            parse_set_operation = False  # read by the pipeline that followed
+        record = query.meta.get(PIPELINE_META)
+        if stashed is None and record is not None:
+            # The whole of it, with the pipelines a `stash as` put first.
+            record.text = self.written(start_index, self._index)
+        if following is not None:
+            return query
 
         # Handle set operations (UNION, INTERSECT, EXCEPT)
         if parse_set_operation:
@@ -2287,6 +2299,9 @@ class ASQLParser(Parser):
             )
         ):
             return None
+        # The pipeline that ends here is found at its `stash as`.
+        stash = query.args["with_"].expressions[-1]
+        stash.meta[PIPELINE_META] = query.meta.pop(PIPELINE_META, None)
         next_query = self._parse_query(
             nested=nested,
             parse_set_operation=parse_set_operation,

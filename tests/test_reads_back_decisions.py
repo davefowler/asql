@@ -1,13 +1,15 @@
-"""Every row of the table in `asql/dialect/reads_back.py`, by name.
+"""When a writer writes a statement from its text, and when it reads what it
+wrote (`asql/dialect/reads_back.py`).
 
-S is the text with the spellings, Q the same stages as plain clauses, B
-every plugin step as the clauses it built. A test names its row, says
-which texts were read to decide it, and what came of it.
+A statement read from ASQL and not changed since is handed back as the text
+it was read from: no hook writes it, and nothing is read again. Any other
+tree (read from SQL, changed after it was parsed, or written in a style that
+is not the default) is written from its clauses, and read again only where
+the hook of a plugin's step wrote a part of it.
 """
 
 from __future__ import annotations
 
-import itertools
 import json
 import typing as t
 
@@ -18,287 +20,203 @@ from sqlglot import exp
 import asql
 from asql import ASQL, Plugin
 from asql.dialect import reads_back
-from asql.errors import ASQLCompilationError, ASQLError
+from asql.errors import ASQLCompilationError
 from asql.json_schema import json_to_asql
-from tests.test_step_hooks import (
-    _dedupe_on,
-    _in_place,
-    _newest_with_a_hook,
-    _sql_trees,
-)
-
-# A star's exclusion over a join names no table: the plain clauses say it
-# as SQL does, and ASQL refuses that when it reads it.
-NO_TABLE = (
-    "WITH x AS (SELECT a, c FROM t) SELECT * EXCLUDE (a) FROM x JOIN u ON u.id = x.c"
-)
-# What the plain writer writes that reads as another query (issue 47).
-NOT_FAITHFUL = "SELECT * FROM t WHERE b = NULL"
+from tests.test_step_hooks import _newest, _newest_with_a_hook, _sql_trees
 
 
 @pytest.fixture
 def read(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The texts read back, in order, each once."""
+    """The texts read back, in order."""
     texts: list[str] = []
-    original = reads_back._Reading._read
+    original = reads_back._read
 
-    def spy(self: t.Any, text: str) -> t.Any:
+    def spy(text: str, *args: t.Any, **kwargs: t.Any) -> t.Any:
         texts.append(text)
-        return original(self, text)
+        return original(text, *args, **kwargs)
 
-    monkeypatch.setattr(reads_back._Reading, "_read", spy)
+    monkeypatch.setattr(reads_back, "_read", spy)
     return texts
 
 
-def _asql(sql: str, *plugins: Plugin) -> str:
-    dialect = ASQL.with_plugins(list(plugins)) if plugins else "asql"
-    (text,) = sqlglot.transpile(sql, read="duckdb", write=dialect)
-    return text
-
-
-def _write(sql: str, plugins: list[Plugin], read: str) -> str:
-    if read == "asql":
-        (text,) = asql.transpile(sql, write="asql", plugins=plugins)
-        return text
-    return _asql(sql, *plugins)
-
-
-def _refused(sql: str, *plugins: Plugin, read: str = "duckdb") -> ASQLCompilationError:
-    with pytest.raises(ASQLCompilationError) as raised:
-        _write(sql, list(plugins), read)
-    return raised.value
-
-
-def _eqnull() -> Plugin:
-    """`eqnull b`: WHERE b = NULL, which the plain writer writes as a
-    text that reads as a null test."""
-    plugin = Plugin("eqnull")
-
-    def found(stage: t.Any, where: exp.Where) -> bool:
-        condition = where.this
-        return isinstance(condition, exp.EQ) and isinstance(
-            condition.expression, exp.Null
-        )
+def _every_ordering_is_newest() -> Plugin:
+    """`newest <column>` whose hooks say an ascending key is its own too,
+    and write it as the descending one."""
+    plugin = Plugin("newest")
 
     @plugin.step(
-        "eqnull",
+        "newest",
         reads_output=False,
-        slot="where",
-        recognise=found,
-        print=lambda stage, where, w: f"eqnull {w.sql(where.this.this)}",
+        slot="order",
+        recognise=lambda stage, order: True,
+        print=lambda stage, order, w: f"newest {w.sql(order.expressions[0].this)}",
     )
-    def eqnull(p: t.Any, query: exp.Query) -> exp.Query:
-        key = p.expect(p._parse_column(), "a column", after="eqnull")
-        condition = exp.EQ(this=key, expression=exp.Null())
-        return t.cast(exp.Select, query).where(condition, copy=False)
+    def newest(p: t.Any, query: exp.Query) -> exp.Query:
+        key = p.expect(p._parse_column(), "a column", after="newest")
+        return query.order_by(exp.Ordered(this=key, desc=True), copy=False)
 
     return plugin
 
 
-class TestTheSpellingsOfTheLanguage:
-    def test_row_1_plain_clauses_are_not_read_again(self, read: list[str]) -> None:
-        assert _asql(NOT_FAITHFUL) == "from t\nwhere b = NULL"
+def _a_print_hook_for_another_step() -> Plugin:
+    """`positive`, found only by the parser's record, with a hook that
+    writes a `limit`."""
+    plugin = Plugin("positive")
+
+    @plugin.step("positive", print=lambda stage, where, w: "limit 3")
+    def positive(p: t.Any, query: exp.Query) -> exp.Query:
+        return query.where("amount > 0", copy=False)
+
+    return plugin
+
+
+class TestAStatementReadFromASQL:
+    """Its text is written, whatever its steps say of themselves."""
+
+    @pytest.mark.parametrize(
+        "plugin",
+        [_newest(), _every_ordering_is_newest(), _a_print_hook_for_another_step()],
+        ids=["no hook", "a hook that claims too much", "a hook that is wrong"],
+    )
+    def test_is_its_text_and_nothing_is_read_again(
+        self, plugin: Plugin, read: list[str]
+    ) -> None:
+        step = "positive" if plugin.name == "positive" else "newest b"
+        query = f"from t where a > 1 {step} limit 3"
+        assert asql.transpile(query, write="asql", plugins=[plugin]) == [query]
         assert read == []
 
-    def test_row_2_a_spelling_that_is_the_tree_is_written(
-        self, read: list[str]
+    @pytest.mark.parametrize(
+        "plugin",
+        [_newest(), _a_print_hook_for_another_step()],
+        ids=["no hook", "a hook that is wrong"],
+    )
+    def test_the_json_has_a_step_with_no_json_hook_as_its_text(
+        self, plugin: Plugin, read: list[str]
     ) -> None:
-        assert _asql("SELECT * EXCLUDE (a) FROM t") == "from t\nexcept a"
-        assert read == ["from t\nexcept a"]
-
-    def test_row_3_a_spelling_the_same_as_the_clauses_is_written(
-        self, read: list[str]
-    ) -> None:
-        # Neither is the tree: `b = NULL` reads as a null test in both.
-        sql = f"WITH x AS ({NOT_FAITHFUL}) SELECT * EXCLUDE (a) FROM x"
-        spelled = "from t\nwhere b = NULL stash as x\n\nfrom x\nexcept a"
-        clauses = "from t\nwhere b = NULL stash as x\n\nfrom x\nselect * EXCEPT (a)"
-        assert _asql(sql) == spelled
-        assert read == [spelled, clauses]
-
-    def test_row_4_a_spelling_that_is_another_query_is_its_clauses(
-        self, read: list[str]
-    ) -> None:
-        # `except a` after a GROUP BY excludes from the grouped columns.
-        sql = "SELECT * EXCLUDE (a) FROM t GROUP BY b, c"
-        clauses = "from t\ngroup by b, c\nselect * EXCEPT (a)"
-        assert _asql(sql) == clauses
-        assert read == ["from t\ngroup by b, c\nexcept a", clauses]
-        assert _sql_trees(asql.transpile(clauses)) == _sql_trees([sql])
-
-    def test_row_4_a_spelling_that_does_not_parse_is_its_clauses(self) -> None:
-        sql = "SELECT * EXCLUDE (a), a AS z FROM t GROUP BY a, b"
-        assert _asql(sql) == "from t\ngroup by a, b\nselect * EXCEPT (a), a AS z"
-
-    def test_row_4_each_stage_gets_its_spelling_back_where_it_is_the_same(
-        self,
-    ) -> None:
-        sql = (
-            "WITH x AS (SELECT * EXCLUDE (a) FROM t), "
-            "y AS (SELECT * EXCLUDE (a) FROM x GROUP BY b) SELECT * FROM y"
-        )
-        assert _asql(sql) == (
-            "from t\nexcept a stash as x\n\n"
-            "from x\ngroup by b\nselect * EXCEPT (a) stash as y\n\nfrom y"
+        step = "positive" if plugin.name == "positive" else "newest b"
+        query = f"from t {step} limit 3"
+        (js,) = asql.transpile(query, write="visual_asql", plugins=[plugin])
+        (pipeline,) = json.loads(js)
+        first, second = pipeline["transforms"]
+        assert (first["type"], first["asql"], second["type"]) == ("raw", step, "limit")
+        assert read == []
+        back = json_to_asql([pipeline], ASQL.with_plugins([plugin]).REGISTRY)
+        assert asql.transpile(back, plugins=[plugin]) == asql.transpile(
+            query, plugins=[plugin]
         )
 
-    @pytest.mark.parametrize("write", ["asql", "visual_asql"])
-    def test_row_5_clauses_that_do_not_read_are_written_and_fail_when_read(
-        self, write: str
-    ) -> None:
-        # No text of the writer says this query: what is handed over is
-        # the plain clauses, which say so when they are read.
-        (written,) = sqlglot.transpile(NO_TABLE, read="duckdb", write=write)
-        text = json_to_asql(json.loads(written)) if write != "asql" else written
-        assert "select * EXCL" in text.replace("EXCEPT", "EXCLUDE")
-        assert "except a" not in text
-        with pytest.raises(ASQLError) as raised:
-            asql.transpile(text)
-        assert raised.value.code == "ERR-STAR-COLUMN-NEEDS-TABLE"
-
-    def test_row_5_and_a_stage_keeps_no_spelling_then(self) -> None:
-        sql = NO_TABLE.replace("SELECT a, c FROM t", "SELECT * EXCLUDE (b) FROM t")
-        text = _asql(sql)
-        assert "except" not in text
-        assert text.count("select * EXCEPT") == 2
+    def test_the_lines_before_it_are_written_with_it(self) -> None:
+        query = "set equality = double;\nfrom t where a == 1"
+        assert asql.transpile(query, write="asql") == [query]
 
 
-class TestAPluginsSteps:
-    def test_row_6_a_text_that_is_the_tree_is_written(self, read: list[str]) -> None:
-        sql = "SELECT * FROM t ORDER BY a DESC"
-        assert _asql(sql, _newest_with_a_hook()) == "from t\nnewest a"
-        assert read == ["from t\nnewest a"]
+class TestATreeReadFromSQL:
+    """It has no text: a plugin's hooks find and write their steps, and what
+    they wrote is read again."""
 
-    def test_row_6_the_clauses_of_the_language_beside_a_step_that_are_the_tree(
-        self,
-    ) -> None:
-        # Row 4 wrote the `except` as its clause; with it the text is the
-        # tree, and the plugin's step stays.
-        sql = "SELECT * EXCLUDE (a) FROM t GROUP BY b, c ORDER BY b DESC"
-        assert _asql(sql, _newest_with_a_hook()) == (
-            "from t\ngroup by b, c\nselect * EXCEPT (a)\nnewest b"
-        )
+    def test_plain_clauses_are_not_read_again(self, read: list[str]) -> None:
+        dialect = ASQL.with_plugins([_newest_with_a_hook()])
+        sql = "SELECT * FROM t WHERE a > 1 ORDER BY b"
+        (text,) = sqlglot.transpile(sql, read="duckdb", write=dialect)
+        assert "newest" not in text and read == []
 
-    def test_row_6_the_clauses_of_the_language_make_the_text_the_tree(
-        self, read: list[str]
-    ) -> None:
-        # `except a` after the `group by` is another query; as its clause
-        # the text is the tree. The step's own clauses are not: `b = NULL`
-        # as plain clauses reads as a null test. The step's text is kept.
-        sql = "SELECT * EXCLUDE (a) FROM t WHERE b = NULL GROUP BY b, c"
-        written = "from t\neqnull b\ngroup by b, c\nselect * EXCEPT (a)"
-        assert _asql(sql, _eqnull()) == written
-        assert read == ["from t\neqnull b\ngroup by b, c\nexcept a", written]
+    def test_a_hook_that_wrote_the_query_is_written(self, read: list[str]) -> None:
+        dialect = ASQL.with_plugins([_newest_with_a_hook()])
+        sql = "SELECT * FROM t WHERE a > 1 ORDER BY b DESC"
+        (text,) = sqlglot.transpile(sql, read="duckdb", write=dialect)
+        assert text == "from t\nwhere a > 1\nnewest b"
+        assert read == [text]
 
-    def test_row_7_a_step_with_no_hook_that_is_not_in_the_text(self) -> None:
-        # `flip` changed what `newest` wrote, and left no record.
-        refused = _refused("from t newest x flip", _in_place(), read="asql")
-        assert refused.code == "ERR-STEP-NOT-WRITTEN"
-        assert "`flip`" in str(refused)
-
-    def test_row_8_plain_clauses_that_do_not_read(self) -> None:
-        refused = _refused(f"{NO_TABLE} ORDER BY a DESC", _newest_with_a_hook())
-        assert refused.code == "ERR-STEP-NOT-VERIFIED"
-        assert "`newest`" in str(refused)
-        assert "does not parse" in str(refused)
-
-    def test_row_9_a_step_the_same_as_the_clauses_it_built(
-        self, read: list[str]
-    ) -> None:
-        # Not the tree, for `b = NULL`; the step's text changes nothing.
-        sql = f"{NOT_FAITHFUL} ORDER BY a DESC"
-        spelled = "from t\nwhere b = NULL\nnewest a"
-        assert _asql(sql, _newest_with_a_hook()) == spelled
-        assert read == [spelled, "from t\nwhere b = NULL\norder by -a"]
-
-    def test_row_10_a_step_with_a_hook_that_ran_and_is_not_in_the_text(
-        self,
-    ) -> None:
-        # The hook leaves the ORDER BY to its clause, and the clauses do
-        # not say the window the step named.
-        plugin = Plugin("w")
-
-        @plugin.step(
-            "winw",
-            reads_output=False,
-            slot="order",
-            recognise=lambda stage, order: False,
-            print=lambda stage, order, w: "winw",
-        )
-        def winw(p: t.Any, query: exp.Query) -> exp.Query:
-            select = t.cast(exp.Select, query).order_by("a", copy=False)
-            return select.window("w AS (PARTITION BY a)", copy=False)
-
-        refused = _refused("from t winw", plugin, read="asql")
-        assert refused.code == "ERR-STEP-NOT-VERIFIED"
-        assert "`winw`" in str(refused)
-
-    def test_row_11_clauses_that_are_another_query_than_the_tree(self) -> None:
-        # DISTINCT ON as plain clauses is `per ... first by`, which
-        # compiles to another SQL, and `b = NULL` keeps the step's text
-        # from being the tree: neither text can be held to the other.
-        sql = "SELECT DISTINCT ON (a) * FROM t WHERE b = NULL"
-        refused = _refused(sql, _dedupe_on())
-        assert refused.code == "ERR-STEP-NOT-VERIFIED"
-        assert "ERR-STEP-PRINT-HOOK" not in str(refused)
-
-    def test_row_12_a_hook_that_wrote_another_query(self) -> None:
-        plugin = Plugin("newest")
-
-        @plugin.step(
-            "newest",
-            reads_output=False,
-            slot="order",
-            recognise=lambda stage, order: True,  # an ascending key too
-            print=lambda stage, order, w: f"newest {w.sql(order.expressions[0].this)}",
-        )
-        def newest(p: t.Any, query: exp.Query) -> exp.Query:
-            key = p.expect(p._parse_column(), "a column", after="newest")
-            return query.order_by(exp.Ordered(this=key, desc=True), copy=False)
-
-        refused = _refused("SELECT * FROM t ORDER BY a", plugin)
-        assert refused.code == "ERR-STEP-PRINT-HOOK"
-        assert "`newest`" in str(refused)
-
-    def test_row_12_a_step_with_no_hook_whose_text_is_another_query(self) -> None:
-        # `nth` is written as the text it was parsed from, but what it
-        # builds is not all in its text: read again, it orders by another
-        # column. Its clauses are the query; its text is not.
-        plugin = Plugin("nth")
-        columns = iter(["a", "b", "c", "d"])
-
-        @plugin.step("nth", reads_output=False)
-        def nth(p: t.Any, query: exp.Query) -> exp.Query:
-            return query.order_by(next(columns), copy=False)
-
-        refused = _refused("from t nth", plugin, read="asql")
-        assert refused.code == "ERR-STEP-NOT-WRITTEN"
-        assert "`nth`" in str(refused)
-
-
-class TestNoTextAtAll:
-    def test_row_13_the_writers_own_error_leaves(self) -> None:
-        # A step with no hook builds a `* REPLACE`, and what it builds is
-        # not all in its text (it counts the times it was read), so B is
-        # written: the JSON has no text for that star.
-        plugin = Plugin("bump")
-        counted = itertools.count(1)
-
-        @plugin.step("bump", reads_output=False)
-        def bump(p: t.Any, query: exp.Query) -> exp.Query:
-            star = exp.Star(replace=[exp.alias_(exp.column("a") + next(counted), "a")])
-            query.set("expressions", [star])
-            return query
-
+    @pytest.mark.parametrize("write", [ASQL, asql.VisualASQL], ids=["asql", "visual"])
+    def test_a_hook_that_wrote_another_query_is_refused(self, write: t.Any) -> None:
+        dialect = write.with_plugins([_every_ordering_is_newest()])
         with pytest.raises(ASQLCompilationError) as raised:
-            asql.transpile("from t bump", write="visual_asql", plugins=[plugin])
-        assert raised.value.code == "ERR-STAR-MODIFIER"
-        # Where the writer has the text, the step is the reason (row 12).
-        refused = _refused("from t bump", plugin, read="asql")
-        assert refused.code == "ERR-STEP-NOT-WRITTEN"
+            sqlglot.transpile(
+                "SELECT * FROM t ORDER BY a", read="duckdb", write=dialect
+            )
+        assert raised.value.code == "ERR-STEP-PRINT-HOOK"
+        assert "`newest`" in str(raised.value)
+        assert "does not read as the query" in str(raised.value)
 
 
-def test_the_fix_of_not_verified_says_what_to_write() -> None:
-    refused = _refused("SELECT DISTINCT ON (a) * FROM t WHERE b = NULL", _dedupe_on())
-    assert "without the step" in str(refused)
-    assert "SQL" in str(refused)
+class TestATreeChangedAfterItWasRead:
+    """The text is no longer the tree: it is written from its clauses."""
+
+    def test_is_written_as_what_it_is_now(self) -> None:
+        tree = ASQL().parse("from t where a = 1 limit 3")[0]
+        assert tree is not None
+        tree.where("x > 1", copy=False)
+        text = tree.sql(dialect="asql")
+        assert "x > 1" in text
+        assert _sql_trees(asql.transpile(text)) == _sql_trees(
+            ["SELECT * FROM t WHERE a = 1 AND x > 1 LIMIT 3"]
+        )
+
+    def test_a_copy_that_was_not_changed_is_still_its_text(self) -> None:
+        query = "from t where a = 1 limit 3"
+        tree = ASQL().parse(query)[0]
+        assert tree is not None
+        assert tree.copy().sql(dialect="asql") == query
+
+    def test_a_step_with_no_hook_is_the_clauses_it_built(self, read: list[str]) -> None:
+        dialect = ASQL.with_plugins([_newest()])
+        tree = dialect().parse("from t newest b")[0]
+        assert tree is not None
+        tree.where("x > 1", copy=False)
+        text = tree.sql(dialect=dialect)
+        assert "newest" not in text and read == []
+        assert _sql_trees(asql.transpile(text)) == _sql_trees(
+            [tree.sql(dialect="duckdb")]
+        )
+
+    def test_a_step_its_hooks_find_is_written_and_read_again(
+        self, read: list[str]
+    ) -> None:
+        dialect = ASQL.with_plugins([_newest_with_a_hook()])
+        tree = dialect().parse("from t where a = 1 newest b")[0]
+        assert tree is not None
+        tree.where("x > 1", copy=False)
+        text = tree.sql(dialect=dialect)
+        assert text.endswith("newest b") and "x > 1" in text
+        assert read == [text]
+
+    def test_a_wrong_hook_is_refused(self) -> None:
+        dialect = ASQL.with_plugins([_every_ordering_is_newest()])
+        tree = dialect().parse("from t order by a")[0]
+        assert tree is not None
+        tree.where("x > 1", copy=False)
+        with pytest.raises(ASQLCompilationError) as raised:
+            tree.sql(dialect=dialect)
+        assert raised.value.code == "ERR-STEP-PRINT-HOOK"
+
+
+class TestAWriterWithAStyleOfItsOwn:
+    """The text is in the default style: the tree is written again."""
+
+    QUERY = "from t where a = 1 limit 3"
+
+    @pytest.mark.parametrize(
+        "write",
+        [ASQL(equality="double"), "asql, equality=double"],
+        ids=["instance", "name"],
+    )
+    def test_writes_the_query_in_that_style(self, write: t.Any) -> None:
+        (text,) = asql.transpile(self.QUERY, write=write)
+        assert "a == 1" in text
+        assert asql.transpile(text, read="asql, equality=double") == asql.transpile(
+            self.QUERY
+        )
+
+    def test_the_default_style_given_by_name_is_the_text(self) -> None:
+        assert asql.transpile(self.QUERY, write=ASQL(equality="single")) == [self.QUERY]
+
+    def test_a_step_with_no_hook_is_the_clauses_it_built(self) -> None:
+        query = "from t where a = 1 newest b"
+        (text,) = asql.transpile(
+            query, write="asql, equality=double", plugins=[_newest()]
+        )
+        assert "a == 1" in text and "newest" not in text
+        assert asql.transpile(text, read="asql, equality=double") == asql.transpile(
+            query, plugins=[_newest()]
+        )

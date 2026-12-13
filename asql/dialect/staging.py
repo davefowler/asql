@@ -567,24 +567,6 @@ def ordering_of(select: exp.Select, schema: t.Any = None) -> exp.Order | None:
     return virtual
 
 
-def written_order(select: exp.Select) -> exp.Order | None:
-    """The ordering `select` reads its stage in (`ordering_of`), as an
-    `order by` before its projection that ASQL text can say where the
-    pipeline does not go on from the stage (a `with recursive`); None when
-    it has none, or a key the stage has no column for."""
-    if select.args.get("order") is not None or stage_order(select) is None:
-        return None
-    try:
-        order = ordering_of(select)
-    except OrderNotKept:
-        return None
-    if order is None or any(
-        ordered.this.meta.get(_HELPER_TO_BE) for ordered in order.expressions
-    ):
-        return None
-    return order
-
-
 def stage_keys(stage: exp.Select, schema: t.Any = None) -> list[StageKey] | None:
     """The keys of the ordering of `stage`'s rows (`ordering_of`) as a
     SELECT that reads `stage` can sort by them; None when its rows have no

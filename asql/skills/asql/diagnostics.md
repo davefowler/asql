@@ -659,26 +659,12 @@ A step after the limit of a set operation. In `from a union all from b limit 2 w
 - Message: `{clause}` comes after the limit of a set operation
 - Fix: Put the set operation in parentheses and continue after it (`from (... union all ...) limit 2 {clause} ...`), or move `{clause}` before the limit if it belongs to the last query.
 
-### ERR-STEP-NOT-VERIFIED
-
-A plugin step whose text could not be checked. A query a plugin's step ran for is read again after it is written, and where it does not read back as itself the text with the step is compared with the same query written as plain clauses. Here that second text could not be read (a DISTINCT ON, for one, has no plain clause), or it reads as another query than the one written, so nothing says whether the step is written right. The text is not handed over unchecked.
-
-- Message: The query with the step `{step}` cannot be checked to read back as itself: {why}
-- Fix: Write the query without the step, as the clauses it stands for, or keep it in SQL and do not write it as ASQL. Nothing here says the step's `print` hook is wrong: what the query holds beside the step has no ASQL the step's text could be compared with.
-
-### ERR-STEP-NOT-WRITTEN
-
-A step that does not say how it is written back. Printing a query as ASQL, or as the visual editor's JSON, writes each step the way its registration says. A step registered without a `print` hook is written as the text it was parsed from, and that holds only while the text says all the step did. It does not when the step added to a clause another step wrote, when a later step changed what it built, when the step came out of a `def` or calls one in its operands (the text without the `def` says something else; a call to a plugin's `def` whose body is the one step is written as the call), or when it closed the stage before it and its text cannot be put where that stage ends. What is written is also read again and compared with the query: a step that changed a clause another step wrote on the spot, or added a CTE, leaves text that reads as another query. Writing the step's text all the same would print a query that reads differently, so the conversion stops.
-
-- Message: Cannot write the step `{step}` back: {why}
-- Fix: In the query: put `{step}` in a stage of its own (`stash as <name>` before it and a new `from <name>`, and the same after it when a later step adds to what it wrote), and call no `def` in it. In the plugin: give the step a `print` hook where it is registered (`plugin.step(..., print=...)`), which writes it from the query as it stands.
-
 ### ERR-STEP-PRINT-HOOK
 
-A step's print hook that does not write the step. A query written as ASQL, or as the visual editor's JSON, is read again before it is returned, and has to read as the query that was written. With a plugin's step in it, it did not: the step's `print` hook wrote text that parses to something else or returned no text at all, or a step changed a clause another step wrote in a way no hook writes. The text would be another query, so the conversion stops.
+A step's print hook that does not write the step. A query that was read as ASQL is written back as it was written, and no hook is asked. A query read from SQL, or changed after it was read, is written from its clauses, and a plugin's step may claim one of them (`recognise`) and write it. The text is then read again and has to read as the query that was written. Here it did not: the hook wrote text that parses to something else, or returned no text at all. The text would be another query, so the conversion stops.
 
 - Message: Cannot write the query back with the step `{step}`: {why}
-- Fix: In the plugin: make the `print` hook of `{step}` write the clause as it stands in the query (every condition of a WHERE, not only its own), and return None where the clause is not the step's. In the query: put `{step}` in a stage of its own (`stash as <name>` before it and a new `from <name>`).
+- Fix: In the plugin: make the `print` (or `to_json`) hook of `{step}` write the clause as it stands in the query (every condition of a WHERE, not only its own), and have its `recognise` hook say no where the clause is not the step's.
 
 ### ERR-STEP-WORD-OR-COLUMN
 

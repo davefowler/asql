@@ -878,6 +878,8 @@ def test_round_trip_preserves_meaning(name: str, query: str, dialect: str) -> No
             assert sqlglot.parse(expected_sql, read=dialect) in ([], [None])
             continue
         back = json_to_asql(pipelines)
+        # A stage the compiler closed is never a name in the text.
+        assert "__tmp" in query or "__tmp" not in back, back
         actual_sql = asql.transpile(back, write=dialect, **_settings(schema))[0]
         want = _normalize(expected_sql, dialect)
         got = _normalize(actual_sql, dialect)
@@ -975,7 +977,7 @@ _STEPS = [
     (
         "per_last",
         "from orders per customer_id last by created_at",
-        "per customer_id first by -created_at",
+        "per customer_id last by created_at",
     ),
     (
         "per_number",
@@ -985,14 +987,14 @@ _STEPS = [
     (
         "per_dense_rank",
         "from orders per region dense rank by -amount",
-        "per region dense rank by -amount as dense_rank",
+        "per region dense rank by -amount",
     ),
     (
         "number_by",
         "from orders number by -amount as position",
         "number by -amount as position",
     ),
-    ("rank_by", "from orders rank by -amount", "rank by -amount as rank"),
+    ("rank_by", "from orders rank by -amount", "rank by -amount"),
     (
         "dense_rank_by",
         "from orders dense rank by -amount as r",

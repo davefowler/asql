@@ -370,12 +370,26 @@ def test_step_guard_that_raises() -> None:
 def test_step_print_that_raises() -> None:
     plugin, cause = Plugin("bad"), KeyError("missing")
 
-    @plugin.step("s_printed", writes=("limit",), print=_raises(cause))
+    @plugin.step(
+        "s_printed",
+        writes=("limit",),
+        slot="limit",
+        recognise=lambda stage, limit: True,
+        print=_raises(cause),
+    )
     def s_printed(p: t.Any, query: t.Any) -> t.Any:
         return query.limit(1, copy=False)
 
+    # A query read from ASQL is written as its text: the hook writes one
+    # that has no text, as SQL.
+    query = "from t s_printed"
+    assert asql.transpile(query, write="asql", plugins=[plugin]) == [query]
     with pytest.raises(ASQLError) as raised:
-        asql.transpile("from t s_printed", write="asql", plugins=[plugin])
+        sqlglot.transpile(
+            "SELECT * FROM t LIMIT 1",
+            read="duckdb",
+            write=asql.ASQL.with_plugins([plugin]),
+        )
     _raised(raised.value, "step", "s_printed", cause)
     assert "`print`" in raised.value.message
 

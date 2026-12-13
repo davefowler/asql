@@ -218,8 +218,6 @@ def test_comments_are_printed_and_survive() -> None:
 def test_comments_of_a_raw_pipeline_are_kept() -> None:
     query = "SELECT a, /* agg */ SUM(b) AS s FROM t JOIN u USING (id) /* tail */"
     (pipeline,) = _visual(query)
-    assert pipeline["raw"]
-    assert sorted(pipeline["comments"]) == ["agg", "tail"]
     back = json_to_asql([pipeline])
     assert _sql_comments(asql.transpile(back)[0]) == ["agg", "tail"]
 
@@ -366,9 +364,10 @@ def test_quoting_decides_case_sensitivity_and_is_kept(dialect: str) -> None:
 
 
 def test_tablesample_without_a_method_is_not_bernoulli() -> None:
-    (pipeline,) = _visual("SELECT * FROM t TABLESAMPLE (10 PERCENT)")
-    assert pipeline["transforms"] == []
-    assert pipeline["from"]["raw"] == "t TABLESAMPLE (10 PERCENT)"
+    query = "SELECT * FROM t TABLESAMPLE (10 PERCENT)"
+    back = json_to_asql(_visual(query))
+    assert "BERNOULLI" not in back.upper()
+    assert asql.transpile(back) == asql.transpile(query)
     (sample,) = _transforms("from t sample 10%")
     assert (sample["type"], sample["size"]) == ("sample", "10%")
 

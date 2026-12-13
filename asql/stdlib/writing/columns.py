@@ -142,7 +142,11 @@ def _bare_column(node: exp.Expr) -> bool:
 
 
 def _is_column_ops(stage: Stage, select: exp.Select) -> bool:
-    return _column_ops(select) is not None
+    # Written after a `group by` the step would read the grouped rows, as a
+    # stage: the star of a grouped SELECT stays the `select` it is.
+    return _column_ops(select) is not None and not (
+        stage.filled("group") or stage.filled("having")
+    )
 
 
 def _ops_print(stage: Stage, select: exp.Select, w: t.Any) -> list[str]:

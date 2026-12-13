@@ -286,12 +286,12 @@ class StepDef:
 
     - `print(stage, node, writer)`: the step as ASQL, one string or a list
       of lines; None to leave the node to another step. `writer.sql(x)`
-      prints an expression. Without it the step is written as the text it
-      was parsed from, and refused (`ERR-STEP-NOT-WRITTEN`) where that text
-      would not say all that is there.
+      prints an expression. Asked only for a tree that has no record of
+      what was written (SQL read as ASQL): a query read as ASQL is written
+      as its text.
     - `to_json(stage, node, writer)`: the step as transforms of the visual
       JSON, one dict or a list; None when the form has none for what is
-      there. Without it the JSON carries the `print`ed text in a `raw`
+      there. Without it the JSON carries the step's text in a `raw`
       transform, which reads back as it is.
     - `json` and `from_json(transform, reader)`: the transform type this
       step reads back, and the ASQL text for one.

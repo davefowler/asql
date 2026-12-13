@@ -6,15 +6,16 @@ form on the expansion as an `Origin`, for every function call and word
 operator, whichever plugin defined it. The printers that give ASQL back
 (SQL → ASQL, the visual editor) read it to spell what was written.
 
-A pipeline step is recorded the same way, as a `StepOrigin` on each clause
-it filled (`asql.core.steps` says which those are): `sample 5` is an ORDER BY
-and a LIMIT that both say they were written as one `sample` step.
+A pipeline is recorded beside the tree: the parser folds its steps into
+SELECTs, and keeps the steps as written in a `Pipeline` on the query, each a
+`StepOrigin` that the clauses it filled point back to, and the statement's
+text in a `Written`.
 """
 
 from __future__ import annotations
 
 import typing as t
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sqlglot import exp
 
@@ -29,12 +30,6 @@ DEFINITIONS_META = "asql_definitions"
 # leave no node, yet a printer has to give them back for the statement to
 # mean the same.
 SETTINGS_META = "asql_settings"
-
-# On a statement the ASQL parser read: the keywords of the steps that ran
-# for it and are not the language's own (a plugin's), in order. A writer
-# checks what it wrote against the statement when there are any: such a step
-# may have changed the query in a way nothing else records.
-STATEMENT_META = "asql_statement"
 
 Kind = t.Literal["call", "infix", "prefix"]
 
@@ -105,35 +100,106 @@ STEP_META = "asql_step"
 PROJECTION_STEP_META = "asql_projection_step"
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(eq=False)
 class StepOrigin:
-    """A pipeline step as written, kept on every clause it filled.
+    """A pipeline step as written: an entry of its pipeline's record
+    (`Pipeline.steps`), and what every clause it filled points back to.
 
-    - `keyword`: the step, as the registry names it (`SAMPLE`).
-    - `text`: the step's source text (`sample 5`), or None where the text
-      alone would not say what the step did: it came out of a `def`'s body,
-      or its operands call a `def` of the query.
-    - `slots`: the parts of the stage it filled (see `asql.core.steps.SLOTS`).
-    - `whole`: the text says all the step did: it filled only parts that
-      were empty. A step that added to a clause another step wrote (`where
-      a` then `where b` is one WHERE) is not its text alone.
+    - `keyword`: the step, as the registry names it (`SAMPLE`); for a step
+      `def` called in the query, the name of the `def`.
+    - `text`: the step as written (`sample 5`), its tokens a space apart.
     - `args`: the operands read for a step registered with a `shape`
       (`asql.core.shapes`), by name, as copies.
-    - `shared`: the slots among `slots` that held something before the
-      step: there the clause is this step's and another's.
-    - `closed`: the step closed the stage it was given into a CTE itself
-      and filled the SELECT that reads it, so its text stands where that
-      stage ends.
+    - `marked`: how many clauses point back to it.
+    - `whole`: those clauses are the step's alone: it filled only parts
+      that were empty, on one side of a stage. A step that added to a
+      clause another wrote (`where a` then `where b` is one WHERE) is not
+      what its clauses say, only what its text says.
+    - `taken_by`: the later steps that changed a clause of this one, which
+      then points back to them.
+    - `rebuilt`: it returned another query than the one it was given, and
+      not that one closed into a stage: a SELECT of its own making, which
+      only its text accounts for.
     """
 
     keyword: str
-    text: str | None
-    slots: tuple[str, ...]
-    whole: bool
+    text: str
     args: t.Mapping[str, t.Any] | None = None
-    shared: frozenset[str] = frozenset()
-    closed: bool = False
+    marked: int = 0
+    whole: bool = False
+    rebuilt: bool = False
+    taken_by: list[StepOrigin] = field(default_factory=list)
 
     def __deepcopy__(self, memo: dict[int, t.Any]) -> StepOrigin:
         """A copied clause shares its origin, as a copied call does."""
         return self
+
+
+# On a clause: the steps whose own clauses a pass folded into it (`pivot ...
+# group by k` is one pivoted source), which it now stands for as well.
+ABSORBED_META = "asql_steps_absorbed"
+
+
+def absorb(into: exp.Expr, clause: exp.Expr) -> None:
+    """Note on `into` that it now stands for the step that wrote `clause`."""
+    origin = clause.meta.get(STEP_META)
+    if origin is not None:
+        into.meta[ABSORBED_META] = [*into.meta.get(ABSORBED_META, ()), origin]
+
+
+# On the query a pipeline was parsed to (and on the CTE of a `stash as` that
+# a new `from` follows): its `Pipeline`.
+PIPELINE_META = "asql_pipeline"
+
+
+@dataclass(eq=False)
+class Pipeline:
+    """A pipeline as written: what the parser read before it folded the
+    steps into SELECTs.
+
+    - `steps`: every step, in order.
+    - `text`: the pipeline, `from` to its last step, its tokens a space
+      apart; with the pipelines a `stash as` put before it.
+    - `from_first`: it starts at `from`; otherwise its steps follow a SQL
+      query.
+    - `stages`: how many CTEs the statement had before it: the ones from
+      there on are the stages this pipeline closed.
+    """
+
+    steps: list[StepOrigin]
+    text: str = ""
+    from_first: bool = True
+    stages: int = 0
+
+    def __deepcopy__(self, memo: dict[int, t.Any]) -> Pipeline:
+        return self
+
+
+# On a statement the ASQL parser read: its `Written`.
+WRITTEN_META = "asql_written"
+
+
+@dataclass(eq=False)
+class Written:
+    """A statement as written, and what tells that the tree is still the
+    one that text was read to: a writer prints the text, and the steps of
+    each `Pipeline`, only while `matches` says so. A tree that was changed
+    since is written from what it holds, as one read from SQL is.
+    """
+
+    text: str
+    tree: int = 0
+
+    def __deepcopy__(self, memo: dict[int, t.Any]) -> Written:
+        return self
+
+    def matches(self, statement: exp.Expr) -> bool:
+        return hash(statement) == self.tree
+
+
+def written(statement: exp.Expr) -> Written | None:
+    """The text `statement` was read from, while it is still that tree."""
+    found = statement.meta.get(WRITTEN_META)
+    if isinstance(found, Written) and found.matches(statement):
+        return found
+    return None

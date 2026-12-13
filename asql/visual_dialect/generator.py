@@ -45,18 +45,28 @@ from sqlglot.schema import MappingSchema
 from asql.core import Registry
 from asql.core.checked import Signal
 from asql.core.macros import nested_too_deeply
-from asql.core.provenance import DEFINITIONS_META, SETTINGS_META, origin_of
-from asql.core.steps import SOURCE_SLOTS, Stage, StepNotWritten
+from asql.core.provenance import (
+    ABSORBED_META,
+    DEFINITIONS_META,
+    PIPELINE_META,
+    SETTINGS_META,
+    Pipeline,
+    StepOrigin,
+    Written,
+    origin_of,
+    written,
+)
+from asql.core.steps import NAME_SLOT, SOURCE_SLOTS, Stage
 from asql.dialect import ASQL, reads_back
 from asql.dialect.generator import (
     ASQLGenerator,
-    continued_stage,
     printed_lines,
     reads_a_subquery_in_order,
-    step_not_written,
     trunc_sql,
 )
+from asql.dialect.reads_back import of_the_language
 from asql.dialect.staging import (
+    AUTO_CTE_RE,
     CARRIED_HELPERS,
     CARRIED_KEY,
     HIDES_HELPERS_OF,
@@ -157,7 +167,20 @@ class _TextGenerator(ASQLGenerator):
     # `* EXCLUDE (...)`, which the ASQL parser reads (not BigQuery's EXCEPT)
     STAR_EXCEPT = "EXCLUDE"
 
+    # Set for a statement that is the tree the parser read: a pipeline
+    # inside it is then written as its text.
+    as_written = False
+
     def select_sql(self, expression: exp.Select) -> str:
+        record = expression.meta.get(PIPELINE_META)
+        if (
+            self.as_written
+            and record is not None
+            and record.text
+            # A step after a set operation's last branch is the operation's.
+            and not isinstance(expression.parent, exp.SetOperation)
+        ):
+            return str(record.text)
         # An `order by` written before the projection reads the input
         # columns; after SQL's SELECT a name reads the alias first
         # (`SELECT -x AS x ... ORDER BY x`), so it is qualified.
@@ -263,6 +286,16 @@ def _inside_a_query(node: exp.Expr, top: exp.Expr) -> bool:
     return False
 
 
+def _text_pipeline(text: str) -> dict[str, t.Any]:
+    """A pipeline that is ASQL text."""
+    return {
+        "name": None,
+        "from": {"table": "", "raw": text, "output_columns": []},
+        "transforms": [],
+        "raw": text,
+    }
+
+
 class _WholeStatement(Signal):
     """The statement is carried as one piece of text (see `_raw_pipeline`)."""
 
@@ -337,7 +370,7 @@ class VisualASQLGenerator(Generator):
     name_part = staticmethod(_name_part)
 
     # Prints the ASQL text the JSON carries; a plugin-aware subclass swaps it.
-    TEXT_GENERATOR: t.ClassVar[type[ASQLGenerator]] = _TextGenerator
+    TEXT_GENERATOR: t.ClassVar[type[_TextGenerator]] = _TextGenerator
 
     @classmethod
     def for_registry(cls, registry: Registry) -> type[VisualASQLGenerator]:
@@ -393,8 +426,16 @@ class VisualASQLGenerator(Generator):
         self._text_generator = self.TEXT_GENERATOR(
             dialect=_TEXT_DIALECT, comments=False
         )
-        # What was written by a step's spelling (`asql.dialect.reads_back`).
-        self._spelled = reads_back.Spelled()
+        # The plugins' steps whose hooks wrote a part of the statement
+        # (`asql.dialect.reads_back`).
+        self._plugin_steps: list[str] = []
+        # The statement is the tree its text was read to: it is written
+        # from the record of its pipelines (`asql.core.provenance`).
+        self._record: Written | None = None
+        # While a pipeline is written from its record: the clauses a hook
+        # wrote, and the steps a pass folded into a clause, by id.
+        self._by_hook: set[int] = set()
+        self._absorbed: dict[int, exp.Expr] = {}
 
     def generate(self, expression: exp.Expr, copy: bool = True) -> str:
         """Generate JSON string from AST - always outputs array format."""
@@ -405,22 +446,27 @@ class VisualASQLGenerator(Generator):
             raise nested_too_deeply() from None
 
     def _generate(self, expression: exp.Expr, copy: bool) -> str:
-        """The JSON for `expression`. Where a step is written by its
-        spelling, the JSON is read back as ASQL and compared with
-        `expression` before it is returned (`asql.dialect.reads_back`)."""
+        """The JSON for `expression`. Where a plugin's hook wrote a part of
+        it, the JSON is read back as ASQL and compared with `expression`
+        before it is returned (`asql.dialect.reads_back`)."""
         from asql.json_schema import json_to_asql
 
         if copy:
             expression = expression.copy()
-        return reads_back.checked(
-            expression,
-            lambda: self._written(expression),
-            lambda written: json_to_asql(json.loads(written), self.REGISTRY),
-            self._spelled,
-            self.dialect,
-            self.REGISTRY,
-            with_settings=False,
-        )
+        self._record = written(expression)
+        self._text_generator.as_written = self._record is not None
+        self._plugin_steps = []
+        text = self._written(expression)
+        if self._plugin_steps:
+            reads_back.check(
+                expression,
+                json_to_asql(json.loads(text), self.REGISTRY),
+                self._plugin_steps,
+                self.dialect,
+                self.REGISTRY,
+                with_settings=False,
+            )
+        return text
 
     def _written(self, expression: exp.Expr) -> str:
         definitions = expression.meta.get(DEFINITIONS_META)
@@ -431,11 +477,18 @@ class VisualASQLGenerator(Generator):
         # What each node is with the carried orders written out: the SQL
         # text the JSON carries has no stage to go on from (`_written_out`).
         self._written_out = written_out(expression, self._schema)[1]
+        as_text = False
         try:
             result = self._build_pipelines(expression)
         except _WholeStatement:
-            result = [self._raw_pipeline(expression, with_emitted=False)]
-        if result and (leftover := self._take_comments(expression)):
+            as_text = self._record is not None
+            result = [
+                # As it was written, comments and all.
+                _text_pipeline(self._record.text)
+                if self._record is not None
+                else self._raw_pipeline(expression, with_emitted=False)
+            ]
+        if result and not as_text and (leftover := self._take_comments(expression)):
             # On a node no transform stands for (the set operation itself).
             result[-1].setdefault("comments", []).extend(leftover)
         if definitions and result:
@@ -478,7 +531,11 @@ class VisualASQLGenerator(Generator):
     def text(self, expr: exp.Expr) -> str:
         """ASQL text for a node, as pasted verbatim by json_to_asql: with
         the carried orders in it written out (`_written_out`)."""
-        if self._written_out and expr.find(exp.Query) is not None:
+        if (
+            self._record is None
+            and self._written_out
+            and expr.find(exp.Query) is not None
+        ):
             expr = self._queries_written(expr)
         return self._text_generator.generate(expr, copy=False).strip()
 
@@ -542,7 +599,13 @@ class VisualASQLGenerator(Generator):
         )
         if with_clause and with_clause.args.get("recursive"):
             # `recurse` / WITH RECURSIVE has no pipeline form.
-            return [self._raw_pipeline(expression, with_emitted=False)]
+            raise _WholeStatement
+        if self._record is not None:
+            if expression.meta.get(PIPELINE_META) is not None:
+                return self._recorded_pipelines(t.cast(exp.Select, expression))
+            if with_clause:
+                # Stages of pipelines that are branches of a set operation.
+                raise _WholeStatement
         known_ctes: set[str] = set()
         # A stage read on under the name a `stash as` gave its rows
         # (`_names_the_rows`): stage name → that name.
@@ -565,10 +628,7 @@ class VisualASQLGenerator(Generator):
                     continue
                 if isinstance(cte_query, exp.Select):
                     pipeline = self._build_single_pipeline(
-                        cte_query,
-                        cte_name,
-                        frozenset(known_ctes),
-                        self._continues(cte_query, pipelines),
+                        cte_query, cte_name, frozenset(known_ctes)
                     )
                 else:
                     pipeline = self._raw_pipeline(cte_query)
@@ -591,10 +651,7 @@ class VisualASQLGenerator(Generator):
                     expression = annotate_types(expression, schema=self._schema)
 
             pipeline = self._build_single_pipeline(
-                expression,
-                None,
-                frozenset(known_ctes),
-                self._continues(expression, pipelines),
+                expression, None, frozenset(known_ctes)
             )
             pipeline["name"] = None  # Final output pipeline
             self._add_pipeline(pipelines, selects, pipeline, expression)
@@ -614,15 +671,298 @@ class VisualASQLGenerator(Generator):
             pipeline.pop("_cte", None)
         return pipelines
 
-    def _continues(self, select: exp.Select, pipelines: list[dict[str, t.Any]]) -> bool:
-        """Whether `select` is more steps of the last pipeline: the step
-        that wrote it closed that stage itself (`continued_stage`), and the
-        pipeline has transforms to add to."""
-        return bool(
-            pipelines
-            and not pipelines[-1].get("raw")
-            and continued_stage(select, self.REGISTRY) is not None
-        )
+    def _recorded_pipelines(self, select: exp.Select) -> list[dict[str, t.Any]]:
+        """The pipelines of a statement written from its record: one for
+        each pipeline the parser read, the stages it closed (`__tmpN`) as
+        the steps they were."""
+        with_ = select.args.get("with_")
+        ctes: list[exp.CTE] = list(with_.expressions) if with_ else []
+        ends: list[tuple[int, t.Any, exp.CTE | None]] = [
+            (index, cte.meta[PIPELINE_META], cte)
+            for index, cte in enumerate(ctes)
+            if cte.meta.get(PIPELINE_META) is not None
+        ]
+        ends.append((len(ctes), select.meta.get(PIPELINE_META), None))
+        pipelines: list[dict[str, t.Any]] = []
+        start = 0
+        for index, record, stash in ends:
+            if not isinstance(record, Pipeline) or record.stages < start:
+                raise _WholeStatement
+            for cte in ctes[start : record.stages]:
+                # Of a WITH clause: a pipeline of its own, read by its body.
+                inner = cte.this.meta.get(PIPELINE_META)
+                if not isinstance(inner, Pipeline) or cte.this.args.get("with_"):
+                    raise _WholeStatement
+                self._add_recorded(pipelines, [cte], cte.this, inner, cte)
+            own = ctes[record.stages : index + 1]
+            last = stash.this if stash is not None else select
+            self._add_recorded(pipelines, own, last, record, stash)
+            start = index + 1
+        return pipelines
+
+    def _add_recorded(
+        self,
+        pipelines: list[dict[str, t.Any]],
+        own: list[exp.CTE],
+        last: exp.Expr,
+        record: Pipeline,
+        stash: exp.CTE | None,
+    ) -> None:
+        """Add the pipeline `record`: `own` are the CTEs it made (its
+        stages, and the one `stash as` named, `stash`), `last` the SELECT
+        it ends as."""
+        chain = list(dict.fromkeys([*(cte.this for cte in own), last]))
+        found = self._recorded_pipeline(chain, own, record, stash)
+        previous = pipelines[-1] if pipelines else None
+        table = found[0]["from"].get("table")
+        if previous is not None and table and table == previous.get("name"):
+            # It starts at a `from` of its own.
+            found[0]["continues"] = False
+        pipelines += found
+
+    def _recorded_pipeline(
+        self,
+        chain: list[exp.Expr],
+        own: list[exp.CTE],
+        record: Pipeline,
+        stash: exp.CTE | None,
+    ) -> list[dict[str, t.Any]]:
+        """A pipeline from its record: the SELECTs of `chain` are the
+        stages its steps were folded into. One pipeline of the JSON up to
+        each `stash as`, named by it."""
+        steps, from_first = record.steps, record.from_first
+        stages: list[Stage] = []
+        names = {cte.alias for cte in own}
+        for select in chain:
+            source = select.args["from_"].this if select.args.get("from_") else None
+            if (
+                not isinstance(select, exp.Select)
+                or source is None
+                or reads_a_subquery_in_order(select)
+                or any(
+                    value and key not in _SUPPORTED_SELECT_ARGS and key != "with_"
+                    for key, value in select.args.items()
+                )
+                # A stage reads the one before it, and nothing else does.
+                or (
+                    stages
+                    and not (isinstance(source, exp.Table) and source.name in names)
+                )
+            ):
+                raise _WholeStatement
+            parent = select.parent
+            stage = PipelineStage(
+                select,
+                self.REGISTRY,
+                name=parent.alias if isinstance(parent, exp.CTE) else None,
+                known=frozenset(self._ctes_before(select)),
+            )
+            stage.recorded = True
+            stages.append(stage)
+
+        if any(origin.rebuilt for origin in steps):
+            # The SELECTs are not the steps folded, one after the other.
+            raise _WholeStatement
+
+        def of_step(origin: StepOrigin) -> t.Callable[[], list[dict[str, t.Any]]]:
+            return lambda: self._origin_transforms(origin, stages, id(origin) in merged)
+
+        units: list[tuple[Stage, t.Callable[[], list[dict[str, t.Any]] | None]]] = []
+        first = stages[0]
+        # What no step wrote is what the steps follow: the joins of the
+        # FROM, or the clauses of a SQL query, which are written first
+        # when no step added to one of them.
+        head = [
+            (slot, node)
+            for slot, node in first.pieces()
+            if first.origin(slot, node) is None and (slot == "joins" or not from_first)
+        ]
+        if not from_first and not all(origin.whole for origin in steps):
+            raise _WholeStatement
+        units += self._slot_units(first, head)
+        self._by_hook = set()
+        self._absorbed = {
+            id(origin): node
+            for stage in stages
+            for _, node in stage.pieces()
+            for origin in node.meta.get(ABSORBED_META, ())
+        }
+        # `where a where b` is one WHERE: steps one after the other that
+        # share a clause are written as the clause, once.
+        # Only where the last of them still holds all it wrote.
+        held = {
+            id(origin): sum(len(stage.written_by(origin)) for stage in stages)
+            for origin in steps
+        }
+        if any(
+            origin.marked and not held[id(origin)] and not origin.taken_by
+            for origin in steps
+            if id(origin) not in self._absorbed
+        ):
+            # What a step wrote is not in the pipeline's SELECTs: a set
+            # operation took the ORDER BY of its last branch.
+            raise _WholeStatement
+        merged: set[int] = set()
+        skipped: set[int] = set()
+        for origin, following in reversed(list(itertools.pairwise(steps))):
+            if (
+                origin.marked
+                and not held[id(origin)]
+                and origin.taken_by == [following]
+                and self._of_the_language(origin, following)
+                and (
+                    id(following) in skipped
+                    or (
+                        held[id(following)] == following.marked
+                        and not following.taken_by
+                    )
+                )
+            ):
+                skipped.add(id(origin))
+                merged.add(id(following))
+        # The steps up to each `stash as` are a pipeline it names, which
+        # the steps after it go on from.
+        naming = self.REGISTRY.steps_at(NAME_SLOT)
+        named = [cte for cte in own if not AUTO_CTE_RE.fullmatch(cte.alias)]
+        if stash is not None and stash in named:
+            named.remove(stash)
+        cuts = [
+            index
+            for index, origin in enumerate(steps)
+            if self.REGISTRY.steps.get(origin.keyword) in naming
+        ]
+        if stash is not None and cuts and cuts[-1] == len(steps) - 1:
+            cuts.pop()  # the one that ends it: `stash`
+            steps = steps[:-1]
+        starts: list[Stage | None] = [first]
+        for cte in named:
+            starts.append(
+                next(
+                    (
+                        stage
+                        for stage in stages[1:]
+                        if isinstance(stage.source, exp.Table)
+                        and cte.alias in (stage.source.name, stage.source.alias)
+                    ),
+                    None,
+                )
+            )
+        if len(cuts) != len(named) or None in starts:
+            cuts, named, starts = [], [], [first]  # each as its text, then
+        pipelines: list[dict[str, t.Any]] = []
+        bounds = [-1, *cuts, len(steps)]
+        for part, (after, upto) in enumerate(itertools.pairwise(bounds)):
+            mine = [
+                (first, of_step(origin))
+                for origin in steps[after + 1 : upto]
+                if id(origin) not in skipped
+            ]
+            if part and not mine and upto == len(steps):
+                break  # nothing follows the last `stash as`
+            start = starts[part]
+            assert start is not None
+            pipeline = self._pipeline_json(start, [*units, *mine], stages)
+            units = []
+            if part:
+                # It goes on from the pipeline named before it, by its name
+                # (the SELECT may read the stage under that name).
+                if "raw" in pipeline["from"]:
+                    raise _WholeStatement
+                pipeline["from"].update(table=named[part - 1].alias, alias=None)
+            ends = named[part] if part < len(named) else stash
+            pipeline["name"] = self.alias_name(ends) if ends is not None else None
+            pipelines.append(pipeline)
+        if any(
+            not stage.is_taken(node)
+            for stage in stages
+            for slot, node in stage.pieces()
+            if stage.origin(slot, node) is not None
+        ):
+            # Something a step wrote, that no step was written with.
+            raise _WholeStatement
+        return pipelines
+
+    def _of_the_language(self, *origins: StepOrigin) -> bool:
+        steps = [self.REGISTRY.steps.get(origin.keyword) for origin in origins]
+        return all(step is not None and of_the_language(step) for step in steps)
+
+    @staticmethod
+    def _ctes_before(select: exp.Expr) -> list[str]:
+        """The names of the CTEs defined before `select` in its statement."""
+        parent = select.parent
+        if isinstance(parent, exp.CTE) and isinstance(parent.parent, exp.With):
+            ctes = list(parent.parent.expressions)
+            return [cte.alias for cte in ctes[: ctes.index(parent)]]
+        with_ = select.args.get("with_")
+        return [cte.alias for cte in with_.expressions] if with_ else []
+
+    def _origin_transforms(
+        self, origin: StepOrigin, stages: list[Stage], merged: bool = False
+    ) -> list[dict[str, t.Any]]:
+        """The step `origin` of a pipeline's record, as transforms.
+
+        By its own `to_json` hook where the clauses it filled are its alone
+        and still say they are its own; otherwise as its text, in a `raw`
+        transform, which reads back as the step it was.
+        """
+        step = self.REGISTRY.steps.get(origin.keyword)
+        places = [
+            (stage, slot, node)
+            for stage in stages
+            for slot, node in stage.written_by(origin)
+        ]
+        free = [place for place in places if not place[0].is_taken(place[2])]
+        if places and not free:
+            return []  # written with another step, by its hook
+        if not places and id(origin) in self._absorbed:
+            if id(self._absorbed[id(origin)]) in self._by_hook:
+                return []  # a pass made it part of a step a hook wrote
+            raise _WholeStatement
+        if len(free) != len(places):
+            # Written in part already.
+            raise _WholeStatement
+        found: list[dict[str, t.Any]] | None = None
+        if merged:
+            found = []  # the clause, by the step that owns it (below)
+        elif step is not None and step.shape is not None and origin.args is not None:
+            # A step with a shape: a transform of its own, operands as text.
+            operands = step.shape.texts(origin.args, self._text_generator)
+            for stage, _, node in places:
+                stage.take_node(node)
+            return [{"type": step.json, **operands}]
+        elif (
+            step is not None
+            and step.to_json is not None
+            and origin.whole
+            and places
+            and len(places) == origin.marked
+        ):
+            stage, slot, node = next(
+                (place for place in places if place[1] in step.slots), places[0]
+            )
+            if stage.is_step(step, slot, node):
+                stage.take_node(node)
+                hook = self.REGISTRY.hook(step).of("`to_json` hook")
+                written = hook.call(step.to_json, stage, node, self)
+                if written is None:
+                    stage.release(node)
+                else:
+                    self._by_hook.add(id(node))
+                    found = [written] if isinstance(written, dict) else list(written)
+                    if not of_the_language(step):
+                        self._plugin_steps.append(step.keyword)
+        if found is None:
+            for stage, _, node in places:
+                stage.take_node(node)
+            return [{"type": "raw", "asql": origin.text}]
+        for stage, slot, node in places:
+            if not stage.is_taken(node):
+                # What its hook left to the step that owns the clause.
+                more = self._step_transforms(stage, slot, node)
+                if more is None:
+                    raise _WholeStatement
+                found += more
+        return found
 
     @staticmethod
     def _add_pipeline(
@@ -631,25 +971,9 @@ class VisualASQLGenerator(Generator):
         pipeline: dict[str, t.Any],
         select: exp.Expr,
     ) -> None:
-        """Add `pipeline`, or its transforms to the one it continues.
-        `selects` holds the query each pipeline ends with."""
-        if not pipeline.pop("_continues", False):
-            pipelines.append(pipeline)
-            selects.append(select)
-            return
-        last = pipelines[-1]
-        selects[-1] = select
-        if "_cte" in pipeline:
-            last["_cte"] = pipeline["_cte"]
-        else:
-            last.pop("_cte", None)
-        for transform in pipeline["transforms"]:
-            last["transforms"].append(
-                {**transform, "id": f"t{len(last['transforms'])}"}
-            )
-        last["name"] = pipeline["name"]
-        if pipeline.get("comments"):
-            last["comments"] = [*last.get("comments", []), *pipeline["comments"]]
+        """Add `pipeline`; `selects` holds the query each pipeline ends with."""
+        pipelines.append(pipeline)
+        selects.append(select)
 
     @staticmethod
     def _names_the_rows(cte: exp.CTE, previous: dict[str, t.Any]) -> bool:
@@ -731,12 +1055,7 @@ class VisualASQLGenerator(Generator):
             # pipeline of the JSON stands for without it.
             raise _WholeStatement
         text = self.text(body)
-        pipeline: dict[str, t.Any] = {
-            "name": None,
-            "from": {"table": "", "raw": text, "output_columns": []},
-            "transforms": [],
-            "raw": text,
-        }
+        pipeline = _text_pipeline(text)
         # The text is printed without comments. All of the body's are listed,
         # including those a transform had taken before the pipeline went raw.
         if comments := self._take_comments(expression, again=True, skip=with_):
@@ -817,15 +1136,12 @@ class VisualASQLGenerator(Generator):
         expression: exp.Select,
         cte_name: str | None = None,
         known_ctes: frozenset[str] = frozenset(),
-        continues: bool = False,
     ) -> dict[str, t.Any]:
         """Build JSON representation of a single SELECT query.
 
         ``cte_name`` is the CTE this SELECT is the body of, if any; a parser
         generated name (`__tmpN`) marks a stage the pipeline closed itself.
         ``known_ctes`` are the CTEs defined before it in the statement.
-        ``continues``: its transforms go on the pipeline before it
-        (`_continues`); the result says so under "_continues".
         """
         if reads_a_subquery_in_order(expression):
             # The rows of a subquery (a plugin's step), read in its order:
@@ -841,12 +1157,47 @@ class VisualASQLGenerator(Generator):
             # SELECT without FROM (`SELECT 1 AS a`): nothing to pipeline from.
             return self._raw_pipeline(expression)
 
+        record = expression.meta.get(PIPELINE_META)
+        if self._record is not None and isinstance(record, Pipeline):
+            # A branch of a set operation that is a pipeline of its own.
+            (only,) = self._recorded_pipeline([expression], [], record, None)
+            return only
         stage = PipelineStage(
             expression, self.REGISTRY, name=cte_name, known=known_ctes
         )
-        stage.continues = continues
-        stage.skip = self._spelled.skip(stage.id)
-        stage.as_built = self._spelled.as_built
+        units = self._slot_units(stage, stage.pieces())
+        result = self._pipeline_json(stage, units, [stage])
+        return result if result is not None else self._raw_pipeline(expression)
+
+    def _slot_units(
+        self, stage: Stage, pieces: list[tuple[str, exp.Expr]]
+    ) -> list[tuple[Stage, t.Callable[[], list[dict[str, t.Any]] | None]]]:
+        """Each of `pieces` as the step that owns it, or says it is its own."""
+
+        def of_piece(
+            slot: str, node: exp.Expr
+        ) -> t.Callable[[], list[dict[str, t.Any]] | None]:
+            return lambda: (
+                [] if stage.is_taken(node) else self._step_transforms(stage, slot, node)
+            )
+
+        return [
+            (stage, of_piece(slot, node))
+            for slot, node in pieces
+            if slot not in SOURCE_SLOTS
+        ]
+
+    def _pipeline_json(
+        self,
+        stage: Stage,
+        units: list[tuple[Stage, t.Callable[[], list[dict[str, t.Any]] | None]]],
+        stages: list[Stage],
+    ) -> t.Any:
+        """A pipeline: its source, read from `stage`, and the transforms
+        `units` give, each from the stage it writes. None when one of them
+        has no transform for what is there."""
+        expression = stage.select
+        from_clause = expression.args["from_"]
         # Column references in the query: the columns of a table no schema has.
         self._inferred = self._extract_columns_from_query(expression)
 
@@ -858,7 +1209,8 @@ class VisualASQLGenerator(Generator):
         pieces = stage.pieces()
         join_comments = {
             id(node): self._take_comments(node)
-            for slot, node in pieces
+            for each in stages
+            for slot, node in each.pieces()
             if slot == "joins"
         }
 
@@ -866,13 +1218,14 @@ class VisualASQLGenerator(Generator):
         # the source is, so those are read before it is written.
         on_source: list[dict[str, t.Any]] = []
         for slot, node in pieces:
-            if slot in SOURCE_SLOTS:
+            # (what a step of the record wrote is written where the step is)
+            if slot in SOURCE_SLOTS and not (
+                stage.recorded and stage.origin(slot, node) is not None
+            ):
                 on_source += self._step_transforms(stage, slot, node) or []
         source = stage.source_left()
         has_joins = any(slot == "joins" for slot, _ in pieces)
         result: dict[str, t.Any] = {"name": None, "from": None, "transforms": []}
-        if continues:
-            result["_continues"] = True
         current_columns: list[dict[str, t.Any]] = []
         if source is not None and self.is_plain_table(source):
             table_name = self.table_name(source)
@@ -901,13 +1254,12 @@ class VisualASQLGenerator(Generator):
             transform["output_columns"] = current_columns.copy()
             transforms.append(transform)
 
-        for slot, node in pieces:
-            if slot in SOURCE_SLOTS or stage.is_taken(node):
-                continue
-            stage.touched = []
-            found = self._step_transforms(stage, slot, node)
+        for _, unit in units:
+            for each in stages:
+                each.touched = []
+            found = unit()
             if found is None:
-                return self._raw_pipeline(expression)
+                return None
             for transform in found:
                 if "_columns" in transform:
                     current_columns = transform.pop("_columns")
@@ -915,9 +1267,12 @@ class VisualASQLGenerator(Generator):
                 transform["output_columns"] = current_columns.copy()
                 transforms.append(transform)
             # One step in the text, however many nodes it was read from.
-            comments = join_comments.get(id(node)) or self._take_comments(
-                *stage.touched
-            )
+            touched = [node for each in stages for node in each.touched]
+            comments = [
+                comment
+                for node in touched
+                for comment in join_comments.get(id(node), ())
+            ] or self._take_comments(*touched)
             if found and comments:
                 found[0]["comments"] = comments
 
@@ -927,7 +1282,8 @@ class VisualASQLGenerator(Generator):
 
         # Comments on nodes no transform printed (a clause folded into
         # `sample`, the select list of a bare `group by`) stay with the pipeline.
-        pipeline_comments += self._take_comments(expression)
+        for each in stages:
+            pipeline_comments += self._take_comments(each.select)
         if pipeline_comments:
             result["comments"] = pipeline_comments
 
@@ -940,23 +1296,9 @@ class VisualASQLGenerator(Generator):
 
         The registry says which step (`asql.core.steps`), and the step's
         `to_json` hook how it is written. A step without one is carried as
-        the ASQL its `print` hook writes, or as the text it was parsed
-        from, in a `raw` transform. None: the pipeline form has nothing
-        for what is there.
+        the ASQL its `print` hook writes, in a `raw` transform. None: the
+        pipeline form has nothing for what is there.
         """
-        origin = stage.unwritten(slot, node)
-        if origin is not None:
-            try:
-                text = stage.replay(origin, self._text_generator)
-            except StepNotWritten as error:
-                raise step_not_written(error, node) from None
-            step = self.REGISTRY.steps.get(origin.keyword)
-            self._spelled.note(stage.id, step, origin.keyword)
-            if step is None or step.shape is None or origin.args is None:
-                return [{"type": "raw", "asql": text}]
-            # A step with a shape: a transform of its own, operands as text.
-            operands = step.shape.texts(origin.args, self._text_generator)
-            return [{"type": step.json, **operands}]
         stage.take_node(node)
         for step in stage.steps_for(slot, node):
             written: t.Any
@@ -972,7 +1314,9 @@ class VisualASQLGenerator(Generator):
             else:
                 continue
             if written is not None:
-                self._spelled.note(stage.id, step, step.keyword)
+                self._by_hook.add(id(node))
+                if not of_the_language(step):
+                    self._plugin_steps.append(step.keyword)
                 return [written] if isinstance(written, dict) else list(written)
         if slot in SOURCE_SLOTS:
             stage.release(node)  # stays on the source, as text

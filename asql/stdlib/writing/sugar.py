@@ -1,5 +1,4 @@
-"""Sugar steps: `sample`, `pivot` / `unpivot`, and the ranking steps (`per`,
-`number by`, `rank by`, `dense rank by`, `deduplicate by`)."""
+"""Sugar steps: `sample` and `pivot` / `unpivot`."""
 
 from __future__ import annotations
 
@@ -10,7 +9,7 @@ from sqlglot import exp
 from asql.core.steps import Stage
 from asql.functions import SAMPLE_META
 from asql.stdlib.rewrites.pivot_group_by import PIVOTED
-from asql.stdlib.writing import descending, entry_name
+from asql.stdlib.writing import entry_name
 
 Hooks = dict[str, t.Any]
 
@@ -317,142 +316,3 @@ def _pivot_step(kind: str, from_json: t.Callable[..., str]) -> Hooks:
 
 PIVOT = _pivot_step("pivot", _pivot_text)
 UNPIVOT = _pivot_step("unpivot", _unpivot_text)
-
-
-# -- ranking: per / number by / rank by / dense rank by / deduplicate ------------
-
-_RANKS: dict[type[exp.Expr], str] = {
-    exp.RowNumber: "number",
-    exp.Rank: "rank",
-    exp.DenseRank: "dense rank",
-}
-
-
-def _partition(window: exp.Window) -> list[exp.Expr]:
-    return list(window.args.get("partition_by") or [])
-
-
-def _ordering(window: exp.Window, w: t.Any) -> str | None:
-    order = window.args.get("order")
-    keys = order.expressions if order else []
-    if not keys or not all(isinstance(key, exp.Ordered) for key in keys):
-        return None
-    return ", ".join(descending(key, w) for key in keys)
-
-
-def _first_row(qualify: exp.Expr) -> exp.Window | None:
-    """The window of `QUALIFY ROW_NUMBER() OVER (...) = 1`."""
-    condition = qualify.this
-    if (
-        isinstance(condition, exp.EQ)
-        and isinstance(condition.this, exp.Window)
-        and isinstance(condition.this.this, exp.RowNumber)
-        and condition.expression == exp.Literal.number(1)
-        and not set(condition.this.args) - {"this", "partition_by", "order"}
-    ):
-        return condition.this
-    return None
-
-
-def _ranked(select: exp.Expr) -> tuple[exp.Window, exp.Alias] | None:
-    """The window and its alias in `*, RANK() OVER (...) AS name`."""
-    if not isinstance(select, exp.Select) or len(select.expressions) != 2:
-        return None
-    star, added = select.expressions
-    if (
-        isinstance(star, exp.Star)
-        and not any(star.args.values())
-        and isinstance(added, exp.Alias)
-        and isinstance(added.this, exp.Window)
-        and type(added.this.this) in _RANKS
-        and not set(added.this.args) - {"this", "partition_by", "order"}
-    ):
-        return added.this, added
-    return None
-
-
-def _keeps_first(keyword: str) -> t.Callable[[Stage, exp.Expr], bool]:
-    def found(stage: Stage, node: exp.Expr) -> bool:
-        # The step reads the rows of the stage before it, so written after a
-        # projection it would close that into a CTE. A QUALIFY that shares
-        # its SELECT with one (a join's `a.*, b.*`) stays a `qualify`.
-        return (
-            isinstance(node, exp.Qualify)
-            and not stage.filled("expressions")
-            and stage.written_as("qualify", keyword)
-            and (window := _first_row(node)) is not None
-            and bool(_partition(window))
-        )
-
-    return found
-
-
-def _per_found(stage: Stage, node: exp.Expr) -> bool:
-    if isinstance(node, exp.Qualify):
-        return _keeps_first("PER")(stage, node)
-    ranked = _ranked(node)
-    return (
-        stage.written_as("expressions", "PER")
-        and ranked is not None
-        and bool(_partition(ranked[0]))
-    )
-
-
-def _per_print(stage: Stage, node: exp.Expr, w: t.Any) -> str | None:
-    if isinstance(node, exp.Qualify):
-        window = t.cast(exp.Window, _first_row(node))
-        operation, alias = "first", ""
-    else:
-        window, named = t.cast("tuple[exp.Window, exp.Alias]", _ranked(node))
-        operation, alias = _RANKS[type(window.this)], f" as {w.sql(named, 'alias')}"
-    ordering = _ordering(window, w)
-    if ordering is None:
-        return None
-    keys = ", ".join(w.sql(key) for key in _partition(window))
-    return f"per {keys} {operation} by {ordering}{alias}"
-
-
-PER: Hooks = {"recognise": _per_found, "print": _per_print}
-
-
-def _deduplicate_print(stage: Stage, node: exp.Expr, w: t.Any) -> str | None:
-    window = t.cast(exp.Window, _first_row(node))
-    ordering = _ordering(window, w)
-    if ordering is None:
-        return None
-    keys = ", ".join(w.sql(key) for key in _partition(window))
-    return f"deduplicate by {keys} order by {ordering}"
-
-
-DEDUPLICATE: Hooks = {
-    "recognise": _keeps_first("DEDUPLICATE"),
-    "print": _deduplicate_print,
-}
-
-
-def rank(keyword: str, function: type[exp.Expr]) -> Hooks:
-    """`number by -col as name`, `rank by ...`, `dense rank by ...`: a rank
-    over all the rows, added as a column."""
-
-    def found(stage: Stage, node: exp.Expr) -> bool:
-        ranked = _ranked(node)
-        return (
-            stage.written_as("expressions", keyword)
-            and ranked is not None
-            and isinstance(ranked[0].this, function)
-            and not _partition(ranked[0])
-        )
-
-    def print_(stage: Stage, node: exp.Expr, w: t.Any) -> str | None:
-        window, named = t.cast("tuple[exp.Window, exp.Alias]", _ranked(node))
-        ordering = _ordering(window, w)
-        if ordering is None:
-            return None
-        return f"{_RANKS[function]} by {ordering} as {w.sql(named, 'alias')}"
-
-    return {"recognise": found, "print": print_}
-
-
-NUMBER = rank("NUMBER", exp.RowNumber)
-RANK = rank("RANK", exp.Rank)
-DENSE = rank("DENSE", exp.DenseRank)

@@ -15,17 +15,15 @@ from sqlglot.transforms import eliminate_window_clause
 from asql import date_differences
 from asql.core.diagnostics import DiagnosticDef
 from asql.core.macros import nested_too_deeply
-from asql.core.steps import (
-    NAME_SLOT,
-    SOURCE_SLOTS,
-    Stage,
-    StepNotWritten,
-    lines,
-    stage_continued,
+from asql.core.provenance import (
+    DEFINITIONS_META,
+    SETTINGS_META,
+    written,
 )
+from asql.core.steps import NAME_SLOT, SOURCE_SLOTS, Stage, lines
 from asql.dialect import diagnostics as dx, language, reads_back
+from asql.dialect.reads_back import of_the_language
 from asql.dialect.staging import (
-    AUTO_CTE_RE,
     HIDES_HELPERS_OF,
     PipelineStage,
     find_stage,
@@ -359,44 +357,53 @@ class ASQLGenerator(Generator):
     # The steps, and how each is written; `bind` sets it.
     REGISTRY: t.ClassVar[Registry]
 
-    # What this generator wrote by a spelling (see `asql.dialect.reads_back`).
-    _spelled: reads_back.Spelled | None = None
-    # Whether a statement it wrote is read again before it is returned.
-    READS_BACK = True
-
+    # The plugins' steps whose hooks wrote a part of the statement being
+    # written (see `asql.dialect.reads_back`); None outside a statement.
+    _plugin_steps: list[str] | None = None
     # Set while a statement whose carried orders are written out is printed.
     _written_out = False
-    _copy_of: t.Mapping[int, int] = {}
 
     def generate(self, expression: exp.Expr, copy: bool = True) -> str:
-        """`expression` as ASQL. A statement written with a step's spelling
-        is read again and compared with `expression` before it is returned
-        (`asql.dialect.reads_back`)."""
+        """`expression` as ASQL.
+
+        A statement the ASQL parser read, and nothing changed since, is the
+        text it was read from (`asql.core.provenance.Written`), after the
+        `SET` and `def` lines it was read under. Any other tree is written
+        from what it holds; where a plugin's hook writes a part of it the
+        text is read again and compared (`asql.dialect.reads_back`).
+        """
         try:
-            if (
-                not self.READS_BACK
-                or self._spelled is not None
-                or not isinstance(expression, exp.Query)
-            ):
-                # A part of a statement: the statement is what is checked.
+            if self._plugin_steps is not None or not isinstance(expression, exp.Query):
+                # A part of a statement.
                 return super().generate(expression, copy=copy)
+            before = lines_before(expression)
+            record = written(expression)
+            if record is not None and self._default_style():
+                return "\n".join([*before, record.text])
             if copy:
                 expression = expression.copy()
-            self._spelled = reads_back.Spelled()
+            steps: list[str] = []
+            self._plugin_steps = steps
             try:
-                return reads_back.checked(
-                    expression,
-                    lambda: Generator.generate(self, expression, copy=False),
-                    str,
-                    self._spelled,
-                    self.dialect,
-                    self.REGISTRY,
-                )
+                text = Generator.generate(self, expression, copy=False)
             finally:
-                self._spelled = None
+                self._plugin_steps = None
+            reads_back.check(expression, text, steps, self.dialect, self.REGISTRY)
+            return "\n".join([*before, text])
         except RecursionError:
             # sqlglot prints the tree on the Python stack.
             raise nested_too_deeply() from None
+
+    def _default_style(self) -> bool:
+        """Whether the writer was asked for no style of its own: the text
+        as written is then as good as any. With one, the query is written
+        again from its tree, in that style."""
+        settings = getattr(self.dialect, "settings", {})
+        return all(
+            settings.get(name, setting.default) == setting.default
+            for name, setting in self.REGISTRY.settings.items()
+            if setting.group == "style"
+        )
 
     def maybe_comment(
         self,
@@ -751,11 +758,7 @@ class ASQLGenerator(Generator):
                 index += 1
             inner_sql = self.sql(cte.this)
             reader = ctes[index].this if index < len(ctes) else expression.parent
-            if stashed is cte and self.continued(reader) is cte:
-                # The next stage is more steps of this pipeline: the step
-                # that wrote it closes this one itself.
-                written.append(f"{inner_sql}\n")
-            elif self.read_in_order(reader) is cte:
+            if self.read_in_order(reader) is cte:
                 # More steps of this pipeline, after its `stash as`.
                 written.append(f"{inner_sql} {self.step_print(named, None, stashed)}\n")
             else:
@@ -833,9 +836,6 @@ class ASQLGenerator(Generator):
         keyword = "with recursive" if expression.args.get("recursive") else "with"
         return f"{keyword} " + ",\n".join(parts)
 
-    def continued(self, select: exp.Expr | None) -> exp.CTE | None:
-        return continued_stage(select, self.REGISTRY)
-
     def read_in_order(self, select: exp.Expr | None) -> exp.CTE | None:
         """The stage `select` is written as the steps after, behind its
         `stash as`: the one it reads in the order of its rows
@@ -888,7 +888,6 @@ class ASQLGenerator(Generator):
                 raise no_spelling(name, "Keep this query in SQL.")
 
         # The CTE this SELECT is the body of names the stage.
-        stage_id = self._copy_of.get(id(expression), id(expression))
         cte = expression.parent
         stage_name: str | None = cte.alias if isinstance(cte, exp.CTE) else None
         with_ = expression.args.get("with_")
@@ -899,24 +898,19 @@ class ASQLGenerator(Generator):
             # No pipeline goes on from a stage there (nor from a subquery a
             # plugin's step read), so the order a SELECT reads one in is
             # written out, as the compiler writes it.
-            written, copies = language.installed().written_out(
+            written_out, _ = language.installed().written_out(
                 expression, self._get_setting("schema")
             )
-            if written is not expression:
+            if written_out is not expression:
                 self._written_out = True
-                # What was noted of a SELECT of the tree (`Spelled`, by id)
-                # is asked of its copy under the id it was noted by.
-                self._copy_of = {id(copy): of for of, copy in copies.items()}
                 try:
-                    return self.select_sql(t.cast(exp.Select, written))
+                    return self.select_sql(t.cast(exp.Select, written_out))
                 finally:
                     self._written_out = False
-                    self._copy_of = {}
 
         # Whether this SELECT is more steps of the stage before it (asked of
         # the tree as given: a copy has no stage before it).
-        continues = self.continued(expression) is not None
-        goes_on = continues or self.read_in_order(expression) is not None
+        goes_on = self.read_in_order(expression) is not None
         joins = expression.args.get("joins") or []
         if expression.args.get("windows") or any(j.args.get("using") for j in joins):
             # Rewritten on a copy: `generate(copy=False)` prints the caller's tree.
@@ -937,11 +931,6 @@ class ASQLGenerator(Generator):
         # The steps are written before the source: one found on the source
         # (a pivot over a subquery) says what the source is.
         stage = PipelineStage(expression, self.REGISTRY, name=stage_name)
-        stage.continues = continues
-        stage.id = stage_id
-        if self._spelled is not None:
-            stage.skip = self._spelled.skip(stage_id)
-            stage.as_built = self._spelled.as_built
         steps = [
             line
             for slot, node in stage.pieces()
@@ -957,24 +946,16 @@ class ASQLGenerator(Generator):
         """The step that `node`, in `slot` of `stage`, is, as lines of ASQL.
 
         The registry says which step (`asql.core.steps`) and the step's
-        `print` hook how it is written. A step with no hook is written as
-        the text it was parsed from, or refused.
+        `print` hook how it is written.
         """
-        origin = stage.unwritten(slot, node)
-        if origin is not None:
-            try:
-                replayed = stage.replay(origin, self)
-            except StepNotWritten as error:
-                raise step_not_written(error, node) from None
-            self.spelled(stage, self.REGISTRY.steps.get(origin.keyword), origin.keyword)
-            return [replayed]
         stage.take_node(node)
         for step in stage.steps_for(slot, node):
             if step.print is None:
                 continue
             written = self.step_print(step, stage, node)
             if written is not None:
-                self.spelled(stage, step, step.keyword)
+                if self._plugin_steps is not None and not of_the_language(step):
+                    self._plugin_steps.append(step.keyword)
                 return printed_lines(step, written, node)
         if slot in SOURCE_SLOTS:
             stage.release(node)  # printed with the source, as SQL
@@ -987,27 +968,23 @@ class ASQLGenerator(Generator):
         hook = self.REGISTRY.hook(step).of("`print` hook")
         return hook.call(step.print, stage, node, self)
 
-    def spelled(self, stage: Stage, step: StepDef | None, keyword: str) -> None:
-        """Note that `step` was written by its spelling in `stage`."""
-        if self._spelled is not None:
-            self._spelled.note(stage.id, step, keyword)
-
     def join_sql(self, expression: exp.Join, join_op: str | None = None) -> str:
         """A join on its own, as its step writes it (`& t on ...`)."""
         stage = PipelineStage(exp.Select(), self.REGISTRY)
         return "\n".join(self.step_lines(stage, "joins", expression))
 
 
-def continued_stage(select: exp.Expr | None, registry: Registry) -> exp.CTE | None:
-    """The stage `select` is written as more steps of: one that the step
-    which wrote `select` closed itself (`p.close_stage`), under a name the
-    parser gave it. See `asql.core.steps.stage_continued`."""
-    if not isinstance(select, exp.Select):
-        return None
-    cte = stage_continued(PipelineStage(select, registry))
-    if cte is None or not AUTO_CTE_RE.fullmatch(cte.alias):
-        return None
-    return cte
+def lines_before(statement: exp.Expr) -> list[str]:
+    """The `SET` and `def` lines `statement` was read under, as written,
+    each `SET` after the definitions that were read before it: they are no
+    part of its tree, and it does not mean the same without them."""
+    definitions = statement.meta.get(DEFINITIONS_META) or ()
+    settings = statement.meta.get(SETTINGS_META) or ()
+    found: list[str] = []
+    for index in range(len(definitions) + 1):
+        found += [f"{text};" for after, text in settings if after == index]
+        found += definitions[index : index + 1]
+    return found
 
 
 def printed_lines(
@@ -1025,16 +1002,6 @@ def printed_lines(
             why="it returned no text (it returns None to leave a node to another step)",
         )
     return lines(written)
-
-
-def step_not_written(error: StepNotWritten, node: exp.Expr) -> ASQLCompilationError:
-    """The coded error for a step no writer can write back."""
-    return ASQLCompilationError.from_code(
-        dx.STEP_NOT_WRITTEN,
-        node=node,
-        step=error.origin.keyword.lower(),
-        why=error.why,
-    )
 
 
 def _spelling(fn: t.Callable[[t.Any, t.Any], str | None]) -> t.Callable[..., str]:

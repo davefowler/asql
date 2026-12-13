@@ -2,7 +2,8 @@
 
 `tests/test_visual_roundtrip.py` checks that every step comes back as written;
 these are the pieces under it: what the parser records, how a writer finds the
-step for a part of a query, and what happens to a step that says nothing.
+step for a part of a query that has no record (SQL, an edited tree), and what
+happens to a step that says nothing.
 """
 
 from __future__ import annotations
@@ -18,7 +19,13 @@ from sqlglot import exp
 
 import asql
 from asql import ASQL, Plugin
-from asql.core.provenance import PROJECTION_STEP_META, STEP_META, StepOrigin
+from asql.core.provenance import (
+    PIPELINE_META,
+    PROJECTION_STEP_META,
+    STEP_META,
+    StepOrigin,
+    written as text_read,
+)
 from asql.core.shapes import Shape
 from asql.errors import ASQLCompilationError, ASQLError
 from asql.json_schema import json_to_asql
@@ -68,13 +75,32 @@ class TestTheParserRecordsTheStep:
         assert tree is not None
         where = tree.args["where"].meta[STEP_META]
         assert isinstance(where, StepOrigin)
-        assert (where.keyword, where.text, where.slots, where.whole) == (
+        assert (where.keyword, where.text, where.marked, where.whole) == (
             "WHERE",
             "where a > 1",
-            ("where",),
+            1,
             True,
         )
         assert tree.args["limit"].meta[STEP_META].text == "limit 3"
+
+    def test_on_the_pipeline_in_the_order_written(self) -> None:
+        query = "from orders where a > 1 limit 3"
+        tree = ASQL().parse(query)[0]
+        assert tree is not None
+        record = tree.meta[PIPELINE_META]
+        assert record.text == query and record.from_first
+        assert [step.text for step in record.steps] == ["where a > 1", "limit 3"]
+        assert record.steps[0] is tree.args["where"].meta[STEP_META]
+
+    def test_the_text_of_the_statement_while_the_tree_is_that_one(self) -> None:
+        query = "from orders where a > 1 limit 3"
+        tree = ASQL().parse(query)[0]
+        assert tree is not None
+        record = text_read(tree)
+        assert record is not None and record.text == query
+        assert text_read(tree.copy()) is record
+        tree.where("b > 2", copy=False)
+        assert text_read(tree) is None
 
     def test_on_the_select_for_its_projection(self) -> None:
         tree = ASQL().parse("from orders extend b * 2 as c")[0]
@@ -103,7 +129,8 @@ class TestTheParserRecordsTheStep:
         tree = ASQL.with_plugins([_top()])().parse("from orders top 5 by -revenue")[0]
         assert tree is not None
         origin = tree.args["limit"].meta[STEP_META]
-        assert origin.slots == ("order", "limit")
+        assert origin is tree.args["order"].meta[STEP_META]
+        assert (origin.marked, origin.whole) == (2, True)
         assert origin.args["n"].name == "5"
         assert origin.args["name"] is None
 
@@ -132,20 +159,24 @@ class TestStepsAreFoundInSQL:
         assert sqlglot.transpile(sql, read="duckdb", write="asql") == [written]
 
     def test_sample_n_is_written_as_sample_n(self) -> None:
-        (text,) = asql.transpile("from orders sample 5", write="asql")
-        assert text.splitlines()[:2] == ["from orders", "sample 5 stash as __tmp1"]
-        assert asql.transpile(text) == asql.transpile("from orders sample 5")
+        # `sample 5` is an ORDER BY and a LIMIT in a stage of its own.
+        tree = ASQL().parse("from orders sample 5")[0]
+        assert tree is not None
+        tree.limit(9, copy=False)  # no longer the text it was read from
+        text = tree.sql(dialect="asql")
+        assert "sample 5" in text
+        assert asql.transpile(text) == [tree.sql(dialect="duckdb")]
 
 
 class TestAStepWithNoHook:
-    """It is written as the text it was parsed from, or not at all."""
+    """It is written as the text it was parsed from."""
 
     plugin = _newest()
 
     def test_is_written_as_it_was(self) -> None:
         query = "from orders where a > 1 newest created_at limit 3"
         (text,) = asql.transpile(query, write="asql", plugins=[self.plugin])
-        assert text == "from orders\nwhere a > 1\nnewest created_at\nlimit 3"
+        assert text == query
 
     def test_is_a_raw_transform_in_the_json(self) -> None:
         (js,) = asql.transpile(
@@ -157,40 +188,33 @@ class TestAStepWithNoHook:
             ("raw", "newest created_at")
         ]
 
-    @pytest.mark.parametrize("write", ["asql", "visual_asql"])
-    @pytest.mark.parametrize(
-        ("query", "step", "why"),
-        [
-            # The WHERE is `where`'s and `paid`'s: neither text says it all.
-            ("from orders where region = 'x' paid", "paid", "another step wrote"),
-            (
-                "def fresh() = newest created_at\nfrom orders fresh()",
-                "newest",
-                "written with a `def`",
-            ),
-        ],
-    )
-    def test_is_refused_when_its_text_is_not_all_it_did(
-        self, query: str, step: str, why: str, write: str
-    ) -> None:
-        with pytest.raises(ASQLCompilationError) as raised:
-            asql.transpile(query, write=write, plugins=[self.plugin, _paid()])
-        assert raised.value.code == "ERR-STEP-NOT-WRITTEN"
-        assert f"`{step}`" in str(raised.value) and why in str(raised.value)
-
     @pytest.mark.parametrize(
         "query",
         [
-            # A step that declares no `writes` is staged
-            # after an ORDER BY, and a second ordering replaces the first:
-            # each step has a SELECT of its own, and its text is all it did.
+            # The WHERE is `where`'s and `paid`'s: neither text says it all.
+            "from orders where region = 'x' paid",
+            "def fresh() = newest created_at\nfrom orders fresh()",
+            # A step that declares no `writes` is staged after an ORDER BY,
+            # and a second ordering replaces the first.
             "from orders order by region newest created_at",
             "from orders newest created_at order by region",
         ],
     )
-    def test_beside_an_ordering_it_has_a_stage_of_its_own(self, query: str) -> None:
-        text, _ = _both_ways(query, self.plugin)  # each compiles to the query
-        assert "newest created_at" in text and "stash as __tmp1" in text
+    def test_is_written_whatever_else_wrote_its_clause(self, query: str) -> None:
+        plugins = [self.plugin, _paid()]
+        text, _ = _both_ways(query, *plugins)  # each compiles to the query
+        assert text == query
+
+    def test_is_not_written_once_the_tree_was_changed(self) -> None:
+        # The record is of the text that was read: what the tree holds now
+        # is written, as the clauses the step built.
+        dialect = ASQL.with_plugins([self.plugin])
+        tree = dialect().parse("from orders newest created_at")[0]
+        assert tree is not None
+        tree.limit(3, copy=False)
+        text = tree.sql(dialect=dialect)
+        assert "newest" not in text
+        assert asql.transpile(text) == [tree.sql(dialect="duckdb")]
 
 
 class TestAShape:
@@ -199,7 +223,7 @@ class TestAShape:
     def test_reads_prints_and_keeps_the_operands(self) -> None:
         query = "from orders top 5 by -revenue, id as best"
         (text,) = asql.transpile(query, write="asql", plugins=[self.plugin])
-        assert text == "from orders\ntop 5 by -revenue, id as best"
+        assert text == query
         (js,) = asql.transpile(query, write="visual_asql", plugins=[self.plugin])
         (pipeline,) = json.loads(js)
         (transform,) = pipeline["transforms"]
@@ -227,10 +251,11 @@ class TestAShape:
             query, plugins=[self.plugin]
         )
 
-    def test_is_written_from_its_operands_inside_a_def(self) -> None:
+    def test_inside_a_def_it_is_the_call_that_is_written(self) -> None:
         query = "def best(n) = top n by -revenue\nfrom orders best(3)"
-        (text,) = asql.transpile(query, write="asql", plugins=[self.plugin])
-        assert "top 3 by -revenue" in text
+        text, back = _both_ways(query, self.plugin)
+        assert text == query
+        assert "best(3)" in back and "def best(n)" in back
 
     @pytest.mark.parametrize(
         ("query", "missing"),
@@ -270,9 +295,7 @@ def test_the_shape_example_of_the_plugin_docs() -> None:
         return query.order_by(*key, copy=False).limit(n, copy=False)
 
     query = "from orders top 5 by -revenue"
-    assert asql.transpile(query, write="asql", plugins=[mine]) == [
-        "from orders\ntop 5 by -revenue"
-    ]
+    assert asql.transpile(query, write="asql", plugins=[mine]) == [query]
     (js,) = asql.transpile(query, write="visual_asql", plugins=[mine])
     (transform,) = json.loads(js)[0]["transforms"]
     assert {k: transform[k] for k in ("type", "n", "key")} == {
@@ -314,13 +337,18 @@ class TestRegistrationsThatCannotBothBeWritten:
 
 
 class TestEveryStdlibStepSaysHowItIsWritten:
-    # `recurse` builds a recursive CTE, not a part of a stage: the writers
-    # print that CTE as the query it is.
-    NOT_A_STAGE_PART = {"RECURSE"}
-
-    def test_as_asql(self) -> None:
-        unwritten = {s.keyword for s in REGISTRY.steps.values() if s.print is None}
-        assert unwritten == self.NOT_A_STAGE_PART
+    def test_one_with_no_hook_comes_back_from_its_record(self) -> None:
+        # A step that is one of several clauses in several stages (`per`,
+        # `rank`, `recurse`, `spine`) says nothing: a query read from ASQL
+        # has it as written, and SQL has no such step to find.
+        hookless = [s for s in REGISTRY.steps.values() if s.print is None]
+        assert {"RECURSE", "PER"} <= {step.keyword for step in hookless}
+        for step in hookless:
+            (text,) = asql.transpile(step.example, write="asql")
+            assert text == step.example
+            (js,) = asql.transpile(step.example, write="visual_asql")
+            back = json_to_asql(json.loads(js))
+            assert asql.transpile(back) == asql.transpile(step.example), back
 
     def test_a_transform_type_is_read_by_the_step_that_names_it(self) -> None:
         # A step without a type of its own is a `raw` transform (`per`,
@@ -353,16 +381,17 @@ class TestJSONTransforms:
 # --- review of #53 ---------------------------------------------------------------
 
 
-def _both_ways(query: str, plugin: Plugin) -> list[str]:
+def _both_ways(query: str, *plugins: Plugin) -> list[str]:
     """`query` as ASQL text and through the visual JSON, each checked to
     compile to what `query` compiles to."""
-    registry = ASQL.with_plugins([plugin]).REGISTRY
-    (text,) = asql.transpile(query, write="asql", plugins=[plugin])
-    (js,) = asql.transpile(query, write="visual_asql", plugins=[plugin])
+    registry = ASQL.with_plugins(list(plugins)).REGISTRY
+    (text,) = asql.transpile(query, write="asql", plugins=list(plugins))
+    (js,) = asql.transpile(query, write="visual_asql", plugins=list(plugins))
     back = json_to_asql(json.loads(js), registry)
-    expected = asql.transpile(query, plugins=[plugin])
-    for written in (text, back):
-        assert asql.transpile(written, plugins=[plugin]) == expected, written
+    expected = asql.transpile(query, plugins=list(plugins))
+    for text_back in (text, back):
+        again = asql.transpile(text_back, plugins=list(plugins))
+        assert again == expected, text_back
     return [text, back]
 
 
@@ -386,10 +415,20 @@ class TestTheStepsOfThePluginDocs:
     def test_are_written_as_the_page_says(self) -> None:
         assert asql.transpile(
             "from orders top 5 by -revenue", write="asql", plugins=[self.plugin]
-        ) == ["from orders\ntop 5 by -revenue"]
+        ) == ["from orders top 5 by -revenue"]
         text, back = _both_ways("from orders recent 7", self.plugin)
-        assert text == "from orders\nrecent 7"
+        assert text == "from orders recent 7"
         assert back.split() == text.split()
+
+    def test_the_hooks_write_a_tree_that_is_no_longer_its_text(self) -> None:
+        # `recognise` of the page's `recent` goes by the record, which an
+        # edited tree no longer has: the WHERE is written as the clause.
+        dialect = ASQL.with_plugins([self.plugin])
+        tree = dialect().parse("from orders recent 7")[0]
+        assert tree is not None
+        tree.limit(3, copy=False)
+        text = tree.sql(dialect=dialect)
+        assert asql.transpile(text) == [tree.sql(dialect="duckdb")]
 
     @pytest.mark.parametrize(
         "query",
@@ -421,9 +460,10 @@ class TestAHookStepThatSharesAClause:
 
         return plugin
 
-    def test_alone_it_is_written_by_its_hook(self) -> None:
-        text, _ = _both_ways("from orders positive", self._plugin())
-        assert text == "from orders\npositive"
+    def test_alone_it_is_written_as_it_was(self) -> None:
+        text, back = _both_ways("from orders positive", self._plugin())
+        assert text == "from orders positive"
+        assert back.split() == text.split()
 
     @pytest.mark.parametrize(
         "query",
@@ -443,36 +483,40 @@ class TestAHookStepThatSharesAClause:
         assert not stage.written_as("where", "positive")
         alone = dialect().parse("from orders positive")[0]
         assert isinstance(alone, exp.Select)
-        assert Stage(alone, dialect.REGISTRY).written_as("where", "positive")
+        stage = Stage(alone, dialect.REGISTRY)
+        # Only in a stage that is written from its record.
+        assert not stage.written_as("where", "positive")
+        stage.recorded = True
+        assert stage.written_as("where", "positive")
 
 
 class TestAStepWithNoHookAndADef:
-    def test_operands_that_call_a_def_are_not_written_as_the_call(self) -> None:
+    def test_operands_that_call_a_def_are_written_with_the_def(self) -> None:
         # `newest f()` without the `def` orders by a function `f`.
         query = "def f() = x\nfrom t newest f()"
         plugin = _newest()
         assert asql.transpile(query, plugins=[plugin]) == [
             "SELECT * FROM t ORDER BY x DESC"
         ]
-        for write in ("asql", "visual_asql"):
-            with pytest.raises(ASQLCompilationError) as raised:
-                asql.transpile(query, write=write, plugins=[plugin])
-            assert raised.value.code == "ERR-STEP-NOT-WRITTEN"
-            assert "`def`" in str(raised.value)
+        text, back = _both_ways(query, plugin)
+        assert text == query
+        assert "def f()" in back and "newest f()" in back
 
     def test_a_def_elsewhere_in_the_query_does_not_matter(self) -> None:
         query = "def f() = x\nfrom t where f() > 1 newest y"
         text, _ = _both_ways(query, _newest())
         assert text.endswith("newest y")
 
-    def test_a_shape_is_written_from_the_operands_as_they_expanded(self) -> None:
-        text, _ = _both_ways("def f() = x\nfrom t top 3 by f()", _top())
-        assert "top 3 by x" in text
+    def test_a_shape_keeps_its_operands_as_written(self) -> None:
+        query = "def f() = x\nfrom t top 3 by f()"
+        text, back = _both_ways(query, _top())
+        assert text == query
+        assert "top 3 by f()" in back
 
 
 class TestAStepWithNoHookInAPluginDef:
-    """A `def` of a plugin is there for whoever reads the query back, so a
-    call to it is written as the call."""
+    """A `def` of a plugin is there for whoever reads the query back, and a
+    `def` of the query is written with it: a call is written as the call."""
 
     @staticmethod
     def _plugin() -> Plugin:
@@ -482,37 +526,19 @@ class TestAStepWithNoHookInAPluginDef:
         return plugin
 
     @pytest.mark.parametrize(
-        ("query", "written"),
+        "query",
         [
-            ("from t fresh()", "from t\nfresh()"),
-            (
-                "from t where a > 1 latest(b) limit 2",
-                "from t\nwhere a > 1\nlatest(b)\nlimit 2",
-            ),
+            "from t fresh()",
+            "from t where a > 1 latest(b) limit 2",
+            # A body of several steps is one step too: its call.
+            "from t fresh_three()",
+            "def mine() = newest created_at\nfrom t mine()",
         ],
     )
-    def test_is_written_as_the_call(self, query: str, written: str) -> None:
+    def test_is_written_as_the_call(self, query: str) -> None:
         text, back = _both_ways(query, self._plugin())
-        assert text == written
-        assert back.split() == written.split()
-
-    @pytest.mark.parametrize("write", ["asql", "visual_asql"])
-    def test_a_def_of_the_query_is_not_there_for_the_reader(self, write: str) -> None:
-        query = "def mine() = newest created_at\nfrom t mine()"
-        with pytest.raises(ASQLCompilationError) as raised:
-            asql.transpile(query, write=write, plugins=[self._plugin()])
-        assert raised.value.code == "ERR-STEP-NOT-WRITTEN"
-
-    @pytest.mark.parametrize("write", ["asql", "visual_asql"])
-    def test_a_def_of_several_steps_is_refused(self, write: str) -> None:
-        # The call stands for one step; with more in the body it is the
-        # steps that are written, and the one with no hook has no text.
-        with pytest.raises(ASQLCompilationError) as raised:
-            asql.transpile(
-                "from t fresh_three()", write=write, plugins=[self._plugin()]
-            )
-        assert raised.value.code == "ERR-STEP-NOT-WRITTEN"
-        assert "`newest`" in str(raised.value)
+        assert text == query
+        assert back.split()[-len(query.split()) :] == query.split()
 
 
 class TestAStepWithNoHookThatClosesItsStage:
@@ -531,44 +557,35 @@ class TestAStepWithNoHookThatClosesItsStage:
         return plugin
 
     @pytest.mark.parametrize(
-        ("query", "written"),
+        "query",
         [
-            ("from t keep a > 0", "from t\nkeep a > 0"),
-            (
-                "from t where b = 1 keep a > 0 order by a limit 3",
-                "from t\nwhere b = 1\nkeep a > 0\norder by a\nlimit 3",
-            ),
-            (
-                "from t keep a > 0 keep b > 0",
-                "from t\nkeep a > 0\nkeep b > 0",
-            ),
-            (
-                "from t keep a > 0 stash as kept where c = 1",
-                "from t\nkeep a > 0 stash as kept\n\nfrom kept\nwhere c = 1",
-            ),
+            "from t keep a > 0",
+            "from t where b = 1 keep a > 0 order by a limit 3",
+            "from t keep a > 0 keep b > 0",
+            "from t keep a > 0 stash as kept where c = 1",
+            # The join is in the SELECT `keep` filled, and is written
+            # before a WHERE: only the text has the two in their order.
+            "from t keep a > 0 & u on t.id = u.id",
         ],
     )
-    def test_is_written_as_it_was(self, query: str, written: str) -> None:
+    def test_is_written_as_it_was(self, query: str) -> None:
         text, back = _both_ways(query, self._plugin())
-        assert text == written
+        assert text == query
         assert "keep a > 0" in back
 
     def test_a_later_step_in_its_clause_writes_the_clause(self) -> None:
-        # `where` takes the WHERE over; the stage `keep` closed is a stage.
-        text, _ = _both_ways("from t keep a > 0 where b = 1", self._plugin())
-        assert text == "from t stash as __tmp1\n\nfrom __tmp1\nwhere a > 0 AND b = 1"
+        # `where` takes the WHERE over: the JSON has the two steps as they
+        # were written.
+        query = "from t keep a > 0 where b = 1"
+        plugin = self._plugin()
+        assert asql.transpile(query, write="asql", plugins=[plugin]) == [query]
+        (js,) = asql.transpile(query, write="visual_asql", plugins=[plugin])
+        back = json_to_asql(json.loads(js), ASQL.with_plugins([plugin]).REGISTRY)
+        assert _sql_trees(asql.transpile(back, plugins=[plugin])) == _sql_trees(
+            asql.transpile(query, plugins=[plugin])
+        )
 
-    def test_a_join_written_ahead_of_it_is_refused(self) -> None:
-        # The join is in the SELECT `keep` filled and is written before a
-        # WHERE: `keep` after it would close the joined rows.
-        query = "from t keep a > 0 & u on t.id = u.id"
-        with pytest.raises(ASQLCompilationError) as raised:
-            asql.transpile(query, write="asql", plugins=[self._plugin()])
-        assert raised.value.code == "ERR-STEP-NOT-WRITTEN"
-        assert "closed the stage before it" in str(raised.value)
-
-    # The step's text has to be the first thing written of its SELECT, in
-    # the order the writers walk it (`PipelineStage`), which is not the
+    # The steps are written in the order of the record, which is not the
     # order of SQL's clauses in the two cases below.
 
     @staticmethod
@@ -587,16 +604,16 @@ class TestAStepWithNoHookThatClosesItsStage:
         # SQL lists DISTINCT before QUALIFY; a pipeline reads it after.
         plugin = self._closing("keepq", "qualify")
         text, back = _both_ways("from t keepq a > 0 distinct", plugin)
-        assert text == "from t\nkeepq a > 0\ndistinct"
-        assert "keepq a > 0" in back
+        assert text == "from t keepq a > 0 distinct"
+        assert back.split() == text.split()
 
     def test_a_projection_after_its_ordering_is_written_after_it(self) -> None:
         # SQL lists the projection before ORDER BY; this ordering was
         # written before it, and is the first thing written of the SELECT.
         plugin = self._closing("sorted", "order_by")
         text, back = _both_ways("from t sorted a select b as a", plugin)
-        assert text == "from t\nsorted a\nselect b AS a"
-        assert "sorted a" in back
+        assert text == "from t sorted a select b as a"
+        assert back.split() == text.split()
 
 
 class TestALaterStepChangedWhatAHooklessStepBuilt:
@@ -611,25 +628,21 @@ class TestALaterStepChangedWhatAHooklessStepBuilt:
 
         return plugin
 
-    def test_alone_it_is_written_as_it_was(self) -> None:
-        text, _ = _both_ways("from orders bw limit 3", self._plugin())
-        assert text == "from orders\nbw\nlimit 3"
-
-    @pytest.mark.parametrize("write", ["asql", "visual_asql"])
-    def test_its_text_is_refused(self, write: str) -> None:
-        # Half of what `bw` built is now part of another step's clause:
-        # `bw` and that clause, both written, would say it twice.
-        query = "from orders bw where b > 1"
-        with pytest.raises(ASQLCompilationError) as raised:
-            asql.transpile(query, write=write, plugins=[self._plugin()])
-        assert raised.value.code == "ERR-STEP-NOT-WRITTEN"
-        assert "a later step changed" in str(raised.value)
-
-    def test_an_ordering_after_it_is_another_stage(self) -> None:
-        # A second ordering replaces the first, in a stage of
-        # its own: what `bw` built stays `bw`'s, and its text is written.
-        text, _ = _both_ways("from orders bw order by b", self._plugin())
-        assert text == "from orders\nbw stash as __tmp1\n\nfrom __tmp1\norder by b"
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "from orders bw limit 3",
+            # Half of what `bw` built is now part of another step's clause:
+            # the JSON keeps both steps as their text.
+            "from orders bw where b > 1",
+            # A second ordering replaces the first, in a stage of its own.
+            "from orders bw order by b",
+        ],
+    )
+    def test_it_is_written_as_it_was(self, query: str) -> None:
+        text, back = _both_ways(query, self._plugin())
+        assert text == query
+        assert back.split()[2] == "bw"
 
 
 def _in_place() -> Plugin:
@@ -662,26 +675,17 @@ def _in_place() -> Plugin:
     return plugin
 
 
-def _written_or_refused(
-    query: str, plugins: list[Plugin], write: str, refused_with: str | None = None
-) -> str | None:
-    """`query` written as `write` and read back: checked to compile to what
-    `query` does, or None when the writer refuses it with `refused_with`."""
+def _written_back(query: str, plugins: list[Plugin], write: str) -> str:
+    """`query` written as `write` and read back, checked to compile to what
+    `query` does."""
     registry = ASQL.with_plugins(plugins).REGISTRY
     expected = asql.transpile(query, plugins=plugins)
-    code = None
-    try:
-        (written,) = asql.transpile(query, write=write, plugins=plugins)
-    except ASQLCompilationError as refused:
-        code = refused.code
-    if code is not None:
-        assert code == refused_with
-        return None
+    (text,) = asql.transpile(query, write=write, plugins=plugins)
     if write == "visual_asql":
-        written = json_to_asql(json.loads(written), registry)
-    again = asql.transpile(written, plugins=plugins)
-    assert _sql_trees(again) == _sql_trees(expected), written
-    return written
+        text = json_to_asql(json.loads(text), registry)
+    again = asql.transpile(text, plugins=plugins)
+    assert _sql_trees(again) == _sql_trees(expected), text
+    return text
 
 
 def _sql_trees(statements: list[str]) -> list[exp.Expr]:
@@ -745,10 +749,10 @@ _NOT_FAITHFUL = {
 
 
 @pytest.mark.parametrize("inner", list(_NOT_FAITHFUL.values()), ids=list(_NOT_FAITHFUL))
-class TestWhatASpellingIsHeldTo:
-    """The plain clauses of the same tree, not the tree: what the plain
-    writer says differently is the same with and without the spelling, and
-    neither refuses the query nor changes what is written beside it."""
+class TestASpellingOfTheLanguageIsNotReadBack:
+    """What the plain writer says differently is the same with and without
+    the spelling, which neither refuses the query nor changes what is
+    written beside it."""
 
     def test_a_spelling_of_the_language_is_written_as_without_it(
         self, inner: str
@@ -767,16 +771,20 @@ class TestWhatASpellingIsHeldTo:
 
         assert through_json(sql) == f"{through_json(without)}\n  except a"
 
-    def test_a_plugins_hook_is_written_as_the_clause_it_stands_for(
-        self, inner: str
-    ) -> None:
-        sql = f"{inner} ORDER BY a DESC"
-        (plain,) = sqlglot.transpile(sql, read="duckdb", write="asql")
-        assert plain.endswith("\norder by -a")
-        dialect = ASQL.with_plugins([_newest_with_a_hook()])
-        assert sqlglot.transpile(sql, read="duckdb", write=dialect) == [
-            plain.removesuffix("order by -a") + "newest a"
-        ]
+
+@pytest.mark.parametrize(
+    "inner",
+    ["SELECT upper(a), b FROM t", "SELECT a, sum(b) FROM t GROUP BY a"],
+    ids=["a column ASQL names", "an aggregate ASQL names"],
+)
+def test_a_plugins_hook_is_written_in_place_of_its_clause(inner: str) -> None:
+    sql = f"{inner} ORDER BY a DESC"
+    (plain,) = sqlglot.transpile(sql, read="duckdb", write="asql")
+    assert plain.endswith("\norder by -a")
+    dialect = ASQL.with_plugins([_newest_with_a_hook()])
+    assert sqlglot.transpile(sql, read="duckdb", write=dialect) == [
+        plain.removesuffix("order by -a") + "newest a"
+    ]
 
 
 class TestWhatIsComparedWhenReadingBack:
@@ -816,11 +824,7 @@ class TestWhatIsComparedWhenReadingBack:
         ) == ["from t\nwhere b = NULL"]
 
 
-class TestAHookWithNothingToBeHeldTo:
-    """What the step built has no plain clauses that read as the query:
-    the hook is not called wrong, and its text is not handed over
-    unchecked."""
-
+class TestAHookForWhatHasNoPlainClause:
     def test_a_hook_that_reads_back_is_written(self) -> None:
         dialect = ASQL.with_plugins([_dedupe_on()])
         sql = "SELECT DISTINCT ON (a) * FROM t"
@@ -828,55 +832,25 @@ class TestAHookWithNothingToBeHeldTo:
             "from t\ndedupe_on a"
         ]
 
-    SQL = "SELECT DISTINCT ON (a) * FROM t WHERE b = NULL"
 
-    def test_one_that_cannot_be_checked_is_refused_and_not_blamed(self) -> None:
-        # `b = NULL` reads as IS NULL, and DISTINCT ON as plain clauses is a
-        # `per ... first by`, which compiles to another SQL.
-        dialect = ASQL.with_plugins([_dedupe_on()])
-        with pytest.raises(ASQLCompilationError) as raised:
-            sqlglot.transpile(self.SQL, read="duckdb", write=dialect)
-        assert raised.value.code == "ERR-STEP-NOT-VERIFIED"
-        assert "`dedupe_on`" in str(raised.value)
-        assert "cannot be checked" in str(raised.value)
-        assert "ERR-STEP-PRINT-HOOK" not in str(raised.value)
+@pytest.mark.parametrize("write", ["asql", "visual_asql"])
+def test_a_query_read_from_asql_is_not_parsed_again(write: str) -> None:
+    calls: list[int] = []
+    plugin = Plugin("counted")
 
-    def test_the_json_has_the_sql_to_hold_it_to(self) -> None:
-        # Its plain form of a DISTINCT ON is the SQL, which compiles to
-        # what the step's text does.
-        visual = sqlglot.Dialect.get_or_raise("visual_asql").with_plugins(
-            [_dedupe_on()]
-        )
-        (written,) = sqlglot.transpile(self.SQL, read="duckdb", write=visual)
-        registry = ASQL.with_plugins([_dedupe_on()]).REGISTRY
-        assert json_to_asql(json.loads(written), registry).endswith("\n  dedupe_on a")
+    @plugin.step("counted", reads_output=False, print=lambda s, n, w: "counted")
+    def counted(p: t.Any, query: exp.Query) -> exp.Query:
+        calls.append(1)
+        return query.limit(1, copy=False)
+
+    assert _written_back("from t counted", [plugin], write).split()[-1] == "counted"
+    # Once to write it, and twice by `_written_back` itself.
+    assert len(calls) == 3
 
 
-class TestACrashWhileReadingBack:
-    def test_surfaces_as_the_steps_own(self) -> None:
-        # A step that fails the second time it parses: a bug in the step,
-        # not a query that reads differently, and not the fault of a print
-        # hook.
-        calls: list[int] = []
-        plugin = Plugin("brittle")
-
-        @plugin.step("brittle", reads_output=False, print=lambda s, n, w: "brittle")
-        def brittle(p: t.Any, query: exp.Query) -> exp.Query:
-            calls.append(1)
-            if len(calls) > 1:
-                raise ZeroDivisionError("a bug in the step")
-            return query.limit(1, copy=False)
-
-        with pytest.raises(ASQLCompilationError) as raised:
-            asql.transpile("from t brittle", write="asql", plugins=[plugin])
-        assert raised.value.code == "ERR-PLUGIN-HOOK-RAISED"
-        assert "step `brittle` of the plugin `brittle`" in raised.value.message
-        assert isinstance(raised.value.__cause__, ZeroDivisionError)
-
-
-class TestEverySpellingIsReadBack:
-    """Not only the steps found by what a SELECT looks like: whatever a
-    hook of the language writes that is not the plain clause."""
+class TestSortKeysReadAsTheyWere:
+    """Whatever a hook of the language writes that is not the plain
+    clause reads as the clause."""
 
     @pytest.mark.parametrize("write", ["asql", "visual_asql"])
     @pytest.mark.parametrize(
@@ -930,52 +904,33 @@ class TestEverySpellingIsReadBack:
         (text,) = asql.transpile("from t per a first by (-y)", write="asql")
         assert asql.transpile(text) == asql.transpile("from t per a first by (-y)")
 
-    def test_a_join_written_by_its_word_is_noted(self) -> None:
-        from asql.dialect.reads_back import Spelled
-
-        spelled = Spelled()
-        spelled.note(1, REGISTRY.steps["LEFT"], "LEFT")
-        spelled.note(2, REGISTRY.steps["WHERE"], "WHERE")
-        assert spelled.stages == {1}
-
 
 @pytest.mark.parametrize("write", ["asql", "visual_asql"])
-class TestAStepThatLeavesNoRecord:
-    """What a writer wrote is read again before it is handed over: a step
-    the parser's record misses is refused, never written as another query."""
+class TestAStepThatChangesWhatAnotherStepWrote:
+    """On the node itself, where nothing the parser compares before and
+    after says it ran: the query is still written as the query it is."""
 
-    def test_one_that_changes_a_clause_in_place(self, write: str) -> None:
-        # `newest x` wrote ORDER BY x DESC; `flip` made it ascending.
-        with pytest.raises(ASQLCompilationError) as raised:
-            asql.transpile("from t newest x flip", write=write, plugins=[_in_place()])
-        assert raised.value.code == "ERR-STEP-NOT-WRITTEN"
-        assert "`flip`" in str(raised.value)
-
-    def test_a_clause_written_as_it_stands_says_what_the_step_did(
-        self, write: str
-    ) -> None:
-        # `where` writes the WHERE that is there, `also`'s part included.
-        written = _written_or_refused("from t where a > 1 also", [_in_place()], write)
-        assert written is not None and "z = 9" in written.replace("==", "=")
+    @pytest.mark.parametrize(
+        "query",
+        [
+            # `newest x` wrote ORDER BY x DESC; `flip` made it ascending.
+            "from t newest x flip",
+            # `where` wrote the WHERE; `also` ANDs into it.
+            "from t where a > 1 also",
+            # Its CTE is no pipeline of the query.
+            "from t withc",
+            "from t newest x",
+        ],
+    )
+    def test_the_query_is_written_as_itself(self, query: str, write: str) -> None:
+        text = _written_back(query, [_in_place()], write)
+        assert text.split()[-1] == query.split()[-1] or write == "visual_asql"
 
     def test_one_that_adds_to_the_clause_of_a_hook(self, write: str) -> None:
         # The docs' `recent` writes its WHERE; `also` ANDs into it.
         plugins = [_docs_plugin(), _in_place()]
-        with pytest.raises(ASQLCompilationError) as raised:
-            asql.transpile("from orders recent 7 also", write=write, plugins=plugins)
-        assert raised.value.code == "ERR-STEP-NOT-WRITTEN"
-        assert "`also`" in str(raised.value)
-
-    def test_one_that_adds_a_cte(self, write: str) -> None:
-        # Its CTE is written as a pipeline, and its text would add it again.
-        refused = "ERR-STEP-NOT-WRITTEN"
-        assert (
-            _written_or_refused("from t withc", [_in_place()], write, refused) is None
-        )
-
-    def test_one_that_leaves_the_query_alone_is_written(self, write: str) -> None:
-        written = _written_or_refused("from t newest x", [_in_place()], write)
-        assert written is not None and "newest x" in written
+        text = _written_back("from orders recent 7 also", plugins, write)
+        assert "also" in text or "z == 9" in text
 
 
 class TestAPrintHookThatDoesNotWriteItsStep:
@@ -991,15 +946,38 @@ class TestAPrintHookThatDoesNotWriteItsStep:
 
     @pytest.mark.parametrize("write", ["asql", "visual_asql"])
     @pytest.mark.parametrize("printed", ["where amount > 1", "limit 3", ""])
-    def test_is_a_coded_error_that_names_the_step(
+    def test_is_not_asked_for_a_query_read_from_asql(
         self, printed: str, write: str
     ) -> None:
+        text = _written_back("from orders positive", [self._plugin(printed)], write)
+        assert text.split() == ["from", "orders", "positive"]
+
+    @pytest.mark.parametrize("write", [ASQL, asql.VisualASQL], ids=["asql", "visual"])
+    def test_is_a_coded_error_for_a_query_read_from_sql(self, write: t.Any) -> None:
+        plugin = Plugin("newest")
+
+        # It says every ordering is its own, and writes them all descending.
+        @plugin.step(
+            "newest",
+            reads_output=False,
+            slot="order",
+            recognise=lambda stage, order: True,
+            print=lambda stage, order, w: f"newest {w.sql(order.expressions[0].this)}",
+        )
+        def newest(p: t.Any, query: exp.Query) -> exp.Query:
+            key = p.expect(p._parse_column(), "a column", after="newest")
+            return query.order_by(exp.Ordered(this=key, desc=True), copy=False)
+
         with pytest.raises(ASQLCompilationError) as raised:
-            asql.transpile(
-                "from orders positive", write=write, plugins=[self._plugin(printed)]
+            sqlglot.transpile(
+                "SELECT * FROM t ORDER BY a",
+                read="duckdb",
+                write=write.with_plugins([plugin]),
             )
         assert raised.value.code == "ERR-STEP-PRINT-HOOK"
-        assert "`positive`" in str(raised.value)
+        assert "`newest`" in str(raised.value)
+        fix = raised.value.diagnostic.fix  # type: ignore[union-attr]
+        assert "print" in fix  # the plugin's author
 
 
 class TestAStdlibStepThatWouldNotReadBack:
@@ -1056,22 +1034,31 @@ class TestWhatIsGivenAsWrite:
             write="asql, equality=double",
             plugins=[_top()],
         )
-        assert "a == 1" in text and text.endswith("top 3 by n")
+        # Not the text as written: it is written again, in that style.
+        assert "a == 1" in text
+        assert asql.transpile(text, read="asql, equality=double") == asql.transpile(
+            self.QUERY + " top 3 by n", plugins=[_top()]
+        )
 
     @pytest.mark.parametrize(
         "write",
         [ASQL, ASQL(), "asql", asql.VisualASQL, asql.VisualASQL(), "visual_asql"],
         ids=["class", "instance", "name", "visual class", "visual instance", "visual"],
     )
-    def test_a_plugin_step_is_written_by_its_hooks(self, write: t.Any) -> None:
+    def test_a_plugin_step_is_written_from_its_record(self, write: t.Any) -> None:
         plugin = _docs_plugin()
         query = "def best(n) = top n by -revenue\nfrom orders recent 7 best(3)"
-        (written,) = asql.transpile(query, write=write, plugins=[plugin])
-        if written.startswith("["):
-            kinds = [s["type"] for p in json.loads(written) for s in p["transforms"]]
-            assert kinds == ["recent", "top"]
+        (text,) = asql.transpile(query, write=write, plugins=[plugin])
+        if text.startswith("["):
+            steps = [
+                (s["type"], s.get("asql"))
+                for p in json.loads(text)
+                for s in p["transforms"]
+            ]
+            # A step by its hook; the call of a `def` as it was written.
+            assert steps == [("recent", None), ("raw", "best(3)")]
         else:
-            assert written.endswith("from orders\nrecent 7\ntop 3 by -revenue")
+            assert text == query
 
 
 class TestRawIsNoStep:
@@ -1180,15 +1167,3 @@ def test_core_shapes_know_no_alias_grammar() -> None:
     source = Path(core_shapes.__file__).read_text()
     assert "TokenType" not in source and "ALIAS" not in source
     assert "expressions" in core_shapes.KINDS
-
-
-def test_the_refusal_tells_the_query_author_what_to_do() -> None:
-    with pytest.raises(ASQLCompilationError) as raised:
-        asql.transpile(
-            "from orders where region = 'x' paid",
-            write="asql",
-            plugins=[_paid()],
-        )
-    fix = raised.value.diagnostic.fix  # type: ignore[union-attr]
-    assert "print" in fix  # the plugin's author
-    assert "own" in fix and "stash" in fix  # whoever wrote the query

@@ -1,13 +1,14 @@
 """Whatever a plugin's step does to a query, the query is written back as
-itself or refused.
+itself.
 
 A step is a function from a query to a query: it may fill a clause, add to
-one, change a node another step put there, or return another SELECT. No
-record the parser keeps can list every way. The writers therefore read what
-they wrote (`asql.dialect.reads_back`); this is the property that buys: for
+one, change a node another step put there, or return another SELECT. The
+writers do not work out what it did: a query that was read from ASQL is
+written from the steps as they were written (the ASQL writer hands back the
+text; the visual JSON keeps a step with no hook as a `raw` transform). For
 steps that make each small change there is to a SELECT, alone and between
 steps of the language, the written query compiles to what the query compiles
-to, or the writer raises an error with a code. It is never another query.
+to. It is never refused and never another query.
 """
 
 from __future__ import annotations
@@ -224,105 +225,15 @@ QUERIES = [
 ]
 
 
-# How many of a change's queries each writer refuses, by the code it refuses
-# them with: in the sample every `just test` runs, and in all of QUERIES. The
-# counts of the day this was written, as ceilings: a writer that starts to
-# refuse what it wrote before, or to refuse with another code, fails here,
-# for the change it does it for. A change, a writer or a code that is not
-# listed has a ceiling of none.
-REFUSED: dict[str, dict[str, dict[str, tuple[int, int]]]] = {
-    "where_add": {
-        "asql": {"ERR-STEP-NOT-WRITTEN": (3, 14)},
-        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (3, 14)},
-    },
-    "where_replace": {
-        "asql": {"ERR-STEP-NOT-WRITTEN": (3, 14)},
-        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (3, 14)},
-    },
-    "order_add": {
-        "asql": {"ERR-STEP-NOT-WRITTEN": (2, 5)},
-        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (2, 5)},
-    },
-    "order_in_place": {
-        "asql": {"ERR-STEP-NOT-WRITTEN": (2, 5)},
-        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (2, 5)},
-    },
-    "order_replace": {
-        "asql": {"ERR-STEP-NOT-WRITTEN": (2, 5)},
-        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (2, 5)},
-    },
-    "limit_set": {
-        "asql": {"ERR-STEP-NOT-WRITTEN": (7, 27)},
-        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (7, 27)},
-    },
-    "limit_in_place": {
-        "asql": {"ERR-STEP-NOT-WRITTEN": (7, 27)},
-        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (7, 27)},
-    },
-    "offset_set": {
-        "asql": {"ERR-STEP-NOT-WRITTEN": (7, 27)},
-        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (7, 27)},
-    },
-    "distinct_set": {"visual_asql": {"ERR-STEP-NOT-WRITTEN": (2, 8)}},
-    "group_add": {
-        "asql": {"ERR-STEP-NOT-WRITTEN": (8, 40)},
-        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (8, 40)},
-    },
-    "group_in_place": {
-        "asql": {"ERR-STEP-NOT-WRITTEN": (6, 32)},
-        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (6, 32)},
-    },
-    "having_add": {
-        "asql": {"ERR-STEP-NOT-VERIFIED": (6, 32)},
-        "visual_asql": {"ERR-STEP-NOT-VERIFIED": (6, 32)},
-    },
-    "qualify_add": {
-        "asql": {"ERR-STEP-NOT-WRITTEN": (3, 16)},
-        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (3, 16)},
-    },
-    "projection_add": {
-        "asql": {"ERR-STEP-NOT-WRITTEN": (5, 24)},
-        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (3, 16)},
-    },
-    "projection_replace": {
-        "asql": {"ERR-STEP-NOT-WRITTEN": (5, 24)},
-        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (3, 16)},
-    },
-    "projection_in_place": {
-        "asql": {"ERR-STEP-NOT-WRITTEN": (5, 24)},
-        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (5, 24)},
-    },
-    "with_add": {"asql": {"ERR-STEP-NOT-WRITTEN": (20, 96)}},
-    "with_add_and_read": {
-        "asql": {"ERR-STEP-NOT-VERIFIED": (18, 84), "ERR-STEP-NOT-WRITTEN": (12, 66)},
-        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (12, 66)},
-    },
-    "windows_set": {
-        "asql": {"ERR-STEP-NOT-WRITTEN": (5, 24)},
-        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (36, 176)},
-    },
-    "from_replace": {
-        "asql": {"ERR-STEP-NOT-WRITTEN": (4, 24)},
-        "visual_asql": {"ERR-STEP-NOT-WRITTEN": (4, 20)},
-    },
-    "from_sample": {
-        "asql": {"ERR-STEP-NOT-VERIFIED": (2, 12)},
-        "visual_asql": {"ERR-STEP-NOT-VERIFIED": (2, 12)},
-    },
-}
-
 # One query in five: every BEFORE, AFTER and place still meets every change.
 SAMPLE = QUERIES[::5]
 WRITES = ["asql", "visual_asql"]
 
 
-def _written_as_itself_or_refused(
-    change: str, write: str, queries: list[str]
-) -> dict[str, int]:
+def _written_as_itself(change: str, write: str, queries: list[str]) -> None:
     """Checks every query of `queries` with `change` in it, as `write`
-    writes it; how many it refused, by code."""
+    writes it: never refused, and never another query."""
     wrong: list[str] = []
-    refused: dict[str, int] = {}
     for template in queries:
         query = template.format(change)
         expected = _compiled(query)
@@ -330,71 +241,43 @@ def _written_as_itself_or_refused(
             continue  # the query itself is refused
         written, code = _written(query, write)
         if written is None:
-            assert code is not None
-            refused[code] = refused.get(code, 0) + 1
-        elif (_compiled(written) != expected) != (query in SAME_ROWS):
+            wrong.append(f"{query}\n  refused: {code}")
+        elif _compiled(written) != expected:
             wrong.append(f"{query}\n  written: {written!r}")
     assert not wrong, (
-        f"{len(wrong)} written as another query (or, of SAME_ROWS, no longer):\n"
-        + "\n".join(wrong)
+        f"{len(wrong)} refused or written as another query:\n" + "\n".join(wrong)
     )
-    return refused
-
-
-# Written as a query that returns the same rows and is not the same SQL.
-# Strict: one that is written as itself again fails.
-#
-# The step samples the table of a FROM that already has a
-# join. The plain clauses for that (`from t TABLESAMPLE ... & u on ...`) read
-# the sampled table as a stage the join reads (the step-folding contract: a
-# sample is read before what follows it), and the step's text is held to the
-# plain clauses, not to the SQL the step built: `FROM t TABLESAMPLE ... JOIN
-# u` there, `WITH __tmp1 AS (SELECT * FROM t TABLESAMPLE ...) SELECT ... FROM
-# __tmp1 JOIN u` read back. The sample is of `t` alone in both.
-SAME_ROWS = frozenset(
-    {
-        "from t & u on u.id = t.a on_from_sample select m",
-        "from t & u on u.id = t.a after_from_sample select m",
-    }
-)
-
-
-def _within(refused: dict[str, int], change: str, write: str, whole: bool) -> None:
-    ceilings = REFUSED.get(change, {}).get(write, {})
-    for code, count in refused.items():
-        ceiling = ceilings.get(code, (0, 0))[whole]
-        assert count <= ceiling, f"{count} refused with {code}; there were {ceiling}"
-
-
-def test_the_ceilings_name_changes_and_writers_that_exist() -> None:
-    assert set(REFUSED) <= set(CHANGES)
-    assert {write for by_write in REFUSED.values() for write in by_write} <= set(WRITES)
 
 
 @pytest.mark.parametrize("write", WRITES)
 @pytest.mark.parametrize("change", list(CHANGES))
-def test_a_query_with_a_plugin_step_is_written_as_itself_or_refused(
+def test_a_query_with_a_plugin_step_is_written_as_itself(
     change: str, write: str
 ) -> None:
-    refused = _written_as_itself_or_refused(change, write, SAMPLE)
-    _within(refused, change, write, whole=False)
+    _written_as_itself(change, write, SAMPLE)
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("write", WRITES)
 @pytest.mark.parametrize("change", list(CHANGES))
-def test_every_query_with_a_plugin_step_is_written_as_itself_or_refused(
+def test_every_query_with_a_plugin_step_is_written_as_itself(
     change: str, write: str
 ) -> None:
-    # `just test -m slow tests/test_plugin_steps_written_back.py`
-    refused = _written_as_itself_or_refused(change, write, QUERIES)
-    _within(refused, change, write, whole=True)
+    # `just slow tests/test_plugin_steps_written_back.py`
+    _written_as_itself(change, write, QUERIES)
 
 
-def test_a_step_that_changes_nothing_is_written_as_its_text() -> None:
-    assert asql.transpile(
-        "from t where a > 1 on_nothing", write="asql", plugins=[PLUGIN]
-    ) == ["from t\nwhere a > 1"]
-    assert asql.transpile(
-        "from t on_where_add limit 3", write="asql", plugins=[PLUGIN]
-    ) == ["from t\non_where_add\nlimit 3"]
+@pytest.mark.parametrize("change", list(CHANGES))
+def test_the_asql_writer_hands_back_the_text(change: str) -> None:
+    # Nothing is written again, so nothing a step did can be missed.
+    for template in SAMPLE:
+        query = template.format(change)
+        if _compiled(query) is not None:
+            assert _written(query, "asql") == (query, None)
+
+
+def test_a_step_that_changes_nothing_is_kept() -> None:
+    query = "from t where a > 1 on_nothing"
+    assert asql.transpile(query, write="asql", plugins=[PLUGIN]) == [query]
+    written, _ = _written(query, "visual_asql")
+    assert written is not None and written.split() == query.split()

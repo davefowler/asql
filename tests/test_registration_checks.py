@@ -345,11 +345,13 @@ class TestSpellingsOfOneNodeType:
 
     @staticmethod
     def _written(plugin: Plugin) -> str:
+        # A writer with a style of its own: the query is written again,
+        # where one in the default style is handed back as its text.
         dialect = asql.ASQL.with_plugins([plugin])
         (text,) = sqlglot.transpile(
             TestSpellingsOfOneNodeType.QUERY,
             read=dialect(week_start="sunday"),
-            write=dialect(week_start="sunday"),
+            write=dialect(week_start="sunday", equality="double"),
         )
         return text
 
@@ -357,7 +359,7 @@ class TestSpellingsOfOneNodeType:
         (expected,) = sqlglot.transpile(
             self.QUERY,
             read=asql.ASQL(week_start="sunday"),
-            write=asql.ASQL(week_start="sunday"),
+            write=asql.ASQL(week_start="sunday", equality="double"),
         )
         assert "week(d)" in expected
         plugin, asked = Plugin("parens"), []
