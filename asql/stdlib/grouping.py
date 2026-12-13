@@ -10,6 +10,7 @@ key opens the aggregate block and is not a function call. Inside the block
 from __future__ import annotations
 
 import typing as t
+import weakref
 
 from sqlglot import exp
 from sqlglot.errors import ErrorLevel, ParseError
@@ -63,7 +64,15 @@ def keys_and_block(
     ordinary expressions read by the ordinary parser: `left(name, 2)`,
     `created_at::date`, `month(d) as cohort`, `bucket(total, [0, 50, 100])`.
     """
-    block = next((group for group in _groups(p) if _is_block(p, query, *group)), None)
+    keys = _Keys(p)
+    block = None
+    for group in keys.groups:
+        if _is_block(p, query, keys, *group):
+            block = group
+            break
+        _refuse_grouping_sets(p, group[0], after)
+        if keys.ended:
+            break  # no parenthesis further on comes after keys
     if block is None:
         _reject_unclosed(p, after)
         return expression_list(p, after), None
@@ -71,15 +80,24 @@ def keys_and_block(
     start, last = block
     if start == p._index:
         p.raise_coded(dx.MISSING_EXPRESSION, what="a column or expression", after=after)
-    keys = p.parse_within(start, lambda: expression_list(p, after))
+    # What the decision read is what the step is: each stretch is read once.
+    read_keys = keys.before(start)
+    assert read_keys is not None
+    items = _read(p, "items", start + 1, last, lambda: aggregate_block_items(p))
+    p._advance(start - p._index)
     p._match(TokenType.L_PAREN)
     if p._curr and p._curr.token_type == TokenType.R_PAREN:
         p.raise_coded(dx.EMPTY_AGGREGATE_BLOCK, after=after)
-    aggregates = p.parse_within(last, lambda: aggregate_block_items(p))
-    if p._prev and p._prev.token_type == TokenType.COMMA:
-        staging.trailing_comma(p)
-    if p._index != last:
-        p.unexpected("a comma or the end of the aggregate block")
+    if items is not None and p._tokens[last - 1].token_type != TokenType.COMMA:
+        aggregates = [item.copy() for item in items]
+        p._advance(last - p._index)
+    else:
+        # They do not read: read where the parser reports it, for the error.
+        aggregates = p.parse_within(last, lambda: aggregate_block_items(p))
+        if p._prev and p._prev.token_type == TokenType.COMMA:
+            staging.trailing_comma(p)
+        if p._index != last:
+            p.unexpected("a comma or the end of the aggregate block")
     p._match(TokenType.R_PAREN)
     if not (
         p.parenthesis_ends_step(start)
@@ -94,31 +112,92 @@ def keys_and_block(
             found=repr(stray.text),
             expected="the next pipeline step after the aggregate block",
         )
-    return keys, aggregates
+    return [key.copy() for key in read_keys], aggregates
+
+
+def _refuse_grouping_sets(p: ASQLParser, start: int, after: str) -> None:
+    """`group by rollup(a, b)`: SQL's grouping at several levels, which a
+    list of keys is not. It read as a key named `rollup` with `(a, b)` for
+    a name, and compiled to that. `start` is a `(` that opens no block."""
+    tokens = p._tokens
+    words = [token.text.upper() for token in tokens[max(p._index, start - 2) : start]]
+    if words[-2:] == ["GROUPING", "SETS"]:
+        first = start - 2
+    elif words[-1:] in (["ROLLUP"], ["CUBE"], ["GROUPING SETS"]):
+        first = start - 1
+    else:
+        return
+    if first == p._index or tokens[first - 1].token_type == TokenType.COMMA:
+        p.raise_coded(
+            dx.GROUPING_SETS,
+            token=tokens[first],
+            written=" ".join(token.text.lower() for token in tokens[first:start]),
+            after=after,
+        )
 
 
 _OPENS = (TokenType.L_PAREN, TokenType.L_BRACKET, TokenType.L_BRACE)
 _CLOSES = (TokenType.R_PAREN, TokenType.R_BRACKET, TokenType.R_BRACE)
 
 
-def _groups(p: ASQLParser) -> t.Iterator[tuple[int, int]]:
-    """The parenthesized groups ahead that are inside no other, as the
+class _Keys:
+    """The key list ahead of the parser, as far as it has been read.
+
+    `groups` are the parenthesized groups that are inside no other, as the
     indexes of each `(` and its `)`, up to the end of the statement or of
     the parentheses the pipeline is in. Where the step ends is not known
-    here: `_is_block` asks whether what is before a group reads as keys."""
-    opened: list[int] = []
-    for index in range(p._index, p._tokens_size):
-        kind = p._tokens[index].token_type
-        if kind in _OPENS:
-            opened.append(index)
-        elif kind in _CLOSES:
-            if not opened:
-                return
-            start = opened.pop()
-            if not opened and kind == TokenType.R_PAREN:
-                yield start, index
-        elif kind == TokenType.SEMICOLON and not opened:
-            return
+    here: `before` says whether what is before a group reads as keys. A
+    key between two commas is read once, whichever group asks.
+    """
+
+    def __init__(self, p: ASQLParser) -> None:
+        self.p = p
+        self.groups: list[tuple[int, int]] = []
+        self.ended = False
+        self._commas: list[int] = []
+        self._read: list[exp.Expr] = []  # the keys before `_commas[len - 1]`
+        opened: list[int] = []
+        for index in range(p._index, p._tokens_size):
+            kind = p._tokens[index].token_type
+            if kind in _OPENS:
+                opened.append(index)
+            elif kind in _CLOSES:
+                if not opened:
+                    break
+                start = opened.pop()
+                if not opened and kind == TokenType.R_PAREN:
+                    self.groups.append((start, index))
+            elif not opened and kind == TokenType.SEMICOLON:
+                break
+            elif not opened and kind == TokenType.COMMA:
+                self._commas.append(index)
+
+    def before(self, start: int) -> list[exp.Expr] | None:
+        """The keys the tokens up to `start` read as, or None. Once a key
+        stops short of where it was asked to end, `ended` is set: it stops
+        there for every group further on as well."""
+        if self.ended:
+            return None
+        while len(self._read) < len(self._commas):
+            comma = self._commas[len(self._read)]
+            if comma > start:
+                break
+            if self._key(self._from(), comma) is None:
+                self.ended = True  # a whole key that does not read
+                return None
+        key = self._key(self._from(), start, keep=False)
+        return [*self._read, key] if key is not None else None
+
+    def _from(self) -> int:
+        return self._commas[len(self._read) - 1] + 1 if self._read else self.p._index
+
+    def _key(self, start: int, end: int, keep: bool = True) -> exp.Expr | None:
+        key, stopped = _reading(self.p, "key", start, end, self.p._parse_expression)
+        if key is None and stopped + 1 < end:
+            self.ended = True
+        if key is not None and keep:
+            self._read.append(key)
+        return key
 
 
 def _reject_unclosed(p: ASQLParser, after: str) -> None:
@@ -139,23 +218,46 @@ def _reject_unclosed(p: ASQLParser, after: str) -> None:
         )
 
 
-_T = t.TypeVar("_T")
+# What each parser has read ahead of itself, by the tokens it read them of:
+# (what, from, to, in a block) to the result and where the reading stopped.
+_READ: weakref.WeakKeyDictionary[
+    t.Any, tuple[list[t.Any], dict[tuple[str, int, int, bool], tuple[t.Any, int]]]
+] = weakref.WeakKeyDictionary()
 
 
-def _read(p: ASQLParser, start: int, end: int, parse: t.Callable[[], _T]) -> _T | None:
-    """What `parse` makes of the tokens from `start` up to `end`, or None when
-    it fails on them or leaves some unread. The parser is left where it was."""
-    index, error_level = p._index, p.error_level
-    p._advance(start - index)
-    p.error_level = ErrorLevel.IMMEDIATE
-    try:
-        result = p.parse_within(end, parse)
-        return result if p._index == end else None
-    except (ASQLError, ParseError):
-        return None
-    finally:
-        p._retreat(index)
-        p.error_level = error_level
+def _reading(
+    p: ASQLParser, what: str, start: int, end: int, parse: t.Callable[[], t.Any]
+) -> tuple[t.Any, int]:
+    """What `parse` makes of the tokens from `start` up to `end` (None when
+    it fails on them or leaves some unread) and where it stopped. The parser
+    is left where it was. The same stretch is read once: a block inside a
+    block would be read again by each one around it. Who puts the result in
+    a query copies it."""
+    held = _READ.get(p)
+    if held is None or held[0] is not p._tokens:
+        held = _READ[p] = (p._tokens, {})
+    key = (what, start, end, p.in_aggregate_block)
+    if key not in held[1]:
+        index, error_level = p._index, p.error_level
+        p._advance(start - index)
+        p.error_level = ErrorLevel.IMMEDIATE
+        result = None
+        try:
+            result = p.parse_within(end, parse)
+        except (ASQLError, ParseError):
+            result = None
+        finally:
+            stopped = p._index
+            p._retreat(index)
+            p.error_level = error_level
+        held[1][key] = (result if stopped == end else None, stopped)
+    return held[1][key]
+
+
+def _read(
+    p: ASQLParser, what: str, start: int, end: int, parse: t.Callable[[], t.Any]
+) -> t.Any:
+    return _reading(p, what, start, end, parse)[0]
 
 
 def _source_names(query: exp.Select) -> set[str]:
@@ -179,7 +281,9 @@ def _qualifier(p: ASQLParser, name: int) -> list[str]:
     return parts
 
 
-def _is_block(p: ASQLParser, query: exp.Select, start: int, last: int) -> bool:
+def _is_block(
+    p: ASQLParser, query: exp.Select, keys: _Keys, start: int, last: int
+) -> bool:
     """Whether the parentheses from `start` to `last` are the aggregate block.
 
     The one decision, made by reading and not by the look of the tokens. A
@@ -208,13 +312,12 @@ def _is_block(p: ASQLParser, query: exp.Select, start: int, last: int) -> bool:
     known, call_from = _callable_name(p, query, start)
 
     def after_keys() -> bool:
-        keys = _read(p, p._index, start, lambda: expression_list(p, "group by"))
-        return keys is not None
+        return keys.before(start) is not None
 
     if tokens[start + 1].token_type == TokenType.R_PAREN:
         # `region ()` is an empty block, `now()` a call, `()` neither.
         return call_from is not None and not known and after_keys()
-    items = _read(p, start + 1, last, lambda: aggregate_block_items(p))
+    items = _read(p, "items", start + 1, last, lambda: aggregate_block_items(p))
     named = any(isinstance(item, exp.Alias) for item in items or ())
     if start == p._index:
         # No keys: a block if something in it is named, which nothing in a
@@ -229,20 +332,17 @@ def _is_block(p: ASQLParser, query: exp.Select, start: int, last: int) -> bool:
         return True
     if items is not None and tokens[call_from - 1].token_type == TokenType.DCOLON:
         return True  # `d::date (sum(x))`: a type has no aggregate for a parameter
-    call = _read(p, call_from, last + 1, p._parse_expression)
+    comma = last + 1 < p._tokens_size and tokens[last + 1].token_type == TokenType.COMMA
+    if items is not None and not known and not comma:
+        return True  # whether it reads as a call or not
+    call = _read(p, "call", call_from, last + 1, p._parse_expression)
     if call is None or any(
         isinstance(argument, exp.Alias) for argument in call.iter_expressions()
     ):
         # Not a call, so the block: where its items do not read either, the
         # error is the one in them.
         return True
-    if items is None:
-        return False
-    if known:
-        return False
-    return not (
-        last + 1 < p._tokens_size and tokens[last + 1].token_type == TokenType.COMMA
-    )
+    return items is not None and not known and not comma
 
 
 def _callable_name(

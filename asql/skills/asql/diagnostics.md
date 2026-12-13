@@ -223,6 +223,13 @@ A join would inflate an aggregate. The schema says one row of a table matches ma
 - Message: Fanout: {aggregate} would count each {tables} row once per matching {many} row ({many}.{fk_column} references {one}), and the query cannot be rewritten to prevent it: {reason}
 - Fix: {advice} Write `SET fanout_protection = false;` before the query to keep the joined-row result.
 
+### ERR-GROUPING-SETS
+
+ROLLUP, CUBE or GROUPING SETS among the keys. `group by` in ASQL groups at one level: its keys are columns and expressions. `rollup(a, b)`, `cube(a, b)` and `grouping sets ((a), (b))` ask for several levels in one result. They were read as a key called `rollup` and compiled to SQL no database takes.
+
+- Message: `{written} (...)` after `{after}` is SQL's grouping at several levels at once, which the keys of `{after}` are not
+- Fix: Write one query for each level of grouping and combine them with `union all`.
+
 ### ERR-HAVING-WITHOUT-GROUP
 
 A `having` with no `group by` to filter. `having` belongs to the `group by` (or `spine by`) before it and is applied to that query's groups. Written before the `group by`, after a step that closes the grouped query (`limit`, another `select`), or with no grouping at all, it has no groups to filter; it used to be printed as a HAVING all the same, which the database refused or applied to a `group by` written after it. `where` after a `group by` does what `having` does.
@@ -542,7 +549,7 @@ An attribute is read through a relationship keyed by a predicate. ASQL reads `re
 
 ### ERR-RENAME-NAME-TAKEN
 
-A column renamed to a name another column has. `rename a as b` returns every column, with `a` under the name `b`. Where the rows already have a column `b`, the result has two of that name: a database either refuses it or returns both, and nothing after it can say which `b` it means. ASQL knows the columns from the schema, or from the steps before when they name them, and refuses on every target; without either it cannot tell. Two renames of one step to the same name (`rename a as c, b as c`) are refused with no schema at all. Whether two names are one column is the target's rule: on PostgreSQL a quoted `User_Id` is another column than `user_id`, on DuckDB and MySQL the same one.
+A column renamed to a name another column has. `rename a as b` returns every column, with `a` under the name `b`. Where the rows already have a column `b`, the result has two of that name: a database either refuses it or returns both, and nothing after it can say which `b` it means. The step refuses it where it knows the columns of the rows it is given, from the schema or from a step before that names them, and two renames to one name (`rename a as c, b as c`) with no schema at all. It compares the names as written: one spelled in another case is the database's to judge. A `select` that lists `*` with an expression of the same name is not a rename, and is compiled as written.
 
 - Message: `rename {old} as {new}` would give two columns named `{new}`: {relation} has one too
 - Fix: Leave the other one out first (`except {new} rename {old} as {new}`), or rename to a name that is free.
@@ -834,6 +841,13 @@ A `*` that leaves a column out, on a dialect without `* EXCLUDE`. DuckDB, BigQue
 - Message: {what} a schema on {target}, which cannot exclude columns from `*`
 - Fix: Pass `schema=`, or list the columns in `select`.
 
+### ERR-TARGET-UNPIVOT-NEEDS-COLUMNS
+
+An `unpivot` for a target without UNPIVOT, over rows whose columns are not known. Where the target has no `UNPIVOT`, the step is a join of the rows with the list of names. That query returns each column that is not unpivoted by name, and gives each row the name its column has in the database, as `UNPIVOT` does. ASQL writes it only where it knows both: from the schema for a table, or from a step before that names the columns, the unpivoted ones with `as` (a column a step only reads has the name the table gives it, which the query's spelling of it does not say). It does not know them with no schema, after a join that is followed by no `select`, or where two columns have one name. It refuses rather than write a `*` the target would reject, or rows named otherwise than on a target that has `UNPIVOT`.
+
+- Message: {target} has no UNPIVOT. `unpivot {columns} into {name}, {value}` is written for it as a query that names every column of the rows it reads, and {reason}
+- Fix: Give the schema, which lists the columns of each table. Or name the columns in a `select` before it: the ones to keep, and each unpivoted one with `as` and the name its rows get (`select id, jan as jan, feb as feb unpivot jan, feb into month, value`).
+
 ### ERR-TARGET-UNSUPPORTED
 
 The target dialect cannot express part of the query. The query parsed and every rewrite applied, and the SQL generator for the target dialect then met a construct the dialect has no syntax for. The alternative would be SQL without that part, which runs and answers a different question, so ASQL stops. The message quotes the generator's description of the construct.
@@ -885,7 +899,7 @@ A word where a pipeline step was expected. A query is `from` and a list of steps
 
 ### ERR-UNPIVOT-NAME-TAKEN
 
-A column of `unpivot` named as another column is. `unpivot jan, feb into month, value` returns the columns that are not unpivoted, with a `month` and a `value` beside them. Where the table already has a `value` that stays, the rows have two columns of that name, which a database refuses or returns both of. ASQL knows the columns from the schema, or from the steps before when they name them, and refuses on every target; two names are one column by the target's rule, as for `rename`.
+A column of `unpivot` named as another column is. `unpivot jan, feb into month, value` returns the columns that are not unpivoted, with a `month` and a `value` beside them. Where the table already has a `value` that stays, the rows have two columns of that name, which a database refuses or returns both of. ASQL knows the columns from the schema, or from the steps before when they name them, and refuses on every target; two names are one column by the target's rule for identifiers.
 
 - Message: `unpivot ... into` would give two columns named `{name}`: {relation} has one too
 - Fix: Write another name for `{name}` after `into`.

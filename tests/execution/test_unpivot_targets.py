@@ -155,25 +155,29 @@ def test_the_columns_are_the_ones_duckdb_returns(
 
 
 @pytest.mark.parametrize("target", WITHOUT_UNPIVOT)
-def test_named_columns_need_no_schema(target: str) -> None:
-    (sql,) = asql.transpile(QUERIES[3], write=target)
-    assert "UNPIVOT" not in sql
-
-
-@pytest.mark.parametrize("target", ["postgres", "mysql", "sqlite"])
-def test_a_star_without_a_schema_says_what_to_do(target: str) -> None:
-    """`*` after `unpivot` is every column but the unpivoted ones, which a
-    target without `* EXCLUDE` can only list from a schema."""
+@pytest.mark.parametrize("query", [QUERIES[0], QUERIES[3]])
+def test_without_the_columns_the_step_is_refused_and_says_what_to_write(
+    target: str, query: str
+) -> None:
+    """The rewrite names every column of the rows and gives each row its
+    column's name in the database. With no schema it knows neither, whether
+    or not a `select` after it names the columns it returns."""
     with pytest.raises(ASQLDialectError) as refused:
-        asql.transpile(QUERIES[0], write=target)
+        asql.transpile(query, write=target)
     diagnostic = refused.value.diagnostic
     assert diagnostic is not None
-    assert diagnostic.code == "ERR-TARGET-STAR-NEEDS-SCHEMA"
-    assert "unpivot" in diagnostic.message
+    assert diagnostic.code == "ERR-TARGET-UNPIVOT-NEEDS-COLUMNS"
+    assert "`unpivot jan, feb, mar into month, value`" in diagnostic.message
+    assert "the columns of `m` are not known" in diagnostic.message
     assert "PIVOT unsupported" not in str(refused.value)
-    assert "select" in diagnostic.fix
-    # The fix: name the columns.
-    assert asql.transpile(QUERIES[0] + " select id, month, value", write=target)
+    # The fix: the schema, or the columns named in a step before.
+    assert asql.transpile(query, write=target, schema=SCHEMA)
+    (sql,) = asql.transpile(
+        "from m select id, jan as jan, feb as feb, mar as mar "
+        "unpivot jan, feb, mar into month, value",
+        write=target,
+    )
+    assert "UNPIVOT" not in sql and "EXCEPT" not in sql
 
 
 @pytest.mark.parametrize("target", ["redshift", "bigquery", "snowflake", "spark"])
@@ -198,24 +202,21 @@ def test_the_label_is_the_column_s_name_as_the_table_has_it(
     assert _same(lite.execute(sql).fetchall()) == reference
 
 
-@pytest.mark.parametrize(
-    ("target", "written", "label"),
-    [
-        # No schema: a name that is not quoted is the one the target makes
-        # of it, a quoted one is as written.
-        ("postgres", "Jan", "jan"),
-        ("postgres", "`Jan`", "Jan"),
-        ("mysql", "Jan", "Jan"),
-        ("sqlite", "Jan", "Jan"),
-    ],
-)
-def test_the_label_without_a_schema(target: str, written: str, label: str) -> None:
+def test_the_label_follows_the_schema_s_spelling(lite: sqlite3.Connection) -> None:
+    """A table whose columns are `Jan` and `FEB`: DuckDB's UNPIVOT names the
+    rows so, however the query spells them."""
+    spelled = {"tables": {"m": {"columns": ["id", "region", "Jan", "FEB", "mar"]}}}
     (sql,) = asql.transpile(
-        f"from m unpivot {written}, feb into month, value select id, month, value",
-        write=target,
+        "from m unpivot jan, feb into k, v select id, k, v where k = 'Jan'",
+        write="sqlite",
+        schema=spelled,
     )
-    names = sqlglot.parse_one(sql, read=target).find_all(sqlglot.exp.Literal)
-    assert label in {name.name for name in names if name.is_string}
+    assert "'Jan'" in sql and "'FEB'" in sql and "'jan'" not in sql
+    assert _same(lite.execute(sql).fetchall()) == [
+        (1, "Jan", 10),
+        (4, "Jan", 7),
+        (5, "Jan", 0),
+    ]
 
 
 # --- a name the rows already have ----------------------------------------------
@@ -233,8 +234,8 @@ TAKEN = {"tables": {"m": {"columns": [*COLUMNS, "value", "Month"]}}}
 def test_a_name_the_rows_already_have_is_refused_on_every_target(
     target: str, into: str, name: str
 ) -> None:
-    if target == "clickhouse" and name == "month":
-        pytest.skip("`month` and `Month` are two columns on ClickHouse")
+    if target in ("clickhouse", "postgres", "snowflake") and name == "month":
+        pytest.skip("`month` and a column spelled `Month` are two columns here")
     with pytest.raises(ASQLError) as refused:
         asql.transpile(
             f"from m unpivot jan, feb into {into}", write=target, schema=TAKEN

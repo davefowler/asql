@@ -898,10 +898,11 @@ class ASQLParser(Parser):
         elif statement is not None:
             if isinstance(statement, (exp.Alias, exp.Column)):
                 # `form users`: a column named `form`, called `users`.
-                if self.offers_steps and step_words.nearest_step(
-                    self, first, among=["from"]
-                ):
-                    raise step_words.unknown_step(self, first, "from")
+                misspelt = (
+                    step_words.misspelt_from(self, first) if self.offers_steps else None
+                )
+                if misspelt is not None:
+                    raise misspelt
             if not self._curr or self._curr.token_type == TokenType.SEMICOLON:
                 # Where the statement ends before the text does, the token
                 # that ends it is the error (sqlglot reports it next), not

@@ -9,8 +9,6 @@ expand `*` into an explicit column list instead.
 
 from __future__ import annotations
 
-import typing as t
-
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.optimizer.qualify_columns import qualify_columns
@@ -19,13 +17,11 @@ from asql.core.settings import CompileSettings
 from asql.dialect import staging
 from asql.dialect.staging import CARRIED_HELPERS, read_by
 from asql.dialect_features import supports_column_exclude
-from asql.errors import ASQLCompilationError, ASQLDialectError
+from asql.errors import ASQLDialectError
 from asql.stdlib.diagnostics.targets import (
-    RENAME_NAME_TAKEN,
     TARGET_ORDER_KEY_NEEDS_SCHEMA,
     TARGET_STAR_NEEDS_SCHEMA,
 )
-from asql.stdlib.targets.capabilities import STAR_REASON_META, same_column
 from asql.stdlib.targets.sqlglot_schema_adapter import to_sqlglot_schema
 
 COLUMN_OPERATORS_REQUIRE = "Column operators ('except', 'rename', 'replace') require"
@@ -33,20 +29,22 @@ COLUMN_OPERATORS_REQUIRE = "Column operators ('except', 'rename', 'replace') req
 
 def _one_exclusion_per_column(stmt: exp.Expr, dialect: str) -> None:
     """Keep one entry of a star's EXCLUDE per column, as `dialect` names
-    columns (`same_column`): the parser kept `"A"` and `a` apart, which are
-    one column on DuckDB and on Snowflake, and two on PostgreSQL. A list
-    naming one column twice is an error on the targets that have EXCLUDE."""
-    same = same_column(dialect)
-    if same is None:
-        return
+    columns: the parser kept `"A"` and `a` apart, which are one column on
+    DuckDB (which ignores case, quoted or not) and on Snowflake (which
+    raises an unquoted name), and two on PostgreSQL. A list naming one
+    column twice is an error on the targets that have EXCLUDE."""
+    try:
+        normalize = Dialect.get_or_raise(dialect).normalize_identifier
+    except ValueError:
+        return  # a target sqlglot does not know: its names are not ours to fold
 
     def key(column: exp.Expr) -> tuple[str, str]:
         if not isinstance(column, exp.Column):
             return ("", column.sql())
         table = column.args.get("table")
         return (
-            same(table) if isinstance(table, exp.Identifier) else "",
-            same(column.this),
+            normalize(table.copy()).name if isinstance(table, exp.Identifier) else "",
+            normalize(column.this.copy()).name,
         )
 
     for star in stmt.find_all(exp.Star):
@@ -61,61 +59,6 @@ def _one_exclusion_per_column(stmt: exp.Expr, dialect: str) -> None:
                 kept.append(column)
         if len(kept) < len(excluded):
             star.set("except_", kept)
-
-
-def reject_rename_onto_existing(
-    stmt: exp.Expr, schema: t.Any, target: str | None = None
-) -> None:
-    """Refuse `rename a as b` where the result would have two columns `b`:
-    another rename of the step gives the name too, or the rows it reads
-    already have a `b`. The second is asked where the columns are known,
-    from `schema` or from a step that names them. Two names are one column
-    as `target` has it (`same_column`)."""
-    key = same_column(target) or same_column(None)
-    assert key is not None
-    for star in stmt.find_all(exp.Star):
-        excluded = star.args.get("except_")
-        projection = star.parent if isinstance(star.parent, exp.Column) else star
-        select = projection.parent
-        if not excluded or not isinstance(select, exp.Select):
-            continue
-        table = projection.args.get("table")
-        relation = staging.relation_of(select, table.name if table else None)
-        names = (
-            staging.relation_identifiers(select, relation, schema)
-            if relation is not None
-            else None
-        )
-        left_out = {key(_identifier(each)) for each in excluded}
-        kept = {key(name) for name in names or ()} - left_out
-        given: set[str] = set()
-        for other in select.expressions:
-            if not isinstance(other, exp.Alias):
-                continue
-            new = key(other.args["alias"])
-            if new in given:
-                where = "another rename of the step"
-            elif new in kept and relation is not None:
-                stage = staging.find_stage(select, relation.name)
-                where = (
-                    "the step before it"
-                    if stage is not None or isinstance(relation, exp.Subquery)
-                    else f"`{relation.name}`"
-                )
-            else:
-                given.add(new)
-                continue
-            raise ASQLCompilationError.from_code(
-                RENAME_NAME_TAKEN,
-                old=other.this.sql(dialect="asql"),
-                new=other.alias,
-                relation=where,
-            )
-
-
-def _identifier(column: exp.Expr) -> exp.Identifier:
-    name = column.this if isinstance(column, exp.Column) else column
-    return name if isinstance(name, exp.Identifier) else exp.to_identifier(column.name)
 
 
 def transform_column_operators_for_dialect(
@@ -162,17 +105,8 @@ def transform_column_operators_for_dialect(
             raise ASQLDialectError.from_code(
                 TARGET_ORDER_KEY_NEEDS_SCHEMA, target=dialect, key=keys
             )
-        # A `*` a target rewrite left to be listed says why itself.
-        what = next(
-            (
-                star.meta[STAR_REASON_META]
-                for star in stmt.find_all(exp.Star)
-                if star.meta.get(STAR_REASON_META)
-            ),
-            COLUMN_OPERATORS_REQUIRE,
-        )
         raise ASQLDialectError.from_code(
-            TARGET_STAR_NEEDS_SCHEMA, target=dialect, what=what
+            TARGET_STAR_NEEDS_SCHEMA, target=dialect, what=COLUMN_OPERATORS_REQUIRE
         )
 
     sqlglot_schema = to_sqlglot_schema(schema, dialect=dialect)

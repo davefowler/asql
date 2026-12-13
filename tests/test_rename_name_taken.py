@@ -3,8 +3,9 @@
 The result would have two columns named `b`. On DuckDB that compiled to SQL
 returning both; on PostgreSQL the step after it could not list the columns
 and the error blamed "EXCEPT in the SELECT projection". Where ASQL knows the
-columns it refuses the rename itself, on every target, and says what to
-write.
+columns the `rename` step refuses the rename itself, on every target, and
+says what to write. It is the step's refusal, about a rename the user wrote:
+a `select` that lists `*` beside an expression of the same name is not one.
 """
 
 from __future__ import annotations
@@ -31,7 +32,6 @@ CHAIN = "except password_hash rename id as user_id replace name with upper(name)
     [
         f"from users {CHAIN}",
         "from users rename id as user_id",
-        "from users rename id as USER_ID",
         "from users rename name as n, id as email",
         "from users rename id as name replace name with upper(name)",
         "from users where id > 1 rename id as user_id select *",
@@ -103,41 +103,50 @@ def test_without_a_schema_the_columns_are_not_known(target: str) -> None:
     assert asql.transpile("from users rename id as user_id", write=target)
 
 
-# --- whose rule says two names are one column ---------------------------------
+# --- what is not a rename the step can judge ----------------------------------
 
 
+@pytest.mark.parametrize("target", ["duckdb", "postgres"])
 @pytest.mark.parametrize(
-    ("target", "new", "taken"),
+    "query",
     [
-        # A quoted name is kept as written where the target folds the rest.
-        ("postgres", "`User_Id`", False),
-        ("postgres", "User_Id", True),
-        ("postgres", "`user_id`", True),
-        ("snowflake", "`user_id`", False),
-        ("snowflake", "`USER_ID`", True),
-        ("snowflake", "User_Id", True),
-        # Case is ignored, quoted or not.
-        ("duckdb", "`User_Id`", True),
-        ("sqlite", "`User_Id`", True),
-        ("bigquery", "`User_Id`", True),
-        ("mysql", "`User_Id`", True),
-        ("mysql", "User_Id", True),
-        # ... and never ignored.
-        ("clickhouse", "User_Id", False),
-        ("clickhouse", "user_id", True),
+        # Lists the user wrote: `*` less a column, and an expression.
+        "from users select * except (id), id + 1 as user_id",
+        "select * exclude (id), id as user_id from users",
+        "from users select * exclude (id), 1 as x, 2 as x",
+        "from users select *, id as user_id",
     ],
 )
-def test_two_names_are_one_column_by_the_target_s_rule(
-    target: str, new: str, taken: bool
+def test_a_select_list_is_not_a_rename(target: str, query: str) -> None:
+    (sql,) = asql.transpile(query, write=target, schema=SCHEMA)
+    sqlglot.parse_one(sql, read=target)
+
+
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize("new", ["USER_ID", "`User_Id`", "User_Id"])
+def test_a_name_spelled_another_way_is_the_database_s_to_judge(
+    target: str, new: str
 ) -> None:
-    query = f"from users rename id as {new}"
-    if not taken:
-        (sql,) = asql.transpile(query, write=target, schema=SCHEMA)
-        sqlglot.parse_one(sql, read=target)
-        return
-    with pytest.raises(ASQLCompilationError) as refused:
-        asql.transpile(query, write=target, schema=SCHEMA)
-    assert refused.value.code == "ERR-RENAME-NAME-TAKEN"
+    """Whether `User_Id` is the column `user_id` is the target's rule, and a
+    quoted name's another. The step compares the names as written."""
+    (sql,) = asql.transpile(
+        f"from users rename id as {new}", write=target, schema=SCHEMA
+    )
+    sqlglot.parse_one(sql, read=target)
+
+
+@pytest.mark.parametrize("schema", [None, SCHEMA])
+@pytest.mark.parametrize(
+    "query", ["from users rename id as id", "from users rename id as ID"]
+)
+def test_a_rename_to_the_name_it_has_makes_no_stage(
+    schema: dict[str, object] | None, query: str
+) -> None:
+    (sql,) = asql.transpile(query, schema=schema)
+    tree = sqlglot.parse_one(sql, read="duckdb")
+    assert (
+        tree.find(sqlglot.exp.CTE) is None and tree.find(sqlglot.exp.Subquery) is None
+    )
 
 
 @pytest.mark.parametrize("target", TARGETS)
@@ -146,14 +155,12 @@ def test_two_names_are_one_column_by_the_target_s_rule(
     "query",
     [
         "from users rename id as a, name as a",
-        "from users rename id as a, name as A",
+        "from users rename id as a, email as b, name as a",
     ],
 )
 def test_two_renames_to_one_name_are_refused_without_a_schema(
     target: str, schema: dict[str, object] | None, query: str
 ) -> None:
-    if schema is None and target in ("postgres", "mysql", "sqlite"):
-        pytest.skip("a `*` needs the schema on this target, which is said first")
     with pytest.raises(ASQLCompilationError) as refused:
         asql.transpile(query, write=target, schema=schema)
     diagnostic = refused.value.diagnostic

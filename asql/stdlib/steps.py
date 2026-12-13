@@ -20,9 +20,12 @@ from asql.dialect.staging import (
     end_stage_order,
     except_columns,
     expression_list,
+    find_stage,
     is_plain_star_projection,
+    output_identifiers,
     passthrough_cte_name,
     reads_all_rows,
+    relation_of,
 )
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
@@ -34,6 +37,7 @@ from asql.stdlib.diagnostics.steps import (
     RECURSE_NEEDS_TABLE,
     RECURSE_OVER_RECURSE,
 )
+from asql.stdlib.diagnostics.targets import RENAME_NAME_TAKEN
 from asql.stdlib.writing import columns, grouping as written_grouping, joins, sugar
 
 if t.TYPE_CHECKING:
@@ -276,15 +280,16 @@ def _add_window(
 
 
 def _rank_step(
-    p: ASQLParser, query: exp.Query, window_func: type[exp.Func], default_alias: str
-) -> exp.Query | None:
-    """Parse standalone ranking: number by <col> [as alias] or rank by <col> [as alias].
-
-    Only triggers if followed by BY. Otherwise returns None to fall through
-    to standard function parsing (e.g., rank() over (...)).
-    """
-    if not p._match_text_seq("BY"):
-        return None
+    p: ASQLParser,
+    query: exp.Query,
+    window_func: type[exp.Func],
+    default_alias: str,
+    after: str,
+) -> exp.Query:
+    """`number by <col> [as alias]`, `rank by ...`, `dense rank by ...`: the
+    step is the word before `by` (`rank()` and a column `number` are names),
+    so where the step was started without one, `by` is what is missing."""
+    p.expect_word("by", after=after)
 
     ordering = _order_columns(p)
     alias = _alias_after_as(p)
@@ -302,10 +307,7 @@ def dense_rank(p: ASQLParser, query: exp.Query) -> exp.Query:
     """Parse dense rank by <col> [as alias] (handles the space in 'dense rank')."""
     if not p._match_text_seq("RANK"):
         p.raise_coded(dx.MISSING_KEYWORD, keyword="rank", after="`dense`")
-    result = _rank_step(p, query, exp.DenseRank, "dense_rank")
-    if result is None:
-        p.raise_coded(dx.MISSING_KEYWORD, keyword="by", after="`dense rank`")
-    return result
+    return _rank_step(p, query, exp.DenseRank, "dense_rank", "dense rank")
 
 
 def deduplicate(p: ASQLParser, query: exp.Query) -> exp.Query:
@@ -460,8 +462,13 @@ def rename(p: ASQLParser, query: exp.Query) -> exp.Query:
         if not p._match(TokenType.COMMA):
             break
 
-    given = {new.name.lower() for _, new in rename_pairs}
-    if any(old.name.lower() in given for old, _ in rename_pairs):
+    _refuse_taken_names(p, query, rename_pairs)
+    if any(
+        old.name.lower() == new.name.lower()
+        for at, (old, _) in enumerate(rename_pairs)
+        for other, (_, new) in enumerate(rename_pairs)
+        if at != other
+    ):
         # `rename a as b, b as a`: each name is read from the rows the step
         # was given, which one SELECT cannot say (a `b` beside `a as b` is
         # the renamed one). Through names of their own, in a stage before.
@@ -473,6 +480,42 @@ def rename(p: ASQLParser, query: exp.Query) -> exp.Query:
             (exp.column(name.copy()), new) for name, new in zip(held, news, strict=True)
         ]
     return _renamed(query, rename_pairs)
+
+
+def _refuse_taken_names(
+    p: ASQLParser, query: exp.Query, rename_pairs: list[tuple[exp.Column, exp.Expr]]
+) -> None:
+    """`rename a as b` where the result has two columns `b`: another rename
+    of the step gives the name, or the rows the step is given have a `b`
+    that stays. The second where the step knows their columns, from the
+    schema or from a step that names them; a name spelled another way is
+    left to the database, whose rule for that it is."""
+    known = (
+        output_identifiers(query, p.setting("schema"))
+        if isinstance(query, exp.Select)
+        else None
+    )
+    renamed = {old.name for old, _ in rename_pairs}
+    stay = {name.name for name in known or ()} - renamed
+    given: set[str] = set()
+    for old, new in rename_pairs:
+        if new.name in given:
+            where = "another rename of the step"
+        elif new.name in stay:
+            source = relation_of(query, None) if isinstance(query, exp.Select) else None
+            plain = (
+                isinstance(query, exp.Select)
+                and isinstance(source, exp.Table)
+                and is_plain_star_projection(query)
+                and find_stage(query, source.name) is None
+            )
+            where = f"`{source.name}`" if plain and source else "the step before it"
+        else:
+            given.add(new.name)
+            continue
+        raise ASQLCompilationError.from_code(
+            RENAME_NAME_TAKEN, old=old.sql(dialect="asql"), new=new.name, relation=where
+        )
 
 
 def _renamed(
@@ -922,7 +965,7 @@ plugin.step(
     doc="Add a row number in the given order: `number by -col [as name]`.",
     example="from orders number by -amount as position",
     **sugar.NUMBER,
-)(lambda p, query: _rank_step(p, query, exp.RowNumber, "row_num"))
+)(lambda p, query: _rank_step(p, query, exp.RowNumber, "row_num", "number"))
 plugin.step(
     "RANK",
     writes=("window",),
@@ -930,7 +973,7 @@ plugin.step(
     doc="Add a rank, ties sharing a rank and leaving gaps: `rank by -col [as name]`.",
     example="from orders rank by -amount as amount_rank",
     **sugar.RANK,
-)(lambda p, query: _rank_step(p, query, exp.Rank, "rank"))
+)(lambda p, query: _rank_step(p, query, exp.Rank, "rank", "rank"))
 plugin.step(
     "DENSE",
     writes=("window",),

@@ -189,3 +189,68 @@ def test_two_refusals_are_both_said_as_asql_describes_them() -> None:
     assert "`pivot`" in diagnostic.message
     assert "`fill_forward(east)`" in diagnostic.message
     assert "PIVOT unsupported" not in diagnostic.message
+
+
+# --- the node that was refused -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("query", "written", "runs"),
+    [
+        # A fill the user wrote out, in the case they wrote it in.
+        (
+            "from p select last_value(price ignore nulls) over (partition by sym "
+            "order by day rows between unbounded preceding and current row) as f",
+            "last_value(price ignore nulls)",
+            "count(price) over (partition by sym order by day)",
+        ),
+        # Beside an IGNORE NULLS window that is no fill, in either order.
+        (
+            "from p select first_value(price ignore nulls) over (order by day) as a, "
+            "fill_forward(price) over (order by day) as f",
+            "fill_forward(price)",
+            "count(price) over (order by day)",
+        ),
+        (
+            "from p select fill_backward(price) over (order by day) as f, "
+            "first_value(price ignore nulls) over (order by day) as a",
+            "fill_backward(price)",
+            "count(price) over (order by day desc)",
+        ),
+    ],
+)
+def test_a_fill_is_found_among_the_windows_the_target_refused(
+    query: str, written: str, runs: str
+) -> None:
+    diagnostic = _refused(query, "postgres")
+    assert diagnostic.code == "ERR-TARGET-NO-FILL"
+    assert f"`{written}`" in diagnostic.message
+    assert f"`{runs}`" in diagnostic.message
+
+
+def test_an_ignore_nulls_that_is_no_fill_keeps_the_general_code() -> None:
+    diagnostic = _refused(
+        "from p select first_value(price ignore nulls) over (order by day) as a",
+        "postgres",
+    )
+    assert diagnostic.code == "ERR-TARGET-UNSUPPORTED"
+
+
+def test_only_the_nodes_the_target_refuses_are_judged() -> None:
+    """A named-column alias that is not an `explode` gets no advice about
+    `explode`, whatever else the query holds."""
+    import sqlglot
+
+    from asql.stdlib.targets.unsupported import REFUSALS, refused
+
+    says = "Named columns are not supported in table alias"
+    tree = sqlglot.parse_one(
+        "SELECT * FROM (SELECT 1) AS t(a) CROSS JOIN UNNEST(xs) AS x", read="duckdb"
+    )
+    nodes = refused(tree, "sqlite", sqlglot.exp.TableAlias, says)
+    assert [node.sql() for node in nodes] == ["t(a)"]
+    (entry,) = (each for each in REFUSALS if each.says == says)
+    assert entry.fields(nodes) is None
+    exploded = sqlglot.parse_one("SELECT * FROM t CROSS JOIN UNNEST(xs) AS x(x)")
+    assert entry.fields(refused(exploded, "sqlite", sqlglot.exp.TableAlias, says)) == {}
+    assert refused(exploded, "duckdb", sqlglot.exp.TableAlias, says) == []

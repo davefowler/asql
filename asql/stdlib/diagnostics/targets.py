@@ -414,13 +414,43 @@ RENAME_NAME_TAKEN = plugin.diagnostic(
         "`rename a as b` returns every column, with `a` under the name `b`. "
         "Where the rows already have a column `b`, the result has two of "
         "that name: a database either refuses it or returns both, and "
-        "nothing after it can say which `b` it means. ASQL knows the "
-        "columns from the schema, or from the steps before when they name "
-        "them, and refuses on every target; without either it cannot tell. "
-        "Two renames of one step to the same name (`rename a as c, b as c`) "
-        "are refused with no schema at all. Whether two names are one column "
-        "is the target's rule: on PostgreSQL a quoted `User_Id` is another "
-        "column than `user_id`, on DuckDB and MySQL the same one."
+        "nothing after it can say which `b` it means. The step refuses it "
+        "where it knows the columns of the rows it is given, from the "
+        "schema or from a step before that names them, and two renames to "
+        "one name (`rename a as c, b as c`) with no schema at all. It "
+        "compares the names as written: one spelled in another case is the "
+        "database's to judge. A `select` that lists `*` with an expression "
+        "of the same name is not a rename, and is compiled as written."
+    ),
+)
+
+TARGET_UNPIVOT_NEEDS_COLUMNS = plugin.diagnostic(
+    "ERR-TARGET-UNPIVOT-NEEDS-COLUMNS",
+    title="An `unpivot` for a target without UNPIVOT, over rows whose columns are not known",
+    message=(
+        "{target} has no UNPIVOT. `unpivot {columns} into {name}, {value}` is "
+        "written for it as a query that names every column of the rows it "
+        "reads, and {reason}"
+    ),
+    fix=(
+        "Give the schema, which lists the columns of each table. Or name "
+        "the columns in a `select` before it: the ones to keep, and each "
+        "unpivoted one with `as` and the name its rows get (`select id, jan "
+        "as jan, feb as feb unpivot jan, feb into month, value`)."
+    ),
+    doc=(
+        "Where the target has no `UNPIVOT`, the step is a join of the rows "
+        "with the list of names. That query returns each column that is not "
+        "unpivoted by name, and gives each row the name its column has in "
+        "the database, as `UNPIVOT` does. ASQL writes it only where it knows "
+        "both: from the schema for a table, or from a step before that "
+        "names the columns, the unpivoted ones with `as` (a column a step "
+        "only reads has the name the table gives it, which the query's "
+        "spelling of it does not say). It does not know them with no "
+        "schema, after a join that is followed by no `select`, or where two "
+        "columns have one name. It refuses rather than write a `*` the "
+        "target would reject, or rows named otherwise than on a target that "
+        "has `UNPIVOT`."
     ),
 )
 
@@ -439,6 +469,6 @@ UNPIVOT_NAME_TAKEN = plugin.diagnostic(
         "of that name, which a database refuses or returns both of. ASQL "
         "knows the columns from the schema, or from the steps before when "
         "they name them, and refuses on every target; two names are one "
-        "column by the target's rule, as for `rename`."
+        "column by the target's rule for identifiers."
     ),
 )

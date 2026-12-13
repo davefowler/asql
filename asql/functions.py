@@ -21,7 +21,7 @@ from sqlglot import exp
 from sqlglot.helper import seq_get
 
 from asql import date_differences
-from asql.core.diagnostics import ARGUMENT_COUNT
+from asql.core.diagnostics import ARGUMENT_COUNT, DiagnosticDef
 from asql.errors import ASQLCompilationError
 
 # =============================================================================
@@ -122,21 +122,22 @@ def _difference(end: t.Any, start: t.Any, unit: str) -> exp.DateDiff:
     return t.cast(exp.DateDiff, date_differences.mark(node, date_differences.TARGET))
 
 
-def build_two_date_diff(args: list[t.Any]) -> exp.DateDiff | None:
+def build_two_date_diff(
+    args: list[t.Any], *, two_units: DiagnosticDef, no_unit: DiagnosticDef
+) -> exp.DateDiff | None:
     """`datediff(end, start, unit)`: whole units from start to end.
 
     Also read: `datediff(end, start)` in days, and the unit first, as DuckDB
     and Snowflake write it (`date_diff('day', start, end)`). Which form a call
     is follows from where the unit stands; when both the first and the last
     argument could be it, the call is refused rather than guessed at.
+    `two_units` and `no_unit` are the refusals, the registration's to give.
     """
     if len(args) == 2:
         return whole_units(exp.DateDiff(this=args[0], expression=args[1]))
     if len(args) != 3:
         return None
     first, second, third = args
-    from asql.stdlib.diagnostics.dates import DATEDIFF_NO_UNIT, DATEDIFF_TWO_UNITS
-
     first_unit, first_sure = _unit_argument(first)
     third_unit, third_sure = _unit_argument(third)
     written = (
@@ -147,7 +148,7 @@ def build_two_date_diff(args: list[t.Any]) -> exp.DateDiff | None:
         # A string is the unit; two of a kind do not decide.
         if first_sure == third_sure:
             raise ASQLCompilationError.from_code(
-                DATEDIFF_TWO_UNITS, written=written, first=first.name, last=third.name
+                two_units, written=written, first=first.name, last=third.name
             )
         if first_sure:
             third_unit = None
@@ -160,7 +161,7 @@ def build_two_date_diff(args: list[t.Any]) -> exp.DateDiff | None:
     # Neither names a unit: compiled, the third argument would be dropped or
     # printed where the target expects a date part.
     raise ASQLCompilationError.from_code(
-        DATEDIFF_NO_UNIT,
+        no_unit,
         written=written,
         abbreviation=_abbreviation_hint(first, third),
     )

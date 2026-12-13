@@ -77,16 +77,36 @@ def nearest_step(
 def unknown_step(
     parser: ASQLParser, index: int, step: str, count: int = 1
 ) -> ASQLSyntaxError:
-    """ERR-UNKNOWN-STEP at the `count` words from token `index`, which `step`
-    is meant by."""
+    """ERR-UNKNOWN-STEP for the `count` words from token `index`, which
+    `step` is meant by, at the first of them that is not the step's word:
+    `bye` in `order bye`."""
     tokens = parser._tokens
-    written = " ".join(token.text for token in tokens[index : index + count])
+    words = tokens[index : index + count]
+    written = " ".join(token.text for token in words)
+    wrong = next(
+        (
+            token
+            for token, word in zip(words, step.split(), strict=False)
+            if token.text.lower() != word
+        ),
+        words[0],
+    )
     return t.cast(
         ASQLSyntaxError,
-        parser.coded_error(
-            dx.UNKNOWN_STEP, token=tokens[index], word=written, step=step
-        ),
+        parser.coded_error(dx.UNKNOWN_STEP, token=wrong, word=written, step=step),
     )
+
+
+def misspelt_from(parser: ASQLParser, index: int) -> ASQLSyntaxError | None:
+    """A statement that read as a name and starts at token `index`, as the
+    error of a misspelt `from`: `form users` is a column `form` called
+    `users`. By the rule of the others: only where the query with `from`
+    written there is one. `prom` alone stays the name it is."""
+    if nearest_step(parser, index, among=[_FROM]) is None:
+        return None
+    if _reads_on(parser, index, 1, _FROM, index) != _PARSES:
+        return None
+    return unknown_step(parser, index, _FROM)
 
 
 def _counts(parser: ASQLParser, index: int, step: str) -> list[int]:
@@ -139,7 +159,8 @@ def _reads_on(
     """With `step` in place of the `count` words from token `index`, whether
     the parser, which had stopped at token `stopped`, reads the step: the
     query parses, the parser stops further on, or the step itself says what
-    is wrong where it stands (`where` after a bare `group by`)."""
+    is wrong where it stands (`where` after a bare `group by`). A step never
+    fails with anything but an error of the query's."""
     tokens = parser._tokens
     sql = parser.sql
     start, end = tokens[index].start, tokens[index + count - 1].end + 1
@@ -156,10 +177,6 @@ def _reads_on(
             return int(getattr(error, "code", None) not in _UNPLACED)
         reached = max(tokens[stopped].start, end - 1) + len(step) - (end - start)
         return int(offset > reached)
-    except Exception:  # noqa: BLE001
-        # Whatever the step does with what follows it there (a step can
-        # fail in its own way): no hint, and the error stays the parser's.
-        return _NOT_READ
     return _PARSES
 
 

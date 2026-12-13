@@ -58,7 +58,6 @@ _LEVEL = {name: at for at, names in enumerate(LAYERS.values()) for name in names
 KNOWN_UPWARD: set[tuple[str, str]] = {
     # The standard library's function builders live outside `asql/stdlib/`
     # and raise its diagnostics.
-    ("asql/functions.py", "asql.stdlib.diagnostics.dates"),
     ("asql/functions.py", "asql.stdlib.diagnostics.functions"),
     ("asql/functions.py", "asql.stdlib.diagnostics.windows"),
 }

@@ -256,6 +256,22 @@ EMPTY_QUERY = plugin.diagnostic(
 
 # --- staging --------------------------------------------------------------------
 
+GROUPING_SETS = plugin.diagnostic(
+    "ERR-GROUPING-SETS",
+    title="ROLLUP, CUBE or GROUPING SETS among the keys",
+    message=(
+        "`{written} (...)` after `{after}` is SQL's grouping at several "
+        "levels at once, which the keys of `{after}` are not"
+    ),
+    fix="Write one query for each level of grouping and combine them with `union all`.",
+    doc=(
+        "`group by` in ASQL groups at one level: its keys are columns and "
+        "expressions. `rollup(a, b)`, `cube(a, b)` and `grouping sets ((a), "
+        "(b))` ask for several levels in one result. They were read as a "
+        "key called `rollup` and compiled to SQL no database takes."
+    ),
+)
+
 HAVING_WITHOUT_GROUP = plugin.diagnostic(
     "ERR-HAVING-WITHOUT-GROUP",
     title="A `having` with no `group by` to filter",

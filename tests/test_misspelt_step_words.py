@@ -28,6 +28,24 @@ def _column(error: ASQLError) -> tuple[int, int]:
     return error.diagnostic.span.line, error.diagnostic.span.column
 
 
+def _word_start(error: ASQLError, text: str) -> int:
+    """Where on its line the words ERR-UNKNOWN-STEP names start (from 0).
+    The error is at the first of them that is not the step's own: `bye` in
+    `order bye`, which is what the caret is under."""
+    assert error.diagnostic is not None
+    word, step = error.diagnostic.fields["word"], error.diagnostic.fields["step"]
+    column = _column(error)[1] - 1
+    wrong = 0
+    for written, meant in zip(word.split(" "), step.split(" "), strict=False):
+        if written.lower() != meant:
+            break
+        wrong += len(written) + 1
+    else:
+        wrong = 0  # `order` for `order by`: the step's first word, alone
+    assert text.startswith(word, column - wrong), (text, word, column)
+    return column - wrong
+
+
 MISSPELT = [
     # query, the word, where it is, the step meant
     ("from users wher age > 30", "wher", (1, 12), "where"),
@@ -74,7 +92,8 @@ def test_the_word_is_named_and_the_step_offered(
     assert error.diagnostic is not None
     assert f"`{word}`" in error.diagnostic.message
     assert f"`{step}`" in error.diagnostic.fix
-    assert _column(error) == at
+    line = query.split("\n")[at[0] - 1]
+    assert (_column(error)[0], _word_start(error, line) + 1) == at
 
 
 @pytest.mark.parametrize(("query", "word", "at", "step"), MISSPELT)
@@ -139,11 +158,11 @@ def _corrected(query: str, error: ASQLSyntaxError) -> str:
     assert error.diagnostic is not None
     word, step = error.diagnostic.fields["word"], error.diagnostic.fields["step"]
     assert error.diagnostic.fix == f"Write `{step}` in place of `{word}`."
-    line, column = _column(error)
+    line = _column(error)[0]
     lines = query.split("\n")
     text = lines[line - 1]
-    assert text[column - 1 :].startswith(word)
-    lines[line - 1] = text[: column - 1] + step + text[column - 1 + len(word) :]
+    start = _word_start(error, text)
+    lines[line - 1] = text[:start] + step + text[start + len(word) :]
     return "\n".join(lines)
 
 
@@ -167,7 +186,7 @@ def test_every_step_misspelt_in_its_example_gets_a_fix_that_compiles(
         if error.code != "ERR-UNKNOWN-STEP":
             continue
         assert isinstance(error, ASQLSyntaxError)
-        assert _column(error) == (1, at + 1), query
+        assert _word_start(error, query) == at, query
         assert asql.transpile(_corrected(query, error)), (query, str(error))
         offered += error.diagnostic.fields["step"] == step
     # A misspelt word that reads as a name (`orders lft join customers`) is
@@ -311,3 +330,34 @@ def test_a_long_line_is_cut_around_the_token() -> None:
     ]
     assert len(excerpt) < 140
     assert "wher" in excerpt and excerpt.lstrip().startswith("...")
+
+
+@pytest.mark.parametrize("name", ["prom", "firm", "fromm", "form"])
+def test_a_name_near_from_is_the_name_it_was(name: str) -> None:
+    """`form users` is a misspelt `from users`. `form` alone is a column:
+    `from` written in its place is no query."""
+    assert asql.transpile(name) == [name]
+    error = _error(f"{name} users")
+    assert (error.code, _column(error)) == ("ERR-UNKNOWN-STEP", (1, 1))
+
+
+@pytest.mark.parametrize(
+    ("query", "column", "under"),
+    [
+        ("from users order bye name", 18, "bye"),
+        ("from users oder by name", 12, "oder"),
+        ("from users gruop bye country", 12, "gruop"),
+        ("from users gruop country", 12, "gruop"),
+    ],
+)
+def test_the_caret_is_under_the_misspelt_word(
+    query: str, column: int, under: str
+) -> None:
+    error = _error(query)
+    assert error.code == "ERR-UNKNOWN-STEP"
+    assert _column(error) == (1, column)
+    line = str(error).split("\n")
+    marked = next(at for at, each in enumerate(line) if each.strip() == query)
+    carets = line[marked + 1]
+    assert carets.strip() == "^" * len(under)
+    assert line[marked][carets.index("^") :].startswith(under)

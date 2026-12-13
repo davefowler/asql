@@ -297,3 +297,84 @@ def test_a_later_step_s_parenthesis_is_not_the_block() -> None:
     )
     assert not _grouped(first).find(exp.AggFunc)
     assert _grouped(second).find(exp.Count)
+
+
+# --- several levels of grouping ------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("keys", "written"),
+    [
+        ("rollup(region, status)", "rollup"),
+        ("cube(region, status)", "cube"),
+        ("region, rollup(status)", "rollup"),
+        ("grouping sets ((region), (status))", "grouping sets"),
+        ("rollup(region, status) (sum(amount) as total)", "rollup"),
+    ],
+)
+def test_rollup_among_the_keys_is_refused_with_its_code(
+    keys: str, written: str
+) -> None:
+    """It compiled to `GROUP BY rollup AS (region, status)`."""
+    with pytest.raises(ASQLError) as refused:
+        asql.transpile(f"from orders group by {keys}")
+    assert refused.value.code == "ERR-GROUPING-SETS"
+    assert f"`{written} (...)`" in str(refused.value)
+
+
+def test_a_column_called_rollup_is_a_key() -> None:
+    (sql,) = asql.transpile("from orders group by rollup (sum(amount) as total)")
+    assert sql == "SELECT rollup, SUM(amount) AS total FROM orders GROUP BY rollup"
+
+
+# --- each stretch of the query is read once ------------------------------------
+
+
+def _seconds(query: str) -> float:
+    import time
+
+    best = float("inf")
+    for _ in range(5):
+        start = time.perf_counter()
+        asql.transpile(query)
+        best = min(best, time.perf_counter() - start)
+    return best
+
+
+def _nested(depth: int) -> str:
+    block = "sum(x) as s"
+    for level in range(depth):
+        block = f"sum((from t{level} group by a ({block}) select s)) as s"
+    return f"from t group by a ({block})"
+
+
+def _many(count: int, key: str, block: str = " (sum(x) as s)") -> str:
+    return "from t group by " + ", ".join(key.format(n) for n in range(count)) + block
+
+
+def test_a_block_in_a_block_is_not_read_again_by_each_one_around_it() -> None:
+    """Deciding whether a parenthesis is the block reads what is in it. Read
+    again at each level, seven levels took a second: three times the level
+    before. One level more now costs what one level costs."""
+    one, seven = _seconds(_nested(1)), _seconds(_nested(7))
+    assert seven < 3 * 7 * one, (one, seven)
+
+
+@pytest.mark.parametrize("key", ["(a{})", "upper(a{})", "a{0} + (b{0})"])
+@pytest.mark.parametrize("block", [" (sum(x) as s)", ""])
+def test_the_keys_before_a_parenthesis_are_not_read_again_for_each_one(
+    key: str, block: str
+) -> None:
+    """400 keys took 16 times what 100 took. Four times the keys now take
+    about four times as long."""
+    hundred = _seconds(_many(100, key, block))
+    four_hundred = _seconds(_many(400, key, block))
+    assert four_hundred < 3 * 4 * hundred, (hundred, four_hundred)
+
+
+def test_the_parentheses_of_later_steps_are_not_asked_about() -> None:
+    keys = "from t group by a select " + ", ".join(
+        f"upper(a{n}) as b{n}" for n in range(400)
+    )
+    plain = "from t select " + ", ".join(f"upper(a{n}) as b{n}" for n in range(400))
+    assert _seconds(keys) < 3 * _seconds(plain)

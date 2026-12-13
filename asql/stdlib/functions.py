@@ -8,6 +8,7 @@ in `asql/functions.py`. A function registered here is available as
 
 from __future__ import annotations
 
+import functools
 import typing as t
 
 from sqlglot import exp
@@ -22,6 +23,7 @@ from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 from asql.stdlib import grouping
 from asql.stdlib.diagnostics import syntax as dx
+from asql.stdlib.diagnostics.dates import DATEDIFF_NO_UNIT, DATEDIFF_TWO_UNITS
 from asql.stdlib.diagnostics.functions import NOW_ARGUMENTS
 
 plugin = Plugin("asql.functions")
@@ -106,7 +108,9 @@ for _unit in ("day", "week", "month", "year", "hour", "minute", "second"):
 # `datediff(end, start, unit)`, the two-instant form of the same difference.
 plugin.builder(
     "DATEDIFF",
-    f.build_two_date_diff,
+    functools.partial(
+        f.build_two_date_diff, two_units=DATEDIFF_TWO_UNITS, no_unit=DATEDIFF_NO_UNIT
+    ),
     aliases=["DATE_DIFF"],
     category="date",
     label="date diff",

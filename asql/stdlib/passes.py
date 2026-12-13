@@ -27,7 +27,6 @@ from asql.stdlib.rewrites.alias_reuse import apply_alias_reuse
 from asql.stdlib.rewrites.auto_alias import apply_auto_aliasing
 from asql.stdlib.rewrites.auto_qualify import auto_qualify_columns
 from asql.stdlib.rewrites.column_operators import (
-    reject_rename_onto_existing,
     transform_column_operators_for_dialect,
 )
 from asql.stdlib.rewrites.count_entity import resolve_count_entities
@@ -267,12 +266,8 @@ _compile(
     after=["carried_order", "alias_reuse", "arg_max", "spine"],
     before=["column_operators", "qualify_paging"],
 )
-# `rename a as b` beside a `b`: two columns of one name, on any target.
-# On the stages as written, before a pass adds an exclusion of its own.
-plugin.check(
-    "rename_name_taken", before=["carried_order_helpers", "without_native_clause"]
-)(lambda ast, ctx: reject_rename_onto_existing(ast, ctx.schema, ctx.target))
-# `unpivot ... into name, value` beside a `name` or a `value`: the same.
+# `unpivot ... into name, value` beside a `name` or a `value`: two columns of
+# one name, on any target.
 plugin.check("unpivot_name_taken", before=["without_native_clause"])(
     lambda ast, ctx: capabilities.reject_unpivot_onto_existing(
         ast, ctx.schema, ctx.target or "duckdb"
