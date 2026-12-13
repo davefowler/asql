@@ -59,8 +59,10 @@ for _spelling in _MATCHES:
     category="string",
 )
 def _matches(left: exp.Expr, right: exp.Expr) -> exp.Expr:
-    """`name matches '^J.*'`: a regular expression, not a LIKE pattern."""
-    return exp.RegexpLike(this=left, expression=right)
+    """`name matches '^J.*'`: a regular expression, not a LIKE pattern,
+    found anywhere in the text. `full_match=False` says so on the node: a
+    REGEXP_LIKE written as SQL says nothing, and is the database's."""
+    return exp.RegexpLike(this=left, expression=right, full_match=False)
 
 
 # =============================================================================
@@ -94,6 +96,9 @@ def _extract(spelling: str, part: str) -> None:
         example=_part_example(spelling),
     )
     def build(operand: exp.Expr) -> exp.Expr:
+        if part == "WEEK":
+            # The ISO 8601 week. `EXTRACT(WEEK FROM d)` is the database's.
+            return exp.WeekOfYear(this=operand)
         return exp.Extract(this=exp.var(part), expression=operand)
 
     # The call form: `month_of_year(d)`.

@@ -130,36 +130,6 @@ _parse("comprehensions", lambda ast, ctx: comprehension.expand_comprehensions(as
 # (`targets=`), in place of the one it built in the parser. First, so every
 # other pass sees the query as it will be.
 _compile("function_targets", expand_for_target)
-# `contains`, `starts with`, `ends with`: the text as written, in the
-# target's SQL.
-_compile(
-    "text_matches",
-    lambda ast, ctx: text_match.write_text_matches(ast, ctx.target or ""),
-    after=["function_targets"],
-)
-# `max(a, b)`, `x::INT` and `matches` mean one thing on every target.
-_compile(
-    "null_ignoring_extremes",
-    lambda ast, ctx: scalars.ignore_null_extremes(ast, ctx.target or ""),
-)
-_compile(
-    "integer_casts",
-    lambda ast, ctx: scalars.round_integer_casts(ast, ctx.target or "", ctx.schema),
-)
-_compile(
-    "round_decimals",
-    lambda ast, ctx: scalars.write_round_decimals(ast),
-    targets=["tsql", "fabric"],
-    after=["integer_casts"],
-)
-_compile(
-    "left_and_right",
-    lambda ast, ctx: scalars.write_left_and_right(ast, ctx.target or ""),
-)
-_compile(
-    "regular_expression_search",
-    lambda ast, ctx: scalars.search_with_regular_expressions(ast, ctx.target or ""),
-)
 # The ordering of a stage's rows, written on the SELECT that reads them (the
 # parser only marks it: `close_stage`). On the finished tree, after every
 # parse pass (join inference, `*` per table, the names of calls), so the
@@ -185,6 +155,34 @@ _compile(
 _compile(
     "semantic_references",
     lambda ast, ctx: resolve_semantic_references(ast, ctx.compile),
+)
+# What ASQL spells itself, in the target's SQL: `contains`, `starts with`
+# and `ends with`, `max(a, b)`, `matches`, slices. After the metrics are in
+# the query, so that one written in a metric is written the same way.
+_compile(
+    "text_matches",
+    lambda ast, ctx: text_match.write_text_matches(ast, ctx.target or "", ctx.schema),
+    after=["semantic_references"],
+)
+_compile(
+    "extremes",
+    lambda ast, ctx: scalars.write_extremes(ast, ctx.target or ""),
+    after=["semantic_references"],
+)
+_compile(
+    "round_decimals",
+    lambda ast, ctx: scalars.write_round_decimals(ast),
+    targets=["tsql", "fabric"],
+)
+_compile(
+    "left_and_right",
+    lambda ast, ctx: scalars.write_left_and_right(ast, ctx.target or ""),
+    after=["extremes"],
+)
+_compile(
+    "regular_expression_search",
+    lambda ast, ctx: scalars.search_with_regular_expressions(ast, ctx.target or ""),
+    after=["semantic_references"],
 )
 _compile(
     "fanout",
@@ -216,6 +214,7 @@ _compile(
 _compile(
     "date_parts",
     lambda ast, ctx: date_parts.write_date_parts(ast, ctx.target or ""),
+    after=["semantic_references"],
 )
 _compile(
     "timezone_source",
@@ -246,6 +245,7 @@ _compile(
 _compile(
     "whole_unit_differences",
     lambda ast, ctx: date_diff.transform_whole_unit_differences(ast, ctx.target or ""),
+    after=["semantic_references"],
 )
 # Snowflake's TRY_CAST takes text only; sqlglot would print a plain CAST.
 _compile(

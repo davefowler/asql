@@ -12,6 +12,7 @@ import typing as t
 from sqlglot import exp
 
 from asql.core import Plugin
+from asql.core.provenance import origin_of
 from asql.dialect.generator import (
     EXTRACTION_SPELLINGS,
     extraction_sql,
@@ -19,6 +20,7 @@ from asql.dialect.generator import (
     paren_sql,
     trunc_sql,
 )
+from asql.functions import ALIAS_FUNC_META, is_extreme, is_matches
 
 plugin = Plugin("asql.spellings")
 
@@ -34,32 +36,54 @@ plugin.spelling(exp.TimestampTrunc)(trunc_sql)
 plugin.spelling(exp.Paren)(paren_sql)
 
 
-# `a contains b`; `a icontains b` when both sides are lowered, which is what
-# it means.
-_TEXT_MATCHES: dict[type[exp.Expr], str] = {
-    exp.Contains: "contains",
-    exp.StartsWith: "starts with",
-    exp.EndsWith: "ends with",
-}
-# Operands the operator form takes without parentheses.
-_PLAIN_OPERANDS = (exp.Column, exp.Literal, exp.Func, exp.Paren)
-
-
+# `a contains b`, for a match written with the operator: the query has the
+# parentheses that needs. One written as a call, or read from SQL, prints as
+# the call it is.
 def _text_match_sql(node: exp.Expr, generator: t.Any) -> str | None:
+    origin = origin_of(node, "infix")
+    if origin is None:
+        return None
     text, value = node.this, node.expression
-    insensitive = isinstance(text, exp.Lower) and isinstance(value, exp.Lower)
-    if insensitive:
+    if origin.name.startswith("i"):
         text, value = text.this, value.this
-    if not (
-        isinstance(text, _PLAIN_OPERANDS) and isinstance(value, _PLAIN_OPERANDS)
-    ) or node.args.get("json_scope"):
-        return None  # the call form: `CONTAINS(a + b, c)`
-    word = ("i" if insensitive else "") + _TEXT_MATCHES[type(node)]
-    return f"{generator.sql(text)} {word} {generator.sql(value)}"
+    return f"{generator.sql(text)} {origin.name} {generator.sql(value)}"
 
 
-for _match in _TEXT_MATCHES:
+for _match in (exp.Contains, exp.StartsWith, exp.EndsWith):
     plugin.spelling(_match)(_text_match_sql)
+
+
+# `max(a, b)` ignores NULL; a GREATEST is the database's, and prints as one.
+def _extreme_sql(node: exp.Expr, generator: t.Any) -> str | None:
+    if not is_extreme(node):
+        return None
+    values = ", ".join(generator.sql(value) for value in (node.this, *node.expressions))
+    return f"{node.meta[ALIAS_FUNC_META]}({values})"
+
+
+plugin.spelling(exp.Greatest)(_extreme_sql)
+plugin.spelling(exp.Least)(_extreme_sql)
+
+
+# `a matches b` is a match anywhere; a REGEXP_LIKE is the database's.
+@plugin.spelling(exp.RegexpLike)
+def _matches_sql(node: exp.Expr, generator: t.Any) -> str | None:
+    if not is_matches(node):
+        return None
+    return f"{generator.sql(node.this)} matches {generator.sql(node.expression)}"
+
+
+@plugin.spelling(exp.Extract)
+def _extract_sql(node: exp.Expr, generator: t.Any) -> str | None:
+    """`EXTRACT(WEEK(MONDAY) FROM d)` (BigQuery) has no ASQL: ASQL's
+    `week(monday)` is a truncation of a column."""
+    if isinstance(node.this, exp.Var):
+        return None
+    raise no_spelling(
+        f"EXTRACT of {node.this.sql(dialect='bigquery')}, a part that takes an argument",
+        "Write `week of year d` for the ISO 8601 week.",
+        node=node,
+    )
 
 
 @plugin.spelling(exp.MonthsBetween)

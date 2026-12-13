@@ -112,6 +112,8 @@ Operators are applied in logical order using the pipe (`|`) symbol:
 
 ## 4. Expressions & Operators
 
+**What ASQL spells means the same on every database; SQL is the database's own.** `a contains b`, `text matches pattern`, `max(a, b)`, `week of year d`, `days_between(end, start)` are ASQL's, and each compiles to whatever SQL gives its one meaning on the target. A SQL function or clause written in a query (`GREATEST(a, b)`, `REGEXP_LIKE(text, pattern)`, `EXTRACT(WEEK FROM d)`, `x::INT`, `LIKE`) is passed to the database as it stands and means what that database says. The same holds for SQL read into ASQL (`asql.transpile(sql, read="snowflake", write="asql")`): what it says is written as the SQL function it was, never as an ASQL spelling that means something else, so it still means what it did on the database it came from.
+
 ### 4.1 Comparison Operators
 
 - `=` - equals (also accepts `==`)
@@ -200,7 +202,7 @@ from users where email matches "@gmail\.com$"
 from users where phone like "555-___-____"
 ```
 
-**Note**: `matches` is true when the pattern is found anywhere in the text; anchor it (`^...$`) to match the whole. The regular expression is passed to the target database, so its flavor is the target's (`REGEXP_MATCHES` on DuckDB, `~` on PostgreSQL, `REGEXP_CONTAINS` on BigQuery). Snowflake's `REGEXP_LIKE` matches the whole text, so it gets `REGEXP_INSTR(text, pattern) > 0`.
+**Note**: `matches` is true when the pattern is found anywhere in the text; anchor it (`^...$`) to match the whole. The regular expression is passed to the target database, so its flavor is the target's (`REGEXP_MATCHES` on DuckDB, `~` on PostgreSQL, `REGEXP_CONTAINS` on BigQuery). Snowflake's `REGEXP_LIKE` matches the whole text, so `matches` is `REGEXP_INSTR(text, pattern) > 0` there. A `REGEXP_LIKE(text, pattern)` written as SQL is the database's function: on Snowflake it matches the whole text.
 
 #### SQL Equivalents
 
@@ -224,7 +226,9 @@ Where a database's `LIKE` does not mean this, it gets other SQL for the same ans
 
 `like` and `ilike` are SQL's own: the pattern is passed to the database, wildcards, escapes and case rule included (SQLite's and MySQL's `LIKE` ignore case). A dialect not listed in `asql/stdlib/targets/text_match.py` gets the SQL standard's forms, `LIKE ... ESCAPE` and its position function: the case rule is then the standard's, which holds where the database's default collation compares case.
 
-SQL read from a database keeps its meaning: Snowflake's `REGEXP_LIKE` and `RLIKE`, which match the whole text, are written `text matches '^(?:pattern)$'`.
+A text or column that is known not to be text is cast to it: `zip contains 94` is `STRPOS(zip, CAST(94 AS TEXT)) > 0`, and a column the schema types as a number is cast the same way. `contains(a, b)`, `starts_with(a, b)` and `ends_with(a, b)` are the call forms of the operators and mean the same.
+
+SQL read from a database keeps its meaning: a regular expression function (`REGEXP_LIKE`, `RLIKE`, `~`) is written `REGEXP_LIKE(text, pattern)`, the database's own, not `matches`.
 
 #### Usage Examples
 
@@ -438,11 +442,18 @@ from orders
   where created_at::DATE = @2024-01-01
 ```
 
-**A cast to an integer rounds.** `2.7::INT` is 3 and `-2.7::INT` is -3 on every database; half goes away from zero (`2.5::INT` is 3) for a decimal. DuckDB, PostgreSQL, Snowflake, BigQuery, MySQL, Redshift, Oracle and Trino round in their own cast; SQLite, SQL Server, ClickHouse and Spark drop the fraction, so there a value that can have one is rounded first (`CAST(ROUND(price) AS INTEGER)`), and so it is for a dialect ASQL has no entry for, where `ROUND` is right whichever way the cast goes. To drop the fraction, say so: `floor(price)::INT`, `trunc(price)::INT`.
+**A cast is the database's own.** `x::INT` is `CAST(x AS INT)`, and for a number with a fraction each database follows its own rule: PostgreSQL, DuckDB, Snowflake, BigQuery, MySQL and Oracle round (`2.7::INT` is 3), SQLite, SQL Server, ClickHouse and Spark drop the fraction (2). To get one answer everywhere, say what happens to the fraction before the cast:
 
-Only a value that can have a fraction is rounded. A column the schema types as an integer or as text, an expression that is one (`id + 1`, `count(*)`, `'42'`, `code::TEXT`), and a value that already says how its fraction went (`round(x)::INT`, `floor(x)::INT`) are cast as they are: every digit of a `BIGINT` survives, and text is converted by the database's own rule. Where the type is not known, the form is one that is exact for an integer: SQL Server's, ClickHouse's and Spark's `ROUND` return an integer for an integer, and on SQLite, whose `ROUND` always returns a floating-point number, only a `REAL` is rounded (`CASE WHEN TYPEOF(x) = 'real' THEN ROUND(x) ELSE x END`). On ClickHouse, whose `round` does not take text, give the schema or cast a text column as text first (`code::TEXT::INT`). Not held equal: half of a binary floating-point number (`2.5::DOUBLE::INT` is 2 on DuckDB and PostgreSQL, which round such a half to even), the conversion of text that has a fraction, and `try_cast`.
+```asql
+from products
+  select
+    round(price)::INT as nearest,    -- 2.7 → 3, -2.7 → -3
+    floor(price)::INT as down,       -- 2.7 → 2, -2.7 → -3
+    trunc(price)::INT as toward_zero,-- 2.7 → 2, -2.7 → -2
+    ceil(price)::INT as up           -- 2.7 → 3, -2.7 → -2
+```
 
-SQL read from a database whose cast drops the fraction (`asql.transpile(sql, read="sqlite", write="asql")`) is written `trunc(x)::INT`, which means there what it meant.
+Each of the four compiles for every target (`ROUND(x, 0)` on SQL Server, whose `ROUND` takes its number of decimals; `TRUNCATE(x, 0)` on MySQL; `ROUND(x, 0, 1)` for `trunc` on SQL Server). Not held equal: a half of a binary floating-point number (`round(2.5::DOUBLE)` is 2 on some databases and 3 on others; a decimal's half goes away from zero everywhere), and how text is converted.
 
 **Precedence:**
 The `::` operator has high precedence (same as function calls), so it binds tightly:
@@ -611,16 +622,13 @@ from products
     min(start_date, end_date) as earliest_date
 ```
 
-**SQL alternatives**: `greatest()` and `least()` are the same functions under SQL's names:
-
-```asql
-from products
-  select greatest(price1, price2, price3) as highest_price
-```
-
 With one argument, `max(x)` and `min(x)` are the aggregates.
 
 **NULL is ignored**, as the aggregates ignore it: `max(5, NULL)` is 5, and the result is NULL only when every argument is. That is the rule of PostgreSQL's and DuckDB's `GREATEST`. MySQL's, BigQuery's, Snowflake's and Oracle's give NULL when any argument is, so on every other target each argument falls back to the others, `GREATEST(COALESCE(a, b), COALESCE(b, a))` (Snowflake: `GREATEST_IGNORE_NULLS`; SQLite: its two-argument `MAX`). For NULL when any argument is missing, write the test: `a is null or b is null ? null : max(a, b)`.
+
+`greatest()` and `least()` are SQL's functions and are the database's own: PostgreSQL's ignores NULL, MySQL's and Snowflake's give NULL for a NULL argument. Write `max` and `min` for the same answer everywhere.
+
+An argument that is not the same each time it is evaluated (`max(random(), a)`, a subquery) is refused on the targets where each argument is written twice: compute it in an earlier step.
 
 Without an alias the column is named for what was written: `max(a, b)` is `max_a_b`.
 
@@ -1461,7 +1469,9 @@ month_of_year(created_at)
 quarter_of_year(created_at)
 ```
 
-**The same number on every database.** `week of year` is the ISO 8601 week: weeks start on Monday and week 1 is the one with the year's first Thursday, so January 1 can be in week 52 or 53 and December 31 in week 1. It does not follow `week_start`, a database's own week numbering (MySQL's `WEEK()`, SQL Server's `DATEPART(week)` and BigQuery's `WEEK` count from Sunday) or a session setting (Snowflake's `WEEK_OF_YEAR_POLICY`): each target gets its ISO form (`EXTRACT(ISOWEEK ...)`, `WEEKISO`, `WEEKOFYEAR`, `DATEPART(ISO_WEEK, ...)`, `TO_CHAR(d, 'IW')`). `day of week` is 0 on Sunday whatever the session's first day is (SQL Server's `DATEFIRST`, Snowflake's `WEEK_START`, Oracle's territory). A dialect with no entry in `asql/stdlib/targets/date_parts.py` gets the SQL standard's `EXTRACT` for the fields the standard has (year, month, day, hour, minute, second) and is refused the week, the quarter and the days of the week and year (`ERR-TARGET-NOT-COVERED`), which every database numbers its own way. SQL read from a database whose week number is not the ISO week (BigQuery's `EXTRACT(WEEK ...)`, SQL Server's `DATEPART(week, ...)`, MySQL's `WEEK()`) has no ASQL spelling and is refused when written as ASQL.
+**The same number on every database.** `week of year` (and `week_of_year(d)`) is the ISO 8601 week: weeks start on Monday and week 1 is the one with the year's first Thursday, so January 1 can be in week 52 or 53 and December 31 in week 1. It does not follow `week_start`, a database's own week numbering (MySQL's `WEEK()`, SQL Server's `DATEPART(week)` and BigQuery's `WEEK` count from Sunday) or a session setting (Snowflake's `WEEK_OF_YEAR_POLICY`): each target gets its ISO form (`EXTRACT(ISOWEEK ...)`, `WEEKISO`, `WEEKOFYEAR`, `DATEPART(ISO_WEEK, ...)`, `TO_CHAR(d, 'IW')`). `day of week` is 0 on Sunday whatever the session's first day is (SQL Server's `DATEFIRST`, Snowflake's `WEEK_START`, Oracle's territory). A dialect with no entry in `asql/stdlib/targets/date_parts.py` gets the SQL standard's `EXTRACT` for the fields the standard has (year, month, day, hour, minute, second) and is refused the week, the quarter and the days of the week and year (`ERR-TARGET-NOT-COVERED`), which every database numbers its own way.
+
+`EXTRACT(WEEK FROM d)` and `EXTRACT(DOW FROM d)` written as SQL are the database's own week and weekday numbers, passed as they stand. SQL read from a database is written the same way: its `EXTRACT(WEEK ...)`, `DATEPART(week, ...)` and `WEEK()` stay `EXTRACT(WEEK FROM d)`, and only a function that is the ISO week by name (`WEEKOFYEAR`) is written `week of year`. BigQuery's `EXTRACT(WEEK(MONDAY) FROM d)` has no ASQL spelling and is refused.
 
 **Example usage:**
 ```asql
@@ -1569,7 +1579,7 @@ WHERE last_login >= CURRENT_TIMESTAMP - INTERVAL '7 DAY'
 WHERE estimated_delivery <= CURRENT_TIMESTAMP + INTERVAL '3 DAY'
 ```
 
-The units are the ones every date function takes: seconds, minutes, hours, days, weeks, months, quarters and years (`asql/units.py`). A quarter is written as three months (`2 quarters ago` is `6 months ago`), which every database has an interval for.
+The units are the ones every date function takes: seconds, minutes, hours, days, weeks, months, quarters and years (`asql/units.py`). A quarter is written as three months (`2 quarters ago` is `6 months ago`), which every database has an interval for. A number of quarters that is not whole months (`1.5 quarters ago`) is refused (`ERR-QUARTERS-NOT-WHOLE-MONTHS`): a part of a month is not the same length of time on every database.
 
 ### 8.7 Time Since/Until Patterns
 

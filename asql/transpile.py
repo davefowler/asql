@@ -26,6 +26,7 @@ from asql.core.passes import run_passes
 from asql.core.targets import TARGET_ALIASES
 from asql.date_differences import mark_source_differences
 from asql.errors import ASQLSyntaxError
+from asql.functions import mark_read_extremes
 
 if t.TYPE_CHECKING:
     from asql.schema import Schema
@@ -203,7 +204,6 @@ def transpile_sql(
     dialect it was read from (`asql.date_differences`), which the ASQL
     printer keeps. Any other output is sqlglot's own, untouched."""
     from asql.dialect import ASQL
-    from asql.stdlib.targets.sources import keep_source_meanings
     from asql.visual_dialect import VisualASQL
 
     # As sqlglot.transpile chooses it.
@@ -220,7 +220,7 @@ def transpile_sql(
         )
     return [
         writer.generate(
-            keep_source_meanings(mark_source_differences(tree, read), read),
+            mark_read_extremes(mark_source_differences(tree, read), read),
             copy=False,
             **opts,
         )

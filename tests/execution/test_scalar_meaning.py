@@ -1,6 +1,6 @@
 """Values databases compute differently give ASQL's answer on each:
-`max(a, b)`, a cast to an integer, slices from the end, the date
-differences written `days(b - a)` and `days_between(a, b)`."""
+`max(a, b)`, a number made whole before a cast, slices from the end, the
+date differences written `days(b - a)` and `days_between(a, b)`."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import asql
 from asql.errors import ASQLCompilationError
 from asql.schema import Schema
 
-from .engines import Tables, engines, normalized, run_sql, same_rows
+from .engines import Tables, engines, normalized, rows_by_engine, run_sql, same_rows
 
 PAIRS = [(1, 5, 9), (2, None, 4), (3, 7, None), (4, None, None), (5, 3, 3), (6, -2, -8)]
 NUMBERS: Tables = {
@@ -48,16 +48,21 @@ def _smallest(*values: int | None) -> int | None:
     return min(present) if present else None
 
 
-@pytest.mark.parametrize(("big", "small"), [("max", "min"), ("greatest", "least")])
-def test_the_largest_of_several_values_ignores_null(big: str, small: str) -> None:
+def test_the_largest_of_several_values_ignores_null() -> None:
     rows = same_rows(
         NUMBERS,
-        f"from pairs order by id select {big}(a, b) as hi, {small}(a, b) as lo, "
-        f"{big}(a, b, 0) as hi0, {small}(a, b, 0) as lo0",
+        "from pairs order by id select max(a, b) as hi, min(a, b) as lo, "
+        "max(a, b, 0) as hi0, min(a, b, 0) as lo0, max(min(a, b), 0) as inner",
         True,
     )
     assert rows == [
-        (_largest(a, b), _smallest(a, b), _largest(a, b, 0), _smallest(a, b, 0))
+        (
+            _largest(a, b),
+            _smallest(a, b),
+            _largest(a, b, 0),
+            _smallest(a, b, 0),
+            _largest(_smallest(a, b), 0),
+        )
         for _, a, b in PAIRS
     ]
 
@@ -68,79 +73,41 @@ def test_one_argument_is_still_the_aggregate() -> None:
     ]
 
 
-def test_a_cast_to_an_integer_rounds() -> None:
+def test_a_greatest_written_as_one_is_the_databases() -> None:
+    """DuckDB's and PostgreSQL's GREATEST ignore NULL and SQLite's MAX(a, b)
+    is NULL for one: what each gives is its own, not made the same."""
+    by_engine = rows_by_engine(
+        NUMBERS, "from pairs where id = 2 select greatest(a, b) as hi"
+    )
+    assert by_engine["duckdb"] == [(4,)]
+    assert by_engine["sqlite"] == [(None,)]
+    if "postgres" in by_engine:
+        assert by_engine["postgres"] == [(4,)]
+
+
+def test_a_number_is_made_whole_the_way_the_query_says() -> None:
+    """A cast to an integer follows the database for a fraction (PostgreSQL
+    rounds, SQLite drops it); `round`, `floor`, `trunc` and `ceil` say which,
+    and mean the same on each."""
     rows = same_rows(
         NUMBERS,
-        "from prices order by id select price::INT as i, price::BIGINT as b, "
-        "floor(price)::INT as f, code::INT as c",
+        "from prices order by id select round(price)::INT as r, "
+        "floor(price)::INT as f, trunc(price)::INT as t, ceil(price)::INT as c, "
+        "code::INT as n",
         True,
     )
-    # Half goes away from zero, as a decimal rounds on every database.
+    # A half goes away from zero, as a decimal rounds on every database.
     assert rows == [
-        (3, 3, 2, 12),
-        (2, 2, 2, -7),
-        (-3, -3, -3, 0),
-        (-2, -2, -3, 41),
-        (3, 3, 3, 5),
-        (1, 1, 0, 6),
-        (-1, -1, -1, 7),
-        (2, 2, 1, 8),
-        (None, None, None, None),
+        (3, 2, 2, 3, 12),
+        (2, 2, 2, 3, -7),
+        (-3, -3, -2, -2, 0),
+        (-2, -3, -2, -2, 41),
+        (3, 3, 3, 3, 5),
+        (1, 0, 0, 1, 6),
+        (-1, -1, 0, 0, 7),
+        (2, 1, 1, 2, 8),
+        (None, None, None, None, None),
     ]
-
-
-BIG = 2**53 + 1  # the first integer a double cannot hold
-WHOLE: Tables = {
-    "ids": (
-        {"id": "BIGINT", "code": "VARCHAR", "amount": "DOUBLE"},
-        [
-            (BIG, str(BIG), 2.7),
-            (-BIG, str(-BIG), -2.7),
-            (7, "7", 0.2),
-            (None, None, None),
-        ],
-    )
-}
-WHOLE_SCHEMA = Schema.from_dict(
-    {
-        "tables": {
-            "ids": {
-                "columns": [
-                    {"name": "id", "type": "BIGINT"},
-                    {"name": "code", "type": "VARCHAR"},
-                    {"name": "amount", "type": "DOUBLE"},
-                ]
-            }
-        }
-    }
-)
-
-
-@pytest.mark.parametrize("schema", [None, WHOLE_SCHEMA], ids=["untyped", "typed"])
-@pytest.mark.parametrize(
-    "written",
-    ["id::BIGINT", "(id + 0)::BIGINT", "code::BIGINT", "max(id, 0)::BIGINT"],
-)
-def test_a_cast_of_a_whole_value_keeps_every_digit(
-    schema: Schema | None, written: str
-) -> None:
-    """It was CAST(ROUND(id) AS INTEGER) on SQLite, whose ROUND returns a
-    double: 2^53 + 1 came back as 2^53. Text is cast as it is."""
-    settings = {"schema": schema} if schema else {}
-    rows = same_rows(
-        WHOLE,
-        f"from ids order by amount select {written} as v, amount::INT as w",
-        **settings,
-    )
-    assert rows == sorted(
-        [
-            (BIG if "max" not in written else BIG, 3),
-            (-BIG if "max" not in written else 0, -3),
-            (7, 0),
-            (None if "max" not in written else 0, None),
-        ],
-        key=repr,
-    )
 
 
 def test_slices_from_either_end() -> None:

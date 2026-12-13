@@ -19,23 +19,30 @@ that writes them as SQL, and `WAYS` the one table of what each target needs.
   CHARINDEX finds no empty text and its LEN drops trailing spaces; Oracle's
   empty text is NULL), a column is matched with `LIKE` too, its wildcards
   escaped with REPLACE.
+- An operand known not to be text (`zip contains 94`) is cast to it.
 - A target with no entry gets the standard's own: `LIKE ... ESCAPE` and the
   position function as sqlglot writes it for that dialect. The case rule is
   then the standard's, which holds where the database's default collation
   compares case.
 
-Not held: SQL Server compares by the column's collation too, and has no
-cast that changes it for every column; under its default collation the
-match ignores case there.
+Not held, both on SQL Server: it compares by the column's collation too,
+and has no cast that changes it for every column, so under its default
+collation the match ignores case there; and its `LIKE` ignores the trailing
+spaces of the text that is matched (Transact-SQL reference, LIKE, "Pattern
+matching by using LIKE"), so `'ab  ' ends with 'b'` is true there.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import typing as t
 
 from sqlglot import exp
 
+from asql.core.provenance import origin_of
 from asql.core.targets import TargetTable
+from asql.stdlib.targets import written
+from asql.stdlib.targets.date_parts import types_on_copy
 
 
 @dataclasses.dataclass(frozen=True)
@@ -191,23 +198,39 @@ def _by_position(
     return exp.EQ(this=position, expression=exp.Literal.number(1))
 
 
-def write_text_matches(ast: exp.Expr, target: str) -> exp.Expr:
+def _cast_what_is_not_text(ast: exp.Expr, nodes: list[exp.Expr], schema: t.Any) -> None:
+    """`zip contains 94`: an operand known to be something other than text
+    (a number written out, a column the schema types) is cast to text, which
+    is what the match is of. One whose type is not known stays as written."""
+    operands = [
+        side.this if isinstance(side, exp.Lower) else side
+        for node in nodes
+        for side in (node.this, node.expression)
+    ]
+    for operand, kind in zip(
+        operands, types_on_copy(ast, operands, schema, "duckdb"), strict=True
+    ):
+        if kind is not None and not kind.is_type(*exp.DataType.TEXT_TYPES, "null"):
+            operand.replace(exp.cast(operand.copy(), exp.DataType.Type.TEXT))
+
+
+def write_text_matches(ast: exp.Expr, target: str, schema: t.Any = None) -> exp.Expr:
     """`ast` with every text match written as `target`'s SQL."""
+    nodes = list(ast.find_all(*_WRAPS))
+    if not nodes:
+        return ast
+    _cast_what_is_not_text(ast, nodes, schema)
     # Innermost first: an operand may hold a match of its own.
-    for node in reversed(list(ast.find_all(*_WRAPS))):
+    for node in reversed(nodes):
         way = WAYS.of(target, node)
         text, value = node.this.copy(), node.expression.copy()
-        written = _like(node, text, value, way) or (
+        match = _like(node, text, value, way) or (
             _by_position if way.position else _like_escaped
         )(node, text, value, way)
-        parent = node.parent
-        if isinstance(parent, (exp.Binary, exp.Unary)) and not isinstance(
-            parent, (exp.Connector, exp.Not, exp.Paren)
-        ):
-            written = exp.paren(written)
-        written.comments = node.comments
-        if node is ast:
-            ast = written
-        else:
-            node.replace(written)
+        if origin_of(node, "infix") is None:
+            # Written as a call, `contains(a, b)`, it stood where a function
+            # does; the operator stood where a comparison does, and the
+            # query has the parentheses that needs.
+            match = exp.paren(match)
+        ast = written.put(ast, node, match, WAYS.what, target)
     return ast

@@ -1,8 +1,9 @@
 """Every entry of every per-target table is held by a test.
 
-The cases are generated from the tables: each target a table (or set)
-names is compiled for each probe and compared with what
-`tests/target_shapes.py` records for it. A target added without a recorded
+The tables are found, not listed: every `TargetTable` a module of `asql`
+holds. Each target a table names is compiled for each probe and compared
+with what `tests/target_shapes.py` records for it, under the table's own
+name for what it writes. A table or a target added without a recorded
 expectation fails; an entry removed leaves a recorded one with no entry and
 fails too, and where the removed entry differed from the fallback the SQL
 changes as well. The SQL is parsed by the target's own grammar.
@@ -10,25 +11,23 @@ changes as well. The SQL is parsed by the target's own grammar.
 
 from __future__ import annotations
 
-import typing as t
+import sys
 
 import pytest
 import sqlglot
 
 import asql
+from asql.core.targets import TargetTable
 from asql.errors import ASQLDialectError
-from asql.stdlib.targets import date_diff, date_parts, scalars, text_match
 
 from .target_shapes import SHAPES
 
-TABLES: dict[str, t.Iterable[str]] = {
-    "TEXT_MATCHES": text_match.WAYS,
-    "DATE_PARTS": date_parts.DATES,
-    "WHOLE_UNITS": date_diff.WHOLE_UNITS,
-    "INTEGER_CASTS": scalars.CAST_ROUNDS,
-    "MATCHES": scalars._SEARCH,
-    "NULL_IGNORING_EXTREMES": scalars._IGNORES_NULL,
-    "NO_LEFT_RIGHT": scalars._NO_LEFT_RIGHT,
+TABLES: dict[str, TargetTable[object]] = {
+    value.what: value
+    for name, module in sorted(sys.modules.items())
+    if name == "asql" or name.startswith("asql.")
+    for value in vars(module).values()
+    if isinstance(value, TargetTable)
 }
 
 
@@ -69,6 +68,10 @@ def test_the_entry_writes_what_is_recorded(table: str, target: str, probe: str) 
 UNLISTED = "teradata"
 
 
+def test_the_tables_are_found() -> None:
+    assert len(TABLES) >= 6
+
+
 def test_the_unlisted_dialect_is_in_no_table() -> None:
     assert not any(UNLISTED in table for table in TABLES.values())
 
@@ -83,8 +86,9 @@ def test_the_unlisted_dialect_is_in_no_table() -> None:
         # The standard's EXTRACT has these fields, and AT TIME ZONE.
         ("month of year d", "EXTRACT(MONTH FROM d)"),
         ("day of month d", "EXTRACT(DAY FROM d)"),
-        # ROUND is right whichever way the cast goes.
-        ("x::INT", "CAST(ROUND(x) AS INT)"),
+        # A cast is the database's own.
+        ("x::INT", "CAST(x AS INT)"),
+        ("greatest(a, b)", "GREATEST(a, b)"),
         # COALESCE around each argument is right whichever GREATEST it is.
         ("max(a, b)", "GREATEST(COALESCE(a, b), COALESCE(b, a))"),
         # A truncation, as sqlglot writes it for the dialect.

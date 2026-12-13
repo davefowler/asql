@@ -50,7 +50,9 @@ EXTRACTION_SPELLINGS: dict[type[exp.Expr], tuple[str | None, str]] = {
     exp.Quarter: ("quarter of year", "QUARTER"),
     exp.Day: ("day of month", "DAY"),
     exp.DayOfMonth: ("day of month", "DAY"),
-    exp.Week: ("week of year", "WEEK"),
+    # `WEEK(d)` read from SQL is that database's week number, as its
+    # EXTRACT(WEEK) is; WeekOfYear is the ISO week, which ASQL spells.
+    exp.Week: (None, "WEEK"),
     exp.WeekOfYear: ("week of year", "WEEK"),
     exp.DayOfYear: ("day of year", "DOY"),
     exp.Year: (None, "YEAR"),
@@ -69,6 +71,8 @@ def extraction_sql(expression: exp.Expr, generator: Generator) -> str:
     arg = expression.this
     if spelling and isinstance(arg, exp.Column):
         return f"{spelling} {generator.sql(arg)}"
+    if isinstance(expression, exp.WeekOfYear):
+        return f"week_of_year({generator.sql(arg)})"
     return f"EXTRACT({part} FROM {generator.sql(arg)})"
 
 

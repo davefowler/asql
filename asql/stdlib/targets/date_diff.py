@@ -27,6 +27,7 @@ from sqlglot import exp
 from asql import date_differences, units
 from asql.core.targets import TargetTable
 from asql.errors import ASQLDialectError
+from asql.stdlib.targets import written
 
 ELAPSED_SECONDS = {unit.key: unit.seconds for unit in units.UNITS if unit.seconds}
 CALENDAR_MONTHS = {unit.key: unit.months for unit in units.UNITS if unit.months}
@@ -389,18 +390,15 @@ _TSQL = _Target(
 # ClickHouse: dateDiff counts the unit boundaries crossed ("the count of the
 # specified unit boundaries crossed between the startdate and the enddate",
 # ClickHouse reference, dateDiff), which in seconds is the elapsed time;
-# intDiv truncates toward zero.
+# intDiv truncates toward zero. How far a value is into its month is its day
+# and time as text that orders (formatDateTime: `%d %H:%i:%S`), the wall
+# clock, as the month number is: seconds elapsed since the month's start
+# would be an hour off across a daylight-saving change.
 _CLICKHOUSE = _Target(
     seconds=_var_diff("SECOND"),
     divide=lambda dividend, divisor: _call("intDiv", dividend, _number(divisor)),
     months=_var_diff("MONTH"),
-    in_month=lambda x: _native(
-        exp.DateDiff(
-            this=x.copy(),
-            expression=_call("toStartOfMonth", x.copy()),
-            unit=exp.var("SECOND"),
-        )
-    ),
+    in_month=lambda x: _call("formatDateTime", x.copy(), "%d %H:%i:%S"),
 )
 
 
@@ -441,9 +439,11 @@ def _unix_timestamp(x: exp.Expr) -> exp.Expr:
 
 # Spark and Databricks: unix_timestamp(x) is x in whole seconds since 1970
 # for a date, a timestamp or text; `div` is integral division, truncating
-# toward zero; trunc(x, 'MM') is the first day of x's month (Spark SQL
-# built-in functions: unix_timestamp, div, trunc). Their DATEDIFF with a
-# unit is not relied on: months_between and datediff differ between them.
+# toward zero (Spark SQL built-in functions: unix_timestamp, div). How far
+# a value is into its month is its day and time as text that orders
+# (date_format, `dd HH:mm:ss`): the wall clock, as year() and month() are.
+# Their DATEDIFF with a unit is not relied on: months_between and datediff
+# differ between them.
 _SPARK = _Target(
     seconds=lambda end, start: exp.paren(
         exp.Sub(this=_unix_timestamp(end), expression=_unix_timestamp(start))
@@ -452,12 +452,7 @@ _SPARK = _Target(
     months=_month_number(
         lambda x: exp.Year(this=x.copy()), lambda x: exp.Month(this=x.copy())
     ),
-    in_month=lambda x: exp.paren(
-        exp.Sub(
-            this=_unix_timestamp(x),
-            expression=_unix_timestamp(_call("TRUNC", x.copy(), "MM")),
-        )
-    ),
+    in_month=lambda x: _call("DATE_FORMAT", x.copy(), "dd HH:mm:ss"),
     instant=_timestamp,
 )
 
@@ -486,56 +481,6 @@ WHOLE_UNITS: TargetTable[t.Callable[[str, exp.Expr, exp.Expr], exp.Expr | None]]
 )
 
 
-# Calls that give a new value each time they are evaluated, by any target's
-# name for them. `now()` and CURRENT_TIMESTAMP are one value per statement
-# everywhere; PostgreSQL's clock_timestamp() and timeofday(), MySQL's
-# SYSDATE() and SQL Server's SYSDATETIME() family read the clock at each call.
-_VOLATILE_CALLS = frozenset(
-    {
-        "RANDOM",
-        "RAND",
-        "RANDN",
-        "RANDOMBLOB",
-        "SETSEED",
-        "UUID",
-        "UUIDV4",
-        "UUIDV7",
-        "UUID_STRING",
-        "GEN_RANDOM_UUID",
-        "GENERATE_UUID",
-        "UUID_GENERATE_V4",
-        "NEWID",
-        "CLOCK_TIMESTAMP",
-        "TIMEOFDAY",
-        "SYSDATE",
-        "SYSDATETIME",
-        "SYSTIMESTAMP",
-        "NEXTVAL",
-    }
-)
-
-
-def why_not_repeatable(operand: exp.Expr) -> str | None:
-    """Why an operand cannot be written more than once, or None if it can.
-
-    A column, a literal, `now()` (one value per statement on every target)
-    and any expression of them give the same value each time they are
-    evaluated; repeating one costs time, not meaning.
-    """
-    for node in operand.walk():
-        if isinstance(node, (exp.Subquery, exp.Select)):
-            return "a subquery, which would run each time"
-        if isinstance(node, (exp.Rand, exp.Randn, exp.Uuid)) or (
-            isinstance(node, exp.Func)
-            and (
-                node.name if isinstance(node, exp.Anonymous) else node.sql_name()
-            ).upper()
-            in _VOLATILE_CALLS
-        ):
-            return "a different value each time it is evaluated"
-    return None
-
-
 def _repeats(unit: str, target: str) -> bool:
     """Months and years are spelled with each operand several times over
     (twice on PostgreSQL, six to eight times elsewhere; once on MySQL)."""
@@ -550,25 +495,18 @@ _DEPTH_META = "asql_repeated_depth"
 _MAX_DEPTH = 2
 
 
-def _check_repeatable(unit: str, target: str, *operands: exp.Expr) -> int:
-    """Refuse an operand that cannot be written more than once, or that
-    would multiply: each level of a month difference inside another's operand
-    is some seven times the SQL. Returns the depth reached."""
-    depth = 1
-    for operand in operands:
-        reason = why_not_repeatable(operand)
-        written = operand.sql(dialect="asql")
-        if reason is not None:
-            raise ASQLDialectError(
-                f"A difference in {unit.lower()}s on {target} evaluates each "
-                f"value more than once, and `{written}` is {reason}. Compute "
-                f"it in an earlier step (`select ..., {written} as x`) and "
-                "take the difference of that column."
-            )
-        inner = max(
-            (node.meta.get(_DEPTH_META, 0) for node in operand.walk()), default=0
-        )
-        depth = max(depth, inner + 1)
+def _depth(target: str, *operands: exp.Expr) -> int:
+    """How deep the differences that repeat their operands stand in one
+    another, this one included. Refused past `_MAX_DEPTH`: each level of a
+    month difference inside another's operand is some seven times the SQL."""
+    depth = 1 + max(
+        (
+            node.meta.get(_DEPTH_META, 0)
+            for operand in operands
+            for node in operand.walk()
+        ),
+        default=0,
+    )
     if depth > _MAX_DEPTH:
         raise ASQLDialectError(
             f"Differences in months or years inside one another, "
@@ -604,17 +542,16 @@ def transform_whole_unit_differences(ast: exp.Expr, target: str) -> exp.Expr:
         else:
             whole_units = WHOLE_UNITS.of(target, node)
             if _repeats(unit, target):
-                depth = _check_repeatable(unit, target, end, start)
+                depth = _depth(target, end, start)
             spelled = whole_units(unit, end, start)
+        what = f"A difference in {unit.lower()}s"
         if spelled is None:
             # The target's own function is the whole-unit count already.
+            if depth:
+                written.repeated(what, target, end, start)
             _native(node)
             node.meta[_DEPTH_META] = depth
             continue
-        spelled.comments = node.comments
         spelled.meta[_DEPTH_META] = depth
-        if node is ast:
-            ast = spelled
-        else:
-            node.replace(spelled)
+        ast = written.put(ast, node, spelled, what, target)
     return ast

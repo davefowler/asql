@@ -97,7 +97,8 @@ where phone like "555-___-____"
 
 The value is text, not a pattern: `%` and `_` in it are escaped, and a
 column on the right (`a contains b`) is found by position (`STRPOS(a, b) >
-0`). The case counts on every database, SQLite and MySQL included; see
+0`). The case counts, SQLite and MySQL included; SQL Server alone follows
+the column's collation, which ignores case by default. See
 [the spec](../spec.md#45-string-matching-operators).
 
 ### Examples

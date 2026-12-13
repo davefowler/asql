@@ -109,6 +109,7 @@ for _unit in (unit.name for unit in units.UNITS):
         f"{_unit}s_between".upper(),
         f.build_between(units.BY_WORD[_unit]),
         aliases=[f"{_unit}_between".upper()],
+        remember=True,
         category="date",
         args=["end", "start"],
         returns="integer",
@@ -120,6 +121,7 @@ for _unit in (unit.name for unit in units.UNITS):
     plugin.builder(
         f"{_unit}s".upper(),
         f.build_unit_of_difference(units.BY_WORD[_unit]),
+        remember=True,
         category="date",
         args=["end - start"],
         returns="integer",

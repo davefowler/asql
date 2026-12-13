@@ -431,11 +431,13 @@ class TestRepeatedOperands:
         tree = sqlglot.parse_one(sql, read=write)
         coalesces = len(list(tree.find_all(exp.Coalesce)))
         # Twice more where the months come from the year and month numbers.
-        numbered = ("athena", "presto", "trino", "spark", "databricks", "oracle")
+        numbered = ("athena", "presto", "trino", "oracle")
         expected = {
             "mysql": 1,
             "postgres": 2,
-            "sqlite": 6,
+            # The place in the month is one call of each, as text.
+            "clickhouse": 5,
+            **dict.fromkeys(("sqlite", "spark", "databricks"), 6),
             **dict.fromkeys(numbered, 8),
         }
         assert coalesces == expected.get(write, 7)

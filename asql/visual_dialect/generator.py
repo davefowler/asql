@@ -69,6 +69,7 @@ from asql.expressions import Spine
 from asql.functions import (
     ALIAS_FUNC_META,
     OVER_META,
+    is_matches,
     unit_function_arg,
 )
 from asql.json_schema import name_sql, quote_identifier
@@ -1300,7 +1301,7 @@ class VisualASQLGenerator(Generator):
         if isinstance(expr, (exp.Like, exp.ILike)):
             return self._like_json(expr)
 
-        if isinstance(expr, exp.RegexpLike):
+        if isinstance(expr, exp.RegexpLike) and is_matches(expr):
             return {
                 "type": "matches",
                 "operand": self.expression(expr.this),

@@ -110,18 +110,16 @@ class TargetTable(t.Generic[_B]):
     runs on one database can run on the next and mean something else. It
     gets `standard`, the form that means this by the SQL standard, when the
     table has one, and is refused (`ERR-TARGET-NOT-COVERED`) when it has
-    none. `otherwise` is ASQL that needs no entry, for the error to offer.
+    none.
     """
 
     def __init__(
         self,
         what: str,
         entries: t.Mapping[t.Any, _B],
-        otherwise: str = "",
         standard: _B | None = None,
     ) -> None:
         self.what = what
-        self.otherwise = otherwise
         self.standard = standard
         self.entries = named_targets(entries)
 
@@ -152,7 +150,6 @@ class TargetTable(t.Generic[_B]):
             what=self.what,
             target=target or "a dialect that is not named",
             known=", ".join(sorted(self.entries)),
-            otherwise=f". Without an entry: {self.otherwise}" if self.otherwise else "",
         )
 
 

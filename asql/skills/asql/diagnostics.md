@@ -491,6 +491,13 @@ A plugin's hook that returned the wrong kind of thing. What a plugin's hook retu
 - Message: The {hook} of the plugin `{plugin}` returned {returned}, not {wanted}
 - Fix: This is a mistake in the plugin `{plugin}`, not in the query: have the {hook} return {wanted}.
 
+### ERR-QUARTERS-NOT-WHOLE-MONTHS
+
+A number of quarters that is not a whole number of months. `2 quarters ago` is written as an interval of 6 months, which every database has. `1.5 quarters` would be 4.5 months: PostgreSQL reads the half as 15 days, DuckDB drops it, and Trino and Oracle reject the interval. A whole number of months is the same date everywhere.
+
+- Message: {number} quarters is {months} months, and a part of a month is not the same length of time on every database
+- Fix: Write a number of quarters that comes to whole months (`2 quarters ago`), or the days you mean (`135 days ago`).
+
 ### ERR-RECURSE-AFTER-STEP
 
 `recurse` follows a step it cannot carry into the recursion. `recurse` compiles to a recursive CTE: the rows the `where` picks, then the table read again for each level below them. A join, a `group by`, a `select` or an `order by` written before it applies to the starting rows only and has no place in the levels that follow, so ASQL refuses it instead of dropping it.
@@ -759,10 +766,10 @@ The target dialect has no cast that returns NULL on failure. `try_cast(x as type
 
 ### ERR-TARGET-NOT-COVERED
 
-ASQL does not know how the target dialect does this. What a query means is the same on every database, and the SQL that gives that meaning is not: one database's `LIKE` ignores case, another's date difference counts the boundaries crossed, a third rounds a cast where others truncate. For each such construct ASQL holds a table of how each target dialect does it. A dialect with no entry gets the form the SQL standard defines, where there is one (`LIKE ... ESCAPE`, `EXTRACT(MONTH FROM d)`). Where there is none (a week number, a date difference, a regular expression) it is refused: the SQL another database gets could run there and return different rows.
+ASQL does not know how the target dialect does this. What a query means is the same on every database, and the SQL that gives that meaning is not: one database's `LIKE` ignores case, another's date difference counts the boundaries crossed, a third's week number starts on Sunday. For each such construct ASQL holds a table of how each target dialect does it. A dialect with no entry gets the form the SQL standard defines, where there is one (`LIKE ... ESCAPE`, `EXTRACT(MONTH FROM d)`). Where there is none (a week number, a date difference, a regular expression) it is refused: the SQL another database gets could run there and return different rows.
 
-- Message: {what} cannot be compiled for {target}: ASQL has an entry for how {known} do it, and none for {target}{otherwise}
-- Fix: Compile for one of {known}, or write that part so that it needs no entry, where the message says how.
+- Message: {what} cannot be compiled for {target}: ASQL has an entry for how {known} do it, and none for {target}
+- Fix: Compile for one of {known}, or write that part in {target}'s own SQL.
 
 ### ERR-TARGET-ORDER-KEY-NEEDS-SCHEMA
 

@@ -859,6 +859,106 @@
    "from users\nwhere name LIKE 'J%'"
   ]
  },
+ "starts_with_column": {
+  "duckdb": [
+   "SELECT * FROM users WHERE STRPOS(name, prefix) = 1"
+  ],
+  "postgres": [
+   "SELECT * FROM users WHERE POSITION(prefix IN name) = 1"
+  ],
+  "snowflake": [
+   "SELECT * FROM users WHERE CHARINDEX(prefix, name) = 1"
+  ],
+  "bigquery": [
+   "SELECT * FROM users WHERE STARTS_WITH(name, prefix)"
+  ],
+  "mysql": [
+   "SELECT * FROM users WHERE LOCATE(CAST(prefix AS BINARY), name) = 1"
+  ],
+  "asql<-duckdb": [
+   "from users\nwhere STR_POSITION(name, prefix) = 1"
+  ]
+ },
+ "not_ends_with_column": {
+  "duckdb": [
+   "SELECT * FROM users WHERE NOT STRPOS(SUBSTRING(email, LENGTH(email) - LENGTH(domain) + 1, LENGTH(domain)), domain) = 1"
+  ],
+  "postgres": [
+   "SELECT * FROM users WHERE NOT POSITION(domain IN SUBSTRING(email FROM LENGTH(email) - LENGTH(domain) + 1 FOR LENGTH(domain))) = 1"
+  ],
+  "snowflake": [
+   "SELECT * FROM users WHERE NOT CHARINDEX(domain, SUBSTRING(email, LENGTH(email) - LENGTH(domain) + 1, LENGTH(domain))) = 1"
+  ],
+  "bigquery": [
+   "SELECT * FROM users WHERE NOT ENDS_WITH(email, domain)"
+  ],
+  "mysql": [
+   "SELECT * FROM users WHERE NOT LOCATE(CAST(domain AS BINARY), SUBSTRING(email, CHAR_LENGTH(email) - CHAR_LENGTH(domain) + 1, CHAR_LENGTH(domain))) = 1"
+  ],
+  "asql<-duckdb": [
+   "from users\nwhere NOT STR_POSITION(SUBSTRING(email, LENGTH(email) - LENGTH(domain) + 1, LENGTH(domain)), domain) = 1"
+  ]
+ },
+ "contains_percent": {
+  "duckdb": [
+   "SELECT * FROM users WHERE name LIKE '%50!%%' ESCAPE '!'"
+  ],
+  "postgres": [
+   "SELECT * FROM users WHERE name LIKE '%50!%%' ESCAPE '!'"
+  ],
+  "snowflake": [
+   "SELECT * FROM users WHERE name LIKE '%50!%%' ESCAPE '!'"
+  ],
+  "bigquery": [
+   "SELECT * FROM users WHERE STRPOS(name, '50%') > 0"
+  ],
+  "mysql": [
+   "SELECT * FROM users WHERE name LIKE CAST('%50!%%' AS BINARY) ESCAPE '!'"
+  ],
+  "asql<-duckdb": [
+   "from users\nwhere name LIKE '%50!%%' ESCAPE '!'"
+  ]
+ },
+ "contains_underscore_and_escape": {
+  "duckdb": [
+   "SELECT * FROM users WHERE name LIKE '%a!_b!!%' ESCAPE '!'"
+  ],
+  "postgres": [
+   "SELECT * FROM users WHERE name LIKE '%a!_b!!%' ESCAPE '!'"
+  ],
+  "snowflake": [
+   "SELECT * FROM users WHERE name LIKE '%a!_b!!%' ESCAPE '!'"
+  ],
+  "bigquery": [
+   "SELECT * FROM users WHERE STRPOS(name, 'a_b!') > 0"
+  ],
+  "mysql": [
+   "SELECT * FROM users WHERE name LIKE CAST('%a!_b!!%' AS BINARY) ESCAPE '!'"
+  ],
+  "asql<-duckdb": [
+   "from users\nwhere name LIKE '%a!_b!!%' ESCAPE '!'"
+  ]
+ },
+ "icontains_column": {
+  "duckdb": [
+   "SELECT * FROM users WHERE STRPOS(LOWER(name), LOWER(LOWER(nick))) > 0"
+  ],
+  "postgres": [
+   "SELECT * FROM users WHERE POSITION(LOWER(LOWER(nick)) IN LOWER(name)) > 0"
+  ],
+  "snowflake": [
+   "SELECT * FROM users WHERE CHARINDEX(LOWER(LOWER(nick)), LOWER(name)) > 0"
+  ],
+  "bigquery": [
+   "SELECT * FROM users WHERE STRPOS(LOWER(name), LOWER(LOWER(nick))) > 0"
+  ],
+  "mysql": [
+   "SELECT * FROM users WHERE LOCATE(CAST(LOWER(LOWER(nick)) AS BINARY), LOWER(name)) > 0"
+  ],
+  "asql<-duckdb": [
+   "from users\nwhere STR_POSITION(LOWER(name), LOWER(LOWER(nick))) > 0"
+  ]
+ },
  "ends_with": {
   "duckdb": [
    "SELECT * FROM users WHERE name LIKE '%son'"
@@ -897,6 +997,66 @@
   ],
   "asql<-duckdb": [
    "from users\nwhere REGEXP_LIKE(name, '^J.*')"
+  ]
+ },
+ "regexp_like_function": {
+  "duckdb": [
+   "SELECT * FROM users WHERE REGEXP_MATCHES(name, '^J')"
+  ],
+  "postgres": [
+   "SELECT * FROM users WHERE name ~ '^J'"
+  ],
+  "snowflake": [
+   "SELECT * FROM users WHERE REGEXP_LIKE(name, '^J')"
+  ],
+  "bigquery": [
+   "SELECT * FROM users WHERE REGEXP_CONTAINS(name, '^J')"
+  ],
+  "mysql": [
+   "SELECT * FROM users WHERE REGEXP_LIKE(name, '^J')"
+  ],
+  "asql<-duckdb": [
+   "from users\nwhere REGEXP_LIKE(name, '^J')"
+  ]
+ },
+ "greatest_and_max": {
+  "duckdb": [
+   "SELECT GREATEST(a, b) AS g, GREATEST(a, b) AS m FROM t"
+  ],
+  "postgres": [
+   "SELECT GREATEST(a, b) AS g, GREATEST(a, b) AS m FROM t"
+  ],
+  "snowflake": [
+   "SELECT GREATEST(a, b) AS g, GREATEST_IGNORE_NULLS(a, b) AS m FROM t"
+  ],
+  "bigquery": [
+   "SELECT GREATEST(a, b) AS g, GREATEST(COALESCE(a, b), COALESCE(b, a)) AS m FROM t"
+  ],
+  "mysql": [
+   "SELECT GREATEST(a, b) AS g, GREATEST(COALESCE(a, b), COALESCE(b, a)) AS m FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect GREATEST(a, b) AS g, GREATEST(a, b) AS m"
+  ]
+ },
+ "week_numbers": {
+  "duckdb": [
+   "SELECT EXTRACT(WEEK FROM d) AS w, EXTRACT(WEEK FROM d + 1) AS w2, EXTRACT(WEEK FROM d) AS w3 FROM t"
+  ],
+  "postgres": [
+   "SELECT EXTRACT(WEEK FROM d) AS w, EXTRACT(WEEK FROM d + 1) AS w2, EXTRACT(WEEK FROM d) AS w3 FROM t"
+  ],
+  "snowflake": [
+   "SELECT DATE_PART(WEEK, d) AS w, DATE_PART(WEEKISO, d + 1) AS w2, DATE_PART(WEEKISO, d) AS w3 FROM t"
+  ],
+  "bigquery": [
+   "SELECT EXTRACT(WEEK FROM d) AS w, EXTRACT(ISOWEEK FROM d + 1) AS w2, EXTRACT(ISOWEEK FROM d) AS w3 FROM t"
+  ],
+  "mysql": [
+   "SELECT EXTRACT(WEEK FROM d) AS w, WEEKOFYEAR(d + 1) AS w2, WEEKOFYEAR(d) AS w3 FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect EXTRACT(WEEK FROM d) AS w, EXTRACT(WEEK FROM d + 1) AS w2, EXTRACT(WEEK FROM d) AS w3"
   ]
  },
  "parens_or_and": {
@@ -3541,22 +3701,22 @@
  },
  "days_since_under_contains": {
   "duckdb": [
-   "SELECT * FROM t WHERE DATE_SUB('DAY', d, CURRENT_TIMESTAMP) LIKE '%1%'"
+   "SELECT * FROM t WHERE CAST(DATE_SUB('DAY', d, CURRENT_TIMESTAMP) AS TEXT) LIKE '%1%'"
   ],
   "postgres": [
-   "SELECT * FROM t WHERE CAST(TRUNC(CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(d AS TIMESTAMP)) AS DOUBLE PRECISION) / 86400) AS BIGINT) LIKE '%1%'"
+   "SELECT * FROM t WHERE CAST(CAST(TRUNC(CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(d AS TIMESTAMP)) AS DOUBLE PRECISION) / 86400) AS BIGINT) AS TEXT) LIKE '%1%'"
   ],
   "snowflake": [
-   "SELECT * FROM t WHERE TRUNC(DATEDIFF(SECOND, d, CURRENT_TIMESTAMP()) / 86400) LIKE '%1%'"
+   "SELECT * FROM t WHERE CAST(TRUNC(DATEDIFF(SECOND, d, CURRENT_TIMESTAMP()) / 86400) AS VARCHAR) LIKE '%1%'"
   ],
   "bigquery": [
-   "SELECT * FROM t WHERE DIV(TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), CAST(d AS TIMESTAMP), SECOND), 86400) LIKE '%1%'"
+   "SELECT * FROM t WHERE CAST(DIV(TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), CAST(d AS TIMESTAMP), SECOND), 86400) AS STRING) LIKE '%1%'"
   ],
   "mysql": [
-   "SELECT * FROM t WHERE TIMESTAMPDIFF(DAY, d, CURRENT_TIMESTAMP()) LIKE CAST('%1%' AS BINARY)"
+   "SELECT * FROM t WHERE CAST(TIMESTAMPDIFF(DAY, d, CURRENT_TIMESTAMP()) AS CHAR) LIKE CAST('%1%' AS BINARY)"
   ],
   "asql<-duckdb": [
-   "from t\nwhere DATE_SUB('DAY', d, CURRENT_TIMESTAMP()) LIKE '%1%'"
+   "from t\nwhere DATE_SUB('DAY', d, CURRENT_TIMESTAMP())::TEXT LIKE '%1%'"
   ]
  },
  "def_call_under_contains": {
@@ -9741,22 +9901,22 @@
  },
  "docs:syntax/dates.md#4": {
   "duckdb": [
-   "SELECT name, email, DATE_SUB('DAY', last_login, CURRENT_TIMESTAMP) FROM users WHERE last_login >= CURRENT_TIMESTAMP - INTERVAL '7' DAY"
+   "SELECT name, email, DATE_SUB('DAY', last_login, CURRENT_TIMESTAMP) AS days_since_last_login FROM users WHERE last_login >= CURRENT_TIMESTAMP - INTERVAL '7' DAY"
   ],
   "postgres": [
-   "SELECT name, email, CAST(TRUNC(CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(last_login AS TIMESTAMP)) AS DOUBLE PRECISION) / 86400) AS BIGINT) FROM users WHERE last_login >= CURRENT_TIMESTAMP - INTERVAL '7 DAY'"
+   "SELECT name, email, CAST(TRUNC(CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(last_login AS TIMESTAMP)) AS DOUBLE PRECISION) / 86400) AS BIGINT) AS days_since_last_login FROM users WHERE last_login >= CURRENT_TIMESTAMP - INTERVAL '7 DAY'"
   ],
   "snowflake": [
-   "SELECT name, email, TRUNC(DATEDIFF(SECOND, last_login, CURRENT_TIMESTAMP()) / 86400) FROM users WHERE last_login >= CURRENT_TIMESTAMP() - INTERVAL '7 DAY'"
+   "SELECT name, email, TRUNC(DATEDIFF(SECOND, last_login, CURRENT_TIMESTAMP()) / 86400) AS days_since_last_login FROM users WHERE last_login >= CURRENT_TIMESTAMP() - INTERVAL '7 DAY'"
   ],
   "bigquery": [
-   "SELECT name, email, DIV(TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), CAST(last_login AS TIMESTAMP), SECOND), 86400) FROM users WHERE last_login >= CURRENT_TIMESTAMP() - INTERVAL '7' DAY"
+   "SELECT name, email, DIV(TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), CAST(last_login AS TIMESTAMP), SECOND), 86400) AS days_since_last_login FROM users WHERE last_login >= CURRENT_TIMESTAMP() - INTERVAL '7' DAY"
   ],
   "mysql": [
-   "SELECT name, email, TIMESTAMPDIFF(DAY, last_login, CURRENT_TIMESTAMP()) FROM users WHERE last_login >= CURRENT_TIMESTAMP() - INTERVAL '7' DAY"
+   "SELECT name, email, TIMESTAMPDIFF(DAY, last_login, CURRENT_TIMESTAMP()) AS days_since_last_login FROM users WHERE last_login >= CURRENT_TIMESTAMP() - INTERVAL '7' DAY"
   ],
   "asql<-duckdb": [
-   "from users\nwhere last_login >= CURRENT_TIMESTAMP() - INTERVAL '7' DAY\nselect name, email, DATE_SUB('DAY', last_login, CURRENT_TIMESTAMP())"
+   "from users\nwhere last_login >= CURRENT_TIMESTAMP() - INTERVAL '7' DAY\nselect name, email, DATE_SUB('DAY', last_login, CURRENT_TIMESTAMP()) AS days_since_last_login"
   ]
  },
  "docs:syntax/definitions.md#1": {

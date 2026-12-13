@@ -626,16 +626,15 @@ select sum(amount) over (order by date rows unbounded preceding) as cumulative
 ### Max/Min: `max()`/`min()` over `greatest()`/`least()`
 
 **Preferred**: `max()`, `min()` for multiple values
-**Alternative**: `greatest()`, `least()` (SQL style, also accepted)
+**SQL's own**: `greatest()`, `least()` are passed to the database, whose rule for NULL they follow
 
 ```asql
 -- Preferred
 select max(price1, price2, price3) as highest_price
 select min(start_date, end_date) as earliest_date
 
--- Also works (SQL style)
+-- The database's function: NULL for a NULL argument on MySQL, BigQuery, Snowflake
 select greatest(price1, price2, price3) as highest_price
-select least(start_date, end_date) as earliest_date
 ```
 
 **Rationale**: `max()` and `min()` are more intuitive and consistent with aggregation functions.
@@ -708,7 +707,7 @@ where delivery_date = DATEADD(day, 3, order_date)
 | **FK traversal** | `.owner.name` | Explicit joins | Leverages conventions |
 | **Date literals** | `@2025-01-10` | `"2025-01-10"` | Clearer type |
 | **Window helpers** | `prior()`, `running_sum()` | `LAG()`, `SUM() OVER()` | More concise |
-| **Max/Min** | `max()`, `min()` | `greatest()`, `least()` | More intuitive |
+| **Max/Min** | `max()`, `min()` | `greatest()`, `least()` | Ignore NULL on every database |
 | **Column ops** | `except`, `rename` | Explicit SELECT | More concise |
 | **Date arithmetic** | `+ 7 days` | `DATEADD()`, `INTERVAL` | More readable |
 | **Function shorthand** | `sum_amount` (no alias) / `sum amount` or `sum(amount)` (with alias) | All equivalent | Underscore preferred when not aliasing |

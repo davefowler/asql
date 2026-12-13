@@ -454,17 +454,14 @@ TARGET_NOT_COVERED = DiagnosticDef(
     title="ASQL does not know how the target dialect does this",
     message=(
         "{what} cannot be compiled for {target}: ASQL has an entry for how "
-        "{known} do it, and none for {target}{otherwise}"
+        "{known} do it, and none for {target}"
     ),
-    fix=(
-        "Compile for one of {known}, or write that part so that it needs no "
-        "entry, where the message says how."
-    ),
+    fix="Compile for one of {known}, or write that part in {target}'s own SQL.",
     doc=(
         "What a query means is the same on every database, and the SQL that "
         "gives that meaning is not: one database's `LIKE` ignores case, "
-        "another's date difference counts the boundaries crossed, a third "
-        "rounds a cast where others truncate. For each such construct ASQL "
+        "another's date difference counts the boundaries crossed, a third's "
+        "week number starts on Sunday. For each such construct ASQL "
         "holds a table of how each target dialect does it. A dialect with "
         "no entry gets the form the SQL standard defines, where there is "
         "one (`LIKE ... ESCAPE`, `EXTRACT(MONTH FROM d)`). Where there is "

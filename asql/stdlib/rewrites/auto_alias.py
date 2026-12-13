@@ -101,20 +101,20 @@ def _extract_template_variables(
 
     if ALIAS_FUNC_META in func_call.meta:
         args = [unit_function_arg(func_call), *args]
-    elif args and isinstance(func_call.args.get("this"), exp.Expr):
-        # `coalesce(a, b)`, `greatest(a, b)`: the first argument has a slot
-        # of its own.
-        args = [func_call.this, *args]
-    elif not args and hasattr(func_call, "this") and func_call.this is not None:
-        this_val = func_call.this
-        # Handle DISTINCT modifier (e.g., COUNT(DISTINCT customer_id))
-        if isinstance(this_val, exp.Distinct):
-            is_distinct = True
-            # Get the actual column(s) from inside DISTINCT
-            args = this_val.expressions if this_val.expressions else []
-        else:
-            # Typed date functions like Month, Year store their arg in .this
-            args = [this_val]
+    elif isinstance(func_call.args.get("this"), exp.Distinct):
+        # COUNT(DISTINCT customer_id): the columns inside DISTINCT.
+        is_distinct = True
+        args = func_call.this.expressions
+    else:
+        # Every positional argument, in the order written: sqlglot keeps
+        # the first in `this` (`month(d)`, `coalesce(a, b)`), the second of
+        # two in `expression` (`datediff(e, s, day)`, `nullif(a, b)`).
+        first = [
+            value
+            for value in (func_call.args.get("this"), func_call.args.get("expression"))
+            if isinstance(value, exp.Expr)
+        ]
+        args = [*first, *args]
 
     if args:
         # Handle count(*) case - Star in args
@@ -272,6 +272,10 @@ def _written_function_name(expr: exp.Expr) -> str:
     written = expr.meta.get(ALIAS_FUNC_META)
     if written:
         return str(written)
+    origin = origin_of(expr, "call")
+    if origin is not None:
+        # `days_since(d)` is a DATEDIFF, and was not written as one.
+        return origin.name
     # _should_add_alias admits only Funcs and meta-tagged nodes
     assert isinstance(expr, exp.Func)
     return _get_function_name(expr)
@@ -399,7 +403,8 @@ def auto_alias_names(
 
     Two projections of one SELECT should not get the same name
     (`# users, # orders` are both a count of an `id`): a generated name that
-    another projection also has is rebuilt with the argument's table in it.
+    another projection also has is rebuilt with the argument's table in it,
+    and is not given at all where that does not tell them apart.
     """
     names = [_name(e, settings) for e in expressions]
     written = [
@@ -409,8 +414,25 @@ def auto_alias_names(
         or (isinstance(e, exp.Column) and not isinstance(e.this, exp.Star))
     ]
     taken = Counter([*written, *(name for name in names if name)])
-    return [
+    names = [
         _name(e, settings, qualified=True) or name if name and taken[name] > 1 else name
+        for e, name in zip(expressions, names, strict=True)
+    ]
+    # A name two different columns would still share names neither: a later
+    # step that wrote it could mean either (`coalesce(a, 0), coalesce(a, 1)`
+    # are both `coalesce_a`). The same expression twice is one column.
+    taken = Counter([*written, *(name for name in names if name)])
+    return [
+        None
+        if name
+        and taken[name] > 1
+        and (
+            name in written
+            or any(
+                other == name and e != expressions[at] for at, other in enumerate(names)
+            )
+        )
+        else name
         for e, name in zip(expressions, names, strict=True)
     ]
 
