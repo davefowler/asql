@@ -15,7 +15,7 @@
  *
  * 3. COLUMN DROPDOWNS depend on output_columns from backend
  *    - Each transform should have output_columns populated by the backend
- *    - The backend uses SQLGlot's qualify() with the schema (see app.py enrich_query_with_columns)
+ *    - The backend uses SQLGlot's qualify() with the schema (see app.py with_columns)
  *    - If dropdowns show text inputs instead of selects, check output_columns
  *    - Column input created via createColumnInput() method
  *
@@ -477,37 +477,22 @@ class VisualEditorV2 {
 
     switch (transform.type) {
       case 'where':
-        return `<span class="value-column">${escape(transform.condition || '')}</span>`;
+        return `<span class="value-column">${escape(expressionText(transform.condition))}</span>`;
 
       case 'select':
-        if (transform.columns && transform.columns.length > 0) {
-          const cols = transform.columns.map(c => {
-            const expr = typeof c === 'string' ? c : (c.expression || c.name || '');
-            const alias = typeof c === 'object' && c.name ? ` <span class="value-operator">as</span> ${escape(c.name)}` : '';
-            return `<span class="value-column">${escape(expr)}</span>${alias}`;
-          });
-          return cols.join(', ');
-        }
-        return '';
+      case 'extend':
+        return (transform.columns || []).map(c => `<span class="value-column">${escape(dimensionText(c))}</span>`).join(', ');
 
       case 'group_by':
         const dims = (transform.dimensions || []).map(d => `<span class="value-column">${escape(dimensionText(d))}</span>`);
-        const aggs = (transform.aggregates || []).map(a => {
-          const col = a.column || '*';
-          const alias = a.alias ? ` <span class="value-operator">as</span> ${escape(a.alias)}` : '';
-          if (a.expression) {
-            return `<span class="value-column">${escape(a.expression)}</span>${alias}`;
-          }
-          const distinct = a.distinct ? 'distinct ' : '';
-          return `<span class="value-function">${escape(a.function)}</span>(${distinct}<span class="value-column">${escape(col)}</span>)${alias}`;
-        });
+        const aggs = (transform.aggregates || []).map(a => `<span class="value-column">${escape(dimensionText(a))}</span>`);
         return [...dims, ...aggs].join(', ');
 
       case 'order_by':
         if (transform.expressions && transform.expressions.length > 0) {
           const items = transform.expressions.map(e => {
-            const col = e.column || '';
-            const dir = e.direction === 'desc' ? ' ↓' : ' ↑';
+            const col = expressionText(e);
+            const dir = e && e.direction === 'desc' ? ' ↓' : ' ↑';
             return `<span class="value-column">${escape(col)}</span>${dir}`;
           });
           return items.join(', ');
@@ -515,24 +500,13 @@ class VisualEditorV2 {
         return '';
 
       case 'limit':
-        return `<span class="value-number">${transform.count || ''}</span>${transform.percent ? ' <span class="value-operator">percent</span>' : ''}`;
+        return `<span class="value-number">${escape(expressionText(transform.count))}</span>${transform.percent ? ' <span class="value-operator">percent</span>' : ''}`;
 
       case 'join':
         const joinType = transform.join_type || 'join';
         const joinTable = transform.table || '';
-        const joinOn = transform.on || '';
-        return `<span class="value-operator">${escape(joinType)}</span> <span class="value-column">${escape(joinTable)}</span> <span class="value-operator">on</span> ${escape(joinOn)}`;
-
-      case 'extend':
-        if (transform.columns && transform.columns.length > 0) {
-          const cols = transform.columns.map(c => {
-            const expr = typeof c === 'string' ? c : (c.expression || '');
-            const alias = typeof c === 'object' && c.name ? ` <span class="value-operator">as</span> ${escape(c.name)}` : '';
-            return `${escape(expr)}${alias}`;
-          });
-          return cols.join(', ');
-        }
-        return '';
+        const joinOn = expressionText(transform.on);
+        return `<span class="value-operator">${escape(joinType)}</span> <span class="value-column">${escape(joinTable)}</span>${joinOn ? ` <span class="value-operator">on</span> ${escape(joinOn)}` : ''}`;
 
       default:
         return JSON.stringify(transform).slice(0, 100);
@@ -839,16 +813,16 @@ class VisualEditorV2 {
         transform = { id, type: 'where', condition: `${columnName} = ` };
         break;
       case 'order_asc':
-        transform = { id, type: 'order_by', expressions: [{ column: columnName, direction: 'asc' }] };
+        transform = { id, type: 'order_by', expressions: [{ expression: columnName, direction: 'asc' }] };
         break;
       case 'order_desc':
-        transform = { id, type: 'order_by', expressions: [{ column: columnName, direction: 'desc' }] };
+        transform = { id, type: 'order_by', expressions: [{ expression: columnName, direction: 'desc' }] };
         break;
       case 'group_by':
         transform = { id, type: 'group_by', dimensions: [columnName], aggregates: [] };
         break;
       case 'select':
-        transform = { id, type: 'select', columns: [{ expression: columnName, name: '' }] };
+        transform = { id, type: 'select', columns: [columnName] };
         break;
     }
 
@@ -1183,11 +1157,14 @@ class VisualEditorV2 {
       case 'list':
         container.appendChild(this.renderListWidget(transform, param, pipelineIdx, transformIdx));
         break;
-      case 'aggregate_list':
-        container.appendChild(this.renderAggregateList(transform, param, pipelineIdx, transformIdx));
-        break;
       case 'order_list':
         container.appendChild(this.renderOrderList(transform, param, pipelineIdx, transformIdx));
+        break;
+      case 'pair_list':
+        container.appendChild(this.renderPairList(transform, param));
+        break;
+      case 'checkbox':
+        container.appendChild(this.renderCheckbox(transform, param));
         break;
       case 'table_select':
         container.appendChild(this.renderTableSelect(transform, param, pipelineIdx));
@@ -1317,7 +1294,7 @@ class VisualEditorV2 {
     const isExpressionType = param.type === 'expression[]' ||
                             param.name === 'columns' ||
                             param.name === 'dimensions';
-    const showAlias = param.name === 'columns' && transform.type === 'select';
+    const showAlias = param.type === 'aliased_expression[]';
 
     const container = document.createElement('div');
     container.className = 'expression-list';
@@ -1427,154 +1404,90 @@ class VisualEditorV2 {
   }
 
   /**
-   * Render aggregate list widget
+   * A switch (`percent`, `with ties`, `distinct`): sent only when it is on.
    */
-  renderAggregateList(transform, param, pipelineIdx, transformIdx = 0) {
-    const items = transform[param.name] || [];
-    const aggregates = this.metadata.aggregates || {};
-    const schemaContext = this.getSchemaContext(pipelineIdx, transformIdx);
-
-    const container = document.createElement('div');
-    container.className = 'aggregate-list';
-
-    items.forEach((item, idx) => {
-      const itemEl = this.renderAggregateItem(item, idx, transform, param, pipelineIdx, aggregates, schemaContext);
-      container.appendChild(itemEl);
-    });
-
-    // Add button
-    const addBtn = document.createElement('button');
-    addBtn.className = 'list-add-btn';
-    addBtn.textContent = '+ Add Aggregate';
-    const paramName = param.name;
-    const transformRef = transform;
-    const editorRef = this;
-    addBtn.onclick = function(e) {
-      e.stopPropagation();
-      if (!transformRef[paramName]) {
-        transformRef[paramName] = [];
+  renderCheckbox(transform, param) {
+    const label = document.createElement('label');
+    label.className = 'inline-checkbox';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.dataset.param = param.name;
+    input.checked = transform[param.name] === true;
+    input.addEventListener('change', (e) => {
+      if (e.target.checked) {
+        transform[param.name] = true;
+      } else {
+        delete transform[param.name];
       }
-      transformRef[paramName].push({ function: 'count', column: '', alias: '' });
-      editorRef.renderAll();
-      editorRef.notifyChange();
-    };
-    container.appendChild(addBtn);
-
-    return container;
+      this.notifyChange();
+    });
+    label.appendChild(input);
+    label.appendChild(document.createTextNode(` ${param.label || param.name}`));
+    return label;
   }
 
   /**
-   * Render a single aggregate item
+   * A list of objects with two text fields, named by `param.item`:
+   * `rename` ({column, name}) and `replace` ({column, expression}).
    */
-  renderAggregateItem(item, idx, transform, param, pipelineIdx, aggregates, schemaContext) {
-    const wrapper = document.createElement('div');
-    wrapper.className = `aggregate-item ${item.alias ? 'has-alias' : ''}`;
-    wrapper.dataset.index = idx;
+  renderPairList(transform, param) {
+    const [first, second] = param.item;
+    const items = (transform[param.name] || []).filter(item => item && typeof item === 'object');
+    transform[param.name] = items;
 
-    // Drag handle
-    const handle = document.createElement('span');
-    handle.className = 'expr-drag-handle';
-    handle.innerHTML = '⋮⋮';
-    wrapper.appendChild(handle);
+    const container = document.createElement('div');
+    container.className = 'pair-list';
 
-    // Function select
-    const funcSelect = document.createElement('select');
-    funcSelect.className = 'agg-function';
-
-    Object.entries(aggregates).forEach(([key, info]) => {
-      const opt = document.createElement('option');
-      opt.value = key;
-      opt.textContent = info.label || key;
-      opt.selected = item.function === key;
-      funcSelect.appendChild(opt);
-    });
-
-    funcSelect.addEventListener('change', (e) => {
-      item.function = e.target.value;
-      this.notifyChange();
-    });
-
-    const expr = document.createElement('span');
-    expr.className = 'aggregate-expr';
-    expr.appendChild(funcSelect);
-
-    // Open paren
-    const openParen = document.createElement('span');
-    openParen.className = 'agg-paren';
-    openParen.textContent = '(';
-    expr.appendChild(openParen);
-
-    // Column input with dropdown
-    const columns = schemaContext?.columns || [];
-    const colInput = this.createColumnInput(
-      item.column || (item.function === 'count' ? '*' : ''),
-      item.function === 'count' ? '*' : 'column',
-      columns,
-      (value) => {
-        item.column = value === '*' ? '' : value;
+    items.forEach((item, idx) => {
+      const row = document.createElement('div');
+      row.className = 'pair-item';
+      [first, second].forEach(field => {
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'inline-input';
+        input.dataset.field = field;
+        input.placeholder = field;
+        input.value = item[field] || '';
+        input.addEventListener('input', (e) => {
+          item[field] = e.target.value;
+          this.notifyChange();
+        });
+        row.appendChild(input);
+      });
+      const removeBtn = document.createElement('button');
+      removeBtn.className = 'expr-remove';
+      removeBtn.textContent = '×';
+      removeBtn.addEventListener('click', () => {
+        items.splice(idx, 1);
+        this.renderAll();
         this.notifyChange();
-      }
-    );
-    expr.appendChild(colInput);
-
-    // Close paren
-    const closeParen = document.createElement('span');
-    closeParen.className = 'agg-paren';
-    closeParen.textContent = ')';
-    expr.appendChild(closeParen);
-
-    wrapper.appendChild(expr);
-
-    // Alias
-    const aliasContainer = document.createElement('span');
-    aliasContainer.className = 'agg-alias-container';
-
-    const asToggle = document.createElement('span');
-    asToggle.className = 'agg-as-toggle';
-    asToggle.textContent = 'as';
-    asToggle.addEventListener('click', () => {
-      wrapper.classList.toggle('has-alias');
-      if (!item.alias) {
-        item.alias = `${item.function}_${item.column || 'all'}`;
-      }
-      this.notifyChange();
+      });
+      row.appendChild(removeBtn);
+      container.appendChild(row);
     });
-    aliasContainer.appendChild(asToggle);
 
-    const aliasInput = document.createElement('input');
-    aliasInput.type = 'text';
-    aliasInput.className = 'agg-alias';
-    aliasInput.value = item.alias || '';
-    aliasInput.placeholder = `${item.function}_${item.column || 'all'}`;
-    aliasInput.addEventListener('input', (e) => {
-      item.alias = e.target.value;
-      this.notifyChange();
-    });
-    aliasContainer.appendChild(aliasInput);
-
-    wrapper.appendChild(aliasContainer);
-
-    // Remove button
-    const removeBtn = document.createElement('button');
-    removeBtn.className = 'expr-remove';
-    removeBtn.textContent = '×';
-    removeBtn.addEventListener('click', () => {
-      const items = transform[param.name] || [];
-      items.splice(idx, 1);
-      transform[param.name] = items;
+    const addBtn = document.createElement('button');
+    addBtn.className = 'list-add-btn';
+    addBtn.textContent = '+ Add';
+    addBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      items.push({ [first]: '', [second]: '' });
       this.renderAll();
       this.notifyChange();
     });
-    wrapper.appendChild(removeBtn);
-
-    return wrapper;
+    container.appendChild(addBtn);
+    return container;
   }
 
   /**
    * Render order by list
    */
   renderOrderList(transform, param, pipelineIdx, transformIdx = 0) {
-    const items = transform[param.name] || [];
+    // A key is ASQL text or {expression, direction, nulls}: edited as the object.
+    const items = (transform[param.name] || []).map(item =>
+      typeof item === 'object' && item !== null ? item : { expression: String(item ?? ''), direction: 'asc' }
+    );
+    transform[param.name] = items;
     const schemaContext = this.getSchemaContext(pipelineIdx, transformIdx);
 
     const container = document.createElement('div');
@@ -1590,7 +1503,7 @@ class VisualEditorV2 {
     addBtn.className = 'list-add-btn';
     addBtn.textContent = '+ Add';
     addBtn.addEventListener('click', () => {
-      items.push({ column: '', direction: 'asc' });
+      items.push({ expression: '', direction: 'asc' });
       transform[param.name] = items;
       this.renderAll();
       this.notifyChange();
@@ -1617,11 +1530,11 @@ class VisualEditorV2 {
     // Column input with dropdown
     const columns = schemaContext?.columns || [];
     const colInput = this.createColumnInput(
-      item.column || '',
+      item.expression || '',
       'column',
       columns,
       (value) => {
-        item.column = value;
+        item.expression = value;
         this.notifyChange();
       }
     );
@@ -1917,6 +1830,9 @@ class VisualEditorV2 {
       schema.parameters.forEach(param => {
         if (param.default !== undefined) {
           transform[param.name] = param.default;
+        } else if (param.widget === 'dropdown' && param.options?.length) {
+          // What the dropdown shows as chosen
+          transform[param.name] = param.options[0].value;
         } else if (param.widget?.includes('list')) {
           transform[param.name] = [];
         }
@@ -2078,7 +1994,45 @@ class VisualEditorV2 {
    * Get current query data
    */
   getQuery() {
-    return this.pipelines.length === 1 ? this.pipelines[0] : this.pipelines;
+    return this.pipelines.map(pipeline => ({
+      ...pipeline,
+      transforms: (pipeline.transforms || [])
+        .map(transform => this.filled(transform))
+        .filter(Boolean)
+    }));
+  }
+
+  /**
+   * A step as it is sent: without the fields and list items still empty,
+   * or null while a field its form requires is. A step being filled in is
+   * the editor's until then; the server refuses a step without an operand.
+   */
+  filled(transform) {
+    const parameters = this.schemas[transform.type]?.parameters;
+    if (!parameters) return transform;
+    const blank = (value) => value === undefined || value === null || value === false ||
+      (typeof value === 'string' && !value.trim());
+    const emptyItem = (item, param) => {
+      if (item && typeof item === 'object') {
+        return (param.item || ['expression']).some(field => blank(item[field]));
+      }
+      return blank(item);
+    };
+    const sent = { ...transform };
+    for (const param of parameters) {
+      let value = sent[param.name];
+      if (Array.isArray(value)) {
+        value = value.filter(item => !emptyItem(item, param));
+        if (!value.length) value = undefined;
+      }
+      if (blank(value)) {
+        delete sent[param.name];
+        if (param.required) return null;
+      } else {
+        sent[param.name] = value;
+      }
+    }
+    return sent;
   }
 
   /**
@@ -2153,7 +2107,7 @@ class VisualEditorV2 {
    */
   async getASQL() {
     try {
-      const queryData = this.pipelines.length > 1 ? this.pipelines : this.pipelines[0];
+      const queryData = this.getQuery();
 
       const response = await fetch('/api/visual/compile', {
         method: 'POST',

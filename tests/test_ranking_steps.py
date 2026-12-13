@@ -62,3 +62,26 @@ def test_ranking_step_refuses_a_direction_given_twice(step: str) -> None:
     with pytest.raises(ASQLSyntaxError, match="ERR-ORDER-DIRECTION-TWICE") as raised:
         transpile(f"from orders {step}")
     assert "-order_date" in str(raised.value) or "-amount" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "from orders rank where rank.a = 1",
+        "from orders rank",
+        "from orders dense rank where x = 1",
+        "from orders number",
+    ],
+)
+def test_a_ranking_word_without_by_is_a_coded_error(query: str) -> None:
+    # Not a step (no `by` follows), and not a crash in one.
+    from asql.errors import ASQLSyntaxError
+
+    with pytest.raises(ASQLSyntaxError, match=r"error\[ERR-"):
+        transpile(query)
+
+
+def test_a_table_named_rank_is_still_a_table() -> None:
+    assert transpile("from rank where rank.a = 1") == (
+        "SELECT * FROM rank WHERE rank.a = 1"
+    )

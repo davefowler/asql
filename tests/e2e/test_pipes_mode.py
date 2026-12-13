@@ -72,15 +72,6 @@ SELECT * FROM step3 ORDER BY total DESC""",
 }
 
 
-@pytest.fixture
-def playground_page(page: Page, server_url: str):
-    """Navigate to the playground and wait for it to load."""
-    page.goto(server_url)
-    # Wait for the playground to initialize
-    page.wait_for_selector("#from-dialect", timeout=10000)
-    return page
-
-
 class TestPipesStyleToggle:
     """Tests for the pipes style toggle button functionality."""
 
@@ -244,6 +235,37 @@ LIMIT 10"""
             "#output-visual-editor-container .pipe-step-type"
         )
         expect(step_types.first).to_be_visible()
+
+    def test_steps_show_their_operands(self, playground_page: Page):
+        """A step's fields are ASQL text, or an expression with its name or
+        its direction: each is shown, and none breaks the page."""
+        errors: list[str] = []
+        playground_page.on("pageerror", lambda error: errors.append(str(error)))
+        playground_page.select_option("#from-dialect", "postgres")
+        playground_page.select_option("#to-dialect", "visual-asql")
+        playground_page.wait_for_timeout(300)
+        playground_page.locator("#output-visual-view-btn").click()
+        playground_page.wait_for_timeout(300)
+
+        input_editor = playground_page.locator("#input-editor .CodeMirror")
+        input_editor.click()
+        playground_page.keyboard.press("Control+A")
+        playground_page.keyboard.type(
+            "SELECT country, SUM(amount) AS total FROM orders "
+            "JOIN users ON orders.user_id = users.id "
+            "GROUP BY country ORDER BY total DESC LIMIT 10"
+        )
+        playground_page.wait_for_timeout(1000)
+        playground_page.locator("#output-pipes-style-btn").click()
+        playground_page.locator("#output-visual-view-btn").click()
+        playground_page.wait_for_timeout(500)
+
+        node = playground_page.locator("#output-visual-editor-container .pipe-node")
+        expect(node).to_contain_text("orders.user_id = users.id")
+        expect(node).to_contain_text("SUM(amount) as total")
+        expect(node).to_contain_text("total")
+        expect(node).to_contain_text("10")
+        assert not errors, errors
 
 
 class TestPipesWithCTEs:

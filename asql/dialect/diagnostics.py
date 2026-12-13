@@ -1,5 +1,5 @@
 """What the skeleton itself reports: the parser of `asql/dialect/parser.py`
-and `staging.py`, and the writers (`generator.py`, `reads_back.py`).
+and `staging.py`, and the writer (`generator.py`).
 
 Declared here because this package raises them and imports nothing of the
 standard library. The standard library lists them with its own
@@ -36,6 +36,18 @@ MISSING_EXPRESSION = skeleton.diagnostic(
         "`where` with no condition, `select` with no columns, `a ??` with "
         "nothing to fall back to, `on` followed directly by the next step. "
         "The position is where the value should have started."
+    ),
+)
+
+MISSING_NUMBER = skeleton.diagnostic(
+    "ERR-MISSING-NUMBER",
+    title="A number is missing",
+    message="Expected a number after `{after}`",
+    fix="Write a number after `{after}`, for example `{after} 10`.",
+    doc=(
+        "`limit`, `offset` and `sample` take a literal number. They were "
+        "followed by something else, or by nothing. The depth in "
+        "`recurse(column, depth)` is a whole number."
     ),
 )
 
@@ -399,79 +411,16 @@ SQL_SAFE_FUNCTION = skeleton.diagnostic(
     ),
 )
 
-STEP_NOT_WRITTEN = skeleton.diagnostic(
-    "ERR-STEP-NOT-WRITTEN",
-    title="A step that does not say how it is written back",
-    message="Cannot write the step `{step}` back: {why}",
-    fix=(
-        "In the query: put `{step}` in a stage of its own (`stash as "
-        "<name>` before it and a new `from <name>`, and the same after it "
-        "when a later step adds to what it wrote), and call no `def` in "
-        "it. In the plugin: give the step a `print` hook where it is "
-        "registered (`plugin.step(..., print=...)`), which writes it from "
-        "the query as it stands."
-    ),
-    doc=(
-        "Printing a query as ASQL, or as the visual editor's JSON, writes "
-        "each step the way its registration says. A step registered without "
-        "a `print` hook is written as the text it was parsed from, and that "
-        "holds only while the text says all the step did. It does not when "
-        "the step added to a clause another step wrote, when a later step "
-        "changed what it built, when the step came out of a `def` or calls "
-        "one in its operands (the text without the `def` says something "
-        "else; a call to a plugin's `def` whose body is the one step is "
-        "written as the call), or when it closed the stage before it and "
-        "its text cannot be put where that stage ends. What is written is "
-        "also read again and compared with the query: a step that changed "
-        "a clause another step wrote on the spot, or added a CTE, leaves "
-        "text that reads as another query. Writing the step's text all the "
-        "same would print a query that reads differently, so the conversion "
-        "stops."
-    ),
-)
-
 STEP_PRINT_HOOK = skeleton.diagnostic(
     "ERR-STEP-PRINT-HOOK",
     title="A step's print hook that does not write the step",
     message="Cannot write the query back with the step `{step}`: {why}",
-    fix=(
-        "In the plugin: make the `print` hook of `{step}` write the clause "
-        "as it stands in the query (every condition of a WHERE, not only "
-        "its own), and return None where the clause is not the step's. In "
-        "the query: put `{step}` in a stage of its own (`stash as <name>` "
-        "before it and a new `from <name>`)."
-    ),
+    fix="In the plugin: make the `print` hook of `{step}` return the step as text.",
     doc=(
-        "A query written as ASQL, or as the visual editor's JSON, is read "
-        "again before it is returned, and has to read as the query that was "
-        "written. With a plugin's step in it, it did not: the step's `print` "
-        "hook wrote text that parses to something else or returned no text "
-        "at all, or a step changed a clause another step wrote in a way no "
-        "hook writes. The text would be another query, so the conversion "
-        "stops."
-    ),
-)
-
-STEP_NOT_VERIFIED = skeleton.diagnostic(
-    "ERR-STEP-NOT-VERIFIED",
-    title="A plugin step whose text could not be checked",
-    message=(
-        "The query with the step `{step}` cannot be checked to read back "
-        "as itself: {why}"
-    ),
-    fix=(
-        "Write the query without the step, as the clauses it stands for, "
-        "or keep it in SQL and do not write it as ASQL. Nothing here says the "
-        "step's `print` hook is wrong: what the query holds beside the step "
-        "has no ASQL the step's text could be compared with."
-    ),
-    doc=(
-        "A query a plugin's step ran for is read again after it is written, "
-        "and where it does not read back as itself the text with the step "
-        "is compared with the same query written as plain clauses. Here "
-        "that second text could not be read (a DISTINCT ON, for one, has no "
-        "plain clause), or it reads as another query than the one written, "
-        "so nothing says whether the step is written right. The text is "
-        "not handed over unchecked."
+        "A step is written back, as ASQL or from the visual JSON, by the "
+        "`print` of its registration: a function of the step's operands that "
+        "returns its text. Here it returned no text, or a line that is "
+        "empty: the query would be written without the step, so the "
+        "conversion stops."
     ),
 )

@@ -18,6 +18,7 @@ const asqlGlobals = {
   createAccordionDataRow: "readonly",
   createAccordionStepHeader: "readonly",
   dimensionText: "readonly",
+  expressionText: "readonly",
   generateFakeData: "readonly",
   getTransformLabel: "readonly",
   module: "readonly",

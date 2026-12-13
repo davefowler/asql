@@ -545,9 +545,11 @@ def test_duckdb_date_sub_reads_as_whole_units(
     con: duckdb.DuckDBPyConnection, unit: str
 ) -> None:
     text = _to_asql("duckdb", f"date_sub('{unit}', s, e)")
-    # In ASQL the call is the whole-unit difference, and prints as one.
-    again = sqlglot.transpile(text, read="asql", write="asql")[0]
-    assert f"DATEDIFF(e, s, {unit.upper().removesuffix('S')})" in again
+    # In ASQL the call is the whole-unit difference: the SQL of `datediff`.
+    call = f"date_sub('{unit}', s, e)"
+    assert call in text
+    whole = text.replace(call, f"datediff(e, s, {unit.upper().removesuffix('S')})")
+    assert asql.transpile(text, write="duckdb") == asql.transpile(whole, write="duckdb")
     assert _round_trip(con, "duckdb", f"date_sub('{unit}', s, e)") == _run(
         con, f"SELECT date_sub('{unit}', s, e) FROM t ORDER BY i"
     )

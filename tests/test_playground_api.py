@@ -273,14 +273,18 @@ class TestSettingsSchema:
 # V19: visual endpoints, errors, dead endpoints
 # =============================================================================
 
-EXCEPT_QUERY = {
-    "from": {"table": "users"},
-    "transforms": [{"type": "except", "columns": ["email"]}],
-}
-WEEK_QUERY = {
-    "from": {"table": "orders"},
-    "transforms": [{"type": "raw", "asql": "select week(created_at) as w"}],
-}
+EXCEPT_QUERY = [
+    {
+        "from": {"table": "users"},
+        "transforms": [{"type": "except", "columns": ["email"]}],
+    }
+]
+WEEK_QUERY = [
+    {
+        "from": {"table": "orders"},
+        "transforms": [{"type": "raw", "asql": "select week(created_at) as w"}],
+    }
+]
 
 
 class TestVisualEndpointsUseSchemaAndSettings:
@@ -335,7 +339,7 @@ class TestVisualEndpointsUseSchemaAndSettings:
         )
         assert data["success"] is True, data
         assert data["query"][0]["from"]["output_columns"] == [
-            {"name": "x", "type": "INT", "source": "things"}
+            {"name": "x", "type": "INT", "table": "things"}
         ]
 
     def test_parse_sql_types_columns_from_the_playground_schema(self) -> None:
@@ -345,7 +349,7 @@ class TestVisualEndpointsUseSchemaAndSettings:
         )
         assert data["success"] is True, data
         columns = data["query"][0]["from"]["output_columns"]
-        assert {"name": "email", "type": "VARCHAR", "source": "users"} in columns
+        assert {"name": "email", "type": "VARCHAR", "table": "users"} in columns
 
 
 class TestErrors:
@@ -360,10 +364,12 @@ class TestErrors:
             (
                 "/api/visual/transpile",
                 {
-                    "query": {
-                        "from": {"table": "users"},
-                        "transforms": [{"type": "where", "condition": "((("}],
-                    }
+                    "query": [
+                        {
+                            "from": {"table": "users"},
+                            "transforms": [{"type": "where", "condition": "((("}],
+                        }
+                    ]
                 },
             ),
         ],
@@ -378,7 +384,7 @@ class TestErrors:
     def test_asql_errors_are_user_errors(self) -> None:
         data = post(
             "/api/visual/transpile",
-            {"query": {"from": {"table": "users"}, "transforms": [{"type": "nope"}]}},
+            {"query": [{"from": {"table": "users"}, "transforms": [{"type": "nope"}]}]},
         )
         assert data["success"] is False
         assert "nope" in data["error"]
@@ -393,12 +399,12 @@ class TestErrors:
             ("/api/compile", {"asql": "from users", "dialect": "duckdb"}, "asql"),
             (
                 "/api/visual/transpile",
-                {"query": {"from": {"table": "users"}, "transforms": []}},
+                {"query": [{"from": {"table": "users"}, "transforms": []}]},
                 "json_to_asql",
             ),
             (
                 "/api/visual/compile",
-                {"query": {"from": {"table": "users"}, "transforms": []}},
+                {"query": [{"from": {"table": "users"}, "transforms": []}]},
                 "json_to_asql",
             ),
         ],
@@ -543,31 +549,30 @@ class TestEveryEndpointSendsTheDiagnostic:
             ),
             (
                 "/api/visual/parse-sql",
-                {"sql": "SELECT * REPLACE (a + 1 AS a) FROM t", "dialect": "duckdb"},
-                "ERR-STAR-MODIFIER",
-            ),
-            (
-                "/api/visual/parse-sql",
                 {"sql": "SELECT (((", "dialect": "duckdb"},
                 "ERR-SYNTAX",
             ),
             (
                 "/api/visual/compile",
                 {
-                    "query": {
-                        "from": {"table": "users"},
-                        "transforms": [{"type": "cohort"}],
-                    }
+                    "query": [
+                        {
+                            "from": {"table": "users"},
+                            "transforms": [{"type": "cohort"}],
+                        }
+                    ]
                 },
                 "ERR-JSON-UNKNOWN-TYPE",
             ),
             (
                 "/api/visual/transpile",
                 {
-                    "query": {
-                        "from": {"table": "users"},
-                        "transforms": [{"type": "raw", "asql": "limit"}],
-                    }
+                    "query": [
+                        {
+                            "from": {"table": "users"},
+                            "transforms": [{"type": "raw", "asql": "limit"}],
+                        }
+                    ]
                 },
                 "ERR-MISSING-NUMBER",
             ),
@@ -585,12 +590,14 @@ class TestEveryEndpointSendsTheDiagnostic:
         data = post(
             "/api/visual/transpile",
             {
-                "query": {
-                    "from": {"table": "mystery"},
-                    "transforms": [
-                        {"type": "raw", "asql": "where seen_at >= 7 days ago"}
-                    ],
-                },
+                "query": [
+                    {
+                        "from": {"table": "mystery"},
+                        "transforms": [
+                            {"type": "raw", "asql": "where seen_at >= 7 days ago"}
+                        ],
+                    }
+                ],
                 "target_dialect": "bigquery",
             },
         )
@@ -599,7 +606,7 @@ class TestEveryEndpointSendsTheDiagnostic:
         assert warning["code"] == "WARN-RELATIVE-DATE-TYPE-UNKNOWN"
 
     def test_visual_transpile_has_no_diagnostics_key_without_warnings(self) -> None:
-        data = post("/api/visual/transpile", {"query": {"from": {"table": "users"}}})
+        data = post("/api/visual/transpile", {"query": [{"from": {"table": "users"}}]})
         assert data["success"] is True
         assert "diagnostics" not in data
 
@@ -655,7 +662,7 @@ class TestJsonSourceMessage:
         ],
     )
     def test_no_source_says_what_from_is(self, pipeline: t.Any, says: str) -> None:
-        data = post("/api/visual/compile", {"query": {**pipeline, "x": 1}})
+        data = post("/api/visual/compile", {"query": [{**pipeline, "x": 1}]})
         assert data["diagnostic"]["code"] == "ERR-JSON-NO-SOURCE"
         assert says in data["diagnostic"]["message"]
 

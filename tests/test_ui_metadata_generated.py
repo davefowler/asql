@@ -78,9 +78,14 @@ class TestWhatTheRegistryGives:
         steps = {step["keyword"]: step for step in DESCRIBED["steps"]}
         transforms = ui_schema.get_schema()["transforms"]
         for keyword, step in steps.items():
-            entry = transforms[keyword.replace(" ", "_")]
-            assert entry["keywords"] == [keyword.upper()]
-            assert entry["description"] == step["doc"], keyword
+            # By its transform type, which `left` and `cross` share with `join`.
+            (entry,) = [
+                entry
+                for entry in transforms.values()
+                if keyword.upper() in entry["keywords"]
+            ]
+            if entry["keywords"][0] == keyword.upper():
+                assert entry["description"] == step["doc"], keyword
             assert entry["category"] != ui_schema.PLUGIN_CATEGORY, keyword
 
     def test_a_word_operator_is_described_by_its_registration(self):

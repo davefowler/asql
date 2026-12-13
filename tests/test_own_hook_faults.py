@@ -15,6 +15,7 @@ import json
 import typing as t
 
 import pytest
+import sqlglot
 from sqlglot import exp
 
 import asql
@@ -189,7 +190,7 @@ class TestABrokenHookOfTheStandardLibrary:
 def _theirs() -> Plugin:
     plugin = Plugin("acme")
     plugin.rewrite("boom_pass", stage="compile")(_boom)
-    plugin.step("boom_step", reads_output=False)(_boom)
+    plugin.step("boom_step", writes=())(_boom)
     plugin.function("boom_fn")(_boom)
     return plugin
 
@@ -219,55 +220,66 @@ def test_a_plugins_pass_that_raises_is_still_the_plugins() -> None:
 def _where_step(**hooks: t.Any) -> Plugin:
     plugin = Plugin("acme")
 
-    @plugin.step("recent", **hooks)
-    def recent(p: t.Any, query: exp.Select) -> exp.Select:
+    @plugin.step("recent", writes=("where",), **hooks)
+    def recent(lowering: t.Any, query: exp.Select) -> exp.Select:
         return query.where(exp.column("fresh"), copy=False)
 
     return plugin
 
 
 class TestHooksThatWriteAStepBack:
-    """`recognise`, `to_json` and `starts_with` are called through the same
-    check as `parse`: each of these fails if its call is made bare."""
+    """`recognise`, `print` and `starts_with` are called through the same
+    check as `parse`: each of these fails if its call is made bare.
 
-    def test_recognise_that_raises_when_asql_is_written(self) -> None:
-        plugin = _where_step(
-            slot="where", recognise=_boom, print=lambda stage, node, w: "recent"
-        )
+    `recognise` is asked of a query that has no record of its steps (SQL
+    here): one read from ASQL is written from the record."""
+
+    SQL = "SELECT * FROM orders WHERE fresh"
+
+    @pytest.mark.parametrize("writer", [asql.ASQL, asql.VisualASQL])
+    def test_recognise_that_raises(self, writer: t.Any) -> None:
+        plugin = _where_step(slot="where", recognise=_boom)
         with pytest.raises(ASQLCompilationError) as raised:
-            asql.transpile("from orders recent", write="asql", plugins=[plugin])
+            sqlglot.transpile(
+                self.SQL, read="duckdb", write=writer.with_plugins([plugin])
+            )
         assert raised.value.code == RAISED
         assert "`recognise` hook of the step `recent`" in str(raised.value)
         assert isinstance(raised.value.__cause__, KeyError)
 
-    def test_recognise_that_raises_when_the_json_is_written(self) -> None:
-        plugin = _where_step(
-            slot="where", recognise=_boom, print=lambda stage, node, w: "recent"
-        )
-        with pytest.raises(ASQLCompilationError) as raised:
-            asql.transpile("from orders recent", write="visual_asql", plugins=[plugin])
-        assert raised.value.code == RAISED
-        assert "`recognise` hook" in str(raised.value)
+    def test_recognise_is_not_asked_of_a_query_read_from_asql(self) -> None:
+        plugin = _where_step(slot="where", recognise=_boom)
+        query = "from orders recent"
+        (written,) = asql.transpile(query, write="asql", plugins=[plugin])
+        assert written.split() == query.split()
 
-    def test_to_json_that_raises(self) -> None:
-        plugin = _where_step(
-            recognise=lambda stage, node: stage.written_as("where", "recent"),
-            print=lambda stage, node, w: "recent",
-            json="recent",
-            to_json=_boom,
-            from_json=lambda transform, r: "recent",
+    def test_print_that_raises(self) -> None:
+        plugin = _where_step(print=_boom)
+        with pytest.raises(ASQLCompilationError) as raised:
+            asql.transpile("from orders recent", write="asql", plugins=[plugin])
+        assert raised.value.code == RAISED
+        assert "`print` hook of the step `recent`" in str(raised.value)
+        assert isinstance(raised.value.__cause__, KeyError)
+
+    def test_print_that_raises_when_the_json_is_read(self) -> None:
+        # The JSON holds the operands; `print` writes them when it is read.
+        plugin = _where_step(print=_boom)
+        (written,) = asql.transpile(
+            "from orders recent", write="visual_asql", plugins=[plugin]
         )
         with pytest.raises(ASQLCompilationError) as raised:
-            asql.transpile("from orders recent", write="visual_asql", plugins=[plugin])
+            asql.transpile(written, read="visual_asql", plugins=[plugin])
         assert raised.value.code == RAISED
-        assert "`to_json` hook of the step `recent`" in str(raised.value)
-        assert isinstance(raised.value.__cause__, KeyError)
+        assert "`print` hook of the step `recent`" in str(raised.value)
 
     def test_starts_with_that_raises(self) -> None:
         plugin = Plugin("acme")
-        plugin.step("tail", starts_with=_boom, reads_output=False)(
-            lambda p, query: query.limit(p._parse_number(), copy=False)
-        )
+        plugin.step(
+            "tail",
+            parse=lambda p: p._parse_number(),
+            starts_with=_boom,
+            writes=("limit",),
+        )(lambda lowering, query, n: query.limit(n, copy=False))
         with pytest.raises(ASQLCompilationError) as raised:
             # After a function word, `tail` is its column unless the check
             # says the step starts there.

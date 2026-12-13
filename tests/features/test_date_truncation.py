@@ -568,7 +568,7 @@ def test_week_sunday_spine_with_where_bounds() -> None:
     ]
 
 
-def test_visual_json_renders_unit_functions_as_function_nodes() -> None:
+def test_visual_json_spells_unit_functions_as_written() -> None:
     out = json.loads(
         sqlglot.transpile(
             "from orders where week_sunday(created_at) >= @2025-01-01 "
@@ -579,10 +579,6 @@ def test_visual_json_renders_unit_functions_as_function_nodes() -> None:
     )
     steps = out[0]["transforms"]
     where = next(step for step in steps if step["type"] == "where")["condition"]
-    assert where["left"] == {
-        "type": "function",
-        "name": "week_sunday",
-        "args": [{"type": "column", "name": "created_at"}],
-    }
+    assert where.startswith("week_sunday(created_at) >= ")
     select = next(step for step in steps if step["type"] == "select")
     assert select["columns"][0]["expression"] == "week_sunday(created_at)"

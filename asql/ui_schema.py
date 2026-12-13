@@ -113,7 +113,14 @@ def build_schema(registry: Registry) -> dict[str, Any]:
     for step in registry.steps.values():
         if not step.listed or (step.token is not None and not step.doc):
             continue  # a symbol spelling of a listed step (`&`, `*`)
-        name = step.keyword.lower().replace(" ", "_")
+        # A step is a form by the type of its transform in the visual JSON
+        # (`left` and `&?` are `join`); one kept as its text has no form.
+        name = step.json
+        if name is None:
+            continue
+        if name in transforms:
+            transforms[name]["keywords"].append(step.keyword)
+            continue
         transforms[name] = {
             "keywords": [step.keyword],
             "label": step.keyword.capitalize(),

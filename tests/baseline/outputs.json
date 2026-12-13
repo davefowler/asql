@@ -3024,7 +3024,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from orders\nselect MIN(created_at) AS min_d, MAX(created_at) AS max_d stash as bounds\n\nfrom bounds\ncross join GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(created_at)\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_created_at, SUM(amount) AS s"
+   "from orders\nselect MIN(created_at) AS min_d, MAX(created_at) AS max_d stash as bounds /* Date spine for month(created_at) - range from data MIN to MAX */\n\nfrom bounds\ncross join GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(created_at)\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_created_at, SUM(amount) AS s"
   ]
  },
  "pivot": {
@@ -3104,7 +3104,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from orders\n& customers on orders.customer_id = customers.id\nselect orders.*, customers.* stash as __tmp1\n\nfrom (from __tmp1\nselect region, status) PIVOT(# AS num FOR status IN ('pending', 'shipped'))"
+   "from orders\n& customers on orders.customer_id = customers.id\nselect orders.*, customers.* stash as __tmp1\n\nfrom (from __tmp1\nselect region, status) PIVOT(COUNT(*) AS num FOR status IN ('pending', 'shipped'))"
   ]
  },
  "pivot_after_limit": {
@@ -3120,7 +3120,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from orders\norder by -amount\nlimit 10 stash as __tmp1\n\nfrom (from __tmp1\nselect customer_id, status) PIVOT(# AS num FOR status IN ('pending', 'shipped'))"
+   "from orders\norder by -amount\nlimit 10 stash as __tmp1\n\nfrom (from __tmp1\nselect customer_id, status) PIVOT(COUNT(*) AS num FOR status IN ('pending', 'shipped'))"
   ]
  },
  "pivot_then_steps": {
@@ -3136,7 +3136,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from (from orders\nselect customer_id, status) PIVOT(# AS num FOR status IN ('pending', 'shipped')) stash as __tmp1\n\nfrom __tmp1\nwhere pending_num > 0\nselect customer_id"
+   "from (from orders\nselect customer_id, status) PIVOT(COUNT(*) AS num FOR status IN ('pending', 'shipped')) stash as __tmp1\n\nfrom __tmp1\nwhere pending_num > 0\nselect customer_id"
   ]
  },
  "pivot_parenthesized_source": {
@@ -3152,7 +3152,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from (from (from orders\n& customers on orders.customer_id = customers.id\nselect customers.region, orders.status) AS _pivoted\nselect region, status) PIVOT(# AS num FOR status IN ('pending', 'shipped'))"
+   "from (from (from orders\n& customers on orders.customer_id = customers.id\nselect customers.region, orders.status) AS _pivoted\nselect region, status) PIVOT(COUNT(*) AS num FOR status IN ('pending', 'shipped'))"
   ]
  },
  "unpivot_after_where": {
@@ -3961,7 +3961,9 @@
   "mysql": [
    "SELECT * FROM t LIMIT 10 PERCENT"
   ],
-  "asql<-duckdb": "ERROR ASQLCompilationError"
+  "asql<-duckdb": [
+   "from t\nlimit 10 percent"
+  ]
  },
  "limit_percent_sql": {
   "duckdb": [
@@ -3979,7 +3981,9 @@
   "mysql": [
    "SELECT * FROM t LIMIT 10 PERCENT"
   ],
-  "asql<-duckdb": "ERROR ASQLCompilationError"
+  "asql<-duckdb": [
+   "from t\nlimit 10 percent"
+  ]
  },
  "fetch_with_ties": {
   "duckdb": [
@@ -4114,7 +4118,7 @@
    "SELECT k, GROUP_CONCAT(a ORDER BY b SEPARATOR ',') AS s FROM t GROUP BY k"
   ],
   "asql<-duckdb": [
-   "from t\ngroup by k\nselect k, GROUP_CONCAT(a ORDER BY b, ',') AS s"
+   "from t\ngroup by k\nselect k, STRING_AGG(a, ',' ORDER BY b) AS s"
   ]
  },
  "string_agg_forms": {
@@ -4134,7 +4138,7 @@
    "SELECT GROUP_CONCAT(a SEPARATOR ',') AS s, GROUP_CONCAT(a SEPARATOR ',') AS s3, GROUP_CONCAT(DISTINCT a ORDER BY a SEPARATOR ',') AS s2 FROM t"
   ],
   "asql<-duckdb": [
-   "from t\nselect GROUP_CONCAT(a, ',') AS s, GROUP_CONCAT(a, ',') AS s3, GROUP_CONCAT(DISTINCT a ORDER BY a, ',') AS s2"
+   "from t\nselect STRING_AGG(a, ',') AS s, STRING_AGG(a, ',') AS s3, STRING_AGG(DISTINCT a, ',' ORDER BY a) AS s2"
   ]
  },
  "double_negative": {
@@ -4524,7 +4528,7 @@
    "/* header */ SELECT region, SUM(amount) AS total FROM orders /* source */ INNER JOIN customers ON orders.cid = customers.id /* join */ WHERE amount > 10 /* filter */ AND status = 'x' /* two\nlines */ GROUP BY region HAVING SUM(amount) > 5 /* having */ ORDER BY total /* order */ DESC LIMIT 10 /* limit */"
   ],
   "asql<-duckdb": [
-   "/* header */\nfrom /* source */\norders\n& customers on orders.cid = /* join */\ncustomers.id\nwhere amount > /* filter */\n10 AND status = /* two\nlines */\n'x'\ngroup by region\nhaving total > /* having */\n5\nselect region, SUM(amount) AS total\norder by -/* order */\ntotal\nlimit /* limit */\n10"
+   "/* header */\nfrom orders /* source */\n& customers on orders.cid = customers.id /* join */\nwhere amount > 10 AND status = 'x' /* filter */ /* two\nlines */\ngroup by region\nhaving total > 5 /* having */\nselect region, SUM(amount) AS total\norder by -total /* order */\nlimit 10 /* limit */"
   ]
  },
  "per_after_join": {
@@ -4725,6 +4729,26 @@
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from t\nselect * EXCEPT (a, c), a + 1 AS c stash as _alias0_0\n\nfrom _alias0_0\nselect *, c AS z stash as _alias0_1\n\nfrom _alias0_1"
+  ]
+ },
+ "arg_min_outside_group": {
+  "duckdb": [
+   "SELECT customer_id, FIRST_VALUE(id) OVER (ORDER BY d ASC) AS first, FIRST_VALUE(id) OVER (ORDER BY d DESC) AS last FROM orders"
+  ],
+  "postgres": [
+   "SELECT customer_id, FIRST_VALUE(id) OVER (ORDER BY d ASC) AS first, FIRST_VALUE(id) OVER (ORDER BY d DESC NULLS LAST) AS last FROM orders"
+  ],
+  "snowflake": [
+   "SELECT customer_id, FIRST_VALUE(id) OVER (ORDER BY d ASC) AS first, FIRST_VALUE(id) OVER (ORDER BY d DESC NULLS LAST) AS last FROM orders"
+  ],
+  "bigquery": [
+   "SELECT customer_id, FIRST_VALUE(id) OVER (ORDER BY d IS NULL, d ASC) AS first, FIRST_VALUE(id) OVER (ORDER BY d DESC) AS last FROM orders"
+  ],
+  "mysql": [
+   "SELECT customer_id, FIRST_VALUE(id) OVER (ORDER BY CASE WHEN d IS NULL THEN 1 ELSE 0 END, d ASC) AS first, FIRST_VALUE(id) OVER (ORDER BY d DESC) AS last FROM orders"
+  ],
+  "asql<-duckdb": [
+   "from orders\nselect customer_id, FIRST_VALUE(id) OVER (ORDER BY d nulls last) AS first, FIRST_VALUE(id) OVER (ORDER BY -d) AS last"
   ]
  },
  "sql_replace_twice_reading": {
@@ -5658,7 +5682,7 @@
    "/* ASQL queries read top-to-bottom like a pipeline */ /* Each line transforms the data from the previous step */ SELECT region, SUM(amount) AS sum_amount, COUNT(*) AS order_count, AVG(amount) AS avg_amount FROM orders /* Start with a table (not SELECT) */ WHERE status = 'completed' AND amount > 100 /* AND combines conditions */ AND NOT customer_id IS NULL /* NULL checking */ AND created_at >= /* @ prefix for date literals */ DATE('2024-01-01') AND created_at < /* Natural relative dates */ CURRENT_TIMESTAMP() - INTERVAL '30' DAY GROUP BY region ORDER BY sum_amount /* - prefix for descending */ DESC LIMIT 10 /* Top 10 regions */"
   ],
   "asql<-duckdb": [
-   "/* ASQL queries read top-to-bottom like a pipeline */ /* Each line transforms the data from the previous step */\nfrom /* Start with a table (not SELECT) */\norders\nwhere status = 'completed' AND amount > /* AND combines conditions */\n100 AND NOT customer_id IS /* NULL checking */\nNULL AND created_at /* @ prefix for date literals */\n>= '2024-01-01'::DATE AND created_at /* Natural relative dates */\n< CURRENT_TIMESTAMP() - INTERVAL '30' DAY\ngroup by region\nselect region,\n    SUM(amount) AS sum_amount,\n    # AS order_count,\n    AVG(amount) AS avg_amount\norder by -/* - prefix for descending */\nsum_amount\nlimit /* Top 10 regions */\n10"
+   "/* ASQL queries read top-to-bottom like a pipeline */ /* Each line transforms the data from the previous step */\nfrom orders /* Start with a table (not SELECT) */\nwhere status = 'completed' AND amount > 100 AND NOT customer_id IS NULL AND created_at >= '2024-01-01'::DATE AND created_at < CURRENT_TIMESTAMP() - INTERVAL '30' DAY /* AND combines conditions */ /* NULL checking */ /* @ prefix for date literals */ /* Natural relative dates */\ngroup by region\nselect region,\n    SUM(amount) AS sum_amount,\n    # AS order_count,\n    AVG(amount) AS avg_amount\norder by -sum_amount /* - prefix for descending */\nlimit 10 /* Top 10 regions */"
   ]
  },
  "playground:pipe:Join with Aggregation": {
@@ -5718,7 +5742,7 @@
    "/* Filtering patterns beyond basic comparisons */ SELECT * FROM users WHERE status = 'active' OR status = 'pending' /* OR for alternatives */ AND email LIKE CAST('%@gmail.com%' AS BINARY) AND name LIKE CAST('J%' AS BINARY) AND age BETWEEN 18 AND 65 /* BETWEEN for ranges */ AND country IN ('US', 'UK', 'CA') /* IN for multiple values */ AND created_at >= /* @ prefix for dates */ DATE('2023-01-01') AND last_login >= /* Natural language dates */ CURRENT_TIMESTAMP() - INTERVAL '7' DAY ORDER BY created_at LIMIT 100"
   ],
   "asql<-duckdb": [
-   "/* Filtering patterns beyond basic comparisons */\nfrom users\nwhere status = 'active' OR status = /* OR for alternatives */\n'pending' AND email LIKE '%@gmail.com%' AND name LIKE 'J%' AND age BETWEEN 18 AND /* BETWEEN for ranges */\n65 AND /* IN for multiple values */\ncountry IN ('US', 'UK', 'CA') AND created_at /* @ prefix for dates */\n>= '2023-01-01'::DATE AND last_login /* Natural language dates */\n>= CURRENT_TIMESTAMP() - INTERVAL '7' DAY\norder by created_at\nlimit 100"
+   "/* Filtering patterns beyond basic comparisons */\nfrom users\nwhere status = 'active' OR status = 'pending' AND email LIKE '%@gmail.com%' AND name LIKE 'J%' AND age BETWEEN 18 AND 65 AND country IN ('US', 'UK', 'CA') AND created_at >= '2023-01-01'::DATE AND last_login >= CURRENT_TIMESTAMP() - INTERVAL '7' DAY /* OR for alternatives */ /* BETWEEN for ranges */ /* IN for multiple values */ /* @ prefix for dates */ /* Natural language dates */\norder by created_at\nlimit 100"
   ]
  },
  "playground:pipe:Date Grouping": {
@@ -5758,7 +5782,7 @@
    "WITH country_counts AS (/* stash as creates CTEs mid-pipeline */ SELECT country, COUNT(*) AS user_count FROM users WHERE signup_date >= DATE('2023-01-01') GROUP BY country) SELECT * FROM country_counts ORDER BY user_count /* Pipeline continues with the CTE */ DESC"
   ],
   "asql<-duckdb": [
-   "from users\nwhere signup_date >= '2023-01-01'::DATE\ngroup by country\nselect country, # AS user_count stash as country_counts\n\nfrom country_counts\norder by -/* Pipeline continues with the CTE */\nuser_count"
+   "from users\nwhere signup_date >= '2023-01-01'::DATE\ngroup by country\nselect country, # AS user_count stash as country_counts\n\nfrom country_counts\norder by -user_count /* Pipeline continues with the CTE */"
   ]
  },
  "playground:pipe:Chained Joins": {
@@ -5818,7 +5842,7 @@
    "/* Cohort analysis: track users over time since they signed up */ /* Alias reuse lets you reference 'cohort' in the same GROUP BY */ SELECT STR_TO_DATE(CONCAT(YEAR(users.signup_date), ' ', MONTH(users.signup_date), ' 1'), '%Y %c %e') AS cohort, TIMESTAMPDIFF(MONTH, users.signup_date, events.event_date) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id /* Join to get signup_date */ GROUP BY cohort, period ORDER BY cohort, period"
   ],
   "asql<-duckdb": [
-   "/* Cohort analysis: track users over time since they signed up */ /* Alias reuse lets you reference 'cohort' in the same GROUP BY */\nfrom events\n& users on events.user_id = /* Join to get signup_date */\nusers.id\ngroup by cohort, period\nselect month(users.signup_date) AS cohort, (DATEDIFF(month(events.event_date), month(users.signup_date), MONTH) - CASE WHEN events.event_date > users.signup_date AND DATEDIFF(events.event_date::TIMESTAMPNTZ, month(events.event_date::TIMESTAMPNTZ), MICROSECOND) < DATEDIFF(users.signup_date::TIMESTAMPNTZ, month(users.signup_date::TIMESTAMPNTZ), MICROSECOND) THEN 1 WHEN events.event_date < users.signup_date AND DATEDIFF(events.event_date::TIMESTAMPNTZ, month(events.event_date::TIMESTAMPNTZ), MICROSECOND) > DATEDIFF(users.signup_date::TIMESTAMPNTZ, month(users.signup_date::TIMESTAMPNTZ), MICROSECOND) THEN -1 ELSE 0 END) AS period, COUNT(DISTINCT user_id) AS active\norder by cohort, period"
+   "/* Cohort analysis: track users over time since they signed up */ /* Alias reuse lets you reference 'cohort' in the same GROUP BY */\nfrom events\n& users on events.user_id = users.id /* Join to get signup_date */\ngroup by cohort, period\nselect month(users.signup_date) AS cohort, (DATEDIFF(month(events.event_date), month(users.signup_date), MONTH) - CASE WHEN events.event_date > users.signup_date AND DATEDIFF(events.event_date::TIMESTAMPNTZ, month(events.event_date::TIMESTAMPNTZ), MICROSECOND) < DATEDIFF(users.signup_date::TIMESTAMPNTZ, month(users.signup_date::TIMESTAMPNTZ), MICROSECOND) THEN 1 WHEN events.event_date < users.signup_date AND DATEDIFF(events.event_date::TIMESTAMPNTZ, month(events.event_date::TIMESTAMPNTZ), MICROSECOND) > DATEDIFF(users.signup_date::TIMESTAMPNTZ, month(users.signup_date::TIMESTAMPNTZ), MICROSECOND) THEN -1 ELSE 0 END) AS period, COUNT(DISTINCT user_id) AS active\norder by cohort, period"
   ]
  },
  "playground:cohort:Revenue Cohort with Running Total": {
@@ -5878,7 +5902,7 @@
    "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */ SELECT users.channel /* Segment dimension */, STR_TO_DATE(CONCAT(YEAR(users.signup_date), ' ', MONTH(users.signup_date), ' 1'), '%Y %c %e') AS cohort, TIMESTAMPDIFF(MONTH, users.signup_date, events.event_date) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel /* Segment dimension */, cohort, period ORDER BY channel, cohort, period"
   ],
   "asql<-duckdb": [
-   "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */\nfrom events\n& users on events.user_id = users.id\ngroup by /* Segment dimension */\nusers.channel, cohort, period\nselect /* Segment dimension */\nusers.channel,\n    month(users.signup_date) AS cohort,\n    (DATEDIFF(month(events.event_date), month(users.signup_date), MONTH) - CASE WHEN events.event_date > users.signup_date AND DATEDIFF(events.event_date::TIMESTAMPNTZ, month(events.event_date::TIMESTAMPNTZ), MICROSECOND) < DATEDIFF(users.signup_date::TIMESTAMPNTZ, month(users.signup_date::TIMESTAMPNTZ), MICROSECOND) THEN 1 WHEN events.event_date < users.signup_date AND DATEDIFF(events.event_date::TIMESTAMPNTZ, month(events.event_date::TIMESTAMPNTZ), MICROSECOND) > DATEDIFF(users.signup_date::TIMESTAMPNTZ, month(users.signup_date::TIMESTAMPNTZ), MICROSECOND) THEN -1 ELSE 0 END) AS period,\n    COUNT(DISTINCT user_id) AS active\norder by channel, cohort, period"
+   "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */\nfrom events\n& users on events.user_id = users.id\ngroup by users.channel, cohort, period /* Segment dimension */\nselect users.channel,\n    month(users.signup_date) AS cohort,\n    (DATEDIFF(month(events.event_date), month(users.signup_date), MONTH) - CASE WHEN events.event_date > users.signup_date AND DATEDIFF(events.event_date::TIMESTAMPNTZ, month(events.event_date::TIMESTAMPNTZ), MICROSECOND) < DATEDIFF(users.signup_date::TIMESTAMPNTZ, month(users.signup_date::TIMESTAMPNTZ), MICROSECOND) THEN 1 WHEN events.event_date < users.signup_date AND DATEDIFF(events.event_date::TIMESTAMPNTZ, month(events.event_date::TIMESTAMPNTZ), MICROSECOND) > DATEDIFF(users.signup_date::TIMESTAMPNTZ, month(users.signup_date::TIMESTAMPNTZ), MICROSECOND) THEN -1 ELSE 0 END) AS period,\n    COUNT(DISTINCT user_id) AS active /* Segment dimension */\norder by channel, cohort, period"
   ]
  },
  "playground:sampling:Random Sample": {
@@ -6186,7 +6210,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from orders\nwhere created_at >= '2024-01-01'::DATE\nselect MIN(created_at) AS min_d, MAX(created_at) AS max_d stash as bounds\n\nfrom bounds\ncross join GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? (from orders\nselect *, 1 AS __asql_row) AS orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(created_at) AND created_at >= '2024-01-01'::DATE\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_created_at, SUM(amount) AS sum_amount, COUNT(orders.__asql_row) AS order_count"
+   "from orders\nwhere created_at >= '2024-01-01'::DATE\nselect MIN(created_at) AS min_d, MAX(created_at) AS max_d stash as bounds /* Date spine for month(created_at) - range from data MIN to MAX */\n\nfrom bounds\ncross join GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine /* spine by creates gap-filling for time series */ /* Ensures ALL months appear, even those with no data */\n\nfrom spine_col_0_spine\n&? (from orders\nselect *, 1 AS __asql_row) AS orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(created_at) AND created_at >= '2024-01-01'::DATE\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_created_at, SUM(amount) AS sum_amount, COUNT(orders.__asql_row) AS order_count"
   ]
  },
  "playground:spine:Spine with Multiple Dimensions": {
@@ -6204,7 +6228,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from orders\nwhere created_at >= '2024-01-01'::DATE\nselect MIN(created_at) AS min_d, MAX(created_at) AS max_d stash as bounds\n\nfrom bounds\ncross join GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? (from orders\nselect *, 1 AS __asql_row) AS orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(created_at) AND created_at >= '2024-01-01'::DATE\ngroup by spine_col_0_spine.spine_col_0_key, region\nselect spine_col_0_spine.spine_col_0_key AS month_created_at,\n    region,\n    SUM(amount) AS sum_amount,\n    COUNT(orders.__asql_row) AS order_count\norder by month_created_at, region"
+   "from orders\nwhere created_at >= '2024-01-01'::DATE\nselect MIN(created_at) AS min_d, MAX(created_at) AS max_d stash as bounds /* Date spine for month(created_at) - range from data MIN to MAX */\n\nfrom bounds\ncross join GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine /* Combine spine() with regular GROUP BY columns */ /* spine() marks the column for gap-filling */\n\nfrom spine_col_0_spine\n&? (from orders\nselect *, 1 AS __asql_row) AS orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(created_at) AND created_at >= '2024-01-01'::DATE\ngroup by spine_col_0_spine.spine_col_0_key, region\nselect spine_col_0_spine.spine_col_0_key AS month_created_at,\n    region,\n    SUM(amount) AS sum_amount,\n    COUNT(orders.__asql_row) AS order_count\norder by month_created_at, region"
   ]
  },
  "playground:spine:Weekly Spine": {
@@ -6222,7 +6246,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from transactions\nwhere transaction_date >= '2024-01-01'::DATE\nselect MIN(transaction_date) AS min_d, MAX(transaction_date) AS max_d stash as bounds\n\nfrom bounds\ncross join GENERATE_SERIES(week_monday(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' WEEK) AS t(d)\nselect week_monday(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? (from transactions\nselect *, 1 AS __asql_row) AS transactions on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM week_monday(transaction_date) AND transaction_date >= '2024-01-01'::DATE\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS week_transaction_date, SUM(amount) AS weekly_revenue, COUNT(transactions.__asql_row) AS transaction_count\norder by week_transaction_date"
+   "from transactions\nwhere transaction_date >= '2024-01-01'::DATE\nselect MIN(transaction_date) AS min_d, MAX(transaction_date) AS max_d stash as bounds /* Date spine for week(transaction_date) - range from data MIN to MAX */\n\nfrom bounds\ncross join GENERATE_SERIES(week_monday(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' WEEK) AS t(d)\nselect week_monday(d) AS spine_col_0_key stash as spine_col_0_spine /* Use week() for weekly time series */ /* All weeks in the date range will appear */\n\nfrom spine_col_0_spine\n&? (from transactions\nselect *, 1 AS __asql_row) AS transactions on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM week_monday(transaction_date) AND transaction_date >= '2024-01-01'::DATE\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS week_transaction_date, SUM(amount) AS weekly_revenue, COUNT(transactions.__asql_row) AS transaction_count\norder by week_transaction_date"
   ]
  },
  "playground:spine:Spine with Filters": {
@@ -6240,7 +6264,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from GENERATE_SERIES(month('2024-01-01'::DATE::DATE)::DATE, '2024-06-30'::DATE::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? sales on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(sale_date) AND (sale_date BETWEEN '2024-01-01'::DATE AND '2024-06-30'::DATE AND region = 'North America')\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_sale_date, SUM(revenue) AS sum_revenue, AVG(order_value) AS avg_order_value"
+   "from GENERATE_SERIES(month('2024-01-01'::DATE::DATE)::DATE, '2024-06-30'::DATE::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine /* WHERE clauses help determine spine range */ /* Spine fills gaps within the filtered date range */\n\nfrom spine_col_0_spine\n&? sales on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(sale_date) AND (sale_date BETWEEN '2024-01-01'::DATE AND '2024-06-30'::DATE AND region = 'North America')\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_sale_date, SUM(revenue) AS sum_revenue, AVG(order_value) AS avg_order_value"
   ]
  },
  "playground:syntax_styles:Aggregate Shorthand Styles": {
@@ -6362,7 +6386,7 @@
   ],
   "asql<-duckdb": [
    "/* Single = is the preferred style (SQL standard) */\nfrom users\nwhere status = 'active'",
-   "/* Double == also works (familiar to programmers) */\nfrom users\nwhere status = /* Both produce the same SQL output */\n'active'"
+   "/* Double == also works (familiar to programmers) */\nfrom users\nwhere status = 'active' /* Both produce the same SQL output */"
   ]
  },
  "playground:syntax_styles:Null Coalesce Styles": {
@@ -6426,7 +6450,7 @@
   "asql<-duckdb": [
    "/* Minus prefix - preferred style, cleaner */\nfrom users\ngroup by country\nselect country, # AS total\norder by -total",
    "/* DESC suffix also works (SQL style) */\nfrom users\ngroup by country\nselect country, # AS total\norder by -total",
-   "/* Mix in multi-column sorts */\nfrom users\norder by -created_at, /* Newest first, then alphabetical */\nname"
+   "/* Mix in multi-column sorts */\nfrom users\norder by -created_at, name /* Newest first, then alphabetical */"
   ]
  },
  "playground:syntax_styles:Conditional Styles": {
@@ -6540,7 +6564,7 @@
    "/* SQL style WITH ... AS also works */ WITH active_users AS (SELECT * FROM users WHERE status = 'active') SELECT country, COUNT(*) AS total FROM active_users GROUP BY country"
   ],
   "asql<-duckdb": [
-   "from /* ASQL style: stash as creates inline CTEs */\nusers\nwhere status = 'active'\ngroup by country\nselect country, # AS total stash as by_country\n\nfrom by_country\norder by -total",
+   "from users /* ASQL style: stash as creates inline CTEs */\nwhere status = 'active'\ngroup by country\nselect country, # AS total stash as by_country\n\nfrom by_country\norder by -total",
    "",
    "/* SQL style WITH ... AS also works */\nfrom users\nwhere status = 'active' stash as active_users\n\nfrom active_users\ngroup by country\nselect country, # AS total"
   ]
@@ -6618,7 +6642,7 @@
    "SELECT *, MD5(CONCAT(COALESCE(CAST(user_id AS CHAR), ''), '||', COALESCE(CAST(order_id AS CHAR), ''))) AS order_key FROM orders"
   ],
   "asql<-duckdb": [
-   "from orders\nselect *, MD5(user_id::TEXT ?? '' || '||' || order_id::TEXT ?? '') AS order_key"
+   "from orders\nselect *, MD5((user_id::TEXT ?? '') || '||' || (order_id::TEXT ?? '')) AS order_key"
   ]
  },
  "docs:coming-from/dbt.md#3": {
@@ -6722,7 +6746,7 @@
    "SELECT *, MD5(CONCAT(COALESCE(CAST(user_id AS CHAR), ''), '||', COALESCE(CAST(order_id AS CHAR), ''))) AS order_key FROM orders"
   ],
   "asql<-duckdb": [
-   "from orders\nselect *, MD5(user_id::TEXT ?? '' || '||' || order_id::TEXT ?? '') AS order_key"
+   "from orders\nselect *, MD5((user_id::TEXT ?? '') || '||' || (order_id::TEXT ?? '')) AS order_key"
   ]
  },
  "docs:coming-from/dbt.md#9": {
@@ -7098,7 +7122,7 @@
    "SELECT region, SUM(amount) /* Auto-alias: sum_amount */ AS sum_amount, AVG(amount) /* Auto-alias: avg_amount */ AS avg_amount, COUNT(*) /* Auto-alias: num */ AS num FROM orders GROUP BY region ORDER BY sum_amount /* Just works! */ DESC"
   ],
   "asql<-duckdb": [
-   "from orders\ngroup by region\nselect region,\n    /* Auto-alias: sum_amount */\nSUM(amount) AS sum_amount,\n    /* Auto-alias: avg_amount */\nAVG(amount) AS avg_amount,\n    /* Auto-alias: num */\n# AS num\norder by -/* Just works! */\nsum_amount"
+   "from orders\ngroup by region\nselect region,\n    SUM(amount) AS sum_amount,\n    AVG(amount) AS avg_amount,\n    # AS num /* Auto-alias: sum_amount */ /* Auto-alias: avg_amount */ /* Auto-alias: num */\norder by -sum_amount /* Just works! */"
   ]
  },
  "docs:concepts/conventions.md#1": {
@@ -7138,7 +7162,7 @@
    "SELECT region, SUM(revenue) /* sum(revenue) */ AS sum_revenue, AVG(price) /* avg(price) */ AS avg_price, COUNT(*) AS transactions FROM sales GROUP BY region"
   ],
   "asql<-duckdb": [
-   "from sales\ngroup by region\nselect region,\n    /* sum(revenue) */\nSUM(revenue) AS sum_revenue,\n    /* avg(price) */\nAVG(price) AS avg_price,\n    # AS transactions"
+   "from sales\ngroup by region\nselect region,\n    SUM(revenue) AS sum_revenue,\n    AVG(price) AS avg_price,\n    # AS transactions /* sum(revenue) */ /* avg(price) */"
   ]
  },
  "docs:concepts/conventions.md#3": {
@@ -7176,7 +7200,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from orders\nselect MIN(order_date) AS min_d, MAX(order_date) AS max_d stash as bounds\n\nfrom bounds\ncross join GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(order_date)\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_order_date, SUM(amount) ?? 0 AS revenue"
+   "from orders\nselect MIN(order_date) AS min_d, MAX(order_date) AS max_d stash as bounds /* Date spine for month(order_date) - range from data MIN to MAX */\n\nfrom bounds\ncross join GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(order_date)\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_order_date, SUM(amount) ?? 0 AS revenue"
   ]
  },
  "docs:concepts/guaranteed-groups.md#2": {
@@ -7194,7 +7218,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from orders\nselect MIN(order_date) AS min_d, MAX(order_date) AS max_d stash as bounds\n\nfrom bounds\ncross join GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? (from orders\nselect *, 1 AS __asql_row) AS orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(order_date)\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_order_date,\n    SUM(amount) ?? 0 AS revenue,\n    COUNT(orders.__asql_row) ?? 0 AS orders,\n    AVG(amount) AS avg_order"
+   "from orders\nselect MIN(order_date) AS min_d, MAX(order_date) AS max_d stash as bounds /* Date spine for month(order_date) - range from data MIN to MAX */\n\nfrom bounds\ncross join GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? (from orders\nselect *, 1 AS __asql_row) AS orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(order_date)\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_order_date,\n    SUM(amount) ?? 0 AS revenue,\n    COUNT(orders.__asql_row) ?? 0 AS orders,\n    AVG(amount) AS avg_order"
   ]
  },
  "docs:concepts/guaranteed-groups.md#3": {
@@ -7212,7 +7236,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from sales\nwhere EXTRACT(YEAR FROM sale_date) = 2024\nselect distinct region AS spine_col_0_key stash as spine_col_0_spine\n\nfrom sales\nwhere EXTRACT(YEAR FROM sale_date) = 2024\nselect MIN(sale_date) AS min_d, MAX(sale_date) AS max_d stash as bounds\n\nfrom bounds\ncross join GENERATE_SERIES(quarter(min_d::DATE)::DATE, max_d::DATE, INTERVAL '3' MONTHS) AS t(d)\nselect quarter(d) AS quarter_key stash as quarter_spine\n\nfrom spine_col_0_spine\ncross join quarter_spine\n&? sales on (spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM region AND quarter_spine.quarter_key IS NOT DISTINCT FROM quarter(sale_date)) AND EXTRACT(YEAR FROM sale_date) = 2024\ngroup by spine_col_0_spine.spine_col_0_key, quarter\nselect spine_col_0_spine.spine_col_0_key AS region, quarter_spine.quarter_key AS quarter, SUM(amount) ?? 0 AS revenue\norder by spine_col_0_spine.spine_col_0_key, quarter"
+   "from sales\nwhere EXTRACT(YEAR FROM sale_date) = 2024\nselect distinct region AS spine_col_0_key stash as spine_col_0_spine\n\nfrom sales\nwhere EXTRACT(YEAR FROM sale_date) = 2024\nselect MIN(sale_date) AS min_d, MAX(sale_date) AS max_d stash as bounds /* Date spine for quarter(sale_date) - range from data MIN to MAX */\n\nfrom bounds\ncross join GENERATE_SERIES(quarter(min_d::DATE)::DATE, max_d::DATE, INTERVAL '3' MONTHS) AS t(d)\nselect quarter(d) AS quarter_key stash as quarter_spine\n\nfrom spine_col_0_spine\ncross join quarter_spine\n&? sales on (spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM region AND quarter_spine.quarter_key IS NOT DISTINCT FROM quarter(sale_date)) AND EXTRACT(YEAR FROM sale_date) = 2024\ngroup by spine_col_0_spine.spine_col_0_key, quarter\nselect spine_col_0_spine.spine_col_0_key AS region, quarter_spine.quarter_key AS quarter, SUM(amount) ?? 0 AS revenue\norder by spine_col_0_spine.spine_col_0_key, quarter"
   ]
  },
  "docs:concepts/pipe-semantics.md#1": {
@@ -7232,7 +7256,7 @@
    "WITH __tmp1 AS (SELECT region, SUM(amount) AS revenue FROM sales /* 1st: start here */ WHERE EXTRACT(YEAR FROM sale_date) = 2024 /* 2nd: filter */ GROUP BY region) SELECT * FROM __tmp1 WHERE revenue > 1000 /* 4th: filter (HAVING) */ ORDER BY revenue /* 5th: sort */ DESC LIMIT 10 /* 6th: limit */"
   ],
   "asql<-duckdb": [
-   "from /* 1st: start here */\nsales\nwhere EXTRACT(YEAR FROM sale_date) = /* 2nd: filter */\n2024\ngroup by region\nselect region, SUM(amount) AS revenue stash as __tmp1\n\nfrom __tmp1\nwhere revenue > /* 4th: filter (HAVING) */\n1000\norder by -/* 5th: sort */\nrevenue\nlimit /* 6th: limit */\n10"
+   "from sales /* 1st: start here */\nwhere EXTRACT(YEAR FROM sale_date) = 2024 /* 2nd: filter */\ngroup by region\nselect region, SUM(amount) AS revenue stash as __tmp1\n\nfrom __tmp1\nwhere revenue > 1000 /* 4th: filter (HAVING) */\norder by -revenue /* 5th: sort */\nlimit 10 /* 6th: limit */"
   ]
  },
  "docs:concepts/pipe-semantics.md#2": {
@@ -7252,7 +7276,7 @@
    "SELECT customer_id, SUM(amount) AS total FROM orders /* See all orders */ WHERE status = 'completed' /* Only completed */ GROUP BY customer_id ORDER BY total /* Sort by total */ DESC LIMIT 100 /* Top 100 */"
   ],
   "asql<-duckdb": [
-   "from /* See all orders */\norders\nwhere status = /* Only completed */\n'completed'\ngroup by customer_id\nselect customer_id, SUM(amount) AS total\norder by -/* Sort by total */\ntotal\nlimit /* Top 100 */\n100"
+   "from orders /* See all orders */\nwhere status = 'completed' /* Only completed */\ngroup by customer_id\nselect customer_id, SUM(amount) AS total\norder by -total /* Sort by total */\nlimit 100 /* Top 100 */"
   ]
  },
  "docs:concepts/pipe-semantics.md#3": {
@@ -7312,7 +7336,7 @@
    "SELECT * FROM orders /* Implicitly: SELECT * FROM orders */"
   ],
   "asql<-duckdb": [
-   "from /* Implicitly: SELECT * FROM orders */\norders"
+   "from orders /* Implicitly: SELECT * FROM orders */"
   ]
  },
  "docs:concepts/pipe-semantics.md#6": {
@@ -8308,7 +8332,7 @@
    "WITH __tmp1 AS (SELECT STR_TO_DATE(CONCAT(YEAR(customers.first_order_date), ' ', MONTH(customers.first_order_date), ' 1'), '%Y %c %e') AS cohort, TIMESTAMPDIFF(MONTH, customers.first_order_date, orders.order_date) AS period, SUM(total) AS revenue, COUNT(DISTINCT orders.customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period), _alias0_0 AS (SELECT *, FIRST_VALUE(customers) OVER (PARTITION BY cohort ORDER BY period) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY cohort, period ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) / cohort_size AS ltv FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort, period"
   ],
   "asql<-duckdb": [
-   "from orders\n& customers on orders.customer_id = customers.id\ngroup by cohort, period\nselect month(customers.first_order_date) AS cohort,\n    (DATEDIFF(month(orders.order_date), month(customers.first_order_date), MONTH) - CASE WHEN orders.order_date > customers.first_order_date AND DATEDIFF(orders.order_date::TIMESTAMPNTZ, month(orders.order_date::TIMESTAMPNTZ), MICROSECOND) < DATEDIFF(customers.first_order_date::TIMESTAMPNTZ, month(customers.first_order_date::TIMESTAMPNTZ), MICROSECOND) THEN 1 WHEN orders.order_date < customers.first_order_date AND DATEDIFF(orders.order_date::TIMESTAMPNTZ, month(orders.order_date::TIMESTAMPNTZ), MICROSECOND) > DATEDIFF(customers.first_order_date::TIMESTAMPNTZ, month(customers.first_order_date::TIMESTAMPNTZ), MICROSECOND) THEN -1 ELSE 0 END) AS period,\n    SUM(total) AS revenue,\n    COUNT(DISTINCT orders.customer_id) AS customers stash as __tmp1\n\nfrom __tmp1\nselect *, FIRST_VALUE(customers) OVER (PARTITION BY cohort ORDER BY period) AS cohort_size, SUM(revenue) OVER (PARTITION BY cohort ORDER BY cohort, period ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) ?? 0 / cohort_size AS ltv\norder by cohort, period"
+   "from orders\n& customers on orders.customer_id = customers.id\ngroup by cohort, period\nselect month(customers.first_order_date) AS cohort,\n    (DATEDIFF(month(orders.order_date), month(customers.first_order_date), MONTH) - CASE WHEN orders.order_date > customers.first_order_date AND DATEDIFF(orders.order_date::TIMESTAMPNTZ, month(orders.order_date::TIMESTAMPNTZ), MICROSECOND) < DATEDIFF(customers.first_order_date::TIMESTAMPNTZ, month(customers.first_order_date::TIMESTAMPNTZ), MICROSECOND) THEN 1 WHEN orders.order_date < customers.first_order_date AND DATEDIFF(orders.order_date::TIMESTAMPNTZ, month(orders.order_date::TIMESTAMPNTZ), MICROSECOND) > DATEDIFF(customers.first_order_date::TIMESTAMPNTZ, month(customers.first_order_date::TIMESTAMPNTZ), MICROSECOND) THEN -1 ELSE 0 END) AS period,\n    SUM(total) AS revenue,\n    COUNT(DISTINCT orders.customer_id) AS customers stash as __tmp1\n\nfrom __tmp1\nselect *, FIRST_VALUE(customers) OVER (PARTITION BY cohort ORDER BY period) AS cohort_size, (SUM(revenue) OVER (PARTITION BY cohort ORDER BY cohort, period ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) ?? 0) / cohort_size AS ltv\norder by cohort, period"
   ]
  },
  "docs:examples.md#38": {
@@ -8426,7 +8450,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from orders\nselect MIN(order_date) AS min_d, MAX(order_date) AS max_d stash as bounds\n\nfrom bounds\ncross join GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(order_date)\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_order_date, SUM(amount) AS revenue stash as __tmp1\n\nfrom __tmp1\nwhere revenue > 0"
+   "from orders\nselect MIN(order_date) AS min_d, MAX(order_date) AS max_d stash as bounds /* Date spine for month(order_date) - range from data MIN to MAX */\n\nfrom bounds\ncross join GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(order_date)\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_order_date, SUM(amount) AS revenue stash as __tmp1\n\nfrom __tmp1\nwhere revenue > 0"
   ]
  },
  "docs:group_by.md#5": {
@@ -8728,7 +8752,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from orders\nselect MIN(order_date) AS min_d, MAX(order_date) AS max_d stash as bounds\n\nfrom bounds\ncross join GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(order_date)\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_order_date, SUM(amount) ?? 0 AS revenue"
+   "from orders\nselect MIN(order_date) AS min_d, MAX(order_date) AS max_d stash as bounds /* Date spine for month(order_date) - range from data MIN to MAX */\n\nfrom bounds\ncross join GENERATE_SERIES(month(min_d::DATE)::DATE, max_d::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine\n\nfrom spine_col_0_spine\n&? orders on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(order_date)\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_order_date, SUM(amount) ?? 0 AS revenue"
   ]
  },
  "docs:index.md#15": {
@@ -8928,7 +8952,7 @@
    "SELECT * FROM orders ORDER BY amount DESC, created_at /* Order by amount DESC, then created_at ASC */"
   ],
   "asql<-duckdb": [
-   "from orders\norder by -amount, /* Order by amount DESC, then created_at ASC */\ncreated_at"
+   "from orders\norder by -amount, created_at /* Order by amount DESC, then created_at ASC */"
   ]
  },
  "docs:quick_start.md#10": {
@@ -9576,7 +9600,7 @@
    "SELECT region, SUM(amount) /* \u2192 column: sum_amount */ AS sum_amount, AVG(price) /* \u2192 column: avg_price */ AS avg_price, COUNT(*) /* \u2192 column: num */ AS num FROM sales GROUP BY region ORDER BY sum_amount /* Reference the auto-generated alias! */ DESC"
   ],
   "asql<-duckdb": [
-   "from sales\ngroup by region\nselect region,\n    /* \u2192 column: sum_amount */\nSUM(amount) AS sum_amount,\n    /* \u2192 column: avg_price */\nAVG(price) AS avg_price,\n    /* \u2192 column: num */\n# AS num\norder by -/* Reference the auto-generated alias! */\nsum_amount"
+   "from sales\ngroup by region\nselect region,\n    SUM(amount) AS sum_amount,\n    AVG(price) AS avg_price,\n    # AS num /* \u2192 column: sum_amount */ /* \u2192 column: avg_price */ /* \u2192 column: num */\norder by -sum_amount /* Reference the auto-generated alias! */"
   ]
  },
  "docs:syntax/aggregations.md#7": {
@@ -10096,7 +10120,7 @@
    "/* This is a single-line comment */ SELECT * FROM users WHERE is_active /* inline comment */ /* This is a\n   multi-line comment */"
   ],
   "asql<-duckdb": [
-   "/* This is a single-line comment */\nfrom users\nwhere /* inline comment */ /* This is a\n   multi-line comment */\nis_active"
+   "/* This is a single-line comment */\nfrom users\nwhere is_active /* inline comment */ /* This is a\n   multi-line comment */"
   ]
  },
  "docs:syntax/joins.md#1": {
@@ -10640,7 +10664,7 @@
    "/* Number orders per customer (most recent = 1) */ SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date /* Adds column: row_num */ DESC) AS row_num FROM orders"
   ],
   "asql<-duckdb": [
-   "/* Number orders per customer (most recent = 1) */\nfrom orders\nselect *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY -/* Adds column: row_num */\norder_date) AS row_num"
+   "/* Number orders per customer (most recent = 1) */\nfrom orders\nselect *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY -order_date) AS row_num /* Adds column: row_num */"
   ]
  },
  "docs:syntax/window-functions.md#2": {

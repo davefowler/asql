@@ -32,7 +32,7 @@ from asql import (
     stdlib as stdlib,
 )
 from asql.config import ASQLConfig, CompileSettings, StyleConfig
-from asql.core import Context, Diagnostic, DiagnosticDef, Plugin
+from asql.core import Context, Diagnostic, DiagnosticDef, Operands, Plugin
 from asql.dialect import ASQL
 from asql.expressions import Spine
 from asql.transpile import CompileResult, compile, transpile, transpile_one
@@ -56,6 +56,7 @@ __all__ = [
     "CompileSettings",
     # Plugins
     "Plugin",
+    "Operands",
     "Context",
     "Diagnostic",
     "DiagnosticDef",
