@@ -17,13 +17,11 @@ plugin = Plugin("asql.settings")
 # inside a query). The output dialect is `transpile(write=...)`.
 plugin.setting(
     "extend_dialect",
-    inline=False,
     annotation="str | None",
     description="The SQL dialect whose syntax is accepted inside ASQL queries",
 )
 plugin.setting(
     "schema",
-    inline=False,
     annotation="asql.schema.Schema | None",
     description="Tables, columns and relationships, for join inference and column operators",
 )
@@ -32,7 +30,6 @@ plugin.setting(
 plugin.setting(
     EXPANSION_LIMIT_SETTING,
     DEFAULT_EXPANSION_LIMIT,
-    inline=False,
     description=(
         "Most syntax nodes the `def`s of one statement may expand to (0: no limit)"
     ),
@@ -40,7 +37,6 @@ plugin.setting(
 plugin.setting(
     "auto_spine",
     True,
-    inline=False,
     description="Fill gaps in grouped date series",
 )
 plugin.setting(
@@ -64,14 +60,12 @@ plugin.setting(
 plugin.setting(
     "alias_prefixes",
     {},
-    entry_suffix="_alias_prefix",
     annotation="dict[str, str]",
     description="Per-function prefixes for auto-aliases, e.g. count: num",
 )
 plugin.setting(
     "alias_templates",
     {},
-    entry_suffix="_alias_template",
     annotation="dict[str, str]",
     description="Per-function alias templates, overriding alias_template",
 )

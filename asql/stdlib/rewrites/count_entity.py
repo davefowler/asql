@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from sqlglot import exp
 
-from asql.config import CompileSettings
+from asql.core.settings import CompileSettings
 from asql.errors import ASQLResolutionError
 from asql.inflection import singular_forms
 from asql.schema import Schema, Table

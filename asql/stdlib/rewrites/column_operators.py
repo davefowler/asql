@@ -16,7 +16,7 @@ from sqlglot.dialects.dialect import Dialect
 from sqlglot.dialects.mysql import MySQL
 from sqlglot.optimizer.qualify_columns import qualify_columns
 
-from asql.config import CompileSettings
+from asql.core.settings import CompileSettings
 from asql.dialect import staging
 from asql.dialect.staging import CARRIED_HELPERS, read_by
 from asql.dialect_features import supports_column_exclude

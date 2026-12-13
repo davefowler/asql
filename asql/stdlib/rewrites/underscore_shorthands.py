@@ -12,7 +12,7 @@ import typing as t
 
 from sqlglot import exp
 
-from asql.config import CompileSettings
+from asql.core.settings import CompileSettings, standard
 from asql.stdlib.rewrites.auto_alias import auto_alias_names
 
 if t.TYPE_CHECKING:
@@ -20,14 +20,6 @@ if t.TYPE_CHECKING:
     from asql.schema import Schema
 
 _IDENTIFIER_PATTERN = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
-
-
-def _registry(registry: Registry | None) -> Registry:
-    if registry is None:
-        from asql.stdlib import REGISTRY
-
-        return REGISTRY
-    return registry
 
 
 class _Scope:
@@ -149,7 +141,7 @@ def apply_since_until_underscore_shorthands(
     spoken = sorted(
         (
             ("_".join(words).lower(), build)
-            for words, build in _registry(registry).spoken_functions().items()
+            for words, build in (registry or standard()).spoken_functions().items()
         ),
         key=lambda item: -len(item[0]),
     )
@@ -203,7 +195,7 @@ def apply_implicit_function_aliases(
     """
     scope = _Scope(settings.schema) if settings.schema else None
 
-    natural = _registry(registry).natural_functions()
+    natural = (registry or standard()).natural_functions()
     prefixes: list[str] = sorted(natural, key=len, reverse=True)
 
     def _expand_column(expr: exp.Expr, select: exp.Select) -> exp.Expr:

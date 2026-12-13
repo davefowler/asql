@@ -30,8 +30,8 @@ from asql.stdlib.diagnostics.fanout import FANOUT_COUNT_STAR, FANOUT_UNPROTECTED
 from asql.stdlib.diagnostics.fanout_columns import FANOUT_COLUMN_UNDECIDED
 
 if t.TYPE_CHECKING:
-    from asql.config import CompileSettings
     from asql.core import Context
+    from asql.core.settings import CompileSettings
 
 # Owner of a column whose table cannot be decided from the schema.
 _UNDECIDED = "?"

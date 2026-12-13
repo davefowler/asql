@@ -86,6 +86,28 @@ _DEFINITION_TABLES = ("FUNCTIONS", "STEPS", "WORD_STEPS", "RESERVED_STEP_WORDS")
 _DEFINITION_CACHE_SIZE = 8
 
 
+def _setting_path(target: exp.Expr) -> tuple[str, str | None] | None:
+    """What a `SET` names: the setting, lowercased, and the entry of it for
+    `name.entry` (as written when quoted, else lowercased). None for
+    anything else (`a.b.c`, `a[1]`): no setting is named that way."""
+    parts: list[exp.Expr] = (
+        list(target.parts) if isinstance(target, exp.Column) else [target]
+    )
+    if len(parts) > 2 or not all(
+        isinstance(part, exp.Identifier)
+        or (isinstance(part, exp.Literal) and part.is_string)
+        for part in parts
+    ):
+        return None
+    names = [
+        part.name
+        if isinstance(part, exp.Literal) or part.args.get("quoted")
+        else part.name.lower()
+        for part in parts
+    ]
+    return names[0].lower(), names[1] if len(names) == 2 else None
+
+
 class ASQLParser(Parser):
     """ASQL Parser that reads settings from dialect.settings.
 
@@ -404,8 +426,7 @@ class ASQLParser(Parser):
         Handles:
             SET extend_dialect = 'postgres'
             SET auto_spine = false
-            SET count_alias_prefix = 'num'  → alias_prefixes['count'] = 'num'
-            SET count_alias_template = '...' → alias_templates['count'] = '...'
+            SET alias_prefixes.count = 'num'  (one entry of a mapping setting)
 
         Validates setting values where applicable.
         """
@@ -414,7 +435,14 @@ class ASQLParser(Parser):
                 continue
 
             eq = item.this
-            key = eq.this.sql().lower().strip("\"'`")
+            written = eq.this.sql(dialect=self.dialect)
+            # `name`, or `name.entry` for one entry of a setting that is a
+            # mapping. Quotes mark off a part and are no part of it; an
+            # entry in quotes keeps its case.
+            path = _setting_path(eq.this)
+            if path is None:
+                self.raise_coded(dx.UNKNOWN_SETTING, setting=written)
+            key, entry = path
             value_expr = eq.expression
 
             # Extract value
@@ -432,18 +460,19 @@ class ASQLParser(Parser):
             else:
                 value = value_expr.sql().strip("\"'")
 
-            # Handle special key patterns
-            if key == "dialect":
-                # "dialect" is an alias for "extend_dialect"
-                key = "extend_dialect"
-
+            # "dialect" is an alias for "extend_dialect"
+            name, key = key, "extend_dialect" if key == "dialect" else key
             declared = self.REGISTRY.settings.get(key)
-            # `count_alias_prefix`: one entry of `alias_prefixes`.
-            per_function = None if declared else self.REGISTRY.entry_setting(key)
-            if per_function is not None:
-                pass
-            elif declared is None:
-                self.raise_coded(dx.UNKNOWN_SETTING, setting=key)
+            if declared is None:
+                self.raise_coded(dx.UNKNOWN_SETTING, setting=written)
+            elif (entry is not None) != isinstance(declared.default, dict):
+                self.raise_coded(
+                    dx.SETTING_VALUE,
+                    problem=f"`{name}` is a mapping: set one entry of it, "
+                    f"`SET {name}.name = 'value'`"
+                    if entry is None
+                    else f"`{name}` has no entries: write `SET {name} = ...`",
+                )
             elif key == "schema":
                 # The one setting that is an object, not a value.
                 self.raise_coded(dx.SCHEMA_SET_INLINE, setting=key)
@@ -451,22 +480,30 @@ class ASQLParser(Parser):
                 # The host's guard against the query; the query cannot lift it.
                 self.raise_coded(dx.SETTING_NOT_INLINE, setting=key)
             try:
+                if entry is not None:
+                    # An entry is the one value written: text (in quotes,
+                    # also 'true' and '5'; or a bare word), a number, true,
+                    # false or null. The mapping's declaration says which
+                    # of those it takes. Anything else is not a value.
+                    if isinstance(value_expr, exp.Null):
+                        value = None
+                    elif isinstance(value_expr, exp.Literal) or value_expr.is_number:
+                        value = value_expr.to_py()
+                    elif not isinstance(value_expr, (exp.Boolean, exp.Var)):
+                        raise SettingError(
+                            f"Invalid value for {name}.{entry}: "
+                            f"`{value_expr.sql(dialect=self.dialect)}` - write "
+                            "one value: text in quotes, a number, true, false "
+                            "or null"
+                        )
+                    value = {**self.setting(key, {}), entry: value}
                 value = self.normalize_setting(key, value)
                 if key == "ignore_diagnostics":
                     ignored_codes(value, self.REGISTRY.diagnostics)
             except SettingError as error:
                 self.raise_coded(dx.SETTING_VALUE, problem=str(error))
 
-            if per_function is not None:
-                # e.g., count_alias_prefix = 'num' → alias_prefixes['count'] = 'num'
-                mapping, func_name = per_function
-                # DEFENSIVE: .copy() prevents mutating SETTING_DEFAULTS shared dict
-                entries = self.setting(mapping, {}).copy()
-                entries[func_name] = str(value)
-                self._set_setting(mapping, entries)
-            else:
-                # Standard setting
-                self._set_setting(key, value)
+            self._set_setting(key, value)
 
     @classmethod
     def normalize_setting(cls, key: str, value: t.Any) -> t.Any:
