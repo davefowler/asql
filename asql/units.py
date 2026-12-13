@@ -42,20 +42,15 @@ class Unit:
         """Finer than a day: it takes and gives a timestamp, not a date."""
         return 0 < self.seconds < 86400
 
-    def interval(self, number: str) -> exp.Interval:
+    def interval(self, number: str) -> exp.Interval | None:
         """`number` of this unit as an interval. Quarters are written as
-        months, which every target has an interval of."""
+        months, which every target has an interval of; None for a number of
+        quarters that is not a whole number of months, which is no interval
+        every target reads alike."""
         if self.name == "quarter":
             months = decimal.Decimal(number) * self.months
             if months != months.to_integral_value():
-                from asql.errors import ASQLCompilationError
-                from asql.stdlib.diagnostics.dates import QUARTERS_NOT_WHOLE_MONTHS
-
-                raise ASQLCompilationError.from_code(
-                    QUARTERS_NOT_WHOLE_MONTHS,
-                    number=number,
-                    months=format(months.normalize(), "f"),
-                )
+                return None
             # Never an exponent: `30`, not `3E+1`.
             return MONTH.interval(format(months.to_integral_value(), "f"))
         # A structured unit lets sqlglot write INTERVAL '7' DAY (BigQuery,

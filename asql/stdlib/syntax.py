@@ -14,6 +14,7 @@ below, ending at sqlglot's own method.
 from __future__ import annotations
 
 import datetime
+import decimal
 import functools
 import typing as t
 
@@ -24,8 +25,10 @@ from sqlglot.tokens import Token, TokenType
 from asql import units
 from asql.core import REMOVE, Plugin
 from asql.core.provenance import remember
+from asql.errors import ASQLCompilationError
 from asql.stdlib import grouping
 from asql.stdlib.diagnostics import syntax as dx
+from asql.stdlib.diagnostics.dates import QUARTERS_NOT_WHOLE_MONTHS
 from asql.stdlib.rewrites.count_entity import ENTITY_CANDIDATE
 
 if t.TYPE_CHECKING:
@@ -810,6 +813,20 @@ def null_equality(
     return exp.Is(this=this, expression=null, negate=isinstance(eq, exp.NEQ))
 
 
+def _interval(p: t.Any, unit: str, number: str) -> exp.Interval:
+    """`number` of `unit` (`day`, `days`) as an interval."""
+    interval = units.BY_WORD[unit].interval(number)
+    if interval is not None:
+        return interval
+    raise p.coded_error(
+        QUARTERS_NOT_WHOLE_MONTHS,
+        None,
+        ASQLCompilationError,
+        number=number,
+        months=format((decimal.Decimal(number) * 3).normalize(), "f"),
+    )
+
+
 def ternary(p: ASQLParser, parse_next: Next) -> exp.Expr | None:
     """Parse assignment expressions with ternary operator support.
 
@@ -857,14 +874,10 @@ def _relative_date(p: ASQLParser, start_index: int) -> exp.Expr | None:
         else exp.CurrentTimestamp()
     )
     if p._match_text_seq("AGO"):
-        return exp.Sub(
-            this=now, expression=units.BY_WORD[unit_text].interval(number_text)
-        )
+        return exp.Sub(this=now, expression=_interval(p, unit_text, number_text))
 
     if p._match_text_seq("FROM", "NOW"):
-        return exp.Add(
-            this=now, expression=units.BY_WORD[unit_text].interval(number_text)
-        )
+        return exp.Add(this=now, expression=_interval(p, unit_text, number_text))
 
     p._retreat(start_index)
     return None
@@ -912,7 +925,7 @@ def date_arithmetic(
                     p._retreat(index - 1)
                     break
 
-                interval = units.BY_WORD[unit].interval(number)
+                interval = _interval(p, unit, number)
                 assert op_class is not None
                 this = op_class(this=this, expression=interval)
                 continue
