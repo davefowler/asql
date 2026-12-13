@@ -396,6 +396,8 @@ at `five`.
 | `lowering.coded_error(diagnostic, token=None, **fields)` | the same error, returned and not raised |
 | `lowering.step` | this step as it was parsed: `.word` (the keyword as written), `.text` (the step as written), `.at` (the keyword's token), `.operands` (what `parse` returned, before the copy) |
 | `lowering.pipeline` | the whole pipeline: `.source` and `.steps`, in the order written, the ones after this step too |
+| `lowering.no_order(query)` | say the rows of `query` are in no order any more (a sample, a shuffle) and return it: the order of the stage before is not carried to it |
+| `lowering.built` | what lowering knows of the `SELECT` being built that the `SELECT` does not say: `.group` (`"bare"` after a `group by` with no block, `"block"` after one with), `.paged_by_step`, `.stashed` |
 
 #### How a step is written back
 
