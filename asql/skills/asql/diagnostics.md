@@ -773,10 +773,10 @@ The target dialect has no arrays to turn into rows. `explode tags as tag` gives 
 
 ### ERR-TARGET-NO-FILL
 
-The target dialect cannot skip NULLs in a window. `fill_forward(x)` is the last value of `x` that is not NULL, up to the current row: `LAST_VALUE(x IGNORE NULLS)` over the rows so far, and `fill_backward` is `FIRST_VALUE` over the rows that follow. PostgreSQL, MySQL and SQLite have no IGNORE NULLS, and without it the function returns the current row's own value, NULLs included. The same result takes two steps there: a running `count(x)` goes up by one at each value that is not NULL, so it numbers the runs a value fills, and the one value of a run is its `max`. Partition both windows alike to fill within groups.
+The target dialect cannot skip NULLs in a window. `fill_forward(x)` is the last value of `x` that is not NULL, up to the current row: `LAST_VALUE(x IGNORE NULLS)` over the rows so far, and `fill_backward` is `FIRST_VALUE` over the rows that follow. PostgreSQL, MySQL and SQLite have no IGNORE NULLS, and without it the function returns the current row's own value, NULLs included. The same result takes two steps there: a running `count(x)` goes up by one at each value that is not NULL, so it numbers the runs a value fills, and the one value of a run is its `max`. Partition both windows alike to fill within groups, and write the fill's own `nulls first` / `nulls last` in the count's ordering.
 
-- Message: {target} has no IGNORE NULLS in a window function, needed by {written}. The same value is {taken}, once the runs of rows a value fills are numbered: {runs}
-- Fix: Number the runs in a step of their own, then take each run's value: {runs}, and in the next step {taken}.
+- Message: {target} has no IGNORE NULLS in a window function, needed by {written}{others}
+- Fix: Write each fill as two steps. First number the runs of rows one value fills: an `extend` with a `count` of the value over the fill's own window (its `partition by` and its `order by`). Then, in the next step, take the `max` of the value over the fill's partition and that count. For a fill backward the count runs over the ordering reversed (`desc` for each key, and `nulls first` where the fill has `nulls last`). The functions reference shows both under "Gap-Filling Functions": https://analyticsql.com/reference/functions.html#gap-filling-functions
 
 ### ERR-TARGET-NO-PIVOT
 

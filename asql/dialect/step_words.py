@@ -157,10 +157,12 @@ def _reads_on(
     parser: ASQLParser, index: int, count: int, step: str, stopped: int
 ) -> int:
     """With `step` in place of the `count` words from token `index`, whether
-    the parser, which had stopped at token `stopped`, reads the step: the
-    query parses, the parser stops further on, or the step itself says what
-    is wrong where it stands (`where` after a bare `group by`). A step never
-    fails with anything but an error of the query's."""
+    the parser, which had stopped at token `stopped`, reads the step. The
+    query parses, or the word is read as the step it is and the parser
+    stops further on, or the step itself says what is wrong where it stands
+    (`where` after a bare `group by`). In a slot for a name (`name as
+    select age`) the word is not read as a step, wherever the error then
+    falls."""
     tokens = parser._tokens
     sql = parser.sql
     start, end = tokens[index].start, tokens[index + count - 1].end + 1
@@ -172,16 +174,24 @@ def _reads_on(
     dialect.settings.update(parser.settings_at_start)
     again = dialect.parser()
     again.offers_steps = False
+    read: list[int] = []
+    again.steps_read = read
     try:
         again.parse(dialect.tokenize(corrected), corrected)
     except (ParseError, ASQLError) as error:
         offset = _offset(again, corrected, error)
+        # `from` starts the query and is no step of the pipeline.
+        if step != _FROM and start + len(step) - 1 not in read:
+            return _NOT_READ
         if offset is None:
             return _NOT_READ
         if offset == start:
             return int(getattr(error, "code", None) not in _UNPLACED)
         reached = max(tokens[stopped].start, end - 1) + len(step) - (end - start)
         return int(offset > reached)
+    # Parsed whole: the word was what was wrong. (`pivot`, `unpivot` and
+    # `explode` after a table are read with the table, not as a step of
+    # the pipeline, so they are in no record.)
     return _PARSES
 
 

@@ -374,6 +374,9 @@ class ASQLParser(Parser):
     # A parse error is looked at for a misspelt step word (`step_words`),
     # which reads the query again with the step written: not that time.
     offers_steps = True
+    # Where the last word of each step read as a step ends, when it is asked
+    # for (`step_words` asks, of the second reading).
+    steps_read: list[int] | None = None
 
     def parse(self, raw_tokens: list[Token], sql: str) -> list[exp.Expr | None]:
         """Parse tokens and apply ASQL transforms.
@@ -445,6 +448,7 @@ class ASQLParser(Parser):
             # mapping. Quotes mark off a part and are no part of it; an
             # entry in quotes keeps its case.
             path = _setting_path(eq.this)
+            value_at: Token | None = None
             if path is None:
                 self.raise_coded(dx.UNKNOWN_SETTING, setting=written)
             key, entry = path
@@ -463,11 +467,10 @@ class ASQLParser(Parser):
             elif isinstance(value_expr, exp.Var):
                 value = value_expr.this
             elif isinstance(value_expr, Definition):
-                self.raise_coded(
-                    dx.SETTING_VALUE,
-                    problem=f"`{written}` is set to a value, and a `def` is a "
-                    "statement of its own",
-                )
+                # No value: what the setting takes is said by its
+                # declaration below, at the `def`.
+                value_at = self._def_of_this_set()
+                value = "def"
             else:
                 value = value_expr.sql().strip("\"'")
 
@@ -512,9 +515,27 @@ class ASQLParser(Parser):
                 if key == "ignore_diagnostics":
                     ignored_codes(value, self.REGISTRY.diagnostics)
             except SettingError as error:
-                self.raise_coded(dx.SETTING_VALUE, problem=str(error))
+                self.raise_coded(dx.SETTING_VALUE, value_at, problem=str(error))
+            if value_at is not None:
+                # A setting that takes any text: a `def` is still none.
+                self.raise_coded(
+                    dx.SETTING_VALUE,
+                    value_at,
+                    problem=f"Invalid value for {name}: a `def` is a statement "
+                    "of its own, written after the `;`",
+                )
 
             self._set_setting(key, value)
+
+    def _def_of_this_set(self) -> Token | None:
+        """The `def` written as the value of the SET just read."""
+        at = self._index - 1
+        while at > 0 and self._tokens[at].token_type != TokenType.SET:
+            at -= 1
+        for token in self._tokens[at : self._index]:
+            if token.text.lower() == "def":
+                return token
+        return None
 
     @classmethod
     def normalize_setting(cls, key: str, value: t.Any) -> t.Any:
@@ -1618,6 +1639,8 @@ class ASQLParser(Parser):
         """
         step = self.STEPS[transform_name]
         self._step_word = (self._prev.text if self._prev else transform_name).lower()
+        if self.steps_read is not None and self._prev:
+            self.steps_read.append(self._prev.end)
         if not isinstance(query, exp.Select):
             # A set operation a plugin step returned: the steps after it
             # read its rows as a stage (SQL takes no WHERE or QUALIFY on a

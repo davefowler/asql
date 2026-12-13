@@ -420,3 +420,32 @@ def test_an_aggregate_key_reads_the_same_wherever_its_query_stands(query: str) -
     assert nested.code == alone.code == "ERR-AGGREGATE-IN-GROUP-BY"
     assert nested.diagnostic.message == alone.diagnostic.message
     assert nested.diagnostic.fix == alone.diagnostic.fix
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        # After `as`: the alias slot. `as select age` is no better a query.
+        "from users select name as selct age",
+        "from users select name as gruop by age",
+        "from users where id > 1 select name as wher age",
+        # A function argument.
+        "from users select upper(wher name)",
+    ],
+)
+def test_a_word_in_a_name_slot_is_not_a_misspelt_step(query: str) -> None:
+    """Written as the step, the word fails where it stands, in the slot it
+    sits in: the re-read did not get past it, so it is not blamed."""
+    assert _error(query).code != "ERR-UNKNOWN-STEP"
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "from users select name as wher, age",
+        "from users select name, selct age",
+        "from users select name as limt",
+    ],
+)
+def test_a_name_that_looks_like_a_step_is_a_name(query: str) -> None:
+    assert asql.transpile(query)

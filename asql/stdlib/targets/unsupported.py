@@ -4,7 +4,7 @@ sqlglot describes the construct in its own words ("PIVOT unsupported",
 "Named columns are not supported in table alias"), and for some it gives
 advice about its own API. `REFUSALS` is the table of the ones ASQL knows the
 feature behind: each has a code of its own, a message that names the ASQL
-feature and a fix that is ASQL the target compiles. Any other is
+feature and a fix that says what to write for the target. Any other is
 `ERR-TARGET-UNSUPPORTED` with sqlglot's description.
 
 sqlglot reports everything it could not write in one error, a description
@@ -97,58 +97,47 @@ def _fills(function: exp.Expr, window: exp.Window) -> bool | None:
     return None
 
 
+def _where(node: exp.Expr) -> int:
+    """Where in the query `node` was written: the first position recorded
+    on it or under it."""
+    starts = [
+        part.meta["start"]
+        for part in node.walk()
+        if isinstance(part.meta.get("start"), int)
+    ]
+    return min(starts, default=0)
+
+
 def _a_fill(nodes: list[exp.Expr]) -> dict[str, str] | None:
-    """Every fill among the refused IGNORE NULLS, as the user wrote it, with
-    the running count that numbers the rows each value fills (over the
-    window's own partition and order, the order turned round for a fill
-    backward) and what takes the value of a run, within the window's own
-    partition. None when none of them is a fill."""
-    fills: list[tuple[str, str, str]] = []
-    for node in nodes:
+    """Every fill among the refused IGNORE NULLS, as the user wrote it and
+    in the order they wrote them, and after them every other window that
+    was refused with them. None when none of them is a fill. How to write
+    a fill for the target is the fix of the diagnostic, in words: nothing
+    of it is built from the query."""
+    fills: list[str] = []
+    others: list[str] = []
+    for node in sorted(nodes, key=_where):
         window = node.parent
-        order = window.args.get("order") if isinstance(window, exp.Window) else None
-        if not isinstance(window, exp.Window) or order is None:
+        backward = _fills(node.this, window) if isinstance(window, exp.Window) else None
+        if backward is None or not isinstance(window, exp.Window):
+            others.append(_asql(node))
             continue
-        backward = _fills(node.this, window)
-        if backward is None:
-            continue
-        value = _asql(node.this.this)
-        keys = [
-            _asql(key.this)
-            + (" desc" if bool(key.args.get("desc")) != backward else "")
-            for key in order.expressions
-        ]
-        partition = [_asql(key) for key in window.args.get("partition_by") or []]
-        over = f"order by {', '.join(keys)}"
-        if partition:
-            over = f"partition by {', '.join(partition)} {over}"
         origin = origin_of(window, "call")
-        written = (
+        fills.append(
             origin.spell(_asql)
             if origin is not None
-            else f"{'first' if backward else 'last'}_value({value} ignore nulls)"
-        )
-        runs = ", ".join([*partition, "{run}"])
-        fills.append(
-            (
-                written,
-                f"max({value}) over (partition by {runs})",
-                f"count({value}) over ({over})",
-            )
+            else f"{'first' if backward else 'last'}_value"
+            f"({_asql(node.this.this)} ignore nulls)"
         )
     if not fills:
         return None
-    # One fill numbers its runs `run`; several, `run_1`, `run_2`.
-    names = ["run"] if len(fills) == 1 else [f"run_{n + 1}" for n in range(len(fills))]
-    numbered = ", ".join(
-        f"{count} as {name}" for (_, _, count), name in zip(fills, names, strict=True)
-    )
     return {
-        "written": " and ".join(f"`{written}`" for written, _, _ in fills),
-        "runs": f"`extend {numbered}`",
-        "taken": " and ".join(
-            f"`{taken.format(run=name)}` in place of `{written}`"
-            for (written, taken, _), name in zip(fills, names, strict=True)
+        "written": " and ".join(fills),
+        "others": (
+            f". Refused with {'it' if len(fills) == 1 else 'them'}, and no fill: "
+            + " and ".join(others)
+            if others
+            else ""
         ),
     }
 

@@ -356,13 +356,18 @@ TARGET_NO_FILL = plugin.diagnostic(
     "ERR-TARGET-NO-FILL",
     title="The target dialect cannot skip NULLs in a window",
     message=(
-        "{target} has no IGNORE NULLS in a window function, needed by "
-        "{written}. The same value is {taken}, once the runs of rows a value "
-        "fills are numbered: {runs}"
+        "{target} has no IGNORE NULLS in a window function, needed by {written}{others}"
     ),
     fix=(
-        "Number the runs in a step of their own, then take each run's value: "
-        "{runs}, and in the next step {taken}."
+        "Write each fill as two steps. First number the runs of rows one "
+        "value fills: an `extend` with a `count` of the value over the "
+        "fill's own window (its `partition by` and its `order by`). Then, in "
+        "the next step, take the `max` of the value over the fill's "
+        "partition and that count. For a fill backward the count runs over "
+        "the ordering reversed (`desc` for each key, and `nulls first` where "
+        "the fill has `nulls last`). The functions reference shows both "
+        'under "Gap-Filling Functions": '
+        "https://analyticsql.com/reference/functions.html#gap-filling-functions"
     ),
     doc=(
         "`fill_forward(x)` is the last value of `x` that is not NULL, up to "
@@ -373,7 +378,8 @@ TARGET_NO_FILL = plugin.diagnostic(
         "The same result takes two steps there: a running `count(x)` goes up "
         "by one at each value that is not NULL, so it numbers the runs a "
         "value fills, and the one value of a run is its `max`. Partition "
-        "both windows alike to fill within groups."
+        "both windows alike to fill within groups, and write the fill's own "
+        "`nulls first` / `nulls last` in the count's ordering."
     ),
 )
 

@@ -173,7 +173,7 @@ def test_two_refusals_are_both_said_as_asql_describes_them() -> None:
     )
     assert diagnostic.code == "ERR-TARGET-UNSUPPORTED"
     assert "`pivot`" in diagnostic.message
-    assert "`fill_forward(east)`" in diagnostic.message
+    assert "needed by fill_forward(east)" in diagnostic.message
     assert "PIVOT unsupported" not in diagnostic.message
 
 
@@ -181,37 +181,33 @@ def test_two_refusals_are_both_said_as_asql_describes_them() -> None:
 
 
 @pytest.mark.parametrize(
-    ("query", "written", "runs"),
+    ("query", "written"),
     [
         # A fill the user wrote out, in the case they wrote it in.
         (
             "from p select last_value(price ignore nulls) over (partition by sym "
             "order by day rows between unbounded preceding and current row) as f",
             "last_value(price ignore nulls)",
-            "count(price) over (partition by sym order by day)",
         ),
         # Beside an IGNORE NULLS window that is no fill, in either order.
         (
             "from p select first_value(price ignore nulls) over (order by day) as a, "
             "fill_forward(price) over (order by day) as f",
             "fill_forward(price)",
-            "count(price) over (order by day)",
         ),
         (
             "from p select fill_backward(price) over (order by day) as f, "
             "first_value(price ignore nulls) over (order by day) as a",
             "fill_backward(price)",
-            "count(price) over (order by day desc)",
         ),
     ],
 )
 def test_a_fill_is_found_among_the_windows_the_target_refused(
-    query: str, written: str, runs: str
+    query: str, written: str
 ) -> None:
     diagnostic = _refused(query, "postgres")
     assert diagnostic.code == "ERR-TARGET-NO-FILL"
-    assert f"`{written}`" in diagnostic.message
-    assert f"`extend {runs} as run`" in diagnostic.message
+    assert f"needed by {written}" in diagnostic.message
 
 
 def test_an_ignore_nulls_that_is_no_fill_keeps_the_general_code() -> None:
