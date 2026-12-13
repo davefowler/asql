@@ -48,6 +48,20 @@ MISSPELT = [
     ("from users smaple 10", "smaple", (1, 12), "sample"),
     ("from a; from users wher age > 30", "wher", (1, 20), "where"),
     ("from (from users wher age > 30) as u", "wher", (1, 18), "where"),
+    # The second word of the step is the misspelt one: both are replaced.
+    ("from users order bye name", "order bye", (1, 12), "order by"),
+    ("from users gruop bye country", "gruop bye", (1, 12), "group by"),
+    # ... and where it is the column, the first alone.
+    ("from users order b", "order", (1, 12), "order by"),
+    ("from users oder b", "oder", (1, 12), "order by"),
+    # After a key that ends in a keyword, which no name follows.
+    ("from o group by d::date havin count(*) > 5", "havin", (1, 25), "having"),
+    (
+        "from o group by case when a then 1 end oder by 1",
+        "oder by",
+        (1, 40),
+        "order by",
+    ),
 ]
 
 
@@ -71,6 +85,7 @@ def test_the_offered_step_is_a_step_word_and_fixes_the_query(
     line = lines[at[0] - 1]
     lines[at[0] - 1] = line[: at[1] - 1] + step + line[at[1] - 1 + len(word) :]
     assert asql.transpile("\n".join(lines))
+    assert "\n".join(lines) == _corrected(query, _error(query))
 
 
 def test_the_candidates_are_the_registrys_steps() -> None:
@@ -88,22 +103,126 @@ def test_the_candidates_are_the_registrys_steps() -> None:
     assert _error("from users winsorise age > 3").code == "ERR-SYNTAX"
 
 
-def test_every_word_step_is_offered_for_its_own_misspelling() -> None:
-    """Each step of the registry that is spelt in letters, with one letter
-    dropped: no hand list to fall behind the registry."""
-    words = sorted(
-        keyword.lower()
-        for keyword in ASQL.Parser.STEPS
+def _examples() -> list[tuple[str, str]]:
+    """Each step of the registry that is spelt in letters, with the example
+    it is registered with: no hand list to fall behind the registry."""
+    return sorted(
+        (keyword.lower(), step.example)
+        for keyword, step in ASQL.Parser.STEPS.items()
         if keyword.replace(" ", "").isalpha()
     )
-    assert {"where", "group by", "order by", "select", "limit"} <= set(words)
-    for step in words:
-        misspelt = step[:2] + step[3:]
-        error = _error(f"from users {misspelt} x")
-        assert error.code == "ERR-UNKNOWN-STEP", (step, misspelt, str(error))
-        assert _column(error) == (1, 12)
-        # Dropping a letter can land between two steps (`ofset`/`offset`).
-        assert f"`{step}`" in error.diagnostic.fix, (step, str(error))
+
+
+def _misspellings(word: str) -> list[str]:
+    """`word` with a letter dropped, doubled or swapped with the next."""
+    found = []
+    for at in range(1, len(word)):
+        if word[at] == " ":
+            continue
+        found.append(word[:at] + word[at + 1 :])
+        found.append(word[:at] + word[at] + word[at:])
+        if at + 1 < len(word) and " " not in word[at : at + 2]:
+            found.append(word[:at] + word[at + 1] + word[at] + word[at + 2 :])
+    return [each for each in dict.fromkeys(found) if each != word]
+
+
+def _refusal(query: str) -> ASQLError | None:
+    try:
+        asql.compile(query)
+    except ASQLError as error:
+        return error
+    return None
+
+
+def _corrected(query: str, error: ASQLSyntaxError) -> str:
+    """`query` with the fix of ERR-UNKNOWN-STEP applied where the error is."""
+    assert error.diagnostic is not None
+    word, step = error.diagnostic.fields["word"], error.diagnostic.fields["step"]
+    assert error.diagnostic.fix == f"Write `{step}` in place of `{word}`."
+    line, column = _column(error)
+    lines = query.split("\n")
+    text = lines[line - 1]
+    assert text[column - 1 :].startswith(word)
+    lines[line - 1] = text[: column - 1] + step + text[column - 1 + len(word) :]
+    return "\n".join(lines)
+
+
+@pytest.mark.parametrize(("step", "example"), _examples())
+def test_every_step_misspelt_in_its_example_gets_a_fix_that_compiles(
+    step: str, example: str
+) -> None:
+    """Every step word of the registry, misspelt every way in its own
+    example. Whatever is offered is written in and compiled: no offer is of
+    a step that cannot be written there. Most are told from the step."""
+    at = example.index(f" {step}") + 1
+    assert f"{example} "[at + len(step)] in " ("
+    asql.transpile(example)
+    refused = offered = 0
+    for wrong in _misspellings(step):
+        query = example[:at] + wrong + example[at + len(step) :]
+        error = _refusal(query)
+        if error is None:
+            continue
+        refused += 1
+        if error.code != "ERR-UNKNOWN-STEP":
+            continue
+        assert isinstance(error, ASQLSyntaxError)
+        assert _column(error) == (1, at + 1), query
+        assert asql.transpile(_corrected(query, error)), (query, str(error))
+        offered += error.diagnostic.fields["step"] == step
+    # A misspelt word that reads as a name (`orders lft join customers`) is
+    # a query, and not refused at all.
+    if step == "cross":
+        # `users coss join products`: `coss` names the table, and the join
+        # that is left is refused for having no `on`, which is its error.
+        assert (offered, refused) == (0, len(_misspellings(step)))
+        return
+    assert offered >= refused * 0.6, (step, offered, refused)
+
+
+def test_every_listed_fix_compiles() -> None:
+    for query, _word, _at, _step in MISSPELT:
+        error = _error(query)
+        assert asql.transpile(_corrected(query, error)), query
+
+
+def test_of_two_misspelt_steps_the_first_is_named() -> None:
+    query = "from users wher age > 30 oder by name"
+    first = _error(query)
+    assert (first.code, _column(first)) == ("ERR-UNKNOWN-STEP", (1, 12))
+    second = _error(_corrected(query, first))
+    assert (second.code, _column(second)) == ("ERR-UNKNOWN-STEP", (1, 27))
+    assert asql.transpile(_corrected(_corrected(query, first), second))
+
+
+def test_a_step_that_cannot_follow_is_still_the_step_meant() -> None:
+    """`where` after a bare `group by` is refused, and says so itself: the
+    misspelt word is told for the step, whose own error comes next."""
+    query = "from o group by d::date wher total > 5"
+    error = _error(query)
+    assert (error.code, _column(error)) == ("ERR-UNKNOWN-STEP", (1, 25))
+    with pytest.raises(ASQLError) as refused:
+        asql.compile(_corrected(query, error))
+    assert refused.value.code == "ERR-STEP-AFTER-BARE-GROUP"
+
+
+@pytest.mark.parametrize(
+    ("query", "at"),
+    [
+        # `numbers` names the count, and `number` cannot be written there.
+        ("from t select count(*) numbers 5", (1, 32)),
+        ("from t select count(*) numbers, 5 6", (1, 35)),
+        # `name` is a letter or two from `rename`, and is the key.
+        ("from users order by name foo bar", (1, 26)),
+        ("from users group by name (count(*) as offsets) 5", (1, 48)),
+    ],
+)
+def test_a_correct_word_near_a_step_word_is_not_blamed(
+    query: str, at: tuple[int, int]
+) -> None:
+    error = _error(query)
+    assert error.code != "ERR-UNKNOWN-STEP"
+    assert _column(error) == at
 
 
 @pytest.mark.parametrize(

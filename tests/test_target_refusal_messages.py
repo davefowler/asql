@@ -187,5 +187,5 @@ def test_two_refusals_are_both_said_as_asql_describes_them() -> None:
     )
     assert diagnostic.code == "ERR-TARGET-UNSUPPORTED"
     assert "`pivot`" in diagnostic.message
-    assert "`fill_forward`" in diagnostic.message
+    assert "`fill_forward(east)`" in diagnostic.message
     assert "PIVOT unsupported" not in diagnostic.message

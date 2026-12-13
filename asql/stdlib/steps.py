@@ -460,6 +460,25 @@ def rename(p: ASQLParser, query: exp.Query) -> exp.Query:
         if not p._match(TokenType.COMMA):
             break
 
+    given = {new.name.lower() for _, new in rename_pairs}
+    if any(old.name.lower() in given for old, _ in rename_pairs):
+        # `rename a as b, b as a`: each name is read from the rows the step
+        # was given, which one SELECT cannot say (a `b` beside `a as b` is
+        # the renamed one). Through names of their own, in a stage before.
+        held = [exp.to_identifier(f"_renamed_{n}") for n in range(len(rename_pairs))]
+        news = [new for _, new in rename_pairs]
+        first = [(old, name) for (old, _), name in zip(rename_pairs, held, strict=True)]
+        query = p.close_stage(_renamed(query, first))
+        rename_pairs = [
+            (exp.column(name.copy()), new) for name, new in zip(held, news, strict=True)
+        ]
+    return _renamed(query, rename_pairs)
+
+
+def _renamed(
+    query: exp.Query, rename_pairs: t.Sequence[tuple[exp.Column, exp.Expr]]
+) -> exp.Query:
+    """`query` returning each column of the pairs under its new name."""
     expressions: list[exp.Expr] = list(query.expressions)
     star = next((e for e in expressions if isinstance(e, exp.Star)), None)
     if not star:

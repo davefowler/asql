@@ -3,8 +3,12 @@
 `from users wher age > 30` is not wrong at `wher`: a bare word after a table
 is its name. The parser stops at `age`, and what it can say there (an
 unexpected token) is about the wrong word. This module looks at the word the
-parser stopped at and the one before it, and where one of them is a letter
-or two from a step word, the error is that word's.
+parser stopped at, the one before it and the one the statement starts with.
+Where one of them is a letter or two from a step word, the step is written
+in its place and the query read again: the word is the mistake only if the
+parser then reads on past it. So a name that only looks like a step is not
+blamed (`count(*) numbers 5` is wrong at `5`), and the step offered is one
+that can be written there.
 
 The step words are the registry's (`parser.STEPS`): a plugin's steps are
 offered like the standard library's.
@@ -19,7 +23,7 @@ from sqlglot.errors import ParseError
 from sqlglot.tokens import TokenType
 
 from asql.dialect import diagnostics as dx
-from asql.errors import ASQLSyntaxError
+from asql.errors import ASQLError, ASQLSyntaxError
 
 if t.TYPE_CHECKING:
     from asql.dialect.parser import ASQLParser
@@ -27,19 +31,6 @@ if t.TYPE_CHECKING:
 # How a query starts: the one word of the pipeline that is the skeleton's
 # and no step's.
 _FROM = "from"
-# What a name can directly follow, making it the name of what is before it
-# (`users u`, `sum(x) total`).
-_NAMED = frozenset(
-    {
-        TokenType.VAR,
-        TokenType.IDENTIFIER,
-        TokenType.R_PAREN,
-        TokenType.R_BRACKET,
-        TokenType.NUMBER,
-        TokenType.STRING,
-        TokenType.STAR,
-    }
-)
 # The codes that say no more than "this token does not fit".
 _UNPLACED = frozenset({None, dx.UNEXPECTED_TOKEN.code})
 
@@ -83,24 +74,39 @@ def nearest_step(
     return first[found[0]] if found else None
 
 
-def unknown_step(parser: ASQLParser, index: int, step: str) -> ASQLSyntaxError:
-    """ERR-UNKNOWN-STEP at the word at token `index`, which `step` is meant by."""
+def unknown_step(
+    parser: ASQLParser, index: int, step: str, count: int = 1
+) -> ASQLSyntaxError:
+    """ERR-UNKNOWN-STEP at the `count` words from token `index`, which `step`
+    is meant by."""
     tokens = parser._tokens
-    token = tokens[index]
-    written = [token.text]
-    # `oder by`: the second word of the step is there, and stays.
-    for offset, word in enumerate(step.split()[1:], 1):
-        if index + offset < len(tokens) and tokens[index + offset].text.lower() == word:
-            written.append(tokens[index + offset].text)
+    written = " ".join(token.text for token in tokens[index : index + count])
     return t.cast(
         ASQLSyntaxError,
         parser.coded_error(
-            dx.UNKNOWN_STEP, token=token, word=" ".join(written), step=step
+            dx.UNKNOWN_STEP, token=tokens[index], word=written, step=step
         ),
     )
 
 
-def _stopped_at(parser: ASQLParser, error: ParseError) -> int | None:
+def _counts(parser: ASQLParser, index: int, step: str) -> list[int]:
+    """How many words from token `index` the step `step` may be written in
+    place of: `oder by` and `order bye` are two for `order by`, `gruop` in
+    `gruop country` one."""
+    tokens = parser._tokens
+    words = step.split()
+    if len(words) == 1 or index + 1 >= len(tokens):
+        return [1]
+    following = tokens[index + 1].text.lower()
+    if following == words[1]:
+        return [2]
+    pair = f"{tokens[index].text.lower()} {following}"
+    if difflib.SequenceMatcher(None, pair, step).ratio() >= 0.8:
+        return [2, 1]
+    return [1]
+
+
+def _position(parser: ASQLParser, error: ParseError) -> int | None:
     """The index of the token `error` points at."""
     first: dict[str, t.Any] = error.errors[0] if error.errors else {}
     line, col = first.get("line"), first.get("col")
@@ -110,27 +116,80 @@ def _stopped_at(parser: ASQLParser, error: ParseError) -> int | None:
     return None
 
 
+def _offset(parser: ASQLParser, sql: str, error: Exception) -> int | None:
+    """Where in `sql` the error is."""
+    diagnostic = getattr(error, "diagnostic", None)
+    span = diagnostic.span if diagnostic is not None else None
+    if span is not None:
+        lines = sql.split("\n")[: span.line - 1]
+        return sum(len(line) + 1 for line in lines) + span.column - 1
+    if isinstance(error, ParseError):
+        at = _position(parser, error)
+        return None if at is None else int(parser._tokens[at].start)
+    return None
+
+
+# What writing the step in place of a word comes to.
+_NOT_READ, _READ, _PARSES = 0, 1, 2
+
+
+def _reads_on(
+    parser: ASQLParser, index: int, count: int, step: str, stopped: int
+) -> int:
+    """With `step` in place of the `count` words from token `index`, whether
+    the parser, which had stopped at token `stopped`, reads the step: the
+    query parses, the parser stops further on, or the step itself says what
+    is wrong where it stands (`where` after a bare `group by`)."""
+    tokens = parser._tokens
+    sql = parser.sql
+    start, end = tokens[index].start, tokens[index + count - 1].end + 1
+    corrected = sql[:start] + step + sql[end:]
+    again = parser.dialect.parser()
+    again.offers_steps = False
+    try:
+        again.parse(parser.dialect.tokenize(corrected), corrected)
+    except (ParseError, ASQLError) as error:
+        offset = _offset(again, corrected, error)
+        if offset is None:
+            return _NOT_READ
+        if offset == start:
+            return int(getattr(error, "code", None) not in _UNPLACED)
+        reached = max(tokens[stopped].start, end - 1) + len(step) - (end - start)
+        return int(offset > reached)
+    except Exception:  # noqa: BLE001
+        # Whatever the step does with what follows it there (a step can
+        # fail in its own way): no hint, and the error stays the parser's.
+        return _NOT_READ
+    return _PARSES
+
+
 def misspelt_step(parser: ASQLParser, error: ParseError) -> ASQLSyntaxError | None:
     """`error` as the error of a misspelt step word, when it is one: the
     word the parser stopped at, the word before it that was read as a name,
     or the word the statement starts with in place of `from`."""
     if getattr(error, "code", None) not in _UNPLACED:
         return None
-    stopped = _stopped_at(parser, error)
+    stopped = _position(parser, error)
     if stopped is None:
         return None
     tokens = parser._tokens
-    before = stopped - 1
-    if before >= 1 and tokens[before - 1].token_type in _NAMED:
-        step = nearest_step(parser, before)
-        if step is not None:
-            return unknown_step(parser, before, step)
-    step = nearest_step(parser, stopped)
-    if step is not None:
-        return unknown_step(parser, stopped, step)
     start = stopped
     while start > 0 and tokens[start - 1].token_type != TokenType.SEMICOLON:
         start -= 1
-    if start < stopped and nearest_step(parser, start, among=[_FROM]):
-        return unknown_step(parser, start, _FROM)
+    candidates: list[tuple[int, list[str] | None]] = [(stopped, None)]
+    if stopped - 1 > start:
+        candidates.insert(0, (stopped - 1, None))
+    if start < stopped:
+        candidates.append((start, [_FROM]))
+    for index, among in candidates:
+        step = nearest_step(parser, index, among)
+        if step is None:
+            continue
+        read = {
+            count: _reads_on(parser, index, count, step, stopped)
+            for count in _counts(parser, index, step)
+        }
+        best = max(read, key=lambda count: read[count])
+        if read[best] != _NOT_READ:
+            return unknown_step(parser, index, step, best)
     return None

@@ -189,6 +189,10 @@ def _unpivot(p: ASQLParser) -> exp.Pivot | None:
     columns: list[exp.Expr] = []
     while True:
         col = p._parse_column()
+        if col is not None and not isinstance(col, exp.Column):
+            # `"Jan Sales"` is a string in ASQL: a name is in backticks.
+            p._retreat(p._index - 1)
+            p.raise_coded(dx.MISSING_NAME, what="a column name", after="unpivot")
         if col:
             columns.append(col)
         if not p._match(TokenType.COMMA):

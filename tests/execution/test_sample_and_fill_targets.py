@@ -114,6 +114,39 @@ def test_a_target_with_tablesample_keeps_it(target: str) -> None:
     assert sqlglot.parse_one(sql, read=target).find(exp.TableSample) is not None
 
 
+def test_a_sample_beside_a_join_samples_the_table_not_the_joined_rows(
+    numbers: sqlite3.Connection,
+) -> None:
+    """A sample on one table of a join, which SQL can write and an ASQL
+    `sample` step (the rows so far) cannot: the table is read through a
+    filtered subquery, under its own name."""
+    for sql in (
+        "SELECT n.x, kinds.name FROM n TABLESAMPLE BERNOULLI (0 PERCENT) "
+        "RIGHT JOIN kinds ON kinds.kind = n.kind",
+        "SELECT n.x, kinds.name FROM kinds LEFT JOIN n TABLESAMPLE BERNOULLI "
+        "(0 PERCENT) ON kinds.kind = n.kind",
+    ):
+        (written,) = asql.transpile(sql, write="sqlite")
+        assert "TABLESAMPLE" not in written
+        tree = sqlglot.parse_one(written, read="sqlite")
+        (subquery,) = tree.find_all(exp.Subquery)
+        assert subquery.alias == "n" and subquery.this.args["where"] is not None
+        # None of `n` is drawn, and every row of `kinds` is still returned.
+        rows = numbers.execute(written).fetchall()
+        assert sorted(rows) == [(None, "even"), (None, "odd")]
+    (written,) = asql.transpile(
+        "SELECT * FROM n TABLESAMPLE BERNOULLI (100 PERCENT) JOIN kinds "
+        "ON kinds.kind = n.kind",
+        write="mysql",
+    )
+    assert "RAND() * 100 < 100" in written and "TABLESAMPLE" not in written
+
+
+def test_clickhouse_gets_the_filter_and_not_a_clause_it_does_not_read() -> None:
+    (sql,) = asql.transpile("from events sample 10%", write="clickhouse")
+    assert sql == "SELECT * FROM events WHERE randCanonical() * 100 < 10"
+
+
 # --- fill_forward / fill_backward ---------------------------------------------
 
 PRICES: list[tuple[t.Any, ...]] = [
@@ -133,9 +166,13 @@ PRICES: list[tuple[t.Any, ...]] = [
 
 def _prices(execute: t.Callable[[str], t.Any]) -> None:
     execute("CREATE TABLE prices (sym VARCHAR(3), day INTEGER, price INTEGER)")
+    execute("CREATE TABLE dated (sym VARCHAR(3), day DATE, price INTEGER)")
     for row in PRICES:
         values = ", ".join("NULL" if v is None else repr(v) for v in row)
         execute(f"INSERT INTO prices VALUES ({values})")
+        sym, day, price = row
+        price = "NULL" if price is None else price
+        execute(f"INSERT INTO dated VALUES ('{sym}', '2024-01-0{day}', {price})")
 
 
 @pytest.fixture(scope="module")
@@ -152,91 +189,139 @@ def lite() -> sqlite3.Connection:
     return con
 
 
-# The function, and the two steps the refusal says to write in its place.
-FILLS = [
-    (
-        "from prices where sym = 'a' order by day "
-        "select day, fill_forward(price) as price",
-        "from prices where sym = 'a' "
-        "extend count(price) over (order by day) as run "
-        "select day, max(price) over (partition by run) as price",
-    ),
-    (
-        "from prices where sym = 'a' order by day "
-        "select day, fill_backward(price) as price",
-        "from prices where sym = 'a' "
-        "extend count(price) over (order by -day) as run "
-        "select day, max(price) over (partition by run) as price",
-    ),
-    (
-        "from prices "
-        "select sym, day, fill_forward(price) over (partition by sym order by day) "
-        "as price",
-        "from prices "
-        "extend count(price) over (partition by sym order by day) as run "
-        "select sym, day, max(price) over (partition by sym, run) as price",
-    ),
+# A query with a fill, as (what is before the step that holds it, that step
+# with `{fill}` where the function is written, the function).
+FILL_QUERIES = [
+    ("from prices where sym = 'a' order by day", "select day, {fill} as p", f)
+    for f in ("fill_forward(price)", "fill_backward(price)")
+]
+FILL_QUERIES += [
+    # A date for the key: turned round with `desc`, not negated.
+    ("from dated where sym = 'a' order by day", "select day, {fill} as p", f)
+    for f in ("fill_forward(price)", "fill_backward(price)")
+]
+FILL_QUERIES += [
+    ("from dated", "select sym, day, {fill} as p", f)
+    for f in (
+        "fill_forward(price) over (partition by sym order by day)",
+        "fill_backward(price) over (partition by sym order by day)",
+        "fill_forward(price) over (order by sym desc, day)",
+        # Written without ASQL's function.
+        "last_value(price ignore nulls) over (partition by sym order by day)",
+    )
 ]
 
 
 def _rows(rows: t.Iterable[t.Sequence[t.Any]]) -> list[tuple[t.Any, ...]]:
-    return sorted((tuple(row) for row in rows), key=repr)
+    return sorted((tuple(str(v) for v in row) for row in rows), key=repr)
+
+
+def _refusal(query: str, target: str) -> t.Any:
+    with pytest.raises(ASQLDialectError) as refused:
+        asql.transpile(query, write=target)
+    diagnostic = refused.value.diagnostic
+    assert diagnostic is not None
+    assert diagnostic.code == "ERR-TARGET-NO-FILL", str(refused.value)
+    return diagnostic
+
+
+def _steps(before: str, step: str, fill: str, target: str) -> str:
+    """The query with the fix of its refusal for `target` written in: the
+    step the fix gives first, and its second expression where the fill was."""
+    import re
+
+    diagnostic = _refusal(f"{before} {step.format(fill=fill)}", target)
+    numbered, value, _replaced = re.findall(r"`([^`]+)`", diagnostic.fix)[:3]
+    assert numbered.startswith("extend count(") and numbered.endswith(" as run")
+    if " over (partition by " in fill:
+        # "Where the function has a `partition by` of its own, its keys go
+        # before `run`."
+        assert "its keys go before `run`" in diagnostic.fix
+        value = value.replace("partition by run", "partition by sym, run")
+    order = " order by day" if " order by day" in before else ""
+    return f"{before.replace(order, '')} {numbered} {step.format(fill=value)}"
+
+
+FILLS = [
+    (f"{before} {step.format(fill=fill)}", (before, step, fill))
+    for before, step, fill in FILL_QUERIES
+]
 
 
 @pytest.mark.parametrize("target", NO_IGNORE_NULLS)
-@pytest.mark.parametrize("function", ["fill_forward", "fill_backward"])
-def test_fill_is_refused_with_the_steps_to_write(target: str, function: str) -> None:
-    with pytest.raises(ASQLDialectError) as refused:
-        asql.transpile(
-            f"from prices order by day select day, {function}(price) as price",
-            write=target,
-        )
-    diagnostic = refused.value.diagnostic
-    assert diagnostic is not None
-    assert diagnostic.code == "ERR-TARGET-NO-FILL"
-    assert f"`{function}`" in diagnostic.message
+@pytest.mark.parametrize(("before", "step", "fill"), FILL_QUERIES)
+def test_fill_is_refused_with_what_was_written_and_its_own_columns(
+    target: str, before: str, step: str, fill: str
+) -> None:
+    diagnostic = _refusal(f"{before} {step.format(fill=fill)}", target)
+    written = fill.split(" over ")[0]
+    assert f"`{written}`" in diagnostic.message
+    assert f"in place of `{written}`" in diagnostic.fix
     assert "Rewrite that part" not in diagnostic.fix
-    assert "`extend count(price) over (order by day) as run`" in diagnostic.fix
-    assert "max(price) over (partition by run) as price`" in diagnostic.fix
-    assert "`over (order by -day)`" in diagnostic.fix
+    backward = fill.startswith("fill_backward")
+    assert ("day desc" in diagnostic.fix) == backward
+    assert "-day" not in diagnostic.fix
+    if "order by sym desc, day" in fill:
+        assert "(order by sym desc, day) as run`" in diagnostic.fix
 
 
-@pytest.mark.parametrize(("function", "steps"), FILLS)
+@pytest.mark.parametrize(
+    "window",
+    [
+        # The first value so far, and the last of all the rows: neither fills.
+        "first_value(price ignore nulls) over (order by day)",
+        "last_value(price ignore nulls) over (order by day rows between "
+        "unbounded preceding and unbounded following)",
+    ],
+)
+def test_an_ignore_nulls_that_is_no_fill_keeps_the_general_refusal(window: str) -> None:
+    with pytest.raises(ASQLDialectError) as refused:
+        asql.transpile(f"from prices select day, {window} as p", write="postgres")
+    assert refused.value.code == "ERR-TARGET-UNSUPPORTED"
+
+
+@pytest.mark.parametrize(("function", "parts"), FILLS)
 def test_the_steps_return_what_fill_returns_on_duckdb(
-    duck: duckdb.DuckDBPyConnection, function: str, steps: str
+    duck: duckdb.DuckDBPyConnection, function: str, parts: tuple[str, str, str]
 ) -> None:
     (native,) = asql.transpile(function, write="duckdb")
     assert "IGNORE NULLS" in native
-    (written,) = asql.transpile(steps, write="duckdb")
+    (written,) = asql.transpile(_steps(*parts, "postgres"), write="duckdb")
     reference = _rows(duck.execute(native).fetchall())
-    assert any(row[-1] is None for row in reference)  # a leading or trailing gap
+    assert any(row[-1] == "None" for row in reference)  # a leading or trailing gap
     assert _rows(duck.execute(written).fetchall()) == reference
 
 
-@pytest.mark.parametrize(("function", "steps"), FILLS)
+@pytest.mark.parametrize(("function", "parts"), FILLS)
 def test_the_steps_return_the_same_on_sqlite(
-    duck: duckdb.DuckDBPyConnection, lite: sqlite3.Connection, function: str, steps: str
+    duck: duckdb.DuckDBPyConnection,
+    lite: sqlite3.Connection,
+    function: str,
+    parts: tuple[str, str, str],
 ) -> None:
     (native,) = asql.transpile(function, write="duckdb")
-    (written,) = asql.transpile(steps, write="sqlite")
+    (written,) = asql.transpile(_steps(*parts, "sqlite"), write="sqlite")
     assert _rows(lite.execute(written).fetchall()) == _rows(
         duck.execute(native).fetchall()
     )
 
 
-@pytest.mark.parametrize(("function", "steps"), FILLS)
+@pytest.mark.parametrize(("function", "parts"), FILLS)
 def test_the_steps_return_the_same_on_postgres(
-    duck: duckdb.DuckDBPyConnection, postgres: t.Any, function: str, steps: str
+    duck: duckdb.DuckDBPyConnection,
+    postgres: t.Any,
+    function: str,
+    parts: tuple[str, str, str],
 ) -> None:
     (native,) = asql.transpile(function, write="duckdb")
-    (written,) = asql.transpile(steps, write="postgres")
+    (written,) = asql.transpile(_steps(*parts, "postgres"), write="postgres")
     assert _rows(postgres.execute(written)) == _rows(duck.execute(native).fetchall())
 
 
 @pytest.mark.parametrize("target", NO_IGNORE_NULLS)
-@pytest.mark.parametrize(("function", "steps"), FILLS)
+@pytest.mark.parametrize(("function", "parts"), FILLS)
 def test_the_steps_compile_for_every_target_that_refuses(
-    target: str, function: str, steps: str
+    target: str, function: str, parts: tuple[str, str, str]
 ) -> None:
-    (sql,) = asql.transpile(steps, write=target)
+    (sql,) = asql.transpile(_steps(*parts, target), write=target)
     sqlglot.parse_one(sql, read=target)

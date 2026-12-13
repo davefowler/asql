@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from sqlglot import exp
 
 from asql.core.diagnostics import DiagnosticDef
+from asql.core.provenance import origin_of
 from asql.errors import ASQLDialectError
 from asql.stdlib.diagnostics.targets import (
     TARGET_INTERVAL_NEEDS_TYPE,
@@ -45,11 +46,70 @@ def _a_pivot(ast: exp.Expr) -> dict[str, str] | None:
     return None
 
 
+def _asql(node: exp.Expr) -> str:
+    return str(node.sql(dialect="asql"))
+
+
+def _fills(function: exp.Expr, window: exp.Window) -> bool | None:
+    """Whether the window is a fill backward (True) or forward (False): the
+    first value that is not NULL of the rows from this one on, or the last of
+    the rows up to it. None for any other window, which is no fill."""
+    spec = window.args.get("spec")
+
+    def bound(which: str) -> tuple[str, str]:
+        # A side that is not there is None or "", as the frame was built.
+        args = spec.args if spec is not None else {}
+        return (args.get(which) or "", args.get(f"{which}_side") or "")
+
+    if isinstance(function, exp.LastValue):
+        # `ROWS UNBOUNDED PRECEDING` ends at the current row too.
+        up_to_here = spec is None or (
+            bound("start") == ("UNBOUNDED", "PRECEDING")
+            and bound("end") in (("CURRENT ROW", ""), ("", ""))
+        )
+        return False if up_to_here else None
+    if isinstance(function, exp.FirstValue) and spec is not None:
+        from_here = bound("start") == ("CURRENT ROW", "") and bound("end") == (
+            "UNBOUNDED",
+            "FOLLOWING",
+        )
+        return True if from_here else None
+    return None
+
+
 def _a_fill(ast: exp.Expr) -> dict[str, str] | None:
-    """Which of `fill_forward` and `fill_backward` the IGNORE NULLS is."""
+    """The fill an IGNORE NULLS is, as the user wrote it, and the running
+    count that numbers the rows each value fills: over the window's own
+    partition and order, the order turned round for a fill backward."""
     for node in ast.find_all(exp.IgnoreNulls):
-        backward = isinstance(node.this, exp.FirstValue)
-        return {"function": "fill_backward" if backward else "fill_forward"}
+        window = node.parent
+        order = window.args.get("order") if isinstance(window, exp.Window) else None
+        if not isinstance(window, exp.Window) or order is None:
+            return None
+        backward = _fills(node.this, window)
+        if backward is None:
+            return None
+        value = _asql(node.this.this)
+        keys = [
+            _asql(key.this)
+            + (" desc" if bool(key.args.get("desc")) != backward else "")
+            for key in order.expressions
+        ]
+        partition = [_asql(key) for key in window.args.get("partition_by") or []]
+        over = f"order by {', '.join(keys)}"
+        if partition:
+            over = f"partition by {', '.join(partition)} {over}"
+        origin = origin_of(window, "call")
+        written = (
+            origin.spell(_asql)
+            if origin is not None
+            else f"{'first' if backward else 'last'}_value({value} ignore nulls)"
+        )
+        return {
+            "written": written,
+            "value": value,
+            "runs": f"count({value}) over ({over})",
+        }
     return None
 
 

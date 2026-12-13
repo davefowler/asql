@@ -1,0 +1,299 @@
+"""`group by`: which parenthesis is the aggregate block, over a grid.
+
+A parenthesis in the keys is a call's arguments, a parenthesized key or the
+aggregate block. This is every shape of key, in every place among the keys,
+with every shape of block (or none), followed by every step, by nothing and
+by a token that starts no step. Each query compiles to the keys and the
+aggregates that were written, or is refused at the token that is wrong.
+
+What a key means is asked of another step: `where oracle(<key>)` reads the
+same text as one expression, with no block to look for.
+"""
+
+from __future__ import annotations
+
+import itertools
+
+import pytest
+import sqlglot
+from sqlglot import exp
+
+import asql
+from asql.errors import ASQLError
+
+KEYS = {
+    "plain": "status",
+    "call": "month(created_at)",
+    "call of two": "substring(status, 2)",
+    "a step word's call": "left(status, 2)",
+    "another step word's call": "replace(status, 'x', 'y')",
+    "the user's call": "myfn(status)",
+    "a qualified call": "util.clean(status)",
+    "parenthesized": "(a + b)",
+    "a name in parentheses": "(flags)",
+    "bitwise and after parentheses": "(flags) & mask",
+    "bitwise and": "flags & mask",
+    "parentheses last": "b * (c)",
+    "parentheses first": "(a + b) * 2",
+    "parentheses inside": "a * (b + c) + 1",
+    "parentheses and bitwise and": "b * (c) & mask",
+    "backticked": "`status`",
+    "qualified": "o.status",
+    "cast": "cast(a as int)",
+    "cast operator": "created_at::date",
+    "cast operator with a size": "a::decimal(10, 2)",
+    "in a list": "a in (1, 2)",
+    "compared with parentheses": "a > (b)",
+    "ends in a number": "a + 1",
+    "ends in a string": "a || 'x'",
+    "subscript": "tags[1]",
+    "case": "case when a > 1 then 'x' else 'y' end",
+    "a call ASQL knows": "coalesce(a, 0)",
+    "named like a step": "sample",
+}
+PLACES = {"alone": "{key}", "first": "{key}, region", "last": "region, {key}"}
+BLOCKS = {
+    "named": " (sum(amount) as total)",
+    "two": " (sum(amount) as total, count(*) as n)",
+    "not named": " (sum(amount))",
+    "count sign": " (# as total)",
+    "no space": "(sum(amount) as total)",
+}
+# The steps a block may be followed by, and (second) a bare `group by` too.
+STEPS = {
+    " where total > 5": False,
+    " having total > 5": True,
+    " select *": True,
+    " order by -total": True,
+    " limit 5": True,
+    " extend total * 2 as double": False,
+    " & regions on regions.id = 1": False,
+    " | where total > 5": False,
+}
+STRAYS = [" foo", " 5", " + 1", " if total > 5", " (x)", " as y"]
+
+GRID = list(itertools.product(KEYS, PLACES))
+
+
+def _keys(key: str, place: str) -> str:
+    return PLACES[place].format(key=KEYS[key])
+
+
+def _meant(key: str) -> exp.Expr:
+    """The expression `key` is, read where there is no block to find."""
+    (sql,) = asql.transpile(f"from orders as o where oracle({key})")
+    call = sqlglot.parse_one(sql, read="duckdb").find(exp.Anonymous)
+    assert call is not None and call.name.lower() == "oracle"
+    (argument,) = call.expressions
+    return argument
+
+
+def _grouped(sql: str) -> exp.Select:
+    """The SELECT of `sql` that has the GROUP BY."""
+    group = sqlglot.parse_one(sql, read="duckdb").find(exp.Group)
+    assert group is not None, sql
+    select = group.parent
+    assert isinstance(select, exp.Select)
+    return select
+
+
+def _assert_keys(sql: str, key: str, place: str) -> exp.Select:
+    """`sql` groups by the keys written, and by nothing that is an aggregate."""
+    select = _grouped(sql)
+    wanted = [
+        _meant(part.strip()) for part in PLACES[place].format(key="\0").split(",")
+    ]
+    wanted = [_meant(KEYS[key]) if part.name == "\0" else part for part in wanted]
+    found = select.args["group"].expressions
+    assert found == wanted, sql
+    assert not any(each.find(exp.AggFunc) for each in found), sql
+    return select
+
+
+def _refused(query: str) -> ASQLError:
+    with pytest.raises(ASQLError) as raised:
+        asql.compile(query)
+    return raised.value
+
+
+def _at(error: ASQLError) -> int:
+    assert error.diagnostic is not None and error.diagnostic.span is not None
+    assert error.diagnostic.span.line == 1
+    return error.diagnostic.span.column
+
+
+@pytest.mark.parametrize(("key", "place"), GRID)
+def test_keys_without_a_block(key: str, place: str) -> None:
+    query = f"from orders as o group by {_keys(key, place)}"
+    select = _assert_keys(asql.transpile(query)[0], key, place)
+    assert not select.find(exp.AggFunc)
+    for step, after_bare in STEPS.items():
+        if after_bare:
+            _assert_keys(asql.transpile(query + step)[0], key, place)
+        elif not step.startswith(" &"):
+            # The step is read as the step, and refused for what it follows.
+            error = _refused(query + step)
+            assert error.code == "ERR-STEP-AFTER-BARE-GROUP", query + step
+            assert _at(error) == len(query + step) - len(step.lstrip(" |")) + 1
+
+
+@pytest.mark.parametrize("block", BLOCKS)
+@pytest.mark.parametrize(("key", "place"), GRID)
+def test_keys_and_a_block(key: str, place: str, block: str) -> None:
+    query = f"from orders as o group by {_keys(key, place)}{BLOCKS[block]}"
+    select = _assert_keys(asql.transpile(query)[0], key, place)
+    aggregates = [each for each in select.expressions if each.find(exp.AggFunc)]
+    assert len(aggregates) == BLOCKS[block].count(",") + 1, query
+    if " as total" in BLOCKS[block]:
+        assert aggregates[0].alias == "total"
+    assert len(select.expressions) == len(aggregates) + PLACES[place].count(",") + 1
+    for step in STEPS:
+        _assert_keys(asql.transpile(query + step)[0], key, place)
+
+
+@pytest.mark.parametrize("block", BLOCKS)
+@pytest.mark.parametrize(("key", "place"), GRID)
+def test_what_starts_no_step_after_the_block_is_the_error(
+    key: str, place: str, block: str
+) -> None:
+    query = f"from orders as o group by {_keys(key, place)}{BLOCKS[block]}"
+    for stray in STRAYS:
+        error = _refused(query + stray)
+        assert error.code == "ERR-UNEXPECTED-TOKEN", query + stray
+        assert _at(error) == len(query) + 2, query + stray
+        assert "next pipeline step after the aggregate block" in str(error)
+    error = _refused(query + " wher total > 5")
+    assert error.code == "ERR-UNKNOWN-STEP"
+    assert _at(error) == len(query) + 2
+
+
+@pytest.mark.parametrize(("key", "place"), GRID)
+def test_a_comma_after_a_block_that_reads_as_nothing_else(key: str, place: str) -> None:
+    """A named item is no argument of a call, so the parenthesis is the
+    block, and the keys do not go on after it."""
+    query = f"from orders as o group by {_keys(key, place)} (sum(amount) as total)"
+    error = _refused(query + ", x")
+    assert error.code == "ERR-UNEXPECTED-TOKEN"
+    assert _at(error) == len(query) + 1
+
+
+# --- the two readings of `name (...)` -----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("keys", "grouped_by", "aggregates"),
+    [
+        # A name ASQL has no function for: a key and a block.
+        ("status (sum(amount))", ["status"], 1),
+        ("status (sum_amount)", ["status"], 1),
+        ("status (sum amount)", ["status"], 1),
+        ("status (#)", ["status"], 1),
+        ("status (count_if(amount > 1))", ["status"], 1),
+        ("status (first(amount order by id) as f)", ["status"], 1),
+        ("x.region (sum(amount))", ["x.region"], 1),
+        # A function ASQL knows, with a named item: no call has one.
+        ("date (sum(amount) as total)", ["date"], 1),
+        ("month (sum(amount) as total)", ["month"], 1),
+        ("month (count(*) n)", ["month"], 1),
+        ("left (sum(amount) as total)", ['"left"'], 1),
+        # A type takes no aggregate.
+        ("created_at::date (sum(amount))", ["CAST(created_at AS DATE)"], 1),
+        # The block may be the only parenthesis, or follow others.
+        ("month(created_at) as m (sum(amount))", ["m"], 1),
+        ("region, left(status, 2) (sum(amount))", ["region", "LEFT(status, 2)"], 1),
+        ("a in (1, 2) (sum(amount))", ["a IN (1, 2)"], 1),
+        # Calls, with nothing after them that is a block.
+        ("month(created_at)", ["DATE_TRUNC('MONTH', created_at)"], 0),
+        ("myfn(status)", ["MYFN(status)"], 0),
+        ("cast(a as int)", ["CAST(a AS INT)"], 0),
+        ("now()", ["CURRENT_TIMESTAMP"], 0),
+        ("(a + b)", ["(a + b)"], 0),
+        ("(flags) & mask", ["(flags) & mask"], 0),
+        ("region, (flags) & mask", ["region", "(flags) & mask"], 0),
+        ("region, b * (c) & mask", ["region", "b * (c) & mask"], 0),
+    ],
+)
+def test_a_name_and_a_parenthesis(
+    keys: str, grouped_by: list[str], aggregates: int
+) -> None:
+    (sql,) = asql.transpile(f"from orders as o group by {keys}")
+    select = _grouped(sql)
+    assert [key.sql("duckdb") for key in select.args["group"].expressions] == grouped_by
+    found = [each for each in select.expressions if each.find(exp.AggFunc)]
+    assert len(found) == aggregates
+    assert not any(key.find(exp.AggFunc) for key in select.args["group"].expressions)
+
+
+@pytest.mark.parametrize(
+    ("query", "code", "points_at", "says"),
+    [
+        # An aggregate that is a key, or in one: the error explains it.
+        ("group by a, myfn(sum(x)), b", "ERR-AGGREGATE-IN-GROUP-BY", "sum(x)", "myfn"),
+        ("group by myfn(sum(x)), b", "ERR-AGGREGATE-IN-GROUP-BY", "sum(x)", "myfn"),
+        (
+            "group by status (sum(x)), b",
+            "ERR-AGGREGATE-IN-GROUP-BY",
+            "sum(x)",
+            "status",
+        ),
+        ("group by sum(x)", "ERR-AGGREGATE-IN-GROUP-BY", "sum(x)", "SUM(x)"),
+        ("group by a, sum(x)", "ERR-AGGREGATE-IN-GROUP-BY", "sum(x)", "SUM(x)"),
+        ("group by (sum(x))", "ERR-AGGREGATE-IN-GROUP-BY", "sum(x)", "SUM(x)"),
+        ("group by (sum(x)) & mask", "ERR-AGGREGATE-IN-GROUP-BY", "sum(x)", "SUM(x)"),
+        ("group by a + (sum(x))", "ERR-AGGREGATE-IN-GROUP-BY", "sum(x)", "SUM(x)"),
+        ("group by a, (sum(x) as s)", "ERR-AGGREGATE-IN-GROUP-BY", "sum(x)", "SUM(x)"),
+        ("group by a, (count(*) > 1) as y", "ERR-AGGREGATE-IN-GROUP-BY", "count", ""),
+        # A function ASQL knows is called, and says which reading was taken.
+        ("group by month(sum(x))", "ERR-AGGREGATE-IN-GROUP-BY", "sum(x)", "month"),
+        (
+            "group by date (sum(x))",
+            "ERR-AGGREGATE-IN-GROUP-BY",
+            "sum(x)",
+            "`date (...)`",
+        ),
+        ("group by cast(sum(x) as int)", "ERR-AGGREGATE-IN-GROUP-BY", "sum(x)", "cast"),
+        # A block and no keys.
+        ("group by (sum(x) as s)", "ERR-MISSING-EXPRESSION", "(sum", "group by"),
+        # The block's own mistakes.
+        ("group by a ()", "ERR-EMPTY-AGGREGATE-BLOCK", ")", ""),
+        ("group by a (sum(x) as s,)", "ERR-TRAILING-COMMA", ",)", ""),
+        ("group by a (sum(x) as s", "ERR-UNCLOSED", None, ""),
+        ("group by a (last(x order by b, c) as s)", "ERR-ORDERED-PICK-KEYS", "c)", ""),
+        # Two blocks: the second is what is wrong.
+        (
+            "group by a (sum(x) as s) (sum(y) as t)",
+            "ERR-UNEXPECTED-TOKEN",
+            "(sum(y)",
+            "",
+        ),
+    ],
+)
+def test_a_mistake_is_reported_as_what_it_is(
+    query: str, code: str, points_at: str | None, says: str
+) -> None:
+    query = f"from orders as o {query}"
+    error = _refused(query)
+    assert error.code == code, str(error)
+    if points_at is not None:
+        assert _at(error) == query.index(points_at) + 1, str(error)
+    assert says in str(error)
+
+
+def test_a_later_step_s_parenthesis_is_not_the_block() -> None:
+    """The keys end where the next step starts, whatever it holds."""
+    for step in (
+        "having sum(x) > 1 select a, coalesce(sum(y), 0) as s",
+        "select a, sum(y) as s",
+        "order by a limit 5",
+    ):
+        (sql,) = asql.transpile(f"from orders as o group by a {step}")
+        assert [key.sql() for key in _grouped(sql).args["group"].expressions] == ["a"]
+    (sql,) = asql.transpile(
+        "from orders group by a (sum(x) as s) where s > (select max(z) as m from q)"
+    )
+    assert [key.sql() for key in _grouped(sql).args["group"].expressions] == ["a"]
+    first, second = asql.transpile(
+        "from orders group by a; from t group by b (count(*) as n)"
+    )
+    assert not _grouped(first).find(exp.AggFunc)
+    assert _grouped(second).find(exp.Count)

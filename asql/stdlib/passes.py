@@ -271,13 +271,21 @@ _compile(
 # On the stages as written, before a pass adds an exclusion of its own.
 plugin.check(
     "rename_name_taken", before=["carried_order_helpers", "without_native_clause"]
-)(lambda ast, ctx: reject_rename_onto_existing(ast, ctx.schema))
+)(lambda ast, ctx: reject_rename_onto_existing(ast, ctx.schema, ctx.target))
+# `unpivot ... into name, value` beside a `name` or a `value`: the same.
+plugin.check("unpivot_name_taken", before=["without_native_clause"])(
+    lambda ast, ctx: capabilities.reject_unpivot_onto_existing(
+        ast, ctx.schema, ctx.target or "duckdb"
+    )
+)
 # `unpivot` and `sample N%` for a target without the clause. Before
 # `column_operators`, which lists the columns of the `*` an unpivot leaves;
 # after the passes that move a SELECT into a chain of CTEs.
 _compile(
     "without_native_clause",
-    lambda ast, ctx: capabilities.write_without_native(ast, ctx.target or ""),
+    lambda ast, ctx: capabilities.write_without_native(
+        ast, ctx.target or "", ctx.schema
+    ),
     after=["alias_reuse", "spine"],
     before=["carried_order_helpers", "column_operators"],
 )

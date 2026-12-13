@@ -59,37 +59,66 @@ def keys_and_block(
 ) -> tuple[list[exp.Expr], list[exp.Expr] | None]:
     """The keys of a grouping step and its aggregate block, if it has one.
 
-    The block is found first (see `_block_start`), so the keys before it are
+    The block is found first (see `_is_block`), so the keys before it are
     ordinary expressions read by the ordinary parser: `left(name, 2)`,
     `created_at::date`, `month(d) as cohort`, `bucket(total, [0, 50, 100])`.
     """
-    block = _block_start(p, query)
+    block = next((group for group in _groups(p) if _is_block(p, query, *group)), None)
     if block is None:
-        _reject_after_block(p, query)
         _reject_unclosed(p, after)
-        keys = expression_list(p, after)
-        return keys, None
+        return expression_list(p, after), None
 
-    keys = (
-        p.parse_within(block, lambda: expression_list(p, after))
-        if block > p._index
-        else []
-    )
-    if not keys:
+    start, last = block
+    if start == p._index:
         p.raise_coded(dx.MISSING_EXPRESSION, what="a column or expression", after=after)
-    if p._index != block:
-        p.unexpected("a comma or the aggregate block")
+    keys = p.parse_within(start, lambda: expression_list(p, after))
     p._match(TokenType.L_PAREN)
     if p._curr and p._curr.token_type == TokenType.R_PAREN:
         p.raise_coded(dx.EMPTY_AGGREGATE_BLOCK, after=after)
-    aggregates = aggregate_block_items(p)
+    aggregates = p.parse_within(last, lambda: aggregate_block_items(p))
     if p._prev and p._prev.token_type == TokenType.COMMA:
         staging.trailing_comma(p)
-    if not p._match(TokenType.R_PAREN):
+    if p._index != last:
+        p.unexpected("a comma or the end of the aggregate block")
+    p._match(TokenType.R_PAREN)
+    if not (
+        p.parenthesis_ends_step(start)
+        or (p._index < p._tokens_size and p.starts_join_step(p._index))
+    ):
+        # `status (sum(amount) as total) wher total > 5`: the step does not
+        # end at its block, and the mistake is the token after it.
+        stray = p._tokens[p._index]
         p.raise_coded(
-            dx.UNCLOSED, closer=")", opened=f"the aggregate block of `{after}`"
+            dx.UNEXPECTED_TOKEN,
+            token=stray,
+            found=repr(stray.text),
+            expected="the next pipeline step after the aggregate block",
         )
     return keys, aggregates
+
+
+_OPENS = (TokenType.L_PAREN, TokenType.L_BRACKET, TokenType.L_BRACE)
+_CLOSES = (TokenType.R_PAREN, TokenType.R_BRACKET, TokenType.R_BRACE)
+
+
+def _groups(p: ASQLParser) -> t.Iterator[tuple[int, int]]:
+    """The parenthesized groups ahead that are inside no other, as the
+    indexes of each `(` and its `)`, up to the end of the statement or of
+    the parentheses the pipeline is in. Where the step ends is not known
+    here: `_is_block` asks whether what is before a group reads as keys."""
+    opened: list[int] = []
+    for index in range(p._index, p._tokens_size):
+        kind = p._tokens[index].token_type
+        if kind in _OPENS:
+            opened.append(index)
+        elif kind in _CLOSES:
+            if not opened:
+                return
+            start = opened.pop()
+            if not opened and kind == TokenType.R_PAREN:
+                yield start, index
+        elif kind == TokenType.SEMICOLON and not opened:
+            return
 
 
 def _reject_unclosed(p: ASQLParser, after: str) -> None:
@@ -110,14 +139,23 @@ def _reject_unclosed(p: ASQLParser, after: str) -> None:
         )
 
 
-_WORD = (TokenType.VAR, TokenType.IDENTIFIER)
-# What a key can end with, other than a word.
-_ENDS_KEY = (
-    TokenType.R_PAREN,
-    TokenType.R_BRACKET,
-    TokenType.NUMBER,
-    TokenType.STRING,
-)
+_T = t.TypeVar("_T")
+
+
+def _read(p: ASQLParser, start: int, end: int, parse: t.Callable[[], _T]) -> _T | None:
+    """What `parse` makes of the tokens from `start` up to `end`, or None when
+    it fails on them or leaves some unread. The parser is left where it was."""
+    index, error_level = p._index, p.error_level
+    p._advance(start - index)
+    p.error_level = ErrorLevel.IMMEDIATE
+    try:
+        result = p.parse_within(end, parse)
+        return result if p._index == end else None
+    except (ASQLError, ParseError):
+        return None
+    finally:
+        p._retreat(index)
+        p.error_level = error_level
 
 
 def _source_names(query: exp.Select) -> set[str]:
@@ -141,140 +179,100 @@ def _qualifier(p: ASQLParser, name: int) -> list[str]:
     return parts
 
 
-def _block_start(p: ASQLParser, query: exp.Select) -> int | None:
-    """Index of the `(` that opens the step's aggregate block, or None.
+def _is_block(p: ASQLParser, query: exp.Select, start: int, last: int) -> bool:
+    """Whether the parentheses from `start` to `last` are the aggregate block.
 
-    The block is the parenthesized group that ends the step, where the step
-    ends at the next step word or, after a `)`, at a join operator (`... (
-    sum(x) as s ) & regions`). `_opens_block` says whether the group is a
-    block or the arguments of a call.
+    The one decision, made by reading and not by the look of the tokens. A
+    block comes after the keys, so what is before it reads as a list of keys,
+    so `(a + b)`, `(flags) & mask`, `b * (c)` and `a, (count(*) > 1) as y`
+    are keys: nothing that reads as keys is before the parenthesis.
+
+    `name (...)` reads two ways: `month(created_at)` is a key, `region
+    (sum(x) as s)` a key and a block. It is a block only if it holds
+    aggregates or named expressions (`sum(x)`, `#`, `sum_amount`, a metric,
+    `x as y`), which the list of `a in (1, 2)` does not. Where it also reads
+    as a call:
+
+    - a function ASQL knows is called: `cast(a as int)`, and `date (sum(x))`
+      too, which is then refused as an aggregate in a key;
+    - any other name (the user's own function, or a column) is a key and a
+      block, unless a comma follows: a block ends the keys, so `a,
+      myfn(sum(x)), b` is three keys.
+
+    It does not read as a call when an argument would be named (`as`), or
+    when the name is quoted, an alias, or a column of a source of the query.
+    A parenthesis after the keys that does not read as a call is the block
+    even where its items do not read, so the error is the one in them.
     """
     tokens = p._tokens
-    for end in dict.fromkeys((p.step_end(), p.step_end(stop_at_join=True))):
-        last = end - 1
-        if last <= p._index or tokens[last].token_type != TokenType.R_PAREN:
-            continue
-        start = _opening(p, last)
-        if start is not None and _opens_block(p, query, start, last):
-            return start
-        return None
-    return None
+    known, call_from = _callable_name(p, query, start)
+
+    def after_keys() -> bool:
+        keys = _read(p, p._index, start, lambda: expression_list(p, "group by"))
+        return keys is not None
+
+    if tokens[start + 1].token_type == TokenType.R_PAREN:
+        # `region ()` is an empty block, `now()` a call, `()` neither.
+        return call_from is not None and not known and after_keys()
+    items = _read(p, start + 1, last, lambda: aggregate_block_items(p))
+    named = any(isinstance(item, exp.Alias) for item in items or ())
+    if start == p._index:
+        # No keys: a block if something in it is named, which nothing in a
+        # parenthesized key is. `keys_and_block` says the keys are missing.
+        return named
+    if items is not None and call_from is not None:
+        if not named and not any(_is_aggregate(p, item) for item in items):
+            return False
+    if not after_keys():
+        return False
+    if call_from is None:
+        return True
+    if items is not None and tokens[call_from - 1].token_type == TokenType.DCOLON:
+        return True  # `d::date (sum(x))`: a type has no aggregate for a parameter
+    call = _read(p, call_from, last + 1, p._parse_expression)
+    if call is None or any(
+        isinstance(argument, exp.Alias) for argument in call.iter_expressions()
+    ):
+        # Not a call, so the block: where its items do not read either, the
+        # error is the one in them.
+        return True
+    if items is None:
+        return False
+    if known:
+        return False
+    return not (
+        last + 1 < p._tokens_size and tokens[last + 1].token_type == TokenType.COMMA
+    )
 
 
-def _opening(p: ASQLParser, last: int) -> int | None:
-    """The index of the `(` the `)` at `last` closes, within the step."""
-    depth, start = 0, last
-    while start >= p._index:
-        kind = p._tokens[start].token_type
-        depth += (kind == TokenType.R_PAREN) - (kind == TokenType.L_PAREN)
-        if depth == 0:
-            return start
-        start -= 1
-    return None
-
-
-def _opens_block(
-    p: ASQLParser, query: exp.Select, start: int, last: int, strict: bool = False
-) -> bool:
-    """Whether the parentheses from `start` to `last` are an aggregate block.
-
-    `name (...)` is ambiguous: `month(created_at)` is a key, `region (sum(x)
-    as s)` a key and a block. A quoted name, an alias or a column of a
-    source of the query (`t.region`) is never a function; otherwise the
-    contents decide, so `util.clean(region)` is a call to a qualified
-    function and `x.region (sum(v))` a key and a block. A function with
-    argument syntax of its own (`cast(a as int)`) has an `as` that names
-    nothing, so there the contents are read and not scanned.
-
-    `strict` is for parentheses that do not end the step: a block only if
-    their contents read as aggregates, which no call's arguments do.
-    """
+def _callable_name(
+    p: ASQLParser, query: exp.Select, start: int
+) -> tuple[bool, int | None]:
+    """For the `(` at `start`: whether the name before it is a function ASQL
+    knows, and the index its call would start at, None when what is before
+    it cannot be called (`"Region" (`, `... as cohort (`, `t.region (` for a
+    source `t`, `) (`, or nothing)."""
     tokens = p._tokens
     if start == p._index:
-        return not strict  # a block with no keys; the caller reports it
-    if strict and not _reads_as_aggregates(p, start, last):
-        return False
+        return False, None
     before = tokens[start - 1]
-    word = before.token_type in _WORD or (
+    word = before.token_type == TokenType.VAR or (
         before.text.replace("_", "").isalnum()
         and not before.text[0].isdigit()
-        and before.token_type not in (TokenType.STRING, TokenType.NUMBER)
+        and before.token_type
+        not in (TokenType.STRING, TokenType.NUMBER, TokenType.IDENTIFIER)
     )
-    if strict and not word and before.token_type not in _ENDS_KEY:
-        return False  # `a, (count(*) > 1) as y`: a key in parentheses
-    if not word or before.token_type == TokenType.IDENTIFIER:
-        return True
+    if not word:
+        return False, None
     if start - 2 >= p._index and tokens[start - 2].token_type == TokenType.ALIAS:
-        return True  # `... as cohort (`: a name, not a function
+        return False, None
     qualifier = _qualifier(p, start - 1)
     if qualifier and not _source_names(query).isdisjoint(qualifier):
-        return True  # `t.region (`: a column of `t`, not a function
+        return False, None
     name = before.text.upper()
     # A qualified function is the user's own: none of ours has a dot.
-    known_function = not qualifier and (
-        name in p.FUNCTION_PARSERS or name in p.FUNCTIONS
-    )
-    if tokens[start + 1].token_type == TokenType.R_PAREN:
-        return not known_function  # `now()` / `region ()`
-    if not qualifier and name in p.FUNCTION_PARSERS:
-        return _reads_as_aggregates(p, start, last)
-    if _looks_like_aggregate_block_at(p, start, allow_unaliased=not known_function):
-        return True
-    return not known_function and _reads_as_aggregates(p, start, last)
-
-
-def _reject_after_block(p: ASQLParser, query: exp.Select) -> None:
-    """An aggregate block with something after it that starts no step:
-    `status (sum(amount) as total) wher total > 5`. The step does not end
-    at the block, which would so be read as a call to its last key, and the
-    error would be about the block. It is the token after it."""
-    tokens, end = p._tokens, p.step_end()
-    index = p._index
-    while index < end:
-        if tokens[index].token_type == TokenType.L_PAREN:
-            depth, last = 0, index
-            while last < end:
-                kind = tokens[last].token_type
-                depth += (kind == TokenType.L_PAREN) - (kind == TokenType.R_PAREN)
-                if depth == 0:
-                    break
-                last += 1
-            else:
-                return  # never closed: `_reject_unclosed` says so
-            if last + 1 < end and _opens_block(p, query, index, last, strict=True):
-                stray = tokens[last + 1]
-                p.raise_coded(
-                    dx.UNEXPECTED_TOKEN,
-                    token=stray,
-                    found=repr(stray.text),
-                    expected="the next pipeline step after the aggregate block",
-                )
-            index = last
-        index += 1
-
-
-def _reads_as_aggregates(p: ASQLParser, start: int, last: int) -> bool:
-    """Whether the parentheses from `start` to `last` hold aggregates.
-
-    The names registered as aggregates are found without parsing
-    (`_looks_like_aggregate_block_at`). This finds the rest by reading the
-    items: a function whose builder returns an aggregate (`exp.Sum`, an
-    expression of several), a `def` of the query, an aggregate only sqlglot
-    knows (`count_if`). The word before the parenthesis is no function ASQL
-    knows, so the other reading is a call to the user's own `region(...)`
-    with an aggregate for an argument.
-    """
-    index, error_level = p._index, p.error_level
-    p._advance(start + 1 - index)
-    p.error_level = ErrorLevel.IMMEDIATE
-    try:
-        items = aggregate_block_items(p)
-        return p._index == last and any(has_aggregate(item) for item in items)
-    except (ASQLError, ParseError):
-        return False
-    finally:
-        p._retreat(index)
-        p.error_level = error_level
+    known = not qualifier and (name in p.FUNCTION_PARSERS or name in p.FUNCTIONS)
+    return known, start - 1 - 2 * len(qualifier)
 
 
 def _metric_names(p: ASQLParser) -> t.Collection[str]:
@@ -286,92 +284,19 @@ def _metric_names(p: ASQLParser) -> t.Collection[str]:
     return ()
 
 
-def _looks_like_aggregate_block_at(
-    p: ASQLParser, paren_idx: int, allow_unaliased: bool = False
-) -> bool:
-    """Check if ( at given index starts an aggregate block vs a function call.
-
-    Aggregate blocks contain aggregate functions with aliases:
-    - (sum(amount) as revenue)   - explicit alias
-    - (count(*) num)             - implicit alias (func followed by VAR)
-
-    With allow_unaliased (the identifier before the paren is not a known
-    function, so a function-call reading would be garbage), unaliased
-    aggregate contents also count:
-    - (sum(amount))              - parens form, auto-aliased later
-    - (sum_amount, avg_price)    - underscore shorthand
-    - (sum amount)               - space shorthand
-    - (#)                        - count shorthand
-    - (volume)                   - a metric declared in the schema's graph
-
-    Regular function calls don't have this structure:
-    - month(event_date)
-    """
-    peek_idx = paren_idx + 1  # Start after the (
-
-    if peek_idx >= p._tokens_size:
+def _is_aggregate(p: ASQLParser, item: exp.Expr) -> bool:
+    """Whether an item read in a block is an aggregate: one in so many words
+    (`sum(x)`, `#`, `sum amount`, a `def` of the query), or a name that
+    becomes one: `sum_amount`, a metric of the schema's graph."""
+    if has_aggregate(item):
+        return True
+    if not isinstance(item, exp.Column) or item.table:
         return False
-
-    # Look for pattern: func(...) VAR  or  func(...) AS VAR
-    depth = 1
-    found_inner_func = False
-
-    while peek_idx < p._tokens_size and depth > 0:
-        tok = p._tokens[peek_idx]
-
-        if tok.token_type == TokenType.L_PAREN:
-            depth += 1
-        elif tok.token_type == TokenType.R_PAREN:
-            depth -= 1
-            if depth == 1 and found_inner_func:
-                # Just closed an inner function, check what follows
-                next_idx = peek_idx + 1
-                if next_idx < p._tokens_size:
-                    next_tok = p._tokens[next_idx]
-                    # Check for explicit alias: ) AS
-                    if next_tok.token_type == TokenType.ALIAS:
-                        return True
-                    # Check for implicit alias: ) VAR (not followed by ()
-                    if next_tok.token_type == TokenType.VAR:
-                        # Make sure it's not another function call
-                        after_var_idx = next_idx + 1
-                        if after_var_idx >= p._tokens_size:
-                            return True  # VAR at end
-                        after_var = p._tokens[after_var_idx]
-                        if after_var.token_type != TokenType.L_PAREN:
-                            return True  # VAR not followed by (
-        elif depth == 1:
-            # At top level of the block
-            if tok.token_type == TokenType.ALIAS:
-                return True  # Found AS at top level
-            if allow_unaliased and tok.token_type == TokenType.HASH:
-                return True  # Count shorthand: (#)
-            if tok.token_type == TokenType.VAR:
-                upper = tok.text.upper()
-                # Check if this is a function call
-                next_idx = peek_idx + 1
-                following = p._tokens[next_idx] if next_idx < p._tokens_size else None
-                if following and following.token_type == TokenType.L_PAREN:
-                    found_inner_func = True
-                    if allow_unaliased and upper in p.AGGREGATE_FUNCTIONS:
-                        return True  # Parens form: (sum(amount))
-                elif allow_unaliased:
-                    if tok.text.lower() in _metric_names(p):
-                        return True  # Semantic-graph metric: (volume)
-                    # The paren-free spellings of an aggregate.
-                    words = p.AGGREGATE_FUNCTIONS & p.NATURAL_FUNCTIONS.keys()
-                    if (
-                        upper in words
-                        and following
-                        and following.token_type == TokenType.VAR
-                    ):
-                        return True  # Space shorthand: (sum amount)
-                    if any(upper.startswith(f"{word}_") for word in words):
-                        return True  # Underscore shorthand: (sum_amount)
-
-        peek_idx += 1
-
-    return False
+    name = item.name.lower()
+    words = p.AGGREGATE_FUNCTIONS & p.NATURAL_FUNCTIONS.keys()
+    return name in _metric_names(p) or any(
+        name.startswith(f"{word.lower()}_") for word in words
+    )
 
 
 def aggregate_block_items(p: ASQLParser) -> list[exp.Expr]:

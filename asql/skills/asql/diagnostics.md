@@ -542,9 +542,9 @@ An attribute is read through a relationship keyed by a predicate. ASQL reads `re
 
 ### ERR-RENAME-NAME-TAKEN
 
-A column renamed to a name another column has. `rename a as b` returns every column, with `a` under the name `b`. Where the rows already have a column `b`, the result has two of that name: a database either refuses it or returns both, and nothing after it can say which `b` it means. ASQL knows the columns from the schema, or from the steps before when they name them, and refuses on every target; without either it cannot tell.
+A column renamed to a name another column has. `rename a as b` returns every column, with `a` under the name `b`. Where the rows already have a column `b`, the result has two of that name: a database either refuses it or returns both, and nothing after it can say which `b` it means. ASQL knows the columns from the schema, or from the steps before when they name them, and refuses on every target; without either it cannot tell. Two renames of one step to the same name (`rename a as c, b as c`) are refused with no schema at all. Whether two names are one column is the target's rule: on PostgreSQL a quoted `User_Id` is another column than `user_id`, on DuckDB and MySQL the same one.
 
-- Message: `rename {old} as {new}` would give two columns named `{new}`: {relation} already has one
+- Message: `rename {old} as {new}` would give two columns named `{new}`: {relation} has one too
 - Fix: Leave the other one out first (`except {new} rename {old} as {new}`), or rename to a name that is free.
 
 ### ERR-ROLLING-WINDOW-SIZE
@@ -782,8 +782,8 @@ The target dialect has no arrays to turn into rows. `explode tags as tag` gives 
 
 The target dialect cannot skip NULLs in a window. `fill_forward(x)` is the last value of `x` that is not NULL, up to the current row: `LAST_VALUE(x IGNORE NULLS)` over the rows so far, and `fill_backward` is `FIRST_VALUE` over the rows that follow. PostgreSQL, MySQL and SQLite have no IGNORE NULLS, and without it the function returns the current row's own value, NULLs included. The same result takes two steps there: a running `count(x)` goes up by one at each value that is not NULL, so it numbers the runs a value fills, and the one value of a run is its `max`. Partition both windows alike to fill within groups.
 
-- Message: {target} has no IGNORE NULLS in a window function: `{function}` cannot be compiled for it
-- Fix: Number the runs of rows that take one value in a step of their own, then take each run's value: `extend count(price) over (order by day) as run` and after it `select day, max(price) over (partition by run) as price`. To fill backward, count in the other direction (`over (order by -day)`).
+- Message: {target} has no IGNORE NULLS in a window function, which `{written}` needs: it is the one value of `{value}` in each run of rows that `{runs}` numbers
+- Fix: Number the runs in a step of their own, then take each run's value: `extend {runs} as run`, and in the next step `max({value}) over (partition by run)` in place of `{written}`. Where the function has a `partition by` of its own, its keys go before `run`.
 
 ### ERR-TARGET-NO-PIVOT
 
@@ -882,6 +882,13 @@ A word where a pipeline step was expected. A query is `from` and a list of steps
 
 - Message: `{word}` is not a pipeline step; `{step}` is
 - Fix: Write `{step}` in place of `{word}`.
+
+### ERR-UNPIVOT-NAME-TAKEN
+
+A column of `unpivot` named as another column is. `unpivot jan, feb into month, value` returns the columns that are not unpivoted, with a `month` and a `value` beside them. Where the table already has a `value` that stays, the rows have two columns of that name, which a database refuses or returns both of. ASQL knows the columns from the schema, or from the steps before when they name them, and refuses on every target; two names are one column by the target's rule, as for `rename`.
+
+- Message: `unpivot ... into` would give two columns named `{name}`: {relation} has one too
+- Fix: Write another name for `{name}` after `into`.
 
 ### ERR-WINDOW-NEEDS-ORDER
 

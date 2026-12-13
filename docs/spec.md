@@ -1947,7 +1947,9 @@ from users
 
 **Compiles to**: `SELECT * EXCEPT(id, name), id AS uid, name AS user_name FROM users`
 
-The new name has to be free. Where ASQL knows the columns (from the schema, or from a step that names them) and the rows already have a column of the new name, the rename is refused on every target (`ERR-RENAME-NAME-TAKEN`): the result would have two columns of one name. Leave the other one out first: `except user_id rename id as user_id`.
+The new name has to be free. Where ASQL knows the columns (from the schema, or from a step that names them) and the rows already have a column of the new name, the rename is refused on every target (`ERR-RENAME-NAME-TAKEN`): the result would have two columns of one name. Leave the other one out first: `except user_id rename id as user_id`. Two renames of one step to the same name are refused with or without a schema. Whether two names are one column is the target's rule: a quoted `` `User_Id` `` is another column than `user_id` on PostgreSQL, and the same one on DuckDB or MySQL.
+
+Every name in one `rename` is read from the rows the step is given, so names can be swapped: `rename id as user_id, user_id as id`.
 
 #### `replace` - Replace Column Values
 
@@ -2036,9 +2038,9 @@ from monthly_metrics
   unpivot jan, feb, mar, apr into month, value
 ```
 
-**Compiles to**: `UNPIVOT` where the target has it (DuckDB, BigQuery, Snowflake, Redshift, Spark, Databricks, SQL Server, Oracle). On PostgreSQL, MySQL, SQLite, ClickHouse and Trino, which have no such clause, it compiles to the table joined with the list of names (a `UNION ALL` of one row per name), the value picked by a `CASE`.
+**Compiles to**: `UNPIVOT` where the target has it (DuckDB, BigQuery, Snowflake, Redshift, Spark, Databricks, SQL Server, Oracle). On PostgreSQL, MySQL, SQLite, ClickHouse, Trino and StarRocks, which have no such clause, it compiles to the table joined with the list of names (a `UNION ALL` of one row per name), the value picked by a `CASE`.
 
-A row whose value is NULL is dropped, on every target: that is what `UNPIVOT` does where it exists, and the rewrite does the same. The result has the remaining columns, then the name column, then the value column. On a target without `* EXCLUDE` (PostgreSQL, MySQL, SQLite) a `*` after `unpivot` needs the schema to list the remaining columns (`ERR-TARGET-STAR-NEEDS-SCHEMA`); a `select` that names the columns needs none.
+A row whose value is NULL is dropped, on every target: that is what `UNPIVOT` does where it exists, and the rewrite does the same. The result has the remaining columns, then the name column, then the value column. On a target without `* EXCLUDE` (PostgreSQL, MySQL, SQLite) a `*` after `unpivot` needs the schema to list the remaining columns (`ERR-TARGET-STAR-NEEDS-SCHEMA`); a `select` that names the columns needs none. The name each row is given is the column's name as the table has it (what `UNPIVOT` returns): the rewrite takes the spelling from the schema, and with no schema uses the name as written, lowered on PostgreSQL when it is not quoted. The names after `into` have to be free: beside a column of the same name that is not unpivoted, the step is refused on every target where the columns are known (`ERR-UNPIVOT-NAME-TAKEN`).
 
 #### `explode` - Array to Rows
 

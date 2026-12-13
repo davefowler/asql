@@ -254,12 +254,6 @@ _WRONG: dict[str, list[tuple[str, str]]] = {
         ("set_before_query", "asql_as_asql"),
         ("set_between_statements", "asql_as_asql"),
     ],
-    "the week-start arithmetic read as SQL is printed as a group key with nothing after `group by`": [
-        ("set_after_def", "sql_as_asql"),
-        ("set_before_def", "sql_as_asql"),
-        ("set_before_query", "sql_as_asql"),
-        ("set_between_statements", "sql_as_asql"),
-    ],
     "the week-start arithmetic read as SQL loses its alias in the JSON's group key": [
         ("set_after_def", "sql_as_json"),
         ("set_before_def", "sql_as_json"),

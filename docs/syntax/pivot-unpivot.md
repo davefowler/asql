@@ -164,7 +164,7 @@ Where the database has `UNPIVOT` (DuckDB, BigQuery, Snowflake, Redshift, Spark, 
 SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar, apr))
 ```
 
-PostgreSQL, MySQL, SQLite, ClickHouse and Trino have no such clause. There the table is joined with the list of names, and a `CASE` picks each name's value. For `unpivot jan, feb into month, value select id, month, value`:
+PostgreSQL, MySQL, SQLite, ClickHouse, Trino and StarRocks have no such clause. There the table is joined with the list of names, and a `CASE` picks each name's value. For `unpivot jan, feb into month, value select id, month, value`:
 
 ```sql
 SELECT id, month, value
@@ -183,6 +183,9 @@ FROM (
 The rows are the same either way:
 
 - A value that is NULL gives no row. `UNPIVOT` drops it, and so does the join.
+- The name each row is given is the column's name as the table has it, which is what `UNPIVOT` returns however the query spells the column. Without the clause ASQL takes the spelling from the schema; with no schema it is the name as written, lowered on PostgreSQL when it is not quoted. Write the columns as the table spells them and every target agrees.
+- The two names after `into` have to be free. Where ASQL knows the columns and the table has a `value` that is not unpivoted, `into month, value` is refused on every target (`ERR-UNPIVOT-NAME-TAKEN`): write another name.
+- A column whose name needs quoting is written in backticks (`` unpivot `Jan Sales`, feb ``); `"Jan Sales"` is a string, and refused.
 - The result has the columns that were not unpivoted, then the name column, then the value column.
 - On PostgreSQL, MySQL and SQLite, which cannot write `*` less some columns, `unpivot` followed by `*` needs the schema to list the remaining columns (`ERR-TARGET-STAR-NEEDS-SCHEMA`). A `select` that names the columns, as above, needs none.
 

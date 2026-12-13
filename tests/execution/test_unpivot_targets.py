@@ -20,7 +20,7 @@ import pytest
 import sqlglot
 
 import asql
-from asql.errors import ASQLDialectError
+from asql.errors import ASQLDialectError, ASQLError
 from asql.testing.executors import EXECUTORS, get_available_executors
 
 COLUMNS = ["id", "region", "jan", "feb", "mar"]
@@ -32,7 +32,8 @@ ROWS: list[tuple[t.Any, ...]] = [
     (5, "east", 0, -1, 2),
 ]
 SCHEMA = {"tables": {"m": {"columns": COLUMNS}, "names": {"columns": ["id", "label"]}}}
-WITHOUT_UNPIVOT = ["postgres", "mysql", "sqlite", "clickhouse", "trino"]
+# StarRocks has PIVOT and no UNPIVOT.
+WITHOUT_UNPIVOT = ["postgres", "mysql", "sqlite", "clickhouse", "trino", "starrocks"]
 
 QUERIES = [
     "from m unpivot jan, feb, mar into month, value",
@@ -179,3 +180,85 @@ def test_a_star_without_a_schema_says_what_to_do(target: str) -> None:
 def test_a_target_with_unpivot_keeps_its_own(target: str) -> None:
     (sql,) = asql.transpile(QUERIES[0], write=target)
     assert "UNPIVOT" in sql
+
+
+# --- the name each row is given ------------------------------------------------
+
+
+@pytest.mark.parametrize("written", ["Jan", "JAN", "jan", "`Jan`"])
+def test_the_label_is_the_column_s_name_as_the_table_has_it(
+    duck: duckdb.DuckDBPyConnection, lite: sqlite3.Connection, written: str
+) -> None:
+    """A native UNPIVOT gives the name the table has for the column, however
+    the query spells it. So does the rewrite, from the schema."""
+    query = f"from m unpivot {written}, feb into month, value select id, month, value"
+    reference = _reference(duck, query)
+    assert {row[1] for row in reference} == {"jan", "feb"}
+    (sql,) = asql.transpile(query, write="sqlite", schema=SCHEMA)
+    assert _same(lite.execute(sql).fetchall()) == reference
+
+
+@pytest.mark.parametrize(
+    ("target", "written", "label"),
+    [
+        # No schema: a name that is not quoted is the one the target makes
+        # of it, a quoted one is as written.
+        ("postgres", "Jan", "jan"),
+        ("postgres", "`Jan`", "Jan"),
+        ("mysql", "Jan", "Jan"),
+        ("sqlite", "Jan", "Jan"),
+    ],
+)
+def test_the_label_without_a_schema(target: str, written: str, label: str) -> None:
+    (sql,) = asql.transpile(
+        f"from m unpivot {written}, feb into month, value select id, month, value",
+        write=target,
+    )
+    names = sqlglot.parse_one(sql, read=target).find_all(sqlglot.exp.Literal)
+    assert label in {name.name for name in names if name.is_string}
+
+
+# --- a name the rows already have ----------------------------------------------
+
+TAKEN = {"tables": {"m": {"columns": [*COLUMNS, "value", "Month"]}}}
+
+
+@pytest.mark.parametrize(
+    "target", [*WITHOUT_UNPIVOT, "duckdb", "snowflake", "bigquery"]
+)
+@pytest.mark.parametrize(
+    ("into", "name"),
+    [("label, value", "value"), ("month, v", "month"), ("x, x", "x"), ("id, v", "id")],
+)
+def test_a_name_the_rows_already_have_is_refused_on_every_target(
+    target: str, into: str, name: str
+) -> None:
+    if target == "clickhouse" and name == "month":
+        pytest.skip("`month` and `Month` are two columns on ClickHouse")
+    with pytest.raises(ASQLError) as refused:
+        asql.transpile(
+            f"from m unpivot jan, feb into {into}", write=target, schema=TAKEN
+        )
+    diagnostic = refused.value.diagnostic
+    assert diagnostic is not None and diagnostic.code == "ERR-UNPIVOT-NAME-TAKEN"
+    assert f"two columns named `{name}`" in diagnostic.message
+    assert diagnostic.fix == f"Write another name for `{name}` after `into`."
+
+
+@pytest.mark.parametrize("target", [*WITHOUT_UNPIVOT, "duckdb"])
+def test_a_name_that_is_unpivoted_away_is_free(target: str) -> None:
+    (sql,) = asql.transpile(
+        "from m unpivot jan, value into label, value select id, label, value",
+        write=target,
+        schema=TAKEN,
+    )
+    sqlglot.parse_one(sql, read=target)
+
+
+def test_a_quoted_string_is_no_column() -> None:
+    with pytest.raises(ASQLError) as refused:
+        asql.transpile('from m unpivot "Jan Sales", feb into month, value')
+    assert refused.value.code == "ERR-MISSING-NAME"
+    assert refused.value.diagnostic.span.column == len("from m unpivot ") + 1
+    (sql,) = asql.transpile("from m unpivot `Jan Sales`, feb into month, value")
+    assert '"Jan Sales"' in sql

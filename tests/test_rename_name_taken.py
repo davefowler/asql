@@ -101,3 +101,110 @@ def test_a_rename_to_a_free_name_compiles(target: str, query: str) -> None:
 @pytest.mark.parametrize("target", ["duckdb", "bigquery", "snowflake"])
 def test_without_a_schema_the_columns_are_not_known(target: str) -> None:
     assert asql.transpile("from users rename id as user_id", write=target)
+
+
+# --- whose rule says two names are one column ---------------------------------
+
+
+@pytest.mark.parametrize(
+    ("target", "new", "taken"),
+    [
+        # A quoted name is kept as written where the target folds the rest.
+        ("postgres", "`User_Id`", False),
+        ("postgres", "User_Id", True),
+        ("postgres", "`user_id`", True),
+        ("snowflake", "`user_id`", False),
+        ("snowflake", "`USER_ID`", True),
+        ("snowflake", "User_Id", True),
+        # Case is ignored, quoted or not.
+        ("duckdb", "`User_Id`", True),
+        ("sqlite", "`User_Id`", True),
+        ("bigquery", "`User_Id`", True),
+        ("mysql", "`User_Id`", True),
+        ("mysql", "User_Id", True),
+        # ... and never ignored.
+        ("clickhouse", "User_Id", False),
+        ("clickhouse", "user_id", True),
+    ],
+)
+def test_two_names_are_one_column_by_the_target_s_rule(
+    target: str, new: str, taken: bool
+) -> None:
+    query = f"from users rename id as {new}"
+    if not taken:
+        (sql,) = asql.transpile(query, write=target, schema=SCHEMA)
+        sqlglot.parse_one(sql, read=target)
+        return
+    with pytest.raises(ASQLCompilationError) as refused:
+        asql.transpile(query, write=target, schema=SCHEMA)
+    assert refused.value.code == "ERR-RENAME-NAME-TAKEN"
+
+
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize("schema", [None, SCHEMA])
+@pytest.mark.parametrize(
+    "query",
+    [
+        "from users rename id as a, name as a",
+        "from users rename id as a, name as A",
+    ],
+)
+def test_two_renames_to_one_name_are_refused_without_a_schema(
+    target: str, schema: dict[str, object] | None, query: str
+) -> None:
+    if schema is None and target in ("postgres", "mysql", "sqlite"):
+        pytest.skip("a `*` needs the schema on this target, which is said first")
+    with pytest.raises(ASQLCompilationError) as refused:
+        asql.transpile(query, write=target, schema=schema)
+    diagnostic = refused.value.diagnostic
+    assert diagnostic is not None and diagnostic.code == "ERR-RENAME-NAME-TAKEN"
+    assert "another rename of the step has one too" in diagnostic.message
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_rename_in_a_later_step_to_a_name_an_earlier_one_gave(target: str) -> None:
+    with pytest.raises(ASQLCompilationError) as refused:
+        asql.transpile(
+            "from users rename id as a rename name as a", write=target, schema=SCHEMA
+        )
+    assert refused.value.code == "ERR-RENAME-NAME-TAKEN"
+
+
+# --- names given to each other ------------------------------------------------
+
+
+@pytest.mark.parametrize("schema", [None, SCHEMA])
+@pytest.mark.parametrize(
+    ("query", "row"),
+    [
+        (
+            "from users rename id as user_id, user_id as id",
+            {"id": 9, "user_id": 1, "name": "a"},
+        ),
+        (
+            "from users rename user_id as id, id as user_id",
+            {"id": 9, "user_id": 1, "name": "a"},
+        ),
+        (
+            "from users rename id as name, name as user_id, user_id as id",
+            {"name": 1, "user_id": "a", "id": 9},
+        ),
+        (
+            "from users rename id as user_id, user_id as id where id = 9 select *",
+            {"id": 9, "user_id": 1, "name": "a"},
+        ),
+    ],
+)
+def test_names_swapped_in_one_rename_are_each_read_from_the_rows_it_was_given(
+    schema: dict[str, object] | None, query: str, row: dict[str, object]
+) -> None:
+    import duckdb
+
+    con = duckdb.connect()
+    con.execute("create table users as select 1 as id, 9 as user_id, 'a' as name")
+    small = {"tables": {"users": {"columns": ["id", "user_id", "name"]}}}
+    for target in ("duckdb", "postgres") if schema else ("duckdb",):
+        (sql,) = asql.transpile(query, write=target, schema=schema and small)
+        result = con.execute(sqlglot.transpile(sql, read=target, write="duckdb")[0])
+        names = [column[0] for column in result.description]
+        assert dict(zip(names, result.fetchone(), strict=True)) == row

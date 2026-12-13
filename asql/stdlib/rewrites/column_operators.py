@@ -13,6 +13,7 @@ import typing as t
 
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
+from sqlglot.dialects.mysql import MySQL
 from sqlglot.optimizer.qualify_columns import qualify_columns
 
 from asql.config import CompileSettings
@@ -31,24 +32,43 @@ from asql.stdlib.targets.sqlglot_schema_adapter import to_sqlglot_schema
 COLUMN_OPERATORS_REQUIRE = "Column operators ('except', 'rename', 'replace') require"
 
 
+def same_column(target: str | None) -> t.Callable[[exp.Identifier], str] | None:
+    """What makes two names one column on `target`, as a key to compare by;
+    None for a target sqlglot does not know, whose names are not ours to fold.
+
+    The rule is the target's own for identifiers, as sqlglot has it:
+    PostgreSQL lowers a name that is not quoted and keeps a quoted one as
+    written, so `"User_Id"` and `user_id` are two columns there; Snowflake
+    raises the unquoted one; DuckDB, SQLite and BigQuery ignore case, quoted
+    or not; ClickHouse never does. MySQL's rule in sqlglot is the one for
+    its table names: its column names ignore case.
+    """
+    try:
+        dialect = Dialect.get_or_raise(target or "duckdb")
+    except ValueError:
+        return None
+    if isinstance(dialect, MySQL):
+        return lambda name: str(name.name).lower()
+    normalize = dialect.normalize_identifier
+    return lambda name: str(normalize(name.copy()).name)
+
+
 def _one_exclusion_per_column(stmt: exp.Expr, dialect: str) -> None:
     """Keep one entry of a star's EXCLUDE per column, as `dialect` names
-    columns: the parser kept `"A"` and `a` apart, which are one column on
-    DuckDB (which ignores case, quoted or not) and on Snowflake (which
-    raises an unquoted name), and two on PostgreSQL. A list naming one
-    column twice is an error on the targets that have EXCLUDE."""
-    try:
-        normalize = Dialect.get_or_raise(dialect).normalize_identifier
-    except ValueError:
-        return  # a target sqlglot does not know: its names are not ours to fold
+    columns (`same_column`): the parser kept `"A"` and `a` apart, which are
+    one column on DuckDB and on Snowflake, and two on PostgreSQL. A list
+    naming one column twice is an error on the targets that have EXCLUDE."""
+    same = same_column(dialect)
+    if same is None:
+        return
 
     def key(column: exp.Expr) -> tuple[str, str]:
         if not isinstance(column, exp.Column):
             return ("", column.sql())
         table = column.args.get("table")
         return (
-            normalize(table.copy()).name if isinstance(table, exp.Identifier) else "",
-            normalize(column.this.copy()).name,
+            same(table) if isinstance(table, exp.Identifier) else "",
+            same(column.this),
         )
 
     for star in stmt.find_all(exp.Star):
@@ -65,10 +85,16 @@ def _one_exclusion_per_column(stmt: exp.Expr, dialect: str) -> None:
             star.set("except_", kept)
 
 
-def reject_rename_onto_existing(stmt: exp.Expr, schema: t.Any) -> None:
-    """Refuse `rename a as b` where the rows it reads already have a `b`:
-    the result would have two columns of that name. Asked where the columns
-    are known, from `schema` or from a step that names them."""
+def reject_rename_onto_existing(
+    stmt: exp.Expr, schema: t.Any, target: str | None = None
+) -> None:
+    """Refuse `rename a as b` where the result would have two columns `b`:
+    another rename of the step gives the name too, or the rows it reads
+    already have a `b`. The second is asked where the columns are known,
+    from `schema` or from a step that names them. Two names are one column
+    as `target` has it (`same_column`)."""
+    key = same_column(target) or same_column(None)
+    assert key is not None
     for star in stmt.find_all(exp.Star):
         excluded = star.args.get("except_")
         projection = star.parent if isinstance(star.parent, exp.Column) else star
@@ -77,27 +103,41 @@ def reject_rename_onto_existing(stmt: exp.Expr, schema: t.Any) -> None:
             continue
         table = projection.args.get("table")
         relation = staging.relation_of(select, table.name if table else None)
-        if relation is None:
-            continue
-        names = staging.relation_identifiers(select, relation, schema)
-        if names is None:
-            continue
-        kept = {name.name.lower() for name in names} - {
-            each.name.lower() for each in excluded
-        }
+        names = (
+            staging.relation_identifiers(select, relation, schema)
+            if relation is not None
+            else None
+        )
+        left_out = {key(_identifier(each)) for each in excluded}
+        kept = {key(name) for name in names or ()} - left_out
+        given: set[str] = set()
         for other in select.expressions:
-            if isinstance(other, exp.Alias) and other.alias.lower() in kept:
+            if not isinstance(other, exp.Alias):
+                continue
+            new = key(other.args["alias"])
+            if new in given:
+                where = "another rename of the step"
+            elif new in kept and relation is not None:
                 stage = staging.find_stage(select, relation.name)
-                raise ASQLCompilationError.from_code(
-                    RENAME_NAME_TAKEN,
-                    old=other.this.sql(dialect="asql"),
-                    new=other.alias,
-                    relation=(
-                        "the step before it"
-                        if stage is not None or isinstance(relation, exp.Subquery)
-                        else f"`{relation.name}`"
-                    ),
+                where = (
+                    "the step before it"
+                    if stage is not None or isinstance(relation, exp.Subquery)
+                    else f"`{relation.name}`"
                 )
+            else:
+                given.add(new)
+                continue
+            raise ASQLCompilationError.from_code(
+                RENAME_NAME_TAKEN,
+                old=other.this.sql(dialect="asql"),
+                new=other.alias,
+                relation=where,
+            )
+
+
+def _identifier(column: exp.Expr) -> exp.Identifier:
+    name = column.this if isinstance(column, exp.Column) else column
+    return name if isinstance(name, exp.Identifier) else exp.to_identifier(column.name)
 
 
 def transform_column_operators_for_dialect(

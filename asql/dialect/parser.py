@@ -349,6 +349,10 @@ class ASQLParser(Parser):
         ):
             self.dialect.settings[name] = value
 
+    # A parse error is looked at for a misspelt step word (`step_words`),
+    # which reads the query again with the step written: not that time.
+    offers_steps = True
+
     def parse(self, raw_tokens: list[Token], sql: str) -> list[exp.Expr | None]:
         """Parse tokens and apply ASQL transforms.
 
@@ -361,7 +365,9 @@ class ASQLParser(Parser):
             return self._parse_and_transform(raw_tokens, sql)
         except ParseError as error:
             # Where the parser stopped is often one token past the mistake.
-            misspelt = step_words.misspelt_step(self, error)
+            misspelt = (
+                step_words.misspelt_step(self, error) if self.offers_steps else None
+            )
             if misspelt is None:
                 raise
             raise misspelt from error
@@ -855,7 +861,9 @@ class ASQLParser(Parser):
         elif statement is not None:
             if isinstance(statement, (exp.Alias, exp.Column)):
                 # `form users`: a column named `form`, called `users`.
-                if step_words.nearest_step(self, first, among=["from"]):
+                if self.offers_steps and step_words.nearest_step(
+                    self, first, among=["from"]
+                ):
                     raise step_words.unknown_step(self, first, "from")
             if not self._curr or self._curr.token_type == TokenType.SEMICOLON:
                 # Where the statement ends before the text does, the token

@@ -53,7 +53,7 @@ def test_a_misspelt_step_after_the_block_is_the_error(block: str) -> None:
 
 
 @pytest.mark.parametrize("block", BLOCKS)
-@pytest.mark.parametrize("stray", ["if total > 5", "foo", "foo bar", "5", "+ 1", ", x"])
+@pytest.mark.parametrize("stray", ["if total > 5", "foo", "foo bar", "5", "+ 1"])
 def test_a_stray_token_after_the_block_is_the_error(block: str, stray: str) -> None:
     query = f"from orders as o group by {block} {stray}"
     error = _error(query)

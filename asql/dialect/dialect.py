@@ -5,6 +5,7 @@ This is the main dialect class that connects the tokenizer, parser, and generato
 
 from __future__ import annotations
 
+import threading
 import typing as t
 
 from sqlglot.dialects.dialect import Dialect
@@ -34,20 +35,25 @@ class RecentClasses(t.Generic[_C]):
 
     def __init__(self) -> None:
         self._classes: dict[tuple[t.Any, ...], _C] = {}
+        # Compiles run on several threads share the classes: moving one to
+        # the end and forgetting the first are done by one thread at a time.
+        self._lock = threading.Lock()
 
     def __len__(self) -> int:
         return len(self._classes)
 
     def get(self, key: tuple[t.Any, ...]) -> _C | None:
-        found = self._classes.pop(key, None)
-        if found is not None:
-            self._classes[key] = found  # the most recent is last
-        return found
+        with self._lock:
+            found = self._classes.pop(key, None)
+            if found is not None:
+                self._classes[key] = found  # the most recent is last
+            return found
 
     def put(self, key: tuple[t.Any, ...], built: _C) -> None:
-        self._classes[key] = built
-        while len(self._classes) > self.LIMIT:
-            del self._classes[next(iter(self._classes))]
+        with self._lock:
+            self._classes[key] = built
+            while len(self._classes) > self.LIMIT:
+                del self._classes[next(iter(self._classes))]
 
 
 class ASQL(Dialect):
