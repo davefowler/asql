@@ -175,13 +175,22 @@ def test_contains_with_escaped_quotes() -> None:
     assert "LIKE" in sql_upper
 
 
-def test_icontains_lowers_both_sides_on_every_target() -> None:
-    """`icontains` is the same SQL everywhere: both sides lowered, so it
-    does not rest on a target having ILIKE (SQL Server has none)."""
-    for dialect in ("postgres", "duckdb", "tsql", "mysql"):
-        sql = transpile('from users where email icontains "Gmail"', dialect=dialect)
-        assert "LOWER(email) LIKE" in sql and "LOWER('%Gmail%')" in sql, sql
-        assert "ILIKE" not in sql
+def test_icontains_postgres_dialect() -> None:
+    """Test icontains generates ILIKE for PostgreSQL."""
+    asql = 'from users where email icontains "gmail"'
+    sql = transpile(asql, dialect="postgres")
+
+    assert_sql_contains(sql, "ILIKE", "email", "gmail", case_sensitive=True)
+    assert_valid_sql(sql, dialect="postgres")
+
+    # Verify ILIKE is used (PostgreSQL-specific)
+    parsed = sqlglot.parse_one(sql, dialect="postgres")
+    where_clause = parsed.find(exp.Where)
+    assert where_clause is not None
+    ilike_expr = where_clause.find(exp.ILike)
+    assert ilike_expr is not None, (
+        "ILIKE expression not found (PostgreSQL should use ILIKE)"
+    )
 
 
 def test_starts_with_in_select() -> None:

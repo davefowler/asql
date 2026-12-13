@@ -28,12 +28,11 @@ def fanout_schema() -> Schema:
 _JOIN = "from orders & order_items on orders.order_id = order_items.order_id "
 
 CASES: dict[str, dict[str, object]] = {
+    "ERR-DATEDIFF-TWO-UNITS": {"sql": "from t select datediff(day, a, quarter) as n"},
+    "ERR-DATEDIFF-NO-UNIT": {"sql": "from t select datediff(a, b, c) as n"},
     "WARN-RELATIVE-DATE-TYPE-UNKNOWN": {
         "sql": "from orders where created_at >= 7 days ago",
         "write": "bigquery",
-    },
-    "ERR-QUARTERS-NOT-WHOLE-MONTHS": {
-        "sql": "from orders where created_at >= 1.5 quarters ago",
     },
     "WARN-FANOUT-COUNT-STAR": {
         "sql": _JOIN

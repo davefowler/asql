@@ -310,67 +310,95 @@ TARGET_NO_TRY_CAST = plugin.diagnostic(
     ),
 )
 
-TARGET_NO_TIME_ZONES = plugin.diagnostic(
-    "ERR-TARGET-NO-TIME-ZONES",
-    title="The target dialect has no time zones",
+TARGET_DATEDIFF_REPEATS_OPERAND = plugin.diagnostic(
+    "ERR-TARGET-DATEDIFF-REPEATS-OPERAND",
+    title="A month or year difference of a value that cannot be written twice",
     message=(
-        "{target} has no time zones: a value cannot be moved to one (`created_at::UTC`)"
+        "A difference in {unit}s on {target} evaluates each value more than "
+        "once, and `{written}` is {reason}"
     ),
     fix=(
-        "Where the offset is fixed, shift the value by it: "
-        "`created_at::timestamp - 8 hours`. A zone with daylight saving has "
-        "no fixed offset: convert the values before loading them."
+        "Compute it in an earlier step (`select ..., {written} as x`) and "
+        "take the difference of that column."
     ),
     doc=(
-        "`created_at::PST` reads a timestamp in a time zone, with the zone's "
-        "daylight-saving rules. SQLite stores dates as text and knows two "
-        "zones only, UTC and the one of the machine it runs on, so the same "
-        "query would return other hours on another machine."
+        "The whole months or years between two values are, on most targets, "
+        "SQL that names each value several times. A subquery would run each "
+        "time, and a volatile call (`random()`, `uuid()`) would give a "
+        "different value each time, so the difference would be of values "
+        "that never existed together. A column computed in an earlier step "
+        "is one value."
     ),
 )
 
-TARGET_EVALUATES_TWICE = plugin.diagnostic(
-    "ERR-TARGET-EVALUATES-TWICE",
-    title="The target's SQL would evaluate a value more than once",
-    message=(
-        "{what} on {target} evaluates each value more than once, and "
-        "`{value}` is {reason}"
-    ),
-    fix=(
-        "Compute it in a step before, under a name, and use the name: "
-        "`select *, {value} as once`, then `once` where `{value}` stood."
-    ),
-    doc=(
-        "Some databases have no function for what ASQL means, and the SQL "
-        "that gives the same answer names a value several times: `max(a, b)` "
-        "on MySQL is `GREATEST(COALESCE(a, b), COALESCE(b, a))`, so that a "
-        "NULL is ignored, and a difference in months compares its two dates "
-        "part by part. A column or `now()` is the same each time. "
-        "`random()`, `uuid()` and a subquery are not: two calls of "
-        "`random()` are two numbers, and the larger of two draws is not "
-        "the draw. ASQL counts the value in the SQL the target is given and "
-        "stops when it stands there more often than in the query. A column "
-        "computed in an earlier step is evaluated once per row."
-    ),
-)
-
-TARGET_NESTED_DIFFERENCES = plugin.diagnostic(
-    "ERR-TARGET-NESTED-DIFFERENCES",
-    title="Date differences inside one another, on a target that spells them out",
+TARGET_DATEDIFF_TOO_DEEP = plugin.diagnostic(
+    "ERR-TARGET-DATEDIFF-TOO-DEEP",
+    title="Month or year differences nested more than two deep",
     message=(
         "Differences in months or years inside one another, {depth} deep: "
         "on {target} each one writes its values several times, so the SQL "
         "multiplies at every level"
     ),
     fix=(
-        "Compute the inner difference in a step before, under a name: "
-        "`select *, datediff(end_date, start_date, month) as x`, then use `x`."
+        "Compute the inner difference in an earlier step (`select ..., "
+        "datediff(end, start, month) as x`) and use that column."
     ),
     doc=(
-        "Where the database has no function that counts whole months, ASQL "
-        "writes the count out from the parts of both dates, naming each "
-        "date some seven times. A month difference whose own argument is a "
-        "month difference is that many times the SQL again; past two "
-        "levels ASQL stops and asks for the inner one as a column."
+        "A month or year difference names each operand several times in the "
+        "SQL of most targets. One inside the operand of another is written "
+        "that many times over, and a third level again: the query grows "
+        "some sevenfold per level. Two levels compile; past that the inner "
+        "one has to be a column of an earlier step."
+    ),
+)
+
+TARGET_NO_FILL = plugin.diagnostic(
+    "ERR-TARGET-NO-FILL",
+    title="The target dialect cannot skip NULLs in a window",
+    message=(
+        "{target} has no IGNORE NULLS in a window function, needed by {written}{others}"
+    ),
+    fix=(
+        "Write each fill as two steps. First number the runs of rows one "
+        "value fills: an `extend` with a `count` of the value over the "
+        "fill's own window (its `partition by` and its `order by`). Then, in "
+        "the next step, take the `max` of the value over the fill's "
+        "partition and that count. For a fill backward the count runs over "
+        "the ordering reversed (`desc` for each key, and `nulls first` where "
+        "the fill has `nulls last`). The functions reference shows both "
+        'under "Gap-Filling Functions": '
+        "https://analyticsql.com/reference/functions.html#gap-filling-functions"
+    ),
+    doc=(
+        "`fill_forward(x)` is the last value of `x` that is not NULL, up to "
+        "the current row: `LAST_VALUE(x IGNORE NULLS)` over the rows so far, "
+        "and `fill_backward` is `FIRST_VALUE` over the rows that follow. "
+        "PostgreSQL, MySQL and SQLite have no IGNORE NULLS, and without it "
+        "the function returns the current row's own value, NULLs included. "
+        "The same result takes two steps there: a running `count(x)` goes up "
+        "by one at each value that is not NULL, so it numbers the runs a "
+        "value fills, and the one value of a run is its `max`. Partition "
+        "both windows alike to fill within groups, and write the fill's own "
+        "`nulls first` / `nulls last` in the count's ordering."
+    ),
+)
+
+TARGET_NO_EXPLODE = plugin.diagnostic(
+    "ERR-TARGET-NO-EXPLODE",
+    title="The target dialect has no arrays to turn into rows",
+    message=(
+        "{target} has no array type and no UNNEST: `explode` cannot be compiled for it"
+    ),
+    fix=(
+        "Keep the elements as rows of a table of their own and join it: "
+        "`from posts & post_tags on post_tags.post_id = posts.id`."
+    ),
+    doc=(
+        "`explode tags as tag` gives one row per element of the array "
+        "`tags`, which is `UNNEST` (or `FLATTEN`, `EXPLODE`) on the "
+        "databases that have arrays. SQLite has none: a list there is text, "
+        "or JSON that only `json_each` reads, with other columns than an "
+        "unnested array has. Rows in a second table, joined, are the same "
+        "data on every dialect."
     ),
 )

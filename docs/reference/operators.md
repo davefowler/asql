@@ -189,11 +189,8 @@ This table is generated from the compiler's registry.
 
 <!-- asql:operators infix -->
 
-The value is text, not a pattern: `%` and `_` in it are those characters,
-and the case counts. The case-insensitive operators lower both sides,
-`LOWER(column) LIKE LOWER(pattern)`, on every dialect. See
-[the spec](../spec.md#45-string-matching-operators) for the SQL each
-database gets.
+The case-insensitive operators compile to `ILIKE` where the dialect has it,
+and to `LOWER(column) LIKE LOWER(pattern)` elsewhere.
 
 ### Examples
 

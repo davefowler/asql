@@ -3,31 +3,29 @@
 from __future__ import annotations
 
 CASES: dict[str, dict[str, object]] = {
-    # A dialect no table of ASQL's says how to write the construct for.
-    "ERR-TARGET-NOT-COVERED": {
-        "sql": "from orders select week of year created_at as w",
-        "write": "teradata",
+    "ERR-TARGET-DATEDIFF-REPEATS-OPERAND": {
+        "sql": "from t select datediff(e + random(), s, month) as n",
+        "write": "duckdb",
     },
-    # `max` on MySQL names each argument twice, so that a NULL is ignored.
-    "ERR-TARGET-EVALUATES-TWICE": {
-        "sql": "from orders select max(random(), discount) as d",
-        "write": "mysql",
-    },
-    "ERR-TARGET-NESTED-DIFFERENCES": {
+    "ERR-TARGET-DATEDIFF-TOO-DEEP": {
         "sql": (
-            "from orders select datediff(datediff(datediff(a, b, month), c, "
-            "month), d, month) as m"
+            "from t select datediff(e, datediff(e, datediff(e, s, year) > 1 "
+            "? s : f, month) > 1 ? s : f, month) as n"
         ),
-        "write": "sqlite",
-    },
-    "ERR-TARGET-NO-TIME-ZONES": {
-        "sql": "from orders select created_at::UTC as utc",
-        "write": "sqlite",
+        "write": "duckdb",
     },
     # sqlglot's generator, not an ASQL pass, refuses this one.
     "ERR-TARGET-UNSUPPORTED": {
         "sql": "from orders sample 10%",
         "write": "mysql",
+    },
+    "ERR-TARGET-NO-FILL": {
+        "sql": "from prices order by day select day, fill_forward(price) as p",
+        "write": "postgres",
+    },
+    "ERR-TARGET-NO-EXPLODE": {
+        "sql": "from posts explode tags as tag",
+        "write": "sqlite",
     },
     # Two of its refusals that ASQL says more about.
     "ERR-TARGET-NO-PIVOT": {

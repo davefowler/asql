@@ -14,7 +14,6 @@ below, ending at sqlglot's own method.
 from __future__ import annotations
 
 import datetime
-import decimal
 import functools
 import typing as t
 
@@ -22,13 +21,11 @@ from sqlglot import exp
 from sqlglot.parser import Parser
 from sqlglot.tokens import Token, TokenType
 
-from asql import expressions as own, units
 from asql.core import REMOVE, Plugin
 from asql.core.provenance import remember
-from asql.errors import ASQLCompilationError
+from asql.dialect.staging import time_interval
 from asql.stdlib import grouping
 from asql.stdlib.diagnostics import syntax as dx
-from asql.stdlib.diagnostics.dates import QUARTERS_NOT_WHOLE_MONTHS
 from asql.stdlib.rewrites.count_entity import ENTITY_CANDIDATE
 
 if t.TYPE_CHECKING:
@@ -72,7 +69,24 @@ def dangling_coalesce(p: ASQLParser, parse_next: Next) -> exp.Expr | None:
 
 
 # Time unit keywords for date expressions
-TIME_UNITS = frozenset(units.BY_WORD)
+TIME_UNITS = frozenset(
+    {
+        "day",
+        "days",
+        "week",
+        "weeks",
+        "month",
+        "months",
+        "year",
+        "years",
+        "hour",
+        "hours",
+        "minute",
+        "minutes",
+        "second",
+        "seconds",
+    }
+)
 
 
 def _reject_hive_only_modifier(p: ASQLParser, keyword: str) -> None:
@@ -672,7 +686,7 @@ def brackets(
         return base
 
     if start is None and end is not None:
-        return own.FirstCharacters(this=base, expression=end)
+        return exp.Left(this=base, expression=end)
 
     if start is not None and end is None:
         start_num: int | None = None
@@ -692,9 +706,7 @@ def brackets(
                 start_num = None
 
         if start_num is not None and start_num < 0:
-            return own.LastCharacters(
-                this=base, expression=exp.Literal.number(str(-start_num))
-            )
+            return exp.Right(this=base, expression=exp.Literal.number(str(-start_num)))
         return exp.Substring(this=base, start=start)
 
     # start and end are present
@@ -815,20 +827,6 @@ def null_equality(
     return exp.Is(this=this, expression=null, negate=isinstance(eq, exp.NEQ))
 
 
-def _interval(p: t.Any, unit: str, number: str) -> exp.Interval:
-    """`number` of `unit` (`day`, `days`) as an interval."""
-    interval = units.BY_WORD[unit].interval(number)
-    if interval is not None:
-        return interval
-    raise p.coded_error(
-        QUARTERS_NOT_WHOLE_MONTHS,
-        None,
-        ASQLCompilationError,
-        number=number,
-        months=format((decimal.Decimal(number) * 3).normalize(), "f"),
-    )
-
-
 def ternary(p: ASQLParser, parse_next: Next) -> exp.Expr | None:
     """Parse assignment expressions with ternary operator support.
 
@@ -876,10 +874,10 @@ def _relative_date(p: ASQLParser, start_index: int) -> exp.Expr | None:
         else exp.CurrentTimestamp()
     )
     if p._match_text_seq("AGO"):
-        return exp.Sub(this=now, expression=_interval(p, unit_text, number_text))
+        return exp.Sub(this=now, expression=time_interval(number_text, unit_text))
 
     if p._match_text_seq("FROM", "NOW"):
-        return exp.Add(this=now, expression=_interval(p, unit_text, number_text))
+        return exp.Add(this=now, expression=time_interval(number_text, unit_text))
 
     p._retreat(start_index)
     return None
@@ -927,7 +925,7 @@ def date_arithmetic(
                     p._retreat(index - 1)
                     break
 
-                interval = _interval(p, unit, number)
+                interval = time_interval(number, unit)
                 assert op_class is not None
                 this = op_class(this=this, expression=interval)
                 continue

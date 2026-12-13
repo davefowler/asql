@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from sqlglot import exp
 
-from asql import expressions as own
 from asql.core import Plugin
 
 plugin = Plugin("asql.operators")
@@ -18,39 +17,44 @@ plugin = Plugin("asql.operators")
 # =============================================================================
 
 
-_MATCHES: dict[str, tuple[type[exp.Expr], str]] = {
-    "contains": (own.TextContains, "has the value somewhere in it"),
-    "starts with": (own.TextStartsWith, "begins with the value"),
-    "ends with": (own.TextEndsWith, "ends with the value"),
-}
-
-
-def _text_match(spelling: str, insensitive: bool) -> None:
-    """Register `left <spelling> right`: the text of `right`, as written,
-    found in `left`. `asql.stdlib.targets.text_match` writes the SQL."""
-    node, what = _MATCHES[spelling]
+def _like(spelling: str, before: str, after: str, insensitive: bool) -> None:
+    """Register `left <spelling> right` as LIKE with the pattern wrapped in
+    `before` / `after` wildcards."""
+    what = {"%%": "contains", "%": "starts with", "%-": "ends with"}[
+        before + (after or "-")
+    ]
+    doc = (
+        f"`{what}`, ignoring case."
+        if insensitive
+        else f"The text {what} the value (`LIKE '{before}value{after}'`)."
+    )
 
     @plugin.operator(
-        ("i" if insensitive else "") + spelling,
-        doc=f"The text {what}, "
-        + (
-            "ignoring case."
-            if insensitive
-            else "in the same case. `%` and `_` in the value are those characters."
-        ),
-        example=f"from users where email {'i' if insensitive else ''}{spelling} "
-        "'example'",
+        spelling,
+        doc=doc,
+        example=f"from users where email {spelling} 'example'",
         category="string",
     )
     def build(left: exp.Expr, right: exp.Expr) -> exp.Expr:
-        if insensitive:
-            left, right = exp.Lower(this=left), exp.Lower(this=right)
-        return node(this=left, expression=right)
+        pattern: exp.Expr
+        if isinstance(right, exp.Literal) and right.is_string:
+            pattern = exp.Literal.string(f"{before}{right.this}{after}")
+        else:
+            parts = [
+                *([exp.Literal.string(before)] if before else []),
+                right,
+                *([exp.Literal.string(after)] if after else []),
+            ]
+            pattern = exp.Concat(expressions=parts) if len(parts) > 1 else right
+        return (exp.ILike if insensitive else exp.Like)(this=left, expression=pattern)
 
 
-for _spelling in _MATCHES:
-    _text_match(_spelling, insensitive=False)
-    _text_match(_spelling, insensitive=True)
+_like("contains", "%", "%", insensitive=False)
+_like("icontains", "%", "%", insensitive=True)
+_like("starts with", "", "%", insensitive=False)
+_like("istarts with", "", "%", insensitive=True)
+_like("ends with", "%", "", insensitive=False)
+_like("iends with", "%", "", insensitive=True)
 
 
 @plugin.operator(
@@ -60,10 +64,8 @@ for _spelling in _MATCHES:
     category="string",
 )
 def _matches(left: exp.Expr, right: exp.Expr) -> exp.Expr:
-    """`name matches '^J.*'`: a regular expression, not a LIKE pattern,
-    found anywhere in the text. A REGEXP_LIKE written as SQL is the
-    database's function, and another node."""
-    return own.Matches(this=left, expression=right)
+    """`name matches '^J.*'`: a regular expression, not a LIKE pattern."""
+    return exp.RegexpLike(this=left, expression=right)
 
 
 # =============================================================================
@@ -75,42 +77,33 @@ def _part_example(spelling: str) -> str:
     return f"from orders select id, {spelling} created_at as {spelling.split()[0]}"
 
 
-def _part(node: type[own.DatePart]) -> None:
-    spelling = node.spelling
+@plugin.operator(
+    "day of week",
+    position="prefix",
+    example=_part_example("day of week"),
+)
+def _day_of_week(operand: exp.Expr) -> exp.Expr:
+    """The day of the week of a date, as a number: 0 is Sunday, 6 Saturday.
 
+    sqlglot's DayOfWeek counts from 1 unless told otherwise, and adjusts the
+    target's own function to the node's convention.
+    """
+    return exp.DayOfWeek(this=operand, zero_based=True)
+
+
+def _extract(spelling: str, part: str) -> None:
     @plugin.operator(
         spelling,
         position="prefix",
-        doc=(node.__doc__ or f"{spelling.capitalize()} of a date, as a number.")
-        .strip()
-        .replace("\n", " "),
+        doc=f"{spelling.capitalize()} of a date, as a number.",
         example=_part_example(spelling),
     )
     def build(operand: exp.Expr) -> exp.Expr:
-        return node(this=operand)
-
-    if node is own.DayOfWeek:
-        return  # `day_of_week(d)` is registered with the functions
-    # The call form: `month_of_year(d)`.
-    plugin.builder(
-        node.sql_name(),
-        lambda args: build(*args),
-        category="date",
-        args=["date"],
-        returns="integer",
-        doc=f"{spelling.capitalize()} of a date, as a number: the call form "
-        f"of `{spelling} d`.",
-        example=f"from orders select id, {node.sql_name().lower()}(created_at) "
-        f"as {spelling.split()[0]}",
-    )
+        return exp.Extract(this=exp.var(part), expression=operand)
 
 
-for _node in (
-    own.DayOfWeek,
-    own.DayOfMonth,
-    own.DayOfYear,
-    own.WeekOfYear,
-    own.MonthOfYear,
-    own.QuarterOfYear,
-):
-    _part(_node)
+_extract("day of month", "DAY")
+_extract("day of year", "DOY")
+_extract("week of year", "WEEK")
+_extract("month of year", "MONTH")
+_extract("quarter of year", "QUARTER")

@@ -464,6 +464,19 @@ class TestAMappingSetting:
         assert "`SET alias_prefixes.name = 'value'`" in str(error.value)
         asql.transpile(f"SET alias_prefixes.name = 'value';\n{QUERY}")
 
+    def test_a_def_for_a_value_is_refused_with_a_code(self):
+        """It left `asql.transpile` as a bare `ValueError`."""
+        from asql.errors import ASQLSyntaxError
+
+        with pytest.raises(ASQLSyntaxError, match="ERR-SETTING-VALUE") as error:
+            asql.transpile(f"SET auto_spine = def f(x) = x + 1;\n{QUERY}")
+        # What the setting takes, at the `def`.
+        assert "must be true or false" in str(error.value)
+        assert error.value.diagnostic.span.column == len("SET auto_spine = ") + 1
+        assert "\n    SET auto_spine = def f(x) = x + 1;\n" + " " * 21 + "^^^\n" in str(
+            error.value
+        )
+
     def test_an_entry_of_a_setting_that_is_no_mapping_is_refused(self):
         from asql.errors import ASQLSyntaxError
 

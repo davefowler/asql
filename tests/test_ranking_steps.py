@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import pytest
 
+import asql
+from asql.errors import ASQLError
+
 from .fixtures import transpile
 
 
@@ -62,3 +65,21 @@ def test_ranking_step_refuses_a_direction_given_twice(step: str) -> None:
     with pytest.raises(ASQLSyntaxError, match="ERR-ORDER-DIRECTION-TWICE") as raised:
         transpile(f"from orders {step}")
     assert "-order_date" in str(raised.value) or "-amount" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("query", "after"),
+    [
+        ("from t number x", "number"),
+        ("from t number 5", "number"),
+        ("from t rank x", "rank"),
+        ("from t dense rank x", "dense rank"),
+    ],
+)
+def test_a_ranking_step_without_by_says_so(query: str, after: str) -> None:
+    """The step returned nothing, and a `TypeError` about a hook left
+    `asql.transpile`."""
+    with pytest.raises(ASQLError) as refused:
+        asql.transpile(query)
+    assert refused.value.code == "ERR-MISSING-KEYWORD"
+    assert f"Expected `by` after `{after}`" in str(refused.value)

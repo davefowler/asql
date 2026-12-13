@@ -88,18 +88,12 @@ where phone like "555-___-____"
 | ASQL | SQL Equivalent |
 |------|---------------|
 | `contains "pattern"` | `LIKE '%pattern%'` |
-| `icontains "pattern"` | `LOWER(column) LIKE LOWER('%pattern%')` |
+| `icontains "pattern"` | `ILIKE '%pattern%'` (PostgreSQL) or `LOWER(column) LIKE LOWER('%pattern%')` |
 | `starts with "pattern"` | `LIKE 'pattern%'` |
-| `istarts with "pattern"` | `LOWER(column) LIKE LOWER('pattern%')` |
+| `istarts with "pattern"` | `ILIKE 'pattern%'` or `LOWER(column) LIKE LOWER('pattern%')` |
 | `ends with "pattern"` | `LIKE '%pattern'` |
-| `iends with "pattern"` | `LOWER(column) LIKE LOWER('%pattern')` |
+| `iends with "pattern"` | `ILIKE '%pattern'` or `LOWER(column) LIKE LOWER('%pattern')` |
 | `matches "^pat"` | `REGEXP_MATCHES(column, '^pat')` (DuckDB), `column ~ '^pat'` (PostgreSQL) |
-
-The value is text, not a pattern: `%` and `_` in it are escaped, and a
-column on the right (`a contains b`) is found by position (`STRPOS(a, b) >
-0`). The case counts, SQLite and MySQL included; SQL Server alone follows
-the column's collation, which ignores case by default. See
-[the spec](../spec.md#45-string-matching-operators).
 
 ### Examples
 

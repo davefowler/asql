@@ -182,6 +182,30 @@
         ],
         "returns": "date"
       },
+      "day_of_month": {
+        "label": "day of month",
+        "description": "Day of month of a date, as a number",
+        "args": [
+          "date"
+        ],
+        "returns": "integer"
+      },
+      "day_of_year": {
+        "label": "day of year",
+        "description": "Day of year of a date, as a number",
+        "args": [
+          "date"
+        ],
+        "returns": "integer"
+      },
+      "week_of_year": {
+        "label": "week of year",
+        "description": "Week of year of a date, as a number",
+        "args": [
+          "date"
+        ],
+        "returns": "integer"
+      },
       "date": {
         "label": "date",
         "description": "The date of a timestamp (a cast to DATE)",

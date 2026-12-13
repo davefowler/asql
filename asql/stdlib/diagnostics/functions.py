@@ -80,27 +80,3 @@ ALIAS_NOT_REUSABLE = plugin.diagnostic(
         "function inside another window function or an aggregate."
     ),
 )
-
-UNIT_OF_DIFFERENCE = plugin.diagnostic(
-    "ERR-UNIT-OF-DIFFERENCE",
-    title="`days(...)` of something that is not a difference of two dates",
-    message=(
-        "{name}() counts the whole {unit}s between two dates, written as "
-        "their difference, and was given {arguments}"
-    ),
-    fix=(
-        "Write `{name}(end - start)`, or the same as `datediff(end, start, "
-        "{unit})` or `{name}_between(end, start)`. To truncate a date to its "
-        "{unit}, the function is `{unit}(d)`."
-    ),
-    doc=(
-        "`days(shipped_at - ordered_at)` is the whole days elapsed from "
-        "`ordered_at` to `shipped_at`: the same count as `datediff(shipped_at, "
-        "ordered_at, day)`, on every database. Databases disagree on what a "
-        "subtraction of two dates is (a number of days, an interval, an "
-        "error), so ASQL reads the two dates out of the subtraction and "
-        "never asks the database for the difference itself. For that it has "
-        "to see them: the argument is one subtraction, not a column that "
-        "holds an interval."
-    ),
-)

@@ -69,27 +69,27 @@
     "string": {
       "contains": {
         "label": "contains",
-        "description": "The text has the value somewhere in it, in the same case. `%` and `_` in the value are those characters.",
+        "description": "The text contains the value (`LIKE '%value%'`).",
         "position": "infix"
       },
       "ends with": {
         "label": "ends with",
-        "description": "The text ends with the value, in the same case. `%` and `_` in the value are those characters.",
+        "description": "The text ends with the value (`LIKE '%value'`).",
         "position": "infix"
       },
       "icontains": {
         "label": "icontains",
-        "description": "The text has the value somewhere in it, ignoring case.",
+        "description": "`contains`, ignoring case.",
         "position": "infix"
       },
       "iends with": {
         "label": "iends with",
-        "description": "The text ends with the value, ignoring case.",
+        "description": "`ends with`, ignoring case.",
         "position": "infix"
       },
       "istarts with": {
         "label": "istarts with",
-        "description": "The text begins with the value, ignoring case.",
+        "description": "`starts with`, ignoring case.",
         "position": "infix"
       },
       "matches": {
@@ -99,7 +99,7 @@
       },
       "starts with": {
         "label": "starts with",
-        "description": "The text begins with the value, in the same case. `%` and `_` in the value are those characters.",
+        "description": "The text starts with the value (`LIKE 'value%'`).",
         "position": "infix"
       }
     },
@@ -111,7 +111,7 @@
       },
       "day of week": {
         "label": "day of week",
-        "description": "0 on Sunday to 6 on Saturday.",
+        "description": "The day of the week of a date, as a number: 0 is Sunday, 6 Saturday.",
         "position": "prefix"
       },
       "day of year": {
@@ -131,7 +131,7 @@
       },
       "week of year": {
         "label": "week of year",
-        "description": "The ISO 8601 week.",
+        "description": "Week of year of a date, as a number.",
         "position": "prefix"
       }
     }
@@ -221,12 +221,11 @@
     },
     "max": {
       "label": "max",
-      "description": "Largest value of a column; also written `max amount` or `max_amount`. With several arguments, `max(a, b)`, the largest of them in each row, nulls ignored.",
+      "description": "Largest value of a column; also written `max amount` or `max_amount`.",
       "args": [
         "any"
       ],
       "returns": "any",
-      "asql_only": true,
       "aliases": [
         "maximum"
       ],
@@ -234,12 +233,11 @@
     },
     "min": {
       "label": "min",
-      "description": "Smallest value of a column; also written `min amount` or `min_amount`. With several arguments, `min(a, b)`, the smallest of them in each row, nulls ignored.",
+      "description": "Smallest value of a column; also written `min amount` or `min_amount`.",
       "args": [
         "any"
       ],
       "returns": "any",
-      "asql_only": true,
       "aliases": [
         "minimum"
       ],
@@ -349,15 +347,6 @@
         "asql_only": true,
         "natural_syntax": true
       },
-      "day_of_month": {
-        "label": "day of month",
-        "description": "Day of month of a date, as a number: the call form of `day of month d`.",
-        "args": [
-          "date"
-        ],
-        "returns": "integer",
-        "asql_only": true
-      },
       "day_of_week": {
         "label": "day of week",
         "description": "The day of the week of a date, as a number: 0 is Sunday, 6 Saturday.",
@@ -368,37 +357,6 @@
         "asql_only": true,
         "aliases": [
           "dayofweek"
-        ]
-      },
-      "day_of_year": {
-        "label": "day of year",
-        "description": "Day of year of a date, as a number: the call form of `day of year d`.",
-        "args": [
-          "date"
-        ],
-        "returns": "integer",
-        "asql_only": true
-      },
-      "days": {
-        "label": "days",
-        "description": "The whole days elapsed between two dates, written as their difference: `days(end - start)` is `datediff(end, start, day)`.",
-        "args": [
-          "end - start"
-        ],
-        "returns": "integer",
-        "asql_only": true
-      },
-      "days_between": {
-        "label": "days between",
-        "description": "The whole days elapsed from `start` to `end`, the later date first: `datediff(end, start, day)`.",
-        "args": [
-          "end",
-          "start"
-        ],
-        "returns": "integer",
-        "asql_only": true,
-        "aliases": [
-          "day_between"
         ]
       },
       "days_since": {
@@ -437,28 +395,6 @@
         "asql_only": true,
         "natural_syntax": true
       },
-      "hours": {
-        "label": "hours",
-        "description": "The whole hours elapsed between two dates, written as their difference: `hours(end - start)` is `datediff(end, start, hour)`.",
-        "args": [
-          "end - start"
-        ],
-        "returns": "integer",
-        "asql_only": true
-      },
-      "hours_between": {
-        "label": "hours between",
-        "description": "The whole hours elapsed from `start` to `end`, the later date first: `datediff(end, start, hour)`.",
-        "args": [
-          "end",
-          "start"
-        ],
-        "returns": "integer",
-        "asql_only": true,
-        "aliases": [
-          "hour_between"
-        ]
-      },
       "hours_since": {
         "label": "hours since",
         "description": "The number of hours from a date to now.",
@@ -495,28 +431,6 @@
         "asql_only": true,
         "natural_syntax": true
       },
-      "minutes": {
-        "label": "minutes",
-        "description": "The whole minutes elapsed between two dates, written as their difference: `minutes(end - start)` is `datediff(end, start, minute)`.",
-        "args": [
-          "end - start"
-        ],
-        "returns": "integer",
-        "asql_only": true
-      },
-      "minutes_between": {
-        "label": "minutes between",
-        "description": "The whole minutes elapsed from `start` to `end`, the later date first: `datediff(end, start, minute)`.",
-        "args": [
-          "end",
-          "start"
-        ],
-        "returns": "integer",
-        "asql_only": true,
-        "aliases": [
-          "minute_between"
-        ]
-      },
       "minutes_since": {
         "label": "minutes since",
         "description": "The number of minutes from a date to now.",
@@ -552,37 +466,6 @@
         "returns": "date",
         "asql_only": true,
         "natural_syntax": true
-      },
-      "month_of_year": {
-        "label": "month of year",
-        "description": "Month of year of a date, as a number: the call form of `month of year d`.",
-        "args": [
-          "date"
-        ],
-        "returns": "integer",
-        "asql_only": true
-      },
-      "months": {
-        "label": "months",
-        "description": "The whole months elapsed between two dates, written as their difference: `months(end - start)` is `datediff(end, start, month)`.",
-        "args": [
-          "end - start"
-        ],
-        "returns": "integer",
-        "asql_only": true
-      },
-      "months_between": {
-        "label": "months between",
-        "description": "The whole months elapsed from `start` to `end`, the later date first: `datediff(end, start, month)`.",
-        "args": [
-          "end",
-          "start"
-        ],
-        "returns": "integer",
-        "asql_only": true,
-        "aliases": [
-          "month_between"
-        ]
       },
       "months_since": {
         "label": "months since",
@@ -627,63 +510,6 @@
         "asql_only": true,
         "natural_syntax": true
       },
-      "quarter_of_year": {
-        "label": "quarter of year",
-        "description": "Quarter of year of a date, as a number: the call form of `quarter of year d`.",
-        "args": [
-          "date"
-        ],
-        "returns": "integer",
-        "asql_only": true
-      },
-      "quarters": {
-        "label": "quarters",
-        "description": "The whole quarters elapsed between two dates, written as their difference: `quarters(end - start)` is `datediff(end, start, quarter)`.",
-        "args": [
-          "end - start"
-        ],
-        "returns": "integer",
-        "asql_only": true
-      },
-      "quarters_between": {
-        "label": "quarters between",
-        "description": "The whole quarters elapsed from `start` to `end`, the later date first: `datediff(end, start, quarter)`.",
-        "args": [
-          "end",
-          "start"
-        ],
-        "returns": "integer",
-        "asql_only": true,
-        "aliases": [
-          "quarter_between"
-        ]
-      },
-      "quarters_since": {
-        "label": "quarters since",
-        "description": "The number of quarters from a date to now.",
-        "args": [
-          "date"
-        ],
-        "returns": "integer",
-        "asql_only": true,
-        "aliases": [
-          "quarter_since"
-        ],
-        "natural_syntax": true
-      },
-      "quarters_until": {
-        "label": "quarters until",
-        "description": "The number of quarters from now to a date.",
-        "args": [
-          "date"
-        ],
-        "returns": "integer",
-        "asql_only": true,
-        "aliases": [
-          "quarter_until"
-        ],
-        "natural_syntax": true
-      },
       "second": {
         "label": "second",
         "description": "Truncate a date or timestamp to the start of its second.",
@@ -693,28 +519,6 @@
         "returns": "timestamp",
         "asql_only": true,
         "natural_syntax": true
-      },
-      "seconds": {
-        "label": "seconds",
-        "description": "The whole seconds elapsed between two dates, written as their difference: `seconds(end - start)` is `datediff(end, start, second)`.",
-        "args": [
-          "end - start"
-        ],
-        "returns": "integer",
-        "asql_only": true
-      },
-      "seconds_between": {
-        "label": "seconds between",
-        "description": "The whole seconds elapsed from `start` to `end`, the later date first: `datediff(end, start, second)`.",
-        "args": [
-          "end",
-          "start"
-        ],
-        "returns": "integer",
-        "asql_only": true,
-        "aliases": [
-          "second_between"
-        ]
       },
       "seconds_since": {
         "label": "seconds since",
@@ -762,15 +566,6 @@
         "asql_only": true,
         "natural_syntax": true
       },
-      "week_of_year": {
-        "label": "week of year",
-        "description": "Week of year of a date, as a number: the call form of `week of year d`.",
-        "args": [
-          "date"
-        ],
-        "returns": "integer",
-        "asql_only": true
-      },
       "week_sunday": {
         "label": "week (Sunday start)",
         "description": "Truncate a date to the Sunday that starts its week.",
@@ -780,28 +575,6 @@
         "returns": "date",
         "asql_only": true,
         "natural_syntax": true
-      },
-      "weeks": {
-        "label": "weeks",
-        "description": "The whole weeks elapsed between two dates, written as their difference: `weeks(end - start)` is `datediff(end, start, week)`.",
-        "args": [
-          "end - start"
-        ],
-        "returns": "integer",
-        "asql_only": true
-      },
-      "weeks_between": {
-        "label": "weeks between",
-        "description": "The whole weeks elapsed from `start` to `end`, the later date first: `datediff(end, start, week)`.",
-        "args": [
-          "end",
-          "start"
-        ],
-        "returns": "integer",
-        "asql_only": true,
-        "aliases": [
-          "week_between"
-        ]
       },
       "weeks_since": {
         "label": "weeks since",
@@ -838,28 +611,6 @@
         "returns": "date",
         "asql_only": true,
         "natural_syntax": true
-      },
-      "years": {
-        "label": "years",
-        "description": "The whole years elapsed between two dates, written as their difference: `years(end - start)` is `datediff(end, start, year)`.",
-        "args": [
-          "end - start"
-        ],
-        "returns": "integer",
-        "asql_only": true
-      },
-      "years_between": {
-        "label": "years between",
-        "description": "The whole years elapsed from `start` to `end`, the later date first: `datediff(end, start, year)`.",
-        "args": [
-          "end",
-          "start"
-        ],
-        "returns": "integer",
-        "asql_only": true,
-        "aliases": [
-          "year_between"
-        ]
       },
       "years_since": {
         "label": "years since",
@@ -904,6 +655,30 @@
           "interval"
         ],
         "returns": "date"
+      },
+      "day_of_month": {
+        "label": "day of month",
+        "description": "Day of month of a date, as a number",
+        "args": [
+          "date"
+        ],
+        "returns": "integer"
+      },
+      "day_of_year": {
+        "label": "day of year",
+        "description": "Day of year of a date, as a number",
+        "args": [
+          "date"
+        ],
+        "returns": "integer"
+      },
+      "week_of_year": {
+        "label": "week of year",
+        "description": "Week of year of a date, as a number",
+        "args": [
+          "date"
+        ],
+        "returns": "integer"
       },
       "date": {
         "label": "date",

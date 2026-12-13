@@ -8,19 +8,22 @@ in `asql/functions.py`. A function registered here is available as
 
 from __future__ import annotations
 
+import functools
 import typing as t
 
 from sqlglot import exp
+from sqlglot.dialects.dialect import build_dayofweek_zero_based
 from sqlglot.helper import seq_get
 from sqlglot.tokens import TokenType
 
-from asql import expressions as own, functions as f, units
+from asql import functions as f
 from asql.core import Plugin
 from asql.core.provenance import remember_call
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 from asql.stdlib import grouping
 from asql.stdlib.diagnostics import syntax as dx
+from asql.stdlib.diagnostics.dates import DATEDIFF_NO_UNIT, DATEDIFF_TWO_UNITS
 from asql.stdlib.diagnostics.functions import NOW_ARGUMENTS
 
 plugin = Plugin("asql.functions")
@@ -40,7 +43,7 @@ _WEEK_LABELS = {
     "WEEK_SUNDAY": "week (Sunday start)",
 }
 # The units finer than a day take and give a timestamp.
-_CLOCK_UNITS = tuple(unit.name for unit in units.UNITS if unit.clock)
+_CLOCK_UNITS = ("hour", "minute", "second")
 
 for _name, _build in f.DATE_TRUNC_FUNCS.items():
     _type = "timestamp" if _name.lower() in _CLOCK_UNITS else "date"
@@ -66,7 +69,7 @@ for _name, _build in f.DATE_TRUNC_FUNCS.items():
 
 plugin.builder(
     "DAY_OF_WEEK",
-    lambda args: own.DayOfWeek(this=seq_get(args, 0)),
+    build_dayofweek_zero_based,
     aliases=["DAYOFWEEK"],
     category="date",
     args=["date"],
@@ -78,7 +81,7 @@ plugin.builder(
 # -- date differences: days_since(x), months_until(x), ... -------------------
 # Plural is the name, singular an alias; `days since x` works too.
 
-for _unit in (unit.name for unit in units.UNITS):
+for _unit in ("day", "week", "month", "year", "hour", "minute", "second"):
     for _direction in ("since", "until"):
         plugin.builder(
             f"{_unit}s_{_direction}".upper(),
@@ -102,38 +105,12 @@ for _unit in (unit.name for unit in units.UNITS):
             ),
         )
 
-    # The same difference between two values: `days_between(end, start)` and
-    # `days(end - start)`.
-    plugin.builder(
-        f"{_unit}s_between".upper(),
-        f.build_between(units.BY_WORD[_unit]),
-        aliases=[f"{_unit}_between".upper()],
-        remember=True,
-        category="date",
-        args=["end", "start"],
-        returns="integer",
-        doc=f"The whole {_unit}s elapsed from `start` to `end`, the later date "
-        f"first: `datediff(end, start, {_unit})`.",
-        example=f"from orders select id, {_unit}s_between(delivered_date, order_date) "
-        f"as {_unit}s_to_deliver",
-    )
-    plugin.builder(
-        f"{_unit}s".upper(),
-        f.build_unit_of_difference(units.BY_WORD[_unit]),
-        remember=True,
-        category="date",
-        args=["end - start"],
-        returns="integer",
-        doc=f"The whole {_unit}s elapsed between two dates, written as their "
-        f"difference: `{_unit}s(end - start)` is `datediff(end, start, {_unit})`.",
-        example=f"from orders select id, {_unit}s(delivered_date - order_date) "
-        f"as {_unit}s_to_deliver",
-    )
-
 # `datediff(end, start, unit)`, the two-instant form of the same difference.
 plugin.builder(
     "DATEDIFF",
-    f.build_two_date_diff,
+    functools.partial(
+        f.build_two_date_diff, two_units=DATEDIFF_TWO_UNITS, no_unit=DATEDIFF_NO_UNIT
+    ),
     aliases=["DATE_DIFF"],
     category="date",
     label="date diff",
@@ -259,46 +236,27 @@ plugin.builder(
 
 # -- aggregates --------------------------------------------------------------
 # sqlglot parses the call form of these; ASQL adds `sum amount` / `sum_amount`.
-# `max(a, b)` and `min(a, b)`: the largest and smallest of the values in a
-# row, which SQL calls GREATEST and LEAST. One argument is the aggregate.
-_OF_VALUES: dict[type[exp.AggFunc], type[exp.Func]] = {
-    exp.Max: own.Largest,
-    exp.Min: own.Smallest,
-}
 
 for _aggregate in _AGGREGATES:
     _written = _aggregate.name.lower()
-    _values = _OF_VALUES.get(_aggregate.node)
-    _build = (
-        f.build_extreme(_aggregate.node, _values)
-        if _values
-        else f.build_natural_agg(_aggregate.node)
-    )
     plugin.builder(
         _aggregate.name,
-        _build,
+        f.build_natural_agg(_aggregate.node),
         natural=True,
-        call=_values is not None,
+        call=False,
         aggregate=True,
         category="aggregate",
         args=[_aggregate.takes],
         returns=_aggregate.gives,
         doc=f"{_aggregate.doc}; also written `{_written} amount` or "
-        f"`{_written}_amount`."
-        + (
-            f" With several arguments, `{_written}(a, b)`, the "
-            f"{'largest' if _aggregate.node is exp.Max else 'smallest'} of them "
-            "in each row, nulls ignored."
-            if _values
-            else ""
-        ),
+        f"`{_written}_amount`.",
         example=f"from orders group by region ({_written}(amount) as amount)",
     )
     if _aggregate.second_name:
         # sqlglot does not know this name, so its call form is registered too.
         plugin.builder(
             _aggregate.second_name,
-            _build if _values else _aggregate.node.from_arg_list,
+            _aggregate.node.from_arg_list,
             natural=True,
             aggregate=True,
             alias_of=_aggregate.name,

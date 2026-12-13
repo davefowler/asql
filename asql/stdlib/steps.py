@@ -276,15 +276,16 @@ def _add_window(
 
 
 def _rank_step(
-    p: ASQLParser, query: exp.Query, window_func: type[exp.Func], default_alias: str
-) -> exp.Query | None:
-    """Parse standalone ranking: number by <col> [as alias] or rank by <col> [as alias].
-
-    Only triggers if followed by BY. Otherwise returns None to fall through
-    to standard function parsing (e.g., rank() over (...)).
-    """
-    if not p._match_text_seq("BY"):
-        return None
+    p: ASQLParser,
+    query: exp.Query,
+    window_func: type[exp.Func],
+    default_alias: str,
+    after: str,
+) -> exp.Query:
+    """`number by <col> [as alias]`, `rank by ...`, `dense rank by ...`: the
+    step is the word before `by` (`rank()` and a column `number` are names),
+    so where the step was started without one, `by` is what is missing."""
+    p.expect_word("by", after=after)
 
     ordering = _order_columns(p)
     alias = _alias_after_as(p)
@@ -302,10 +303,7 @@ def dense_rank(p: ASQLParser, query: exp.Query) -> exp.Query:
     """Parse dense rank by <col> [as alias] (handles the space in 'dense rank')."""
     if not p._match_text_seq("RANK"):
         p.raise_coded(dx.MISSING_KEYWORD, keyword="rank", after="`dense`")
-    result = _rank_step(p, query, exp.DenseRank, "dense_rank")
-    if result is None:
-        p.raise_coded(dx.MISSING_KEYWORD, keyword="by", after="`dense rank`")
-    return result
+    return _rank_step(p, query, exp.DenseRank, "dense_rank", "dense rank")
 
 
 def deduplicate(p: ASQLParser, query: exp.Query) -> exp.Query:
@@ -903,7 +901,7 @@ plugin.step(
     doc="Add a row number in the given order: `number by -col [as name]`.",
     example="from orders number by -amount as position",
     **sugar.NUMBER,
-)(lambda p, query: _rank_step(p, query, exp.RowNumber, "row_num"))
+)(lambda p, query: _rank_step(p, query, exp.RowNumber, "row_num", "number"))
 plugin.step(
     "RANK",
     writes=("window",),
@@ -911,7 +909,7 @@ plugin.step(
     doc="Add a rank, ties sharing a rank and leaving gaps: `rank by -col [as name]`.",
     example="from orders rank by -amount as amount_rank",
     **sugar.RANK,
-)(lambda p, query: _rank_step(p, query, exp.Rank, "rank"))
+)(lambda p, query: _rank_step(p, query, exp.Rank, "rank", "rank"))
 plugin.step(
     "DENSE",
     writes=("window",),

@@ -20,8 +20,8 @@ import typing as t
 from sqlglot import exp
 from sqlglot.helper import seq_get
 
-from asql import date_differences, units
-from asql.core.diagnostics import ARGUMENT_COUNT
+from asql import date_differences
+from asql.core.diagnostics import ARGUMENT_COUNT, DiagnosticDef
 from asql.errors import ASQLCompilationError
 
 # =============================================================================
@@ -73,86 +73,49 @@ def build_date_diff(unit: str, from_col: bool = True) -> t.Callable[..., t.Any]:
 DATE_DIFF_UNITS = date_differences.DATE_DIFF_UNITS
 
 
-def build_between(unit: units.Unit) -> t.Callable[[list[t.Any]], exp.Expr]:
-    """`days_between(end, start)`: `datediff(end, start, day)`. The later
-    date first, as in `datediff`, `days(end - start)` and SQL's
-    MONTHS_BETWEEN."""
-
-    def builder(args: list[t.Any]) -> exp.Expr:
-        if len(args) != 2:
-            raise ASQLCompilationError.from_code(
-                ARGUMENT_COUNT,
-                name=f"{unit.plural}_between",
-                wanted="2 arguments",
-                parameters="end, start",
-                count=len(args),
-            )
-        return _difference(args[0], args[1], unit.key)
-
-    return builder
-
-
-def build_unit_of_difference(unit: units.Unit) -> t.Callable[[list[t.Any]], exp.Expr]:
-    """`days(end - start)`: `datediff(end, start, day)`."""
-
-    def builder(args: list[t.Any]) -> exp.Expr:
-        from asql.stdlib.diagnostics.functions import UNIT_OF_DIFFERENCE
-
-        difference = args[0].unnest() if len(args) == 1 else None
-        # One subtraction of two values: `e - s - 1` is `(e - s) - 1`, and
-        # `e - 3 days` is a date, neither of which is two dates apart.
-        if not isinstance(difference, exp.Sub) or any(
-            isinstance(side.unnest(), (exp.Sub, exp.Add, exp.Interval, exp.Neg))
-            for side in (difference.this, difference.expression)
-        ):
-            raise ASQLCompilationError.from_code(
-                UNIT_OF_DIFFERENCE,
-                node=seq_get(args, 0),
-                name=unit.plural,
-                unit=unit.name,
-                arguments=", ".join(f"`{arg.sql(dialect='asql')}`" for arg in args)
-                or "nothing",
-            )
-        return _difference(difference.this, difference.expression, unit.key)
-
-    return builder
-
-
-def build_extreme(
-    aggregate: type[exp.Func], of_values: type[exp.Func]
-) -> t.Callable[[list[t.Any]], exp.Expr]:
-    """`max(x)` is the aggregate; `max(a, b)` the largest of its values."""
-
-    def builder(args: list[t.Any]) -> exp.Expr:
-        if len(args) > 1:
-            return of_values(this=args[0], expressions=args[1:])
-        return aggregate(this=seq_get(args, 0))
-
-    return builder
-
-
-def _unit_argument(arg: t.Any, last: bool = False) -> tuple[str | None, int]:
-    """The unit an argument names (or None), and how surely it is a unit.
+def _unit_argument(arg: t.Any) -> tuple[str | None, bool]:
+    """The unit an argument names (or None), and whether it can be nothing
+    else.
 
     A string names a unit in any spelling sqlglot knows (`'days'`, `'dd'`),
-    and is nothing else (3). A bare word may also be a column: it names a unit
-    by its full name or plural (`day`, `months`; 2), and by an abbreviation
-    (`d`, `hh`; 1) only as the last argument, where ASQL puts the unit.
+    and is nothing else. A bare word may also be a column: it names a unit
+    by its full name or plural (`day`, `months`) and never by an
+    abbreviation, so a column called `d` or `c` is not read as days or
+    centuries.
     """
     if isinstance(arg, exp.Literal):
         unit = date_differences.date_diff_unit(arg.name) if arg.is_string else None
-        return unit, 3
-    bare = isinstance(arg, exp.Var) or (
+        return unit, True
+    if not _bare_word(arg):
+        return None, False
+    return date_differences.date_diff_unit(arg.name, abbreviations=False), False
+
+
+def _bare_word(arg: t.Any) -> bool:
+    return isinstance(arg, exp.Var) or (
         isinstance(arg, exp.Column)
         and not arg.table
         and not (isinstance(arg.this, exp.Identifier) and arg.this.quoted)
     )
-    if not bare:
-        return None, 0
-    unit = date_differences.date_diff_unit(arg.name, abbreviations=False)
-    if unit is None and last:
-        return date_differences.date_diff_unit(arg.name), 1
-    return unit, 2
+
+
+def _abbreviation_hint(*places: t.Any) -> str:
+    """What to write for the bare word, among the arguments where a unit
+    goes, that abbreviates one. Nothing when two do: which of them was meant
+    for the unit is not ours to say."""
+    found = [
+        (place.name, unit)
+        for place in places
+        if _bare_word(place)
+        and (unit := date_differences.date_diff_unit(place.name)) is not None
+    ]
+    if len(found) != 1:
+        return ""
+    ((name, unit),) = found
+    return (
+        f": a bare `{name}` is a column, and the unit is written "
+        f"`{unit.lower()}` or as the string `'{name}'`"
+    )
 
 
 def _difference(end: t.Any, start: t.Any, unit: str) -> exp.DateDiff:
@@ -164,13 +127,16 @@ def _difference(end: t.Any, start: t.Any, unit: str) -> exp.DateDiff:
     return t.cast(exp.DateDiff, date_differences.mark(node, date_differences.TARGET))
 
 
-def build_two_date_diff(args: list[t.Any]) -> exp.DateDiff | None:
+def build_two_date_diff(
+    args: list[t.Any], *, two_units: DiagnosticDef, no_unit: DiagnosticDef
+) -> exp.DateDiff | None:
     """`datediff(end, start, unit)`: whole units from start to end.
 
     Also read: `datediff(end, start)` in days, and the unit first, as DuckDB
     and Snowflake write it (`date_diff('day', start, end)`). Which form a call
     is follows from where the unit stands; when both the first and the last
     argument could be it, the call is refused rather than guessed at.
+    `two_units` and `no_unit` are the refusals, the registration's to give.
     """
     if len(args) == 2:
         return whole_units(exp.DateDiff(this=args[0], expression=args[1]))
@@ -178,20 +144,18 @@ def build_two_date_diff(args: list[t.Any]) -> exp.DateDiff | None:
         return None
     first, second, third = args
     first_unit, first_sure = _unit_argument(first)
-    third_unit, third_sure = _unit_argument(third, last=True)
+    third_unit, third_sure = _unit_argument(third)
+    written = (
+        f"datediff({first.sql(dialect='asql')}, {second.sql(dialect='asql')}, "
+        f"{third.sql(dialect='asql')})"
+    )
     if first_unit is not None and third_unit is not None:
-        # The surer one is the unit; two of a kind do not decide.
+        # A string is the unit; two of a kind do not decide.
         if first_sure == third_sure:
-            raise ASQLCompilationError(
-                f"`datediff({first.sql(dialect='asql')}, "
-                f"{second.sql(dialect='asql')}, {third.sql(dialect='asql')})` "
-                f"is ambiguous: both `{first.name}` and `{third.name}` name a "
-                "unit. Write the unit as a string, last "
-                "(`datediff(end, start, 'day')`) or first "
-                "(`datediff('day', start, end)`), and qualify a column that "
-                "is named like a unit with its table (`t.day`)."
+            raise ASQLCompilationError.from_code(
+                two_units, written=written, first=first.name, last=third.name
             )
-        if first_sure > third_sure:
+        if first_sure:
             third_unit = None
         else:
             first_unit = None
@@ -201,13 +165,10 @@ def build_two_date_diff(args: list[t.Any]) -> exp.DateDiff | None:
         return _difference(third, second, first_unit)
     # Neither names a unit: compiled, the third argument would be dropped or
     # printed where the target expects a date part.
-    raise ASQLCompilationError(
-        f"`datediff({first.sql(dialect='asql')}, {second.sql(dialect='asql')}, "
-        f"{third.sql(dialect='asql')})` names no unit. Write it last "
-        "(`datediff(end, start, day)`) or first (`datediff('day', start, "
-        "end)`): second, minute, hour, day, week, month, quarter or year "
-        "for the whole units elapsed; decade, century, millennium, "
-        "millisecond, microsecond and nanosecond are left to the database."
+    raise ASQLCompilationError.from_code(
+        no_unit,
+        written=written,
+        abbreviation=_abbreviation_hint(first, third),
     )
 
 
@@ -277,8 +238,11 @@ def _bucket_usage(problem: str, node: exp.Expr | None = None) -> ASQLCompilation
 
 _TOO_FEW_BOUNDARIES = "fewer than two numeric boundaries were given ({count})"
 
+_TRUNC_UNITS = ("year", "quarter", "month", "day", "hour", "minute", "second")
+_TIMESTAMP_ONLY_UNITS = frozenset({"hour", "minute", "second"})
 
-def _build_date_trunc(unit: units.Unit) -> t.Callable[..., t.Any]:
+
+def _build_date_trunc(unit: str) -> t.Callable[..., t.Any]:
     """Build `unit(col)`: truncate to the start of the unit (month → 2025-01-01).
 
     Sub-day units use TimestampTrunc so BigQuery emits TIMESTAMP_TRUNC, since its
@@ -286,13 +250,13 @@ def _build_date_trunc(unit: units.Unit) -> t.Callable[..., t.Any]:
     """
 
     def builder(args: list[t.Any]) -> exp.Expr:
-        unit_sql = exp.Literal.string(unit.key)
+        unit_sql = exp.Literal.string(unit.upper())
         node: exp.Expr
-        if unit.clock:
+        if unit in _TIMESTAMP_ONLY_UNITS:
             node = exp.TimestampTrunc(this=seq_get(args, 0), unit=unit_sql)
         else:
             node = exp.DateTrunc(this=seq_get(args, 0), unit=unit_sql)
-        node.meta[ALIAS_FUNC_META] = unit.name
+        node.meta[ALIAS_FUNC_META] = unit
         return node
 
     return builder
@@ -340,12 +304,7 @@ def _build_week(start: str | None) -> t.Callable[..., t.Any]:
 
 
 DATE_TRUNC_FUNCS: dict[str, t.Callable[..., t.Any]] = {
-    # A week has a day it starts on, and builders of its own below.
-    **{
-        unit.key: _build_date_trunc(unit)
-        for unit in units.UNITS
-        if unit is not units.WEEK
-    },
+    **{unit.upper(): _build_date_trunc(unit) for unit in _TRUNC_UNITS},
     "WEEK": _build_week(None),
     "WEEK_MONDAY": _build_week("monday"),
     "WEEK_SUNDAY": _build_week("sunday"),

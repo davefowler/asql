@@ -181,9 +181,9 @@ ASQL provides date difference functions for period calculation:
 
 | Function | Returns |
 |----------|---------|
-| `months_between(later, earlier)` | Whole months from `earlier` to `later` |
-| `weeks_between(later, earlier)` | Whole weeks |
-| `days_between(later, earlier)` | Whole days |
+| `months_between(date1, date2)` | Months between dates |
+| `weeks_between(date1, date2)` | Weeks between dates |
+| `days_between(date1, date2)` | Days between dates |
 
 Or use explicit arithmetic:
 ```asql

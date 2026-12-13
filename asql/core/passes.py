@@ -65,11 +65,6 @@ def order_passes(passes: t.Sequence[PassDef]) -> list[PassDef]:
     return ordered
 
 
-# In `Context.state` when the query is checked and written out as ASQL: no
-# target's SQL is written, so the passes that write it are not run.
-NO_TARGET = "no_target"
-
-
 def run_passes(
     ast: exp.Expr, passes: t.Iterable[PassDef], stage: Stage, ctx: Context
 ) -> exp.Expr:
