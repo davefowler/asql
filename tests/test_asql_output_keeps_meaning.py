@@ -468,6 +468,23 @@ def test_a_running_sum_is_written_as_text_that_reads_back():
         assert _trees(again) == _trees(expected), printed
 
 
+def test_arg_min_outside_a_group_is_written_as_the_call():
+    # Once its expansion, `FIRST_VALUE(...) OVER (ORDER BY d)`, whose nulls
+    # sort where ASQL's own `order by` puts them, not where the call's do.
+    query = "from orders select arg_min(id, d) as first, arg_max(id, d) as last"
+    expected = asql.transpile(query, write="duckdb")
+    for printed in _both_ways(query):
+        assert all("arg_min(id, d)" in text for text in printed), printed
+        again = [sql for text in printed for sql in asql.transpile(text)]
+        assert _trees(again) == _trees(expected), printed
+
+
+def test_the_comments_of_a_step_stay_in_the_order_written():
+    query = "from users\nwhere a = 1 -- one\n  and b > 2 -- two\n  and c < 3 -- three"
+    (printed,) = asql.transpile(query, write="asql")
+    assert printed.index("one") < printed.index("two") < printed.index("three")
+
+
 def test_a_set_line_is_written_with_its_statement():
     query = (
         "SET week_start = 'sunday'; "

@@ -292,14 +292,16 @@ def ordered_text(key: str, descending: bool, nulls: str, prefix: bool = True) ->
 
 def comments_in(nodes: t.Iterable[exp.Expr], own: t.Iterable[str] = ()) -> list[str]:
     """The comments written on `nodes` and anywhere inside them, after
-    those in `own`."""
-    seen: set[int] = set()
+    those in `own`, in the order written: a comment follows what it is on."""
     found = [text for c in own if (text := c.strip())]
+
+    def collect(node: exp.Expr) -> None:
+        for inner in node.iter_expressions():
+            collect(inner)
+        found.extend(text for c in node.comments or () if (text := c.strip()))
+
     for node in nodes:
-        for each in node.walk():
-            if id(each) not in seen:
-                seen.add(id(each))
-                found += [text for c in each.comments or () if (text := c.strip())]
+        collect(node)
     return found
 
 

@@ -156,6 +156,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `asql.errors.ASQLDialectWarning`: defined, never raised and in no documented API. A warning is a `Diagnostic` of the compile (`asql.compile(...).diagnostics`, declared with `plugin.diagnostic` and reported with `ctx.warn`); nothing in ASQL goes through the `warnings` module
 
 ### Fixed
+- `arg_min(a, b)` and `arg_max(a, b)` outside a group are written back as the call, in ASQL text and in the visual JSON. Their expansion (`FIRST_VALUE(a) OVER (ORDER BY b)`) was written, which read back with the null ordering of an `order by` and gave other rows
 - `from orders group by month(order_date) as month (sum(amount) as total) order by month extend running_sum(total) as so_far` was written back, as ASQL and as JSON, with `stash as __tmp1`, a name of the compiler's that the parser refuses. No written text has such a name now unless the query had it
 - Written back wrong as ASQL, now as written: `running_sum(x)` (`SUM(...) OVER (...) ?? 0`), a `SET` line (dropped), `per k first by`, `first(x order by y)`, `string_agg(... order by ...)`, `join ... using`, `limit 10%` and `fetch ... with ties` (refused). The lists of known writer faults for ASQL input in the tests are empty and deleted
 - `from orders rank where rank.a = 1` raised a `TypeError` from the `rank` step; a ranking word that `by` does not follow is not a step, and the query is `ERR-SYNTAX`. A plugin `def` whose body starts another `def` is recorded as one step
