@@ -20,8 +20,8 @@ import typing as t
 from sqlglot import exp
 
 if t.TYPE_CHECKING:
-    from asql.config import CompileSettings
     from asql.core import Registry
+    from asql.core.settings import CompileSettings
 
 
 class Language(t.NamedTuple):
