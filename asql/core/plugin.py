@@ -449,40 +449,20 @@ class Plugin:
         doc: str | None = None,
         example: str = "",
         slot: str | t.Sequence[str] | None = None,
-        recognise: t.Callable[[t.Any, t.Any], bool] | None = None,
-        print: t.Callable[[t.Any, t.Any, t.Any], t.Any] | None = None,  # noqa: A002
+        recognise: t.Callable[[t.Any, t.Any], t.Any] | None = None,
+        print: t.Callable[[t.Any, t.Any], t.Any] | None = None,  # noqa: A002
         json: str | None = None,
-        to_json: t.Callable[[t.Any, t.Any, t.Any], t.Any] | None = None,
-        from_json: t.Callable[[dict[str, t.Any], t.Any], t.Any] | None = None,
         shape: str | None = None,
     ) -> t.Callable[[F], F]:
         """Register a pipeline step: the function decorated is its `apply`
         half, and `parse` (or `shape`) its `parse` half. See `StepDef` for
         the two halves, for `writes`, for `guard` and `starts_with`, which
         say where the keyword is the step and where a column of that name,
-        and for the hooks that write the step back: `print`, `to_json` /
-        `from_json`, `slot`, `recognise`.
-
-        def read_top(p):            # top 5 by revenue
-            n = p.expect(p._parse_number(), "a number", after="top")
-            p.expect_word("by", after=f"top {n.name}")
-            key = p.expect(p._parse_column(), "a column", after="by")
-            return n, exp.Ordered(this=key, desc=True)
-
-        @plugin.step("top", parse=read_top, writes=("order", "limit"))
-        def top(lowering, query, operands):
-            n, key = operands
-            return query.order_by(key, copy=False).limit(n, copy=False)
-
-        `p` is the parser: sqlglot's methods (underscored), and ASQL's own
-        without an underscore (`expect`, `step_end`,
-        `parse_step_expression`, ...; see `ASQLParser`). It has no query:
-        what `parse` returns is kept in the pipeline, and `apply` is called
-        with it when the pipeline is lowered to SQL.
+        and for how the step is written back.
 
         A step that is words and operands in a fixed order says so in
-        `shape` (`asql.core.shapes`) instead of `parse`, and is parsed,
-        printed back and kept in the visual JSON from that:
+        `shape` (`asql.core.shapes`), and is parsed, printed back and kept
+        in the visual JSON from that:
 
         @plugin.step("top", shape="<n:number> by <key:ordered>",
                      writes=("order", "limit"))
@@ -490,6 +470,25 @@ class Plugin:
             return query.order_by(operands.key, copy=False).limit(
                 operands.n, copy=False
             )
+
+        Any other step reads its tokens itself (`parse`) and says how its
+        operands print (`print`):
+
+        def read_top(p):            # top 5 by revenue
+            n = p.expect(p._parse_number(), "a number", after="top")
+            p.expect_word("by", after=f"top {n.name}")
+            key = p.expect(p._parse_column(), "a column", after="by")
+            return Operands(n=n, key=exp.Ordered(this=key, desc=True))
+
+        @plugin.step("top", parse=read_top, writes=("order", "limit"),
+                     print=lambda o, w: f"top {w.sql(o.n)} by {w.sql(o.key.this)}")
+        def top(lowering, query, operands): ...
+
+        `p` is the parser: sqlglot's methods (underscored), and ASQL's own
+        without an underscore (`expect`, `step_end`,
+        `parse_step_expression`, ...; see `ASQLParser`). It has no query:
+        what `parse` returns is kept in the pipeline, and `apply` is called
+        with it when the pipeline is lowered to SQL.
         """
 
         if token is None and len(keyword.split()) != 1:
@@ -503,19 +502,10 @@ class Plugin:
                 f"step {keyword.lower()!r}: `shape` is the `parse` half; give "
                 "one of the two"
             )
-        if described is not None and print is None and to_json is None:
-            # Kept in the JSON as a transform named after the step, its
-            # operands as text.
-            name = keyword.lower()
-            json = json or name
-            from_json = from_json or (
-                lambda transform, reader: described.spell(name, transform)
-            )
-        if (json is None) != (from_json is None):
-            raise ValueError(
-                f"step {keyword.lower()!r}: `json` names the transform type "
-                "`from_json` reads back; give both or neither"
-            )
+        if json is None and (
+            described is not None or print is not None or parse is None
+        ):
+            json = keyword.lower().replace(" ", "_")
         if json == RAW_TRANSFORM:
             raise ValueError(
                 f"step {keyword.lower()!r}: `raw` is the transform that holds "
@@ -553,8 +543,6 @@ class Plugin:
                     recognise=recognise,
                     print=print,
                     json=json,
-                    to_json=to_json,
-                    from_json=from_json,
                     shape=described,
                 )
             )
@@ -1078,23 +1066,10 @@ class Registry:
 
         def build() -> dict[str, tuple[StepDef, ...]]:
             recognisers: dict[str, list[StepDef]] = {}
-            owners: dict[str, StepDef] = {}
             for step in self.steps.values():
                 for at in step.slots:
-                    if step.recognise is not None:
-                        recognisers.setdefault(at, []).insert(0, step)
-                    elif at in owners:
-                        raise ValueError(
-                            f"steps {owners[at].keyword.lower()!r} and "
-                            f"{step.keyword.lower()!r} both write the {at!r} "
-                            "slot; give one a `recognise` hook"
-                        )
-                    else:
-                        owners[at] = step
-            return {
-                at: (*recognisers.get(at, []), *([owners[at]] if at in owners else []))
-                for at in {*recognisers, *owners}
-            }
+                    recognisers.setdefault(at, []).insert(0, step)
+            return {at: tuple(steps) for at, steps in recognisers.items()}
 
         return self._table("steps_at", build).get(slot, ())
 
@@ -1107,7 +1082,10 @@ class Registry:
                 if step.json is None:
                     continue
                 holder = table.get(step.json)
-                if holder is not None and holder.from_json is not step.from_json:
+                if holder is not None and (holder.print, holder.shape) != (
+                    step.print,
+                    step.shape,
+                ):
                     raise ValueError(
                         f"steps {holder.keyword.lower()!r} and "
                         f"{step.keyword.lower()!r} both read the JSON "

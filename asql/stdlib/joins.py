@@ -9,7 +9,6 @@ from orders
 from __future__ import annotations
 
 import typing as t
-from dataclasses import dataclass
 
 from sqlglot import exp
 from sqlglot.tokens import TokenType
@@ -18,22 +17,24 @@ from asql.dialect.staging import read_by_name
 from asql.errors import ASQLCompilationError
 from asql.stdlib.diagnostics import syntax as dx
 from asql.stdlib.diagnostics.joins import JOIN_OUTER_AFTER_WHERE
+from asql.stdlib.operands import Joined
 
 if t.TYPE_CHECKING:
     from asql.dialect.lowering import Lowering
     from asql.dialect.parser import ASQLParser
 
 
-@dataclass
-class Joined:
-    """`<join> table [as alias] [on condition]`."""
+# The join types (`asql.stdlib.operands.JOIN_SYMBOLS`) as SQL's kinds.
+_KINDS = {
+    "inner": "INNER",
+    "left": "LEFT",
+    "right": "RIGHT",
+    "full": "FULL OUTER",
+    "cross": "CROSS",
+}
 
-    table: exp.Expr
-    on: exp.Expr | None
-    kind: str
 
-
-def read(p: ASQLParser, kind: str) -> Joined | None:
+def read(p: ASQLParser, join_type: str) -> Joined:
     """What follows the join word or symbol.
 
     The condition ends where the next step starts, a following symbolic join
@@ -46,7 +47,7 @@ def read(p: ASQLParser, kind: str) -> Joined | None:
     with p.pivots_as_steps():
         this = p._parse_table()
     if not this:
-        return None
+        p.raise_coded(dx.MISSING_EXPRESSION, what="a table", after=p._prev.text)
 
     on_condition = None
     if p._match(TokenType.ON):
@@ -55,31 +56,31 @@ def read(p: ASQLParser, kind: str) -> Joined | None:
         on_condition = p.parse_step_expression()
         if on_condition is None:
             p.raise_coded(dx.MISSING_EXPRESSION, what="a condition", after="on")
-    return Joined(this, on_condition, kind)
+    return Joined(join_type, this, on_condition)
 
 
-def reads(kind: str, then: tuple[str, ...] = ()) -> t.Callable[[ASQLParser], t.Any]:
-    """The `parse` half of a join of `kind`, after the optional words `then`
-    (`left [outer] join`)."""
+def reads(
+    join_type: str, then: tuple[str, ...] = ()
+) -> t.Callable[[ASQLParser], t.Any]:
+    """The `parse` half of a join of `join_type`, after the optional words
+    `then` (`left [outer] join`)."""
 
-    def parse(p: ASQLParser) -> Joined | None:
+    def parse(p: ASQLParser) -> Joined:
         for words in then:
             p._match_text_seq(*words.split())
-        return read(p, kind)
+        return read(p, join_type)
 
     return parse
 
 
-def read_qmark(p: ASQLParser) -> Joined | None:
+def read_qmark(p: ASQLParser) -> Joined:
     """`&?` (left) or `?&` (right): one token type, told by its text."""
-    return read(p, "LEFT" if p._prev.text == "&?" else "RIGHT")
+    return read(p, "left" if p._prev.text == "&?" else "right")
 
 
-def join(_: Lowering, query: exp.Select, joined: Joined | None) -> exp.Select:
+def join(_: Lowering, query: exp.Select, joined: Joined) -> exp.Select:
     """Write the join onto the SELECT."""
-    if joined is None:
-        return query
-    this, kind = joined.table, joined.kind
+    this, kind = joined.table, _KINDS[joined.join_type]
     if kind in ("RIGHT", "FULL OUTER") and query.args.get("where"):
         if query.args.get("joins"):
             raise ASQLCompilationError.from_code(

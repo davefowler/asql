@@ -503,10 +503,10 @@ class TestRoundTrip:
             self.QUERY, plugins=plugins
         )
 
-    def test_built_in_operators_keep_their_json_node_types(self):
+    def test_built_in_operators_are_spelled_as_written_in_the_json(self):
         _, pipelines = self._visual("from t where name contains 'x'")
         (where,) = pipelines[0]["transforms"]
-        assert where["condition"]["type"] == "contains"
+        assert where["condition"] == "name contains 'x'"
 
     def test_spelling_prints_a_node_type_in_sql_to_asql(self):
         import sqlglot
@@ -607,7 +607,7 @@ class TestNaturalFormOfAPluginFunction:
         (column,) = select["columns"]
         assert column["expression"] == "dbl(amount)"  # was "(amount * 2)"
         back = json_to_asql(json.loads(text))
-        assert "dbl(amount) as d" in back
+        assert "dbl(amount) AS d" in back
         assert asql.transpile(back, plugins=plugins) == asql.transpile(
             query, plugins=plugins
         )
@@ -1628,7 +1628,7 @@ class TestAStepSaysWhetherItIsListed:
     def _plugin() -> Plugin:
         plugin = Plugin("spellings")
 
-        def same(lowering: object, query: exp.Query, operands: object) -> exp.Query:
+        def same(lowering: object, query: exp.Query) -> exp.Query:
             return query
 
         plugin.step("shown", writes=(), doc="A step.")(same)

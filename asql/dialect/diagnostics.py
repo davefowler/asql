@@ -1,5 +1,5 @@
 """What the skeleton itself reports: the parser of `asql/dialect/parser.py`
-and `staging.py`, and the writers (`generator.py`, `reads_back.py`).
+and `staging.py`, and the writer (`generator.py`).
 
 Declared here because this package raises them and imports nothing of the
 standard library. The standard library lists them with its own
@@ -36,6 +36,18 @@ MISSING_EXPRESSION = skeleton.diagnostic(
         "`where` with no condition, `select` with no columns, `a ??` with "
         "nothing to fall back to, `on` followed directly by the next step. "
         "The position is where the value should have started."
+    ),
+)
+
+MISSING_NUMBER = skeleton.diagnostic(
+    "ERR-MISSING-NUMBER",
+    title="A number is missing",
+    message="Expected a number after `{after}`",
+    fix="Write a number after `{after}`, for example `{after} 10`.",
+    doc=(
+        "`limit`, `offset` and `sample` take a literal number. They were "
+        "followed by something else, or by nothing. The depth in "
+        "`recurse(column, depth)` is a whole number."
     ),
 )
 
@@ -403,20 +415,12 @@ STEP_PRINT_HOOK = skeleton.diagnostic(
     "ERR-STEP-PRINT-HOOK",
     title="A step's print hook that does not write the step",
     message="Cannot write the query back with the step `{step}`: {why}",
-    fix=(
-        "In the plugin: make the `print` (or `to_json`) hook of `{step}` "
-        "write the clause as it stands in the query (every condition of a "
-        "WHERE, not only its own), and have its `recognise` hook say no "
-        "where the clause is not the step's."
-    ),
+    fix="In the plugin: make the `print` hook of `{step}` return the step as text.",
     doc=(
-        "A query that was read as ASQL is written back as it was written, "
-        "and no hook is asked. A query read from SQL, or changed after it "
-        "was read, is written from its clauses, and a plugin's step may "
-        "claim one of them (`recognise`) and write it. The text is then "
-        "read again and has to read as the query that was written. Here it "
-        "did not: the hook wrote text that parses to something else, or "
-        "returned no text at all. The text would be another query, so the "
+        "A step is written back, as ASQL or from the visual JSON, by the "
+        "`print` of its registration: a function of the step's operands that "
+        "returns its text. Here it returned no text, or a line that is "
+        "empty: the query would be written without the step, so the "
         "conversion stops."
     ),
 )

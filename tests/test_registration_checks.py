@@ -205,10 +205,10 @@ class TestMisspellingsThatNeverRan:
     )
     @pytest.mark.parametrize("printed", [False, True])
     def test_slot_that_is_no_part_of_a_stage(self, slot, printed):
-        hooks = {"print": lambda stage, node, w: "zap"} if printed else {}
+        hooks = {"recognise": lambda stage, node: None} if printed else {}
         with pytest.raises(ValueError, match="step 'zap': slot=.* 'expressions'"):
             Plugin("p").step("zap", writes=(), slot=slot, **hooks)(
-                lambda lowering, query, operands: query
+                lambda lowering, query: query
             )
 
     @pytest.mark.parametrize("slot", ["where", ("order", "limit"), "name"], ids=repr)
@@ -303,12 +303,10 @@ class TestMisspellingsThatNeverRan:
 class TestSpellingsOfOneNodeType:
     """A later spelling that returns None leaves the node to the one before."""
 
-    QUERY = "from t select week(d) as w"
+    QUERY = "from t select (a + b) * 2 as w"
 
     @staticmethod
     def _written(plugin: Plugin) -> str:
-        # A writer with a style of its own: the query is written again,
-        # where one in the default style is handed back as its text.
         dialect = asql.ASQL.with_plugins([plugin])
         (text,) = sqlglot.transpile(
             TestSpellingsOfOneNodeType.QUERY,
@@ -323,7 +321,7 @@ class TestSpellingsOfOneNodeType:
             read=asql.ASQL(week_start="sunday"),
             write=asql.ASQL(week_start="sunday", equality="double"),
         )
-        assert "week(d)" in expected
+        assert "(a + b)" in expected
         plugin, asked = Plugin("parens"), []
 
         @plugin.spelling(exp.Paren)

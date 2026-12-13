@@ -638,13 +638,6 @@ A TRY_ or SAFE function. `TRY_TO_NUMBER(x)` and BigQuery's `SAFE.` prefix return
 - Message: `{column}` in except/rename/replace {problem}: the joined tables are {tables}
 - Fix: With a join, say which of {tables} the column belongs to: the steps `except <table>.{column}`, `rename <table>.{column} as <name>` and `replace <table>.{column} with <expression>`, or `* rename (<table>.{column} as <name>)` in a select. A REPLACE on a star goes on the star of its table: `<table>.* replace (<expression> as {column})`.
 
-### ERR-STAR-MODIFIER
-
-`* REPLACE` or `* RENAME` in SQL read into the visual form. SQL's `SELECT * REPLACE (expr AS a)` changes column `a` in place. ASQL reads `replace` and `rename` after a star as steps of their own, which without a schema put the column last, so the text would not mean what the SQL did.
-
-- Message: `* {modifier} (...)` has no ASQL spelling that keeps the column where it was
-- Fix: List the columns in the select, or use the `replace` or `rename` step.
-
 ### ERR-STEP-AFTER-BARE-GROUP
 
 A step that reads the output of a bare `group by`. `group by region` without an aggregate block does not yet say which columns the grouped query has. A step that works on those columns has to come after something that names them.
@@ -661,10 +654,10 @@ A step after the limit of a set operation. In `from a union all from b limit 2 w
 
 ### ERR-STEP-PRINT-HOOK
 
-A step's print hook that does not write the step. A query that was read as ASQL is written back as it was written, and no hook is asked. A query read from SQL, or changed after it was read, is written from its clauses, and a plugin's step may claim one of them (`recognise`) and write it. The text is then read again and has to read as the query that was written. Here it did not: the hook wrote text that parses to something else, or returned no text at all. The text would be another query, so the conversion stops.
+A step's print hook that does not write the step. A step is written back, as ASQL or from the visual JSON, by the `print` of its registration: a function of the step's operands that returns its text. Here it returned no text, or a line that is empty: the query would be written without the step, so the conversion stops.
 
 - Message: Cannot write the query back with the step `{step}`: {why}
-- Fix: In the plugin: make the `print` (or `to_json`) hook of `{step}` write the clause as it stands in the query (every condition of a WHERE, not only its own), and have its `recognise` hook say no where the clause is not the step's.
+- Fix: In the plugin: make the `print` hook of `{step}` return the step as text.
 
 ### ERR-STEP-WORD-OR-COLUMN
 

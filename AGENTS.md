@@ -69,12 +69,14 @@ recipes pin the locked environment (`uv run --all-extras --locked`).
   halves (`StepDef`): `parse(parser)` returns its operands and builds no
   query, `apply(lowering, query, operands)` writes them onto the SELECT
   when the pipeline is lowered.
-- `asql/stdlib/writing/` holds how each step prints as ASQL and goes into
-  and out of the Visual ASQL JSON (`print`, `to_json`, `from_json`,
-  `recognise`), attached where the step is registered. The writers
+- A step's operands are declared once, on its registration: `shape=` for
+  words and operands in a fixed order, or `parse` with a `print(operands, w)`
+  (`asql/stdlib/operands.py`). Printing as ASQL and the Visual ASQL JSON,
+  both ways, follow from that. `asql/stdlib/writing/` holds the `recognise`
+  hooks, which find a step in a `SELECT` read from SQL. The writers
   (`asql/dialect/generator.py`, `asql/visual_dialect/generator.py`,
-  `asql/json_schema.py`) only dispatch on the registry: a new step is
-  written back by its registration, not by a branch in them.
+  `asql/json_schema.py`) walk the steps and only dispatch on the registry: a
+  new step is written back by its registration, not by a branch in them.
 - `asql/stdlib/rewrites/` holds the AST pass implementations, one module per
   feature (auto aliases, join inference, spine, alias reuse, fanout, ...);
   `asql/stdlib/targets/` holds the ones that exist for a single target

@@ -1401,9 +1401,9 @@
         },
         {
           "name": "aggregates",
-          "type": "aggregate[]",
+          "type": "expression[]",
           "required": false,
-          "widget": "aggregate_list"
+          "widget": "list"
         }
       ]
     },
@@ -1482,7 +1482,7 @@
           "widget": "text"
         },
         {
-          "name": "condition",
+          "name": "on",
           "type": "expression",
           "required": false,
           "widget": "expression"
@@ -1550,8 +1550,14 @@
       "description": "One row per element of an array column: `explode tags as tag`.",
       "parameters": [
         {
-          "name": "column",
+          "name": "array",
           "type": "column",
+          "required": true,
+          "widget": "text"
+        },
+        {
+          "name": "name",
+          "type": "string",
           "required": true,
           "widget": "text"
         }
@@ -1607,7 +1613,7 @@
       "description": "Rename columns and keep the rest: `rename old as new, ...`.",
       "parameters": [
         {
-          "name": "mappings",
+          "name": "columns",
           "type": "rename_mapping[]",
           "required": true,
           "widget": "list"
@@ -1655,10 +1661,16 @@
       "description": "Within each group of rows: `per keys first by -col, -id` keeps one row per group (the second column breaks ties); `per keys number by col` (or `rank by`) numbers them.",
       "parameters": [
         {
-          "name": "columns",
+          "name": "partition",
           "type": "column[]",
           "required": true,
           "widget": "list"
+        },
+        {
+          "name": "ordering",
+          "type": "ordered_column[]",
+          "required": true,
+          "widget": "order_list"
         }
       ]
     },
@@ -1698,10 +1710,16 @@
       "description": "Keep one row per key, the first by the ordering: `deduplicate by keys order by -col`.",
       "parameters": [
         {
-          "name": "columns",
+          "name": "partition",
           "type": "column[]",
-          "required": false,
+          "required": true,
           "widget": "list"
+        },
+        {
+          "name": "ordering",
+          "type": "ordered_column[]",
+          "required": false,
+          "widget": "order_list"
         }
       ]
     },
@@ -1714,13 +1732,13 @@
       "description": "`spine by key ( aggregate, ... )`: a `group by` that fills gaps, so every period in the range gets a row.",
       "parameters": [
         {
-          "name": "columns",
-          "type": "expression[]",
+          "name": "dimensions",
+          "type": "column[]",
           "required": true,
           "widget": "list"
         },
         {
-          "name": "aggregations",
+          "name": "aggregates",
           "type": "expression[]",
           "required": false,
           "widget": "list"
@@ -1736,7 +1754,13 @@
       "description": "Walk a hierarchy down from the rows so far: `recurse(parent_key [, max_depth])`; adds a `_level` column.",
       "parameters": [
         {
-          "name": "max_depth",
+          "name": "key",
+          "type": "column",
+          "required": true,
+          "widget": "text"
+        },
+        {
+          "name": "depth",
           "type": "integer",
           "required": false,
           "widget": "number"

@@ -4,8 +4,8 @@ itself.
 A step is a function from a query to a query: it may fill a clause, add to
 one, change a node another step put there, or return another SELECT. The
 writers do not work out what it did: a query that was read from ASQL is
-written from the steps as they were written (the ASQL writer hands back the
-text; the visual JSON keeps a step with no hook as a `raw` transform). For
+written from its steps, each from the operands it was read with (a step
+that is its keyword and nothing else is written as its keyword). For
 steps that make each small change there is to a SELECT, alone and between
 steps of the language, the written query compiles to what the query compiles
 to. It is never refused and never another query.
@@ -152,14 +152,12 @@ def _plugin() -> Plugin:
     plugin = Plugin("changes")
     for name, change in CHANGES.items():
 
-        def on(
-            lowering: t.Any, query: exp.Query, operands: None, change: Change = change
-        ) -> exp.Query:
+        def on(lowering: t.Any, query: exp.Query, change: Change = change) -> exp.Query:
             assert isinstance(query, exp.Select)
             return change(query)
 
         def after(
-            lowering: t.Any, query: exp.Query, operands: None, change: Change = change
+            lowering: t.Any, query: exp.Query, change: Change = change
         ) -> exp.Query:
             return change(lowering.close_stage(query))
 
@@ -276,17 +274,8 @@ def test_every_query_with_a_plugin_step_is_written_as_itself(
     _written_as_itself(change, write, QUERIES)
 
 
-@pytest.mark.parametrize("change", list(CHANGES))
-def test_the_asql_writer_hands_back_the_text(change: str) -> None:
-    # Nothing is written again, so nothing a step did can be missed.
-    for template in SAMPLE:
-        query = template.format(change)
-        if _compiled(query) is not None:
-            assert _written(query, "asql") == (query, None)
-
-
 def test_a_step_that_changes_nothing_is_kept() -> None:
     query = "from t where a > 1 on_nothing"
-    assert asql.transpile(query, write="asql", plugins=[PLUGIN]) == [query]
-    written, _ = _written(query, "visual_asql")
-    assert written is not None and written.split() == query.split()
+    for write in WRITES:
+        written, _ = _written(query, write)
+        assert written is not None and written.split() == query.split()

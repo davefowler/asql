@@ -68,7 +68,7 @@ def test_step_must_return_a_query(returned: str, said: str) -> None:
     plugin = Plugin("bad")
 
     @plugin.step("s_bad", writes=())
-    def s_bad(lowering: t.Any, query: t.Any, operands: t.Any) -> t.Any:
+    def s_bad(lowering: t.Any, query: t.Any) -> t.Any:
         return _BAD_RESULTS[returned]()
 
     diagnostic, _ = _failure("from t s_bad", plugin)
@@ -371,7 +371,7 @@ def test_step_guard_that_raises() -> None:
     plugin, cause = Plugin("bad"), ZeroDivisionError("division by zero")
 
     @plugin.step("s_guarded", guard=_raises(cause), writes=())
-    def s_guarded(lowering: t.Any, query: t.Any, operands: t.Any) -> t.Any:
+    def s_guarded(lowering: t.Any, query: t.Any) -> t.Any:
         return query
 
     _, error = _failure("from t where a = 1 s_guarded", plugin)
@@ -382,26 +382,12 @@ def test_step_guard_that_raises() -> None:
 def test_step_print_that_raises() -> None:
     plugin, cause = Plugin("bad"), KeyError("missing")
 
-    @plugin.step(
-        "s_printed",
-        writes=("limit",),
-        slot="limit",
-        recognise=lambda stage, limit: True,
-        print=_raises(cause),
-    )
-    def s_printed(lowering: t.Any, query: t.Any, operands: t.Any) -> t.Any:
+    @plugin.step("s_printed", writes=("limit",), print=_raises(cause))
+    def s_printed(lowering: t.Any, query: t.Any) -> t.Any:
         return query.limit(1, copy=False)
 
-    # A query read from ASQL is written as its text: the hook writes one
-    # that has no text, as SQL.
-    query = "from t s_printed"
-    assert asql.transpile(query, write="asql", plugins=[plugin]) == [query]
     with pytest.raises(ASQLError) as raised:
-        sqlglot.transpile(
-            "SELECT * FROM t LIMIT 1",
-            read="duckdb",
-            write=asql.ASQL.with_plugins([plugin]),
-        )
+        asql.transpile("from t s_printed", write="asql", plugins=[plugin])
     _raised(raised.value, "step", "s_printed", cause)
     assert "`print`" in raised.value.message
 
@@ -424,7 +410,7 @@ def test_asql_error_from_a_hook_is_raised_as_it_is() -> None:
     plain = ASQLCompilationError("not on a Tuesday")
 
     @plugin.step("s_coded", writes=())
-    def s_coded(lowering: t.Any, query: t.Any, operands: t.Any) -> t.Any:
+    def s_coded(lowering: t.Any, query: t.Any) -> t.Any:
         raise ASQLCompilationError.from_code(refused, what="this")
 
     @plugin.function

@@ -1,26 +1,25 @@
 """Pipeline steps that are sugar over SQL: `extend`, `per`, `sample`, ...
 
-Each step is two halves (`asql.core.hooks.StepDef`): `read_*(p)` takes its
-operands from the tokens after the keyword, and the function of the step's
-name writes them onto the SELECT built so far when the pipeline is lowered.
-The registrations at the bottom say how each is staged; the clauses SQL
-itself has (`where`, `group by`, joins, ...) are registered in
-`asql/stdlib/pipeline.py`.
+Each step says what its operands are, as a shape (`asql.core.shapes`) or
+with a `read_*(p)` that returns a record of `asql.stdlib.operands`, and the
+function of the step's name writes them onto the SELECT built so far when
+the pipeline is lowered. The registrations at the bottom say how each is
+staged; the clauses SQL itself has (`where`, `group by`, joins, ...) are
+registered in `asql/stdlib/pipeline.py`.
 """
 
 from __future__ import annotations
 
 import typing as t
-from dataclasses import dataclass
 
 from sqlglot import exp
 from sqlglot.tokens import TokenType
 
 from asql.core import Plugin, followed_by
+from asql.core.shapes import Operands
 from asql.dialect.staging import (
     clauses,
     except_columns,
-    expression_list,
     is_plain_star_projection,
     passthrough_cte_name,
     reads_all_rows,
@@ -35,7 +34,26 @@ from asql.stdlib.diagnostics.steps import (
     RECURSE_NEEDS_TABLE,
     RECURSE_OVER_RECURSE,
 )
-from asql.stdlib.writing import columns, grouping as written_grouping, joins, sugar
+from asql.stdlib.operands import (
+    RANKINGS,
+    Grouping,
+    Pairs,
+    Pivoted,
+    Ranked,
+    Renamed,
+    Replaced,
+    Sample,
+    Unpivoted,
+    grouping_printer,
+    print_per,
+    print_pivot,
+    print_rename,
+    print_replace,
+    print_sample,
+    print_unpivot,
+)
+from asql.stdlib.shapes import sort_columns
+from asql.stdlib.writing import columns, joins, sugar
 
 if t.TYPE_CHECKING:
     from asql.dialect.lowering import Lowering
@@ -44,36 +62,14 @@ if t.TYPE_CHECKING:
 plugin = Plugin("asql.steps")
 
 
-def extend(lowering: Lowering, query: exp.Query, added: list[exp.Expr]) -> exp.Query:
+def extend(lowering: Lowering, query: exp.Query, added: Operands) -> exp.Query:
     """`extend expr as name, ...`: `select *, expr as name`, read as a stage."""
     return lowering.close_stage(
-        query.select(exp.Star(), *added, append=False, copy=False)
+        query.select(exp.Star(), *added.columns, append=False, copy=False)
     )
 
 
-@dataclass
-class Exploded:
-    """`explode <array> as <name>`."""
-
-    array: exp.Expr
-    name: exp.Expr
-
-
-def read_explode(p: ASQLParser) -> Exploded:
-    array_expr = p._parse_unary()
-    if not array_expr:
-        p.raise_coded(dx.MISSING_EXPRESSION, what="an expression", after="explode")
-
-    if not p._match(TokenType.ALIAS):  # AS
-        p.raise_coded(dx.MISSING_KEYWORD, keyword="as", after="`explode <expression>`")
-
-    alias = p._parse_id_var()
-    if alias is None:
-        p.raise_coded(dx.MISSING_NAME, what="an alias name", after="explode ... as")
-    return Exploded(array_expr, alias)
-
-
-def explode(_: Lowering, query: exp.Select, exploded: Exploded) -> exp.Select:
+def explode(_: Lowering, query: exp.Select, exploded: Operands) -> exp.Select:
     """A CROSS JOIN UNNEST(...) AS alias. What a target has instead
     (Snowflake's FLATTEN) is written at the compile stage."""
     alias = exploded.name
@@ -93,169 +89,81 @@ def explode(_: Lowering, query: exp.Select, exploded: Exploded) -> exp.Select:
 # -- ranking ------------------------------------------------------------------
 
 
-@dataclass
-class Ranked:
-    """What the ranking steps read: `[per <keys>] <operation> by <ordering>
-    [as <name>]`.
-
-    - `function`: the window function, and `name` the column it is added
-      as; None for `first` / `last` / `deduplicate`, which keep one row.
-    - `partition`: the `per` columns, if any.
-    - `ordering`: the keys, already reversed for `last`.
-    """
-
-    function: type[exp.Func] | None
-    ordering: list[exp.Ordered]
-    partition: list[exp.Expr]
-    name: exp.Identifier | str | None = None
-
-
-# The operations of `per`, and the steps of their own: words → (window
-# function, the column's default name).
-_RANKINGS: dict[tuple[str, ...], tuple[type[exp.Func], str]] = {
-    ("NUMBER",): (exp.RowNumber, "row_num"),
-    ("RANK",): (exp.Rank, "rank"),
-    ("DENSE", "RANK"): (exp.DenseRank, "dense_rank"),
-    ("DENSE_RANK",): (exp.DenseRank, "dense_rank"),
+# The operations that add a column: the window function, and the column's
+# default name.
+_RANKINGS: dict[str, tuple[type[exp.Func], str]] = {
+    "number": (exp.RowNumber, "row_num"),
+    "rank": (exp.Rank, "rank"),
+    "dense rank": (exp.DenseRank, "dense_rank"),
 }
-
-
-def _columns(p: ASQLParser, after: str) -> list[exp.Expr]:
-    found: list[exp.Expr] = [c for c in p._parse_csv(p._parse_column) if c]  # type: ignore[truthy-bool]
-    if not found:
-        p.raise_coded(dx.MISSING_EXPRESSION, what="one or more columns", after=after)
-    return found
 
 
 def read_per(p: ASQLParser) -> Ranked:
     """`per <keys> first|last by <ordering>` keeps one row of each key;
     `per <keys> number|rank|dense rank by <ordering> [as name]` numbers them."""
-    partition = _columns(p, "per")
-    for word, reverse in (("FIRST", False), ("LAST", True)):
-        if p._match_text_seq(word):
-            ordering = _by_ordering(p, f"`per ... {word.lower()}`")
-            if reverse:
-                for ordered in ordering:
-                    ordered.set("desc", not ordered.args.get("desc"))
-            return Ranked(None, ordering, partition)
-    for words in _RANKINGS:
-        if p._match_text_seq(*words):
-            return read_ranking(words, f"per ... {' '.join(words).lower()}", partition)(
-                p
-            )
-    p.raise_coded(
-        dx.PER_OPERATION,
-        found=f"`{p._curr.text}`" if p._curr else "the end of the query",
-    )
-
-
-def read_ranking(
-    words: tuple[str, ...], written: str, partition: t.Sequence[exp.Expr] = ()
-) -> t.Callable[[ASQLParser], Ranked]:
-    """The `parse` half of `number by ...`, `rank by ...`: `by <ordering>
-    [as name]`, after the operation's words (`written`, for a message)."""
-    function, default = _RANKINGS[words]
-
-    def parse(p: ASQLParser) -> Ranked:
-        ordering = _by_ordering(p, f"`{written}`")
-        return Ranked(
-            function, ordering, list(partition), _alias_after_as(p) or default
-        )
-
-    return parse
-
-
-def read_dense_rank(p: ASQLParser) -> Ranked:
-    """`dense rank by ...`: the keyword is `dense`."""
-    if not p._match_text_seq("RANK"):
-        p.raise_coded(dx.MISSING_KEYWORD, keyword="rank", after="`dense`")
-    return read_ranking(("DENSE", "RANK"), "dense rank")(p)
-
-
-def read_deduplicate(p: ASQLParser) -> Ranked:
-    """`deduplicate by <cols> order by <ordering>`: `per <cols> first by
-    <ordering>`."""
-    if not p._match_text_seq("BY"):
-        p.raise_coded(dx.MISSING_KEYWORD, keyword="by", after="`deduplicate`")
-    partition = _columns(p, "deduplicate by")
-    if not p._match(TokenType.ORDER_BY) and not p._match_text_seq("ORDER", "BY"):
+    partition: list[exp.Expr] = [c for c in p._parse_csv(p._parse_column) if c]  # type: ignore[truthy-bool]
+    if not partition:
+        p.raise_coded(dx.MISSING_EXPRESSION, what="one or more columns", after="per")
+    for operation in (*RANKINGS, "dense_rank"):
+        if p._match_text_seq(*operation.upper().split()):
+            break
+    else:
         p.raise_coded(
-            dx.MISSING_KEYWORD,
-            keyword="order by",
-            after="the columns of `deduplicate by`",
+            dx.PER_OPERATION,
+            found=f"`{p._curr.text}`" if p._curr else "the end of the query",
         )
-    return Ranked(None, _order_columns(p), partition)
+    operation = operation.replace("_", " ")
+    if not p._match_text_seq("BY"):
+        p.raise_coded(dx.MISSING_KEYWORD, keyword="by", after=f"`per ... {operation}`")
+    ordering: list[exp.Expr] = list(sort_columns(p))
+    name = None
+    if operation in _RANKINGS and p._match(TokenType.ALIAS):
+        name = p._parse_id_var()
+    return Ranked(partition, operation, ordering, name)
 
 
-def rank(_: Lowering, query: exp.Select, ranked: Ranked) -> exp.Query:
-    """The window of a ranking step: added as a column, or (for a step that
-    keeps the first row) as `QUALIFY ROW_NUMBER() OVER (...) = 1`."""
+def rank(_: Lowering, query: exp.Select, ranked: t.Any) -> exp.Query:
+    """`per ...`, and `deduplicate by ... order by ...`, which is `per ...
+    first by ...`: the window of the operation, added as a column, or (to
+    keep the first or the last row) as `QUALIFY ROW_NUMBER() OVER (...) = 1`."""
+    operation = getattr(ranked, "operation", "first")
+    ordering = list(ranked.ordering)
+    if operation == "last":
+        for ordered in ordering:
+            ordered.set("desc", not ordered.args.get("desc"))
+    function, default = _RANKINGS.get(operation, (exp.RowNumber, None))
     window = exp.Window(
-        this=(ranked.function or exp.RowNumber)(),
-        partition_by=ranked.partition or None,
-        order=exp.Order(expressions=ranked.ordering),
+        this=function(),
+        partition_by=list(ranked.partition) or None,
+        order=exp.Order(expressions=ordering),
     )
-    if ranked.function is None:
+    if default is None:
         return query.qualify(window.eq(exp.Literal.number(1)), copy=False)
-    aliased = exp.Alias(this=window, alias=exp.to_identifier(ranked.name))
+    aliased = exp.Alias(this=window, alias=exp.to_identifier(ranked.name or default))
     return query.select(aliased, append=True, copy=False)
 
 
-def _by_ordering(p: ASQLParser, after: str) -> list[exp.Ordered]:
-    if not p._match_text_seq("BY"):
-        p.raise_coded(dx.MISSING_KEYWORD, keyword="by", after=after)
-    return _order_columns(p)
+def ranking(operation: str) -> t.Callable[[Lowering, exp.Select, Operands], exp.Query]:
+    """The `apply` of `number by ...`, `rank by ...`, `dense rank by ...`."""
 
+    def apply(lowering: Lowering, query: exp.Select, written: Operands) -> exp.Query:
+        return rank(
+            lowering, query, Ranked([], operation, written.ordering, written.name)
+        )
 
-def _order_columns(p: ASQLParser) -> list[exp.Ordered]:
-    """The ordering of a ranking step: `-col`, `col desc`, and more of them
-    after commas (`first by -order_date, -id`)."""
-    ordering: list[exp.Ordered] = []
-    while True:
-        dashed = descending = bool(p._match(TokenType.DASH))
-        column = p._parse_column()
-        if column is None:
-            p.raise_coded(
-                dx.MISSING_EXPRESSION,
-                what="a column to order by",
-                after="`,`" if ordering else "by",
-            )
-        word = p._curr
-        if p._match(TokenType.DESC) or p._match(TokenType.ASC):
-            if dashed:
-                # `-col desc`: descending said twice, or `-(col desc)`.
-                raise p.coded_error(
-                    dx.ORDER_DIRECTION_TWICE,
-                    token=word,
-                    column=column.sql(dialect="asql"),
-                    word=word.text.lower(),
-                )
-            descending = word.token_type == TokenType.DESC
-        ordering.append(exp.Ordered(this=column, desc=descending))
-        if not p._match(TokenType.COMMA):
-            return ordering
-
-
-def _alias_after_as(p: ASQLParser) -> exp.Identifier | None:
-    """Parse optional AS alias, as written (quoted or not)."""
-    if p._match(TokenType.ALIAS):
-        alias_expr = p._parse_id_var()
-        return alias_expr if isinstance(alias_expr, exp.Identifier) else None
-    return None
+    return apply
 
 
 # -- grouping, pivoting -------------------------------------------------------
 
 
-def read_spine(p: ASQLParser) -> grouping.Grouping:
+def read_spine(p: ASQLParser) -> Grouping:
     if not p._match_text_seq("BY"):
         p.raise_coded(dx.MISSING_KEYWORD, keyword="by", after="`spine`")
     return grouping.read_keys_and_block(p, "spine by")
 
 
-def spine_by(
-    lowering: Lowering, query: exp.Select, written: grouping.Grouping
-) -> exp.Select:
+def spine_by(lowering: Lowering, query: exp.Select, written: Grouping) -> exp.Select:
     """`spine by key, ... [( aggregate, ... )]`: a `group by` whose keys are
     marked for gap filling.
 
@@ -267,22 +175,37 @@ def spine_by(
         exp.Alias(this=Spine(this=key.this), alias=key.args["alias"])
         if isinstance(key, exp.Alias)
         else Spine(this=key)
-        for key in written.keys
+        for key in written.dimensions
     ]
     query.set("group", exp.Group(expressions=marked))
     return grouping.project(lowering, query, marked, written.aggregates)
 
 
-def read_pivot(p: ASQLParser) -> exp.Expr:
+def read_pivot(p: ASQLParser) -> Pivoted | Unpivoted | Operands:
     p._retreat(p._index - 1)  # `_parse_pivot` starts at the keyword
     keyword = p._curr.text.lower() if p._curr else "pivot"
     node = p._parse_pivot()
     if node is None:
         p.raise_coded(dx.MISSING_EXPRESSION, what="what to pivot", after=keyword)
-    return t.cast(exp.Expr, node)
+    # A pivot ASQL has no words for (SQL's, with several aggregates) is
+    # kept as the node it is, and printed as SQL.
+    return sugar.pivot_operands(node) or Operands(sql=node)
 
 
-def pivot(lowering: Lowering, query: exp.Query, node: exp.Expr) -> exp.Query:
+def pivot_node(written: t.Any) -> exp.Expr:
+    """The PIVOT or UNPIVOT the operands of the step say."""
+    if isinstance(written, Unpivoted):
+        named = exp.In(this=written.name, expressions=written.columns)
+        return exp.Pivot(expressions=[written.value], fields=[named], unpivot=True)
+    if isinstance(written, Pivoted):
+        field: exp.Expr = written.column
+        if written.values is not None:
+            field = exp.In(this=field, expressions=written.values)
+        return exp.Pivot(expressions=[written.aggregate], fields=[field], unpivot=False)
+    return t.cast(exp.Expr, written.sql)
+
+
+def pivot(lowering: Lowering, query: exp.Query, written: t.Any) -> exp.Query:
     """`pivot agg by col values (...)` and `unpivot a, b into name, value`
     after other steps.
 
@@ -293,7 +216,7 @@ def pivot(lowering: Lowering, query: exp.Query, node: exp.Expr) -> exp.Query:
     """
     if passthrough_cte_name(query) is None:
         query = lowering.close_stage(query)
-    query.args["from_"].this.set("pivots", [node])
+    query.args["from_"].this.set("pivots", [pivot_node(written)])
     return query
 
 
@@ -318,24 +241,16 @@ def _except_is_set_operation(p: ASQLParser) -> bool:
     )
 
 
-def read_except(p: ASQLParser) -> list[exp.Expr]:
-    """`except a, b`, or `except (a, b)` as SQL has it."""
-    wrapped = p._match(TokenType.L_PAREN)
-    columns = p._parse_csv(p._parse_column)
-    if wrapped:
-        p._match_r_paren()
-    # Anything but a column name would be left out of the list, and the
-    # query would compile with the column still there.
-    if not columns or not all(isinstance(c, exp.Column) and c.name for c in columns):
-        p.raise_coded(dx.MISSING_NAME, what="one or more column names", after="except")
-    return columns
-
-
 def _pairs(
-    p: ASQLParser, step: str, word: str, value: t.Callable[[], t.Any], what: str
-) -> list[tuple[exp.Column, exp.Expr]]:
+    p: ASQLParser,
+    step: str,
+    word: str,
+    value: t.Callable[[], t.Any],
+    what: str,
+    pair: t.Callable[[exp.Expr, exp.Expr], t.Any],
+) -> Pairs:
     """`<column> <word> <value>, ...` of `rename` and `replace`."""
-    pairs: list[tuple[exp.Column, exp.Expr]] = []
+    pairs: list[t.Any] = []
     while True:
         column = p._parse_column()
         if not column or not isinstance(column, exp.Column):
@@ -351,9 +266,9 @@ def _pairs(
                 what=what,
                 after=f"{step} {column.name} {word}",
             )
-        pairs.append((column, given))
+        pairs.append(pair(column, given))
         if not p._match(TokenType.COMMA):
-            return pairs
+            return Pairs(pairs)
 
 
 def _star_without(
@@ -372,47 +287,40 @@ def _star_without(
     return query
 
 
-def except_(_: Lowering, query: exp.Query, columns: list[exp.Expr]) -> exp.Query:
+def except_(_: Lowering, query: exp.Query, written: Operands) -> exp.Query:
     """`except a, b`: the columns left out of the `*`."""
-    return _star_without(query, columns)
+    return _star_without(query, written.columns)
 
 
-def rename(
-    _: Lowering, query: exp.Query, pairs: list[tuple[exp.Column, exp.Expr]]
-) -> exp.Query:
+def rename(_: Lowering, query: exp.Query, written: Pairs) -> exp.Query:
     """`rename old as new, ...`: the old names leave the `*`, so no column
     is there twice."""
     return _star_without(
         query,
-        [old.copy() for old, _ in pairs],
-        [exp.Alias(this=old.copy(), alias=new) for old, new in pairs],
+        [each.column.copy() for each in written.columns],
+        [
+            exp.Alias(this=each.column.copy(), alias=each.name)
+            for each in written.columns
+        ],
     )
 
 
-def replace(
-    lowering: Lowering, query: exp.Query, pairs: list[tuple[exp.Column, exp.Expr]]
-) -> exp.Query:
+def replace(lowering: Lowering, query: exp.Query, written: Pairs) -> exp.Query:
     """`replace col with expr, ...`."""
-    if any(reads_all_rows(value) for _, value in pairs):
+    if any(reads_all_rows(each.expression) for each in written.columns):
         # `limit 2 replace a with sum(a) over ()`: the sum of the two rows.
         query = lowering.stage_for(query, "window")
     return _star_without(
         query,
-        [column.copy() for column, _ in pairs],
-        [exp.Alias(this=value, alias=column.this.copy()) for column, value in pairs],
+        [each.column.copy() for each in written.columns],
+        [
+            exp.Alias(this=each.expression, alias=each.column.this.copy())
+            for each in written.columns
+        ],
     )
 
 
 # -- sampling -----------------------------------------------------------------
-
-
-@dataclass
-class Sample:
-    """`sample N`, `sample N%`, `sample N per col`."""
-
-    size: exp.Expr
-    percent: bool = False
-    per: exp.Expr | None = None
 
 
 def read_sample(p: ASQLParser) -> Sample:
@@ -566,38 +474,7 @@ def _recurse_starts(p: ASQLParser) -> bool:
     )
 
 
-@dataclass
-class Walk:
-    """`recurse(<foreign key> [, <max depth>])`."""
-
-    key: exp.Expr
-    depth: int = 100
-
-
-def read_recurse(p: ASQLParser) -> Walk:
-    if not p._match(TokenType.L_PAREN):
-        p.raise_coded(dx.MISSING_OPEN_PAREN, after="recurse")
-
-    fk_column = p._parse_column()
-    if not fk_column:
-        p.raise_coded(dx.MISSING_NAME, what="the foreign-key column", after="recurse(")
-
-    max_depth = 100
-    if p._match(TokenType.COMMA):
-        depth = (
-            p._curr.text if p._curr and p._curr.token_type == TokenType.NUMBER else ""
-        )
-        if not depth.isdigit():
-            p.raise_coded(dx.MISSING_NUMBER, after=f"recurse({fk_column.name},")
-        max_depth = int(depth)
-        p._advance()
-
-    if not p._match(TokenType.R_PAREN):
-        p.raise_coded(dx.UNCLOSED, closer=")", opened="`recurse(`")
-    return Walk(fk_column, max_depth)
-
-
-def recurse(lowering: Lowering, query: exp.Query, walk: Walk) -> exp.Query:
+def recurse(lowering: Lowering, query: exp.Query, walk: Operands) -> exp.Query:
     """`recurse(fk_column [, max_depth])`:
 
         from employees where id = 1 recurse(manager_id)
@@ -608,7 +485,8 @@ def recurse(lowering: Lowering, query: exp.Query, walk: Walk) -> exp.Query:
     `fk_column` is the `id` of a row already found. The table is taken as
     written (schema, alias), and the stages before it stay in the WITH.
     """
-    fk_col_name, max_depth = walk.key.name, walk.depth
+    fk_col_name = walk.key.name
+    max_depth = int(walk.depth.name) if walk.depth is not None else 100
     if query.args.get("limit") or query.args.get("offset"):
         # the walk is over the rows kept (in their order: the stage keeps it)
         query = lowering.close_stage(query, ordered=False)
@@ -687,16 +565,18 @@ plugin.step(
     writes=("window",),
     doc="Add computed columns and keep the existing ones: `extend expr as name, ...`.",
     example="from orders extend amount * 1.1 as amount_with_tax",
-    parse=lambda p: expression_list(p, "extend"),
-    **columns.EXTEND,
+    shape="<columns:expressions>",
+    slot="expressions",
+    recognise=columns.extend,
 )(extend)
 plugin.step(
     "EXPLODE",
     writes=("joins",),
     doc="One row per element of an array column: `explode tags as tag`.",
     example="from posts explode tags as tag",
-    parse=read_explode,
-    **joins.EXPLODE,
+    shape="<array:term> as <name:name>",
+    slot="joins",
+    recognise=joins.explode,
 )(explode)
 
 plugin.step(
@@ -710,7 +590,9 @@ plugin.step(
         "group by region"
     ),
     parse=read_pivot,
-    **sugar.PIVOT,
+    print=print_pivot,
+    slot="pivots",
+    recognise=sugar.pivot,
 )(pivot)
 plugin.step(
     "UNPIVOT",
@@ -719,11 +601,11 @@ plugin.step(
     doc="Columns to rows: `unpivot jan, feb into month, amount`.",
     example="from quarterly_metrics unpivot q1, q2, q3, q4 into quarter, value",
     parse=read_pivot,
-    **sugar.UNPIVOT,
+    print=print_unpivot,
 )(pivot)
 
 # Column operators adjust the projection in place, so they may follow a limit
-# and may trail a SELECT-first query.
+# and may trail a SELECT-first query. The three are found in one projection.
 plugin.step(
     "EXCEPT",
     writes=("projection",),
@@ -732,8 +614,9 @@ plugin.step(
     trailing=True,
     doc="Drop the named columns and keep the rest.",
     example="from users except password_hash, internal_notes",
-    parse=read_except,
-    **columns.EXCEPT,
+    shape="<columns:names>",
+    slot="expressions",
+    recognise=columns.column_operator,
 )(except_)
 plugin.step(
     "RENAME",
@@ -741,8 +624,10 @@ plugin.step(
     trailing=True,
     doc="Rename columns and keep the rest: `rename old as new, ...`.",
     example="from users rename id as user_id, name as full_name",
-    parse=lambda p: _pairs(p, "rename", "as", p._parse_id_var, "the new column name"),
-    **columns.RENAME,
+    parse=lambda p: _pairs(
+        p, "rename", "as", p._parse_id_var, "the new column name", Renamed
+    ),
+    print=print_rename,
 )(rename)
 plugin.step(
     "REPLACE",
@@ -750,8 +635,10 @@ plugin.step(
     trailing=True,
     doc="Recompute a column in place and keep the rest: `replace col with expr, ...`.",
     example="from users replace email with lower(email)",
-    parse=lambda p: _pairs(p, "replace", "with", p._parse_assignment, "an expression"),
-    **columns.REPLACE,
+    parse=lambda p: _pairs(
+        p, "replace", "with", p._parse_assignment, "an expression", Replaced
+    ),
+    print=print_replace,
 )(replace)
 
 plugin.step(
@@ -761,7 +648,9 @@ plugin.step(
     doc="Random rows: `sample 100` for a count, `sample 10%` for a share.",
     example="from events sample 100",
     parse=read_sample,
-    **sugar.SAMPLE,
+    print=print_sample,
+    slot=("sample", "order", "qualify"),
+    recognise=sugar.sample,
 )(sample)
 
 plugin.step(
@@ -772,33 +661,35 @@ plugin.step(
     "`rank by`) numbers them.",
     example="from orders per customer_id first by -created_at",
     parse=read_per,
+    print=print_per,
 )(rank)
 # `rank`, `number` and `spine` are a step before `by` and names elsewhere
 # (`rank()`, `spine(x)`, a column `number`).
+_RANKING = "by <ordering:sortcolumns> [as <name:name>]"
 plugin.step(
     "NUMBER",
     writes=("window",),
     guard=followed_by("BY"),
     doc="Add a row number in the given order: `number by -col [as name]`.",
     example="from orders number by -amount as position",
-    parse=read_ranking(("NUMBER",), "number"),
-)(rank)
+    shape=_RANKING,
+)(ranking("number"))
 plugin.step(
     "RANK",
     writes=("window",),
     guard=followed_by("BY"),
     doc="Add a rank, ties sharing a rank and leaving gaps: `rank by -col [as name]`.",
     example="from orders rank by -amount as amount_rank",
-    parse=read_ranking(("RANK",), "rank"),
-)(rank)
+    shape=_RANKING,
+)(ranking("rank"))
 plugin.step(
     "DENSE",
     writes=("window",),
     guard=followed_by("RANK", "BY"),
     doc="Add a rank with no gaps after ties: `dense rank by -col [as name]`.",
     example="from orders dense rank by -amount as amount_rank",
-    parse=read_dense_rank,
-)(rank)
+    shape=f"rank {_RANKING}",
+)(ranking("dense rank"))
 plugin.step(
     "DEDUPLICATE",
     writes=("window",),
@@ -806,7 +697,7 @@ plugin.step(
     doc="Keep one row per key, the first by the ordering: `deduplicate by keys "
     "order by -col`.",
     example="from events deduplicate by user_id, event_type order by -created_at",
-    parse=read_deduplicate,
+    shape="by <partition:columns> order by <ordering:sortcolumns>",
 )(rank)
 
 plugin.step(
@@ -816,7 +707,7 @@ plugin.step(
     doc="Walk a hierarchy down from the rows so far: "
     "`recurse(parent_key [, max_depth])`; adds a `_level` column.",
     example="from employees where id = 1 recurse(manager_id)",
-    parse=read_recurse,
+    shape="( <key:column> [, <depth:whole>] )",
 )(recurse)
 # spine by month(date) ( aggregates ): group by, with gaps filled
 plugin.step(
@@ -827,5 +718,5 @@ plugin.step(
     "every period in the range gets a row.",
     example="from orders spine by month(created_at) (sum(amount) as revenue)",
     parse=read_spine,
-    **written_grouping.SPINE,
+    print=grouping_printer("spine by"),
 )(spine_by)

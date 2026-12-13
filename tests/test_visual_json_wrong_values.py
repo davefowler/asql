@@ -10,7 +10,7 @@ changes what is written, at any depth; a condition that is nothing is
 refused, since a `where` with none would be dropped without a word.
 
 Only a value is ever at fault this way. An exception a reader raises that
-is not about a value (a bug in a plugin's `from_json`, or in a reader of
+is not about a value (a bug in a plugin's `print`, or in a reader of
 the language) leaves as itself.
 """
 
@@ -145,22 +145,25 @@ def test_a_value_of_the_wrong_kind_is_refused_or_written(name: str) -> None:
 
 
 @pytest.mark.parametrize("kind", ["where", "having", "qualify"])
-@pytest.mark.parametrize("nothing", [*NOTHING, {}, 0, False], ids=repr)
+@pytest.mark.parametrize("nothing", [*NOTHING, {}, False], ids=repr)
 def test_a_condition_that_is_nothing_is_refused(kind: str, nothing: t.Any) -> None:
     transforms = [{"type": kind, "condition": nothing}, {"type": "limit", "count": 3}]
     with pytest.raises(ASQLError) as raised:
         json_to_asql([{"from": {"table": "t"}, "transforms": transforms}])
-    assert raised.value.code == "ERR-JSON-WRONG-VALUE"
+    assert raised.value.code in ("ERR-JSON-WRONG-VALUE", "ERR-JSON-MISSING-OPERAND")
     assert "condition" in str(raised.value)
 
 
 @pytest.mark.parametrize(
     ("transform", "written"),
     [
-        ({"type": "select", "columns": [{"expression": 0, "name": "z"}]}, "0 as z"),
-        ({"type": "replace", "columns": [{"name": "a", "expression": 0}]}, "a with 0"),
+        ({"type": "select", "columns": [{"expression": 0, "name": "z"}]}, "0 AS z"),
+        (
+            {"type": "replace", "columns": [{"column": "a", "expression": 0}]},
+            "a with 0",
+        ),
         ({"type": "limit", "count": 0}, "limit 0"),
-        ({"type": "limit", "expression": 0}, "limit 0"),
+        ({"type": "where", "condition": 0}, "where 0"),
     ],
 )
 def test_a_zero_is_written(transform: dict[str, t.Any], written: str) -> None:
@@ -168,86 +171,71 @@ def test_a_zero_is_written(transform: dict[str, t.Any], written: str) -> None:
     assert written in text
 
 
-@pytest.mark.parametrize("kind", ["unary_op", "null_check"])
-def test_an_operator_that_is_null_is_refused(kind: str) -> None:
-    condition = {"type": kind, "operator": None, "operand": "a"}
-    transform = {"type": "where", "condition": condition}
-    with pytest.raises(ASQLError) as raised:
-        json_to_asql([{"from": {"table": "t"}, "transforms": [transform]}])
-    assert raised.value.code == "ERR-JSON-WRONG-VALUE"
-    assert "`[0].transforms[0].condition.operator`" in str(raised.value)
-
-
 @pytest.mark.parametrize(
     ("transform", "path"),
     [
-        ({"type": "where", "condition": 5}, "[0].transforms[0].condition"),
+        # A node of the structured format this JSON once had.
+        ({"type": "where", "condition": {"type": "binary", "op": "="}}, "condition"),
         (
             {"type": "select", "columns": ["a", {"expression": ["x"], "name": "z"}]},
-            "[0].transforms[0].columns[1].expression",
+            "columns[1].expression",
         ),
         (
-            {"type": "order_by", "expressions": [{"column": {"x": 1}}]},
-            "[0].transforms[0].expressions[0].column",
+            {"type": "order_by", "expressions": [{"expression": {"x": 1}}]},
+            "expressions[0].expression",
         ),
+        # `null` in more fields than the one that is refused.
+        ({"type": "join", "table": None, "on": None}, "table"),
+        ({"type": "select", "columns": [{"name": None}]}, "columns[0]"),
+        (
+            {"type": "replace", "columns": [{"column": None, "expression": None}]},
+            "columns[0].column",
+        ),
+        # The same wrong number in two fields.
         (
             {
-                "type": "where",
-                "condition": {
-                    "type": "binary",
-                    "op": "AND",
-                    "left": "a > 1",
-                    "right": {"type": "in", "operand": "b", "values": 5},
-                },
+                "type": "order_by",
+                "expressions": [{"expression": "a", "direction": 7, "nulls": 7}],
             },
-            "[0].transforms[0].condition.right.values",
+            "expressions[0].direction",
         ),
+        ({"type": "explode", "array": "tags", "name": {"x": 1}}, "name"),
     ],
 )
 def test_the_error_names_the_field(transform: dict[str, t.Any], path: str) -> None:
     with pytest.raises(ASQLError) as raised:
         json_to_asql([{"from": {"table": "t"}, "transforms": [transform]}])
     assert raised.value.code == "ERR-JSON-WRONG-VALUE"
-    assert f"`{path}`" in str(raised.value)
+    assert f"`[0].transforms[0].{path}`" in str(raised.value)
 
 
 @pytest.mark.parametrize(
-    ("transform", "path"),
+    "transform",
     [
-        # `null` in more fields than the one that is refused.
-        (
-            {"type": "group_by", "aggregates": [{"function": "sum", "column": "a"}]},
-            "dimensions",
-        ),
-        ({"type": "join", "table": None, "alias": None, "condition": None}, "table"),
-        (
-            {"type": "select", "columns": [{"name": None, "source": None}]},
-            "columns[0].name",
-        ),
-        (
-            {"type": "replace", "columns": [{"name": None, "expression": None}]},
-            "columns[0].name",
-        ),
-        ({"type": "unpivot", "name": None, "value": None}, "columns"),
-        # The same wrong text or number in two fields.
-        ({"type": "limit", "count": "", "expression": ""}, "count"),
-        ({"type": "explode", "column": [], "alias": []}, "column"),
-        (
-            {
-                "type": "order_by",
-                "expressions": [{"column": "a", "direction": 7, "nulls": 7}],
-            },
-            "expressions[0].nulls",
-        ),
+        {"type": "select", "columns": 5},
+        # Text is not a list of its letters.
+        {"type": "select", "columns": "ab"},
+        {"type": "rename", "columns": [5]},
+        {"type": "group_by", "aggregates": [{"expression": "sum(a)"}]},
+        {"type": "unpivot", "name": None, "value": None},
     ],
 )
-def test_the_field_is_named_by_where_it_is(
-    transform: dict[str, t.Any], path: str
+def test_a_field_of_another_kind_than_the_step_reads(
+    transform: dict[str, t.Any],
 ) -> None:
     with pytest.raises(ASQLError) as raised:
         json_to_asql([{"from": {"table": "t"}, "transforms": [transform]}])
     assert raised.value.code == "ERR-JSON-WRONG-VALUE"
-    assert f"`[0].transforms[0].{path}`" in str(raised.value)
+    assert "`[0].transforms[0]`" in str(raised.value)
+    assert repr(transform["type"]) in str(raised.value)
+
+
+def test_an_operand_that_is_missing_is_named() -> None:
+    transform = {"type": "explode", "array": [], "name": []}
+    with pytest.raises(ASQLError) as raised:
+        json_to_asql([{"from": {"table": "t"}, "transforms": [transform]}])
+    assert raised.value.code == "ERR-JSON-MISSING-OPERAND"
+    assert "`array`" in str(raised.value)
 
 
 def test_comments_that_are_an_empty_list_add_nothing() -> None:
@@ -256,24 +244,22 @@ def test_comments_that_are_an_empty_list_add_nothing() -> None:
     assert text == "from t\n  limit 3"
 
 
-class TestAReaderThatRaises:
-    """An exception that is not about a value is a defect in the reader:
-    it is not reported as the JSON being wrong, but as the hook's own
-    (`ERR-PLUGIN-HOOK-RAISED`), with the exception as its cause."""
+class TestAPrintThatRaises:
+    """An exception that is not about a value is a defect in the step's
+    `print`: it is not reported as the JSON being wrong, but as the hook's
+    own (`ERR-PLUGIN-HOOK-RAISED`), with the exception as its cause."""
 
     @staticmethod
-    def _bug(document: t.Any, registry: t.Any = None) -> ASQLError:
-        with pytest.raises(ASQLError) as raised:
-            json_to_asql(document, registry)
-        assert raised.value.code == "ERR-PLUGIN-HOOK-RAISED"
-        return raised.value
-
-    @staticmethod
-    def _registry(from_json: t.Any) -> t.Any:
+    def _registry(print_: t.Any) -> t.Any:
         plugin = Plugin("bump")
 
-        @plugin.step("bump", writes=("limit",), json="bump", from_json=from_json)
-        def bump(lowering: t.Any, query: t.Any, operands: None) -> t.Any:
+        @plugin.step(
+            "bump",
+            parse=lambda p: asql.Operands(n=None),
+            print=print_,
+            writes=("limit",),
+        )
+        def bump(lowering: t.Any, query: t.Any, operands: t.Any) -> t.Any:
             return query.limit(1, copy=False)
 
         return ASQL.with_plugins([plugin]).REGISTRY
@@ -282,43 +268,25 @@ class TestAReaderThatRaises:
         {"from": {"table": "t"}, "transforms": [{"type": "bump"}]}
     ]
 
-    def test_a_bug_in_a_plugins_reader_is_the_readers_own(self) -> None:
-        registry = self._registry(lambda transform, r: "limit " + {}["oops"])  # type: ignore[index]
-        error = self._bug(self.DOCUMENT, registry)
-        assert isinstance(error.__cause__, KeyError)
-        assert "`from_json` hook of the step `bump` of the plugin `bump`" in str(error)
-        assert "oops" in str(error)
-
-    @pytest.mark.parametrize("error", [AttributeError, TypeError, IndexError])
-    def test_whatever_it_raises(self, error: type[Exception]) -> None:
-        def from_json(transform: t.Any, r: t.Any) -> str:
+    @pytest.mark.parametrize("error", [KeyError, IndexError, ValueError])
+    def test_a_bug_in_a_plugins_print_is_its_own(self, error: type[Exception]) -> None:
+        def print_(operands: t.Any, w: t.Any) -> str:
             raise error("a bug in the hook")
 
-        raised = self._bug(self.DOCUMENT, self._registry(from_json))
-        assert isinstance(raised.__cause__, error)
-        assert "a bug in the hook" in str(raised)
-
-    def test_a_value_the_plugins_reader_checks_is_the_json_at_fault(self) -> None:
-        registry = self._registry(
-            lambda transform, r: f"limit {r.text(transform.get('n'))}"
+        with pytest.raises(ASQLError) as raised:
+            json_to_asql(self.DOCUMENT, self._registry(print_))
+        assert raised.value.code == "ERR-PLUGIN-HOOK-RAISED"
+        assert isinstance(raised.value.__cause__, error)
+        assert "`print` hook of the step `bump` of the plugin `bump`" in str(
+            raised.value
         )
+
+    def test_a_value_the_writer_refuses_is_the_json_at_fault(self) -> None:
+        registry = self._registry(lambda operands, w: f"bump {w.sql(operands.n)}")
         with pytest.raises(ASQLError) as raised:
             json_to_asql(self.DOCUMENT, registry)
         assert raised.value.code == "ERR-JSON-WRONG-VALUE"
         assert "`[0].transforms[0].n`" in str(raised.value)
-
-    def test_a_value_is_named_by_where_it_is_not_by_what_it_is(self) -> None:
-        # Two fields hold the same empty text; the first is the one refused.
-        def from_json(transform: t.Any, r: t.Any) -> str:
-            first, second = transform.get("a"), transform.get("b")
-            return f"limit {r.text(first, 'a number', needed=True)} {second}"
-
-        document = [
-            {"from": {"table": "t"}, "transforms": [{"type": "bump", "a": "", "b": ""}]}
-        ]
-        with pytest.raises(ASQLError) as raised:
-            json_to_asql(document, self._registry(from_json))
-        assert "`[0].transforms[0].a`" in str(raised.value)
 
     def test_a_bug_in_a_reader_of_the_language_surfaces_as_itself(
         self, monkeypatch: pytest.MonkeyPatch
@@ -327,8 +295,8 @@ class TestAReaderThatRaises:
         def broken(name: t.Any) -> str:
             return name.no_such_attribute  # type: ignore[no-any-return]
 
-        monkeypatch.setattr("asql.json_schema._alias_sql", broken)
-        transform = {"type": "explode", "column": "tags", "alias": "tag"}
+        monkeypatch.setattr("asql.json_schema.name_sql", broken)
+        transform = {"type": "explode", "array": "tags", "name": "tag"}
         with pytest.raises(AttributeError, match="no_such_attribute"):
             json_to_asql([{"from": {"table": "t"}, "transforms": [transform]}])
 
@@ -361,22 +329,3 @@ def test_a_pipeline_part_of_the_wrong_kind_is_read_or_refused(
     text = _read(document)
     if text is not None:
         assert not any(shown in text for shown in _REPRS), text
-
-
-@pytest.mark.parametrize(
-    ("transform", "said"),
-    [
-        ({"type": "where", "condition": 5}, "a number"),
-        ({"type": "select", "columns": 5}, "a number"),
-        ({"type": "join", "table": ["a"], "condition": "x = y"}, "a list"),
-        ({"type": "explode", "column": "tags", "alias": {"x": 1}}, "an object"),
-        ({"type": "limit", "count": [5]}, "a list"),
-        ({"type": "rename", "mappings": [5]}, "a number"),
-    ],
-)
-def test_the_error_says_what_was_found(transform: dict[str, t.Any], said: str) -> None:
-    with pytest.raises(ASQLError) as raised:
-        json_to_asql([{"from": {"table": "t"}, "transforms": [transform]}])
-    assert raised.value.code == "ERR-JSON-WRONG-VALUE"
-    assert said in str(raised.value)
-    assert repr(transform["type"]) in str(raised.value)

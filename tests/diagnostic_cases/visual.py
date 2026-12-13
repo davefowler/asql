@@ -21,7 +21,9 @@ def _a_shape_step() -> Plugin:
 
 
 def _json(query: object) -> dict[str, object]:
-    return {"sql": json.dumps(query), "read": "visual_asql"}
+    """A pipeline, or the list of them, as the JSON `visual_asql` reads."""
+    pipelines = query if isinstance(query, list) else [query]
+    return {"sql": json.dumps(pipelines), "read": "visual_asql"}
 
 
 CASES: dict[str, dict[str, object]] = {
@@ -37,16 +39,11 @@ CASES: dict[str, dict[str, object]] = {
         ),
         "plugins": [_a_shape_step()],
     },
-    # A number where the condition of a `where` belongs.
+    # `true` where the condition of a `where` belongs.
     "ERR-JSON-WRONG-VALUE": _json(
         {
             "from": {"table": "orders"},
-            "transforms": [{"type": "where", "condition": 5}],
+            "transforms": [{"type": "where", "condition": True}],
         }
     ),
-    "ERR-STAR-MODIFIER": {
-        "sql": "SELECT * REPLACE (a + 1 AS a) FROM t",
-        "read": "duckdb",
-        "write": "visual_asql",
-    },
 }

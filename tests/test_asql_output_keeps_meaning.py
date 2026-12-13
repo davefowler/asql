@@ -171,58 +171,47 @@ class TestDiagnosticsWhenWritingASQL:
 # visual JSON is `test_round_trip_preserves_meaning`.)
 
 # Printed back as something else, or as text that does not compile, by why.
-# Each is older than this test (issue 47). Strict: an entry that passes fails
-# the test.
+# Each is older than this test (issue 47). SQL is written as the visual
+# JSON by way of the ASQL it prints as, so what is wrong one way is wrong
+# the other. Strict: an entry that passes fails the test.
 _WRONG: dict[str, list[tuple[str, str]]] = {
-    "COALESCE under an operator is printed `a ?? b / c` without parentheses, which reads as `a ?? (b / c)`": [
-        ("docs:coming-from/dbt.md#2", "sql_as_asql"),
-        ("docs:coming-from/dbt.md#8", "sql_as_asql"),
-        ("docs:examples.md#37", "sql_as_asql"),
-    ],
     "the SQL of a spine (a nested WITH and GENERATE_SERIES) read as SQL: the nested WITH is not printed as it was": [
         ("docs:concepts/guaranteed-groups.md#1", "sql_as_asql"),
         ("docs:concepts/guaranteed-groups.md#1", "sql_as_json"),
         ("docs:concepts/guaranteed-groups.md#2", "sql_as_asql"),
+        ("docs:concepts/guaranteed-groups.md#2", "sql_as_json"),
         ("docs:concepts/guaranteed-groups.md#3", "sql_as_asql"),
+        ("docs:concepts/guaranteed-groups.md#3", "sql_as_json"),
         ("docs:group_by.md#4", "sql_as_asql"),
         ("docs:group_by.md#4", "sql_as_json"),
         ("docs:index.md#14", "sql_as_asql"),
         ("docs:index.md#14", "sql_as_json"),
         ("playground:spine:Date Spine", "sql_as_asql"),
-        ("playground:spine:Spine with Filters", "sql_as_json"),
+        ("playground:spine:Date Spine", "sql_as_json"),
         ("playground:spine:Spine with Multiple Dimensions", "sql_as_asql"),
+        ("playground:spine:Spine with Multiple Dimensions", "sql_as_json"),
         ("playground:spine:Weekly Spine", "sql_as_asql"),
+        ("playground:spine:Weekly Spine", "sql_as_json"),
         ("spine", "sql_as_asql"),
         ("spine", "sql_as_json"),
     ],
-    "a DATE_TRUNC group key read as SQL gets another automatic alias through the JSON": [
-        ("docs:quick_start.md#12", "sql_as_json"),
-        ("sql_date_trunc", "sql_as_json"),
-        ("week_group", "sql_as_json"),
-    ],
     "`per k first by` under a matching `order by` compiles to DISTINCT ON; printed back it is the QUALIFY ROW_NUMBER() form: the same rows, another query": [
         ("docs:quick_start.md#15", "sql_as_asql"),
+        ("docs:quick_start.md#15", "sql_as_json"),
         ("docs:reference/keywords.md#16", "sql_as_asql"),
+        ("docs:reference/keywords.md#16", "sql_as_json"),
         ("docs:syntax/window-functions.md#5", "sql_as_asql"),
+        ("docs:syntax/window-functions.md#5", "sql_as_json"),
         ("docs:window_functions.md#1", "sql_as_asql"),
-        # A DISTINCT ON over rows sorted by a carried key, read as SQL.
+        ("docs:window_functions.md#1", "sql_as_json"),
         ("carried_order_distinct_on", "sql_as_asql"),
+        ("carried_order_distinct_on", "sql_as_json"),
     ],
     "`first(x order by y)` compiles to ARG_MAX; ARG_MAX read back is printed as a call that compiles to FIRST_VALUE() OVER": [
         ("docs:syntax/window-functions.md#3", "sql_as_asql"),
+        ("docs:syntax/window-functions.md#3", "sql_as_json"),
         ("docs:syntax/window-functions.md#4", "sql_as_asql"),
-    ],
-    "PIVOT read as SQL is printed in a form ASQL does not parse back": [
-        ("pivot_after_join", "sql_as_asql"),
-        ("pivot_after_limit", "sql_as_asql"),
-        ("pivot_parenthesized_source", "sql_as_asql"),
-        ("pivot_then_steps", "sql_as_asql"),
-    ],
-    "a positional parameter (`$1`) is not printed back as one": [
-        ("positional_parameter_names", "sql_as_asql"),
-        ("positional_parameter_names", "sql_as_json"),
-        ("positional_parameter", "sql_as_asql"),
-        ("positional_parameter", "sql_as_json"),
+        ("docs:syntax/window-functions.md#4", "sql_as_json"),
     ],
     "the week-start arithmetic read as SQL is printed as a group key with nothing after `group by`": [
         ("set_after_def", "sql_as_asql"),
@@ -230,14 +219,11 @@ _WRONG: dict[str, list[tuple[str, str]]] = {
         ("set_before_query", "sql_as_asql"),
         ("set_between_statements", "sql_as_asql"),
     ],
-    "the week-start arithmetic read as SQL loses its alias in the JSON's group key": [
-        ("set_after_def", "sql_as_json"),
-        ("set_before_def", "sql_as_json"),
-        ("set_before_query", "sql_as_json"),
-        ("set_between_statements", "sql_as_json"),
-    ],
-    "JOIN ... USING is printed as ON (issue 47): the same rows where the key is not selected twice, another query": [
-        ("sql_join_using", "sql_as_asql"),
+    "a positional parameter (`$1`) is not printed back as one": [
+        ("positional_parameter_names", "sql_as_asql"),
+        ("positional_parameter_names", "sql_as_json"),
+        ("positional_parameter", "sql_as_asql"),
+        ("positional_parameter", "sql_as_json"),
     ],
     # DuckDB's DATE_DIFF counts unit boundaries; read as SQL
     # it is printed as the difference of the truncated values, which ASQL
@@ -248,6 +234,7 @@ _WRONG: dict[str, list[tuple[str, str]]] = {
         ("datediff", "sql_as_json"),
         ("docs:examples.md#36", "sql_as_asql"),
         ("docs:examples.md#36", "sql_as_json"),
+        ("docs:examples.md#37", "sql_as_asql"),
         ("docs:examples.md#37", "sql_as_json"),
         ("docs:examples.md#38", "sql_as_asql"),
         ("docs:examples.md#38", "sql_as_json"),
@@ -261,10 +248,6 @@ _WRONG: dict[str, list[tuple[str, str]]] = {
         ("playground:cohort:Retention with Period Filter", "sql_as_json"),
         ("playground:cohort:Segmented Cohorts", "sql_as_asql"),
         ("playground:cohort:Segmented Cohorts", "sql_as_json"),
-    ],
-    "`string_agg(a, ',' order by b)` is printed with the separator after the ORDER BY, which reads it as a second sort key": [
-        ("string_agg_forms", "sql_as_asql"),
-        ("string_agg_order", "sql_as_asql"),
     ],
 }
 PRINTED_BACK_WRONG: dict[tuple[str, str], str] = {
@@ -306,8 +289,8 @@ class _Refused(Exception):
 # it gives: a query that starts to be refused, or is refused with another
 # code, fails.
 REFUSED: dict[tuple[str, str], str] = {
-    ("limit_percent", "sql_as_asql"): "ERR-SQL-LIMIT-VARIANT",
-    ("limit_percent_sql", "sql_as_asql"): "ERR-SQL-LIMIT-VARIANT",
+    ("fetch_with_ties", "asql_as_asql"): "ERR-SQL-LIMIT-VARIANT",
+    ("sql_extend_grouped", "asql_as_asql"): "ERR-SQL-ALL-SHORTHAND",
     ("sql_extend_grouped", "sql_as_asql"): "ERR-SQL-ALL-SHORTHAND",
 }
 

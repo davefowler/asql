@@ -133,13 +133,13 @@ def _top(
 # it, which it closes into a stage and reads as a subquery; and one that
 # returns rows it did not read.
 @top.step("dwrap", writes=())
-def _dwrap(lowering: t.Any, query: exp.Select, operands: None) -> exp.Select:
+def _dwrap(lowering: t.Any, query: exp.Select) -> exp.Select:
     staged: exp.Select = lowering.close_stage(query)
     return exp.select("*").from_(staged.subquery("w")).distinct()
 
 
 @top.step("one", writes=())
-def _one(lowering: t.Any, query: exp.Select, operands: None) -> exp.Select:
+def _one(lowering: t.Any, query: exp.Select) -> exp.Select:
     return exp.select(exp.alias_(exp.Literal.number(1), "one"))
 
 
@@ -147,7 +147,7 @@ def _one(lowering: t.Any, query: exp.Select, operands: None) -> exp.Select:
 # into a stage in no order (a set operation has no ORDER BY of its
 # branches'), as a UNION ALL with none.
 @top.step("uall", writes=())
-def _uall(lowering: t.Any, query: exp.Select, operands: None) -> exp.Expr:
+def _uall(lowering: t.Any, query: exp.Select) -> exp.Expr:
     query = lowering.close_stage(query, ordered=False)
     none = query.copy()
     none.set("with_", None)
@@ -2887,26 +2887,26 @@ wrapping = asql.Plugin("wrapping")
 
 
 @wrapping.step("wrap", writes=())
-def _wrap(lowering: t.Any, query: exp.Select, operands: None) -> exp.Select:
+def _wrap(lowering: t.Any, query: exp.Select) -> exp.Select:
     staged: exp.Select = lowering.close_stage(query)
     return exp.select("*").from_(staged.subquery("w"))
 
 
 @wrapping.step("swap", writes=())
-def _swap(lowering: t.Any, query: exp.Select, operands: None) -> exp.Select:
+def _swap(lowering: t.Any, query: exp.Select) -> exp.Select:
     return exp.select("*").from_("p")
 
 
 # ... one that returns the distinct rows of the one it was given, and one
 # that reads it, but not as its FROM.
 @wrapping.step("dwrap", writes=())
-def _dwrap(lowering: t.Any, query: exp.Select, operands: None) -> exp.Select:
+def _dwrap(lowering: t.Any, query: exp.Select) -> exp.Select:
     staged: exp.Select = lowering.close_stage(query)
     return exp.select("*").from_(staged.subquery("w")).distinct()
 
 
 @wrapping.step("beside", writes=())
-def _beside(lowering: t.Any, query: exp.Select, operands: None) -> exp.Select:
+def _beside(lowering: t.Any, query: exp.Select) -> exp.Select:
     staged: exp.Select = lowering.close_stage(query)
     return (
         exp.select("p.*")

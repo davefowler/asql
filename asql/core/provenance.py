@@ -98,13 +98,12 @@ WRITTEN_META = "asql_written"
 
 @dataclass(eq=False)
 class Written:
-    """A statement as written, and what tells that the tree is still the
-    one that text was read to: a writer prints the text, and the steps of
-    each `Pipeline`, only while `matches` says so. A tree that was changed
-    since is written from what it holds, as one read from SQL is.
+    """What tells that a statement's tree is still the one the parser read:
+    a writer prints the steps of each `Pipeline` in it only while `matches`
+    says so. A tree that was changed since is written from what it holds,
+    as one read from SQL is.
     """
 
-    text: str
     tree: int = 0
 
     def __deepcopy__(self, memo: dict[int, t.Any]) -> Written:
@@ -115,7 +114,7 @@ class Written:
 
 
 def written(statement: exp.Expr) -> Written | None:
-    """The text `statement` was read from, while it is still that tree."""
+    """The `Written` of `statement`, while it is still the tree that was read."""
     found = statement.meta.get(WRITTEN_META)
     if isinstance(found, Written) and found.matches(statement):
         return found

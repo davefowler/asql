@@ -232,14 +232,14 @@ class StepDef:
 
     - `parse(parser)` reads the step's tokens (the keyword itself is already
       consumed) and returns its *operands*: a small record of the sqlglot
-      expressions it read, of the step's own making (a dataclass, a
-      namespace, one expression; None for a step that takes nothing). It
-      builds no query and sees none: the parser's product is the pipeline,
+      expressions it read, of the step's own making (a dataclass, or
+      `asql.core.shapes.Operands`). It builds no query and sees none: the parser's product is the pipeline,
       the steps with their operands in order (`asql.core.pipeline`).
       `shape` (below) supplies this half for a step whose grammar is regular.
     - `apply(lowering, query, operands)` writes the step onto the SELECT
       being built when the pipeline is lowered to SQL, and returns the
-      query: the SELECT it was given, another, or a set operation. Anything
+      query (`apply(lowering, query)` for a step that is its keyword and
+      nothing else: one with no `parse` half and no `shape`): the SELECT it was given, another, or a set operation. Anything
       else, None included, is the plugin's mistake (`ERR-PLUGIN-HOOK-RESULT`).
       `lowering` is `asql.dialect.lowering.Lowering`: `close_stage`,
       `stage_for`, `setting`, `raise_coded`, and `pipeline` / `step`, the
@@ -279,36 +279,34 @@ class StepDef:
     `followed_by("BY")` makes a check from words.
 
     How the step is written back, as ASQL text and as the visual editor's
-    JSON (`asql.core.steps` has the model: a stage, its slots, and how the
-    step of each slot is found):
+    JSON, follows from its operands, which are a record with a field for
+    each (`asql.core.shapes.Operands`, or a dataclass of the step's own):
 
-    - `print(stage, node, writer)`: the step as ASQL, one string or a list
-      of lines; None to leave the node to another step. `writer.sql(x)`
-      prints an expression. Asked only for a tree that has no record of
-      what was written (SQL read as ASQL): a query read as ASQL is written
-      as its text.
-    - `to_json(stage, node, writer)`: the step as transforms of the visual
-      JSON, one dict or a list; None when the form has none for what is
-      there. Without it the JSON carries the step's text in a `raw`
-      transform, which reads back as it is.
-    - `json` and `from_json(transform, reader)`: the transform type this
-      step reads back, and the ASQL text for one.
-    - `slot`: the part of a stage the step's result is found in when
-      nothing says which step wrote it (SQL read from another dialect):
-      one of `asql.core.steps.SLOTS` ("where", "joins", "expressions" for
-      the projection, ...) or "name", or several. Any other name is
-      refused.
-      With `recognise(stage, node)`, the step is asked whether what is
-      there is its own; without, it is the slot's own step (`where` for a
-      WHERE), and a registry holds one such step per slot.
-    - `shape`: the `parse` half, `print` and the JSON from one description,
-      for a step that is words and operands in a fixed order
-      (`asql.core.shapes`): the operands are a record with an attribute for
-      each (`operands.n`, `operands.key`).
+    - `shape`: the operands described once, for a step that is words and
+      operands in a fixed order (`asql.core.shapes`). It is the `parse`
+      half, how the step prints, and its transform in the JSON.
+    - `print(operands, writer)`: for a step with a `parse` half of its own,
+      the step as ASQL, one string or a list of lines. `writer.sql(x)`
+      writes a field and `writer.name(x)` one that is a name; the function
+      looks at nothing inside a field. It is called with the operands the
+      parser read and the ASQL generator, and with a transform of the
+      visual JSON and its reader: the transform is the record, each
+      expression in it as ASQL text. A step with a `parse` half and
+      neither this nor a shape is written as the text it was read from.
+    - `json`: the transform's type; the keyword, unless given.
+    - `slot` and `recognise(stage, node)`: how the step is found in a
+      SELECT that was never ASQL (SQL read from another dialect). `slot` is
+      the part of a stage it is found in: one of `asql.core.steps.SLOTS`
+      ("where", "joins", "expressions" for the projection, ...) or "name",
+      or several. `recognise` returns the operands the step would have
+      been read with, or None when what is there is not its own; it may
+      return other steps instead (`stage.step(keyword, operands)`, a list
+      of them), and an empty list for a node that needs no step. Among the
+      steps of a slot, the first that returns something is the step.
     """
 
     keyword: str
-    apply: t.Callable[[t.Any, t.Any, t.Any], t.Any]
+    apply: t.Callable[..., t.Any]
     writes: tuple[str, ...]
     parse: t.Callable[[t.Any], t.Any] | None = None
 
@@ -323,13 +321,17 @@ class StepDef:
                 f"step {self.keyword.lower()!r}: writes={writes!r} is not a "
                 f"tuple of the parts of a SELECT a step can write: {names}"
             )
-        # A slot no stage has is a step that is never found when a query is
-        # written back, whatever its `print` hook says.
+        # A slot no stage has is a step that is never found.
         if not all(at in STEP_SLOTS for at in self.slots):
             names = ", ".join(repr(name) for name in STEP_SLOTS)
             raise ValueError(
                 f"step {self.keyword.lower()!r}: slot={self.slot!r} is not a "
                 f"part of a stage a step is found in: {names}"
+            )
+        if self.slot is not None and self.recognise is None:
+            raise ValueError(
+                f"step {self.keyword.lower()!r}: `slot` says where `recognise` "
+                "looks for the step; give both or neither"
             )
 
     trailing: bool = False
@@ -345,16 +347,9 @@ class StepDef:
     listed: bool = True
     # Writing the step back (see above).
     slot: str | tuple[str, ...] | None = None
-    recognise: t.Callable[[t.Any, t.Any], bool] | None = None
-    print: t.Callable[[t.Any, t.Any, t.Any], str | t.Sequence[str] | None] | None = None
+    recognise: t.Callable[[t.Any, t.Any], t.Any] | None = None
+    print: t.Callable[[t.Any, t.Any], str | t.Sequence[str]] | None = None
     json: str | None = None
-    to_json: t.Callable[[t.Any, t.Any, t.Any], t.Any] | None = None
-    from_json: t.Callable[[dict[str, t.Any], t.Any], str | t.Sequence[str]] | None = (
-        None
-    )
-
-    # What follows the keyword, when it is words and operands in a fixed
-    # order: the `parse` half, when none is given.
     shape: Shape | None = None
 
     def read(self, parser: t.Any) -> t.Any:
@@ -366,15 +361,28 @@ class StepDef:
         return None
 
     @property
+    def takes_operands(self) -> bool:
+        """Whether anything follows the keyword: the step has a `parse`
+        half or a `shape`."""
+        return self.parse is not None or self.shape is not None
+
+    def lines(self, operands: t.Any, writer: t.Any) -> list[str] | None:
+        """The step as lines of ASQL; None when the registration does not
+        say how it is written."""
+        if self.print is not None:
+            written = self.print(operands, writer)
+            return [written] if isinstance(written, str) else list(written)
+        if self.shape is not None:
+            return [self.shape.spell(self.keyword, operands, writer)]
+        if not self.takes_operands:
+            return [self.keyword.lower()]
+        return None
+
+    @property
     def slots(self) -> tuple[str, ...]:
         if self.slot is None:
             return ()
         return (self.slot,) if isinstance(self.slot, str) else tuple(self.slot)
-
-    @property
-    def written(self) -> bool:
-        """Whether the registration says how the step is written back."""
-        return self.print is not None or self.to_json is not None
 
 
 def followed_by(*words: str) -> t.Callable[[t.Any], bool]:

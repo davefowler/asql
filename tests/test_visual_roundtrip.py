@@ -26,6 +26,7 @@ from sqlglot import exp
 
 import asql
 from asql.dialect import ASQL
+from asql.dialect.generator import using_to_on
 from asql.errors import ASQLDialectError, ASQLError, ASQLResolutionError
 from asql.json_schema import json_to_asql
 from asql.playground.examples import get_all_examples_flat
@@ -813,6 +814,12 @@ def _cosmetic(node: exp.Expr) -> exp.Expr:
         and not (node.args.get("side"))
     ):
         node.set("kind", "INNER")  # JOIN  ≡  INNER JOIN
+    options = node.args.get("limit_options") if isinstance(node, exp.Fetch) else None
+    if isinstance(node, exp.Fetch) and not (
+        options and (options.args.get("percent") or options.args.get("with_ties"))
+    ):
+        # FETCH FIRST n ROWS ONLY  ≡  LIMIT n
+        return exp.Limit(expression=node.args.get("count"))
     return node
 
 
@@ -820,6 +827,10 @@ def _normalize(sql: str, dialect: str) -> exp.Expr:
     """Parse SQL and drop everything that carries no meaning."""
     tree = sqlglot.parse_one(sql, read=dialect)
     tree = tree.transform(_cosmetic)
+    for select in tree.find_all(exp.Select):
+        # USING (id) with every column qualified  ≡  ON a.id = b.id, which
+        # is how ASQL writes it.
+        using_to_on(select)
     for node in tree.walk():
         node.comments = None
     return tree
@@ -918,13 +929,13 @@ def test_unsupported_nodes_are_explicit(name: str, query: str) -> None:
 # What the user wrote must come back as written, not as what it expanded to:
 # (case name, text the regenerated ASQL has, text it must not have).
 _SPELLED = [
-    ("call_under_contains", 'slugify(name) contains "1"', "REGEXP_REPLACE"),
-    ("call_under_starts_with", 'slugify(name) starts with "a"', "REGEXP_REPLACE"),
+    ("call_under_contains", "slugify(name) contains '1'", "REGEXP_REPLACE"),
+    ("call_under_starts_with", "slugify(name) starts with 'a'", "REGEXP_REPLACE"),
     ("call_under_ends_with", "slugify(name)", "REGEXP_REPLACE"),
-    ("days_since_under_contains", 'days_since(d) contains "1"', "DATEDIFF"),
-    ("def_call_under_contains", 'f(a) contains "1"', "a * 2"),
-    ("def_call_under_starts_with", 'f(a) starts with "1"', "a * 2"),
-    ("def_call_under_starts_with", 'f(b) ends with "0"', "b * 2"),
+    ("days_since_under_contains", "days_since(d) contains '1'", "DATEDIFF"),
+    ("def_call_under_contains", "f(a) contains '1'", "a * 2"),
+    ("def_call_under_starts_with", "f(a) starts with '1'", "a * 2"),
+    ("def_call_under_starts_with", "f(b) ends with '0'", "b * 2"),
     ("def_around_over_shorthand", "same(running_sum(x) over cohort)", "COALESCE"),
     ("over_shorthand_on_a_call", "running_sum(x) over cohort", "COALESCE"),
     ("def_body_nested_calls", "f(d) as m, days_since(d) as s", "REGEXP_REPLACE"),
@@ -942,8 +953,7 @@ def test_calls_come_back_as_written(name: str, written: str, expansion: str) -> 
 
 # --- steps -----------------------------------------------------------------
 #
-# A step is written back by its registration (`print`, `to_json`,
-# `from_json`), found by the origin the parser left on what the step built.
+# A step is written back by its registration, from its operands.
 
 # (name, query, the step as the regenerated ASQL must have it)
 _STEPS = [
@@ -1067,7 +1077,7 @@ class TestStepsComeBackAsWritten:
 
 
 def _plugin_steps() -> asql.Plugin:
-    """Three ways a plugin's step says how it is written back."""
+    """Three ways a plugin's step is written back."""
     plugin = asql.Plugin("roundtrip")
 
     # 1. A shape: parsing, printing and the JSON from one description.
@@ -1075,24 +1085,21 @@ def _plugin_steps() -> asql.Plugin:
     def top(lowering, query, operands):
         return query.order_by(*operands.key, copy=False).limit(operands.n, copy=False)
 
-    # 2. Hooks: `print` for ASQL, `to_json` / `from_json` for a transform.
-    def days_of(where: exp.Expr) -> str:
-        interval = where.find(exp.Interval)
-        assert interval is not None
-        return interval.this.name
+    # 2. A `parse` half that returns a record, and a `print` of it.
+    def read_recent(p):
+        days = p.expect(p._parse_number(), "a number of days", after="recent")
+        return asql.Operands(days=days)
 
     @plugin.step(
         "recent",
-        recognise=lambda stage, node: stage.written_as("recent"),
-        print=lambda stage, node, w: f"recent {days_of(node)}",
-        json="recent",
-        to_json=lambda stage, node, g: {"type": "recent", "days": days_of(node)},
-        from_json=lambda transform, r: f"recent {transform['days']}",
-        parse=lambda p: p.expect(p._parse_number(), "a number of days", after="recent"),
+        parse=read_recent,
+        print=lambda operands, w: f"recent {w.sql(operands.days)}",
         writes=("where",),
     )
-    def recent(lowering, query, days):
-        cutoff = exp.Interval(this=exp.Literal.string(days.name), unit=exp.var("DAY"))
+    def recent(lowering, query, operands):
+        cutoff = exp.Interval(
+            this=exp.Literal.string(operands.days.name), unit=exp.var("DAY")
+        )
         since = exp.Sub(this=exp.CurrentDate(), expression=cutoff)
         return query.where(exp.column("created_at") >= since, copy=False)
 
@@ -1165,6 +1172,10 @@ def test_a_plugin_transform_is_structured_in_the_json() -> None:
         for transform in pipeline["transforms"]
     ]
     assert transforms[0] == {"type": "recent", "days": "7"}
-    assert transforms[1] == {"type": "top", "n": "5", "key": ["revenue DESC"]}
+    assert transforms[1] == {
+        "type": "top",
+        "n": "5",
+        "key": [{"expression": "revenue", "direction": "desc"}],
+    }
     # No hook and no shape: the text, in a raw transform.
     assert transforms[-1] == {"type": "raw", "asql": "newest id"}

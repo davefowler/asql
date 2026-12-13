@@ -4,31 +4,45 @@ These are the steps the pipeline parser cannot do without, registered through
 the same `step` hook the sugar steps and plugins use. `group by` and the
 joins are larger and live in `grouping.py` and `joins.py`; the rest are here.
 
-Each is two halves (`asql.core.hooks.StepDef`): `read_*(p)` takes the
-step's operands from the tokens, up to where the next step starts
-(`parse_step_expression`), and the function of the step's name writes them
-onto the SELECT being built when the pipeline is lowered.
+Each says what its operands are, as a shape (`asql.core.shapes`) or with a
+`parse` half that returns a record of `asql.stdlib.operands`, and the
+function of the step's name writes them onto the SELECT being built when
+the pipeline is lowered. How each is found in a SELECT that was never ASQL
+is in `asql/stdlib/writing/`.
 """
 
 from __future__ import annotations
 
 import typing as t
-from dataclasses import dataclass
 
 from sqlglot import exp
 from sqlglot.tokens import TokenType
 
 from asql.core import Plugin
+from asql.core.shapes import Operands
 from asql.dialect import staging
 from asql.dialect.parser import ASQLParser
 from asql.dialect.staging import AUTO_CTE_RE
 from asql.errors import ASQLCompilationError
-from asql.stdlib import grouping, joins
+from asql.stdlib import (
+    grouping,
+    joins,
+    shapes as _kinds,  # noqa: F401 (the kinds of operand the shapes here name)
+)
 from asql.stdlib.diagnostics import syntax as dx
+from asql.stdlib.operands import (
+    JOIN_SYMBOLS,
+    Limited,
+    Projection,
+    grouping_printer,
+    print_join,
+    print_limit,
+    print_select,
+)
 from asql.stdlib.writing import (
     clauses,
-    grouping as written_grouping,
-    joins as written_joins,
+    grouping as raised_grouping,
+    joins as raised_joins,
 )
 
 if t.TYPE_CHECKING:
@@ -36,37 +50,43 @@ if t.TYPE_CHECKING:
 
 plugin = Plugin("asql.pipeline")
 
-Read = t.Callable[[t.Any], t.Any]
 Apply = t.Callable[[t.Any, t.Any, t.Any], t.Any]
 
 
-def read_where(p: ASQLParser) -> exp.Expr:
-    condition = p.parse_step_expression()
-    if not condition:
-        p.raise_coded(dx.MISSING_EXPRESSION, what="a condition", after="where")
-    return condition
+def where(_: Lowering, query: exp.Query, written: Operands) -> exp.Query:
+    return query.where(written.condition, copy=False)
 
 
-def where(_: Lowering, query: exp.Query, condition: exp.Expr) -> exp.Query:
-    return query.where(condition, copy=False)
-
-
-def read_limit(p: ASQLParser) -> exp.Expr:
+def read_limit(p: ASQLParser) -> Limited:
     limit_ = p._parse_limit(skip_limit_token=True) if p._curr else None
     if limit_ is None:
         p.raise_coded(dx.MISSING_NUMBER, after="limit")
-    return t.cast(exp.Expr, limit_)
+    options = limit_.args.get("limit_options")
+    return Limited(
+        limit_.expression,
+        percent=bool(options and options.args.get("percent")),
+        ties=bool(options and options.args.get("with_ties")),
+        skip=limit_.args.get("offset"),
+    )
 
 
-def limit(lowering: Lowering, query: exp.Query, limit_: exp.Expr) -> exp.Query:
+def limit(lowering: Lowering, query: exp.Query, written: Limited) -> exp.Query:
     """`limit N`. On a query that has a limit already it reads the rows that
     one kept, as any other step after a limit does: `limit 2 limit 10` is two
     rows. (`query.limit()` would replace the first, a step's own included.)
     """
+    options = (
+        exp.LimitOptions(percent=written.percent, rows=False, with_ties=written.ties)
+        if written.percent or written.ties
+        else None
+    )
+    limit_ = exp.Limit(
+        expression=written.count, offset=written.skip, limit_options=options
+    )
     if (
         query.args.get("limit")
         or lowering.built.paged_by_step
-        or (query.args.get("offset") and _is_a_share(limit_))
+        or (query.args.get("offset") and written.percent)
     ):
         query = lowering.close_stage(query)
     return query.limit(limit_, copy=False)
@@ -79,14 +99,7 @@ def _is_a_share(limit_: exp.Expr | None) -> bool:
     return options is not None and bool(options.args.get("percent"))
 
 
-def read_offset(p: ASQLParser) -> exp.Expr:
-    number = p._parse_number()
-    if number is None:
-        p.raise_coded(dx.MISSING_NUMBER, after="offset")
-    return t.cast(exp.Expr, number)
-
-
-def offset(lowering: Lowering, query: exp.Query, number: exp.Expr) -> exp.Query:
+def offset(lowering: Lowering, query: exp.Query, written: Operands) -> exp.Query:
     """`offset N`. With the `limit` before or after it, it is SQL's pair
     (skip N, then keep); a second offset skips rows of what the first left."""
     if (
@@ -95,39 +108,28 @@ def offset(lowering: Lowering, query: exp.Query, number: exp.Expr) -> exp.Query:
         or _is_a_share(query.args.get("limit"))
     ):
         query = lowering.close_stage(query)
-    return query.offset(number, copy=False)
+    return query.offset(written.count, copy=False)
 
 
-def read_order_by(p: ASQLParser) -> exp.Order:
-    """The keys, with ASQL's `-column` for descending. (ORDER BY is one
-    token, so BY is already consumed.)"""
-    if not p._curr:
-        p.raise_coded(
-            dx.MISSING_EXPRESSION, what="a column or expression", after="order by"
-        )
-    return p.expression(exp.Order(expressions=p._parse_csv(p._parse_ordered)))
-
-
-def order_by(_: Lowering, query: exp.Query, order: exp.Order) -> exp.Query:
-    return query.order_by(order, copy=False)
-
-
-@dataclass
-class Projection:
-    """`select [distinct [on (...)]] expression, ...`."""
-
-    expressions: list[exp.Expr]
-    distinct: exp.Distinct | None = None
+def order_by(_: Lowering, query: exp.Query, written: Operands) -> exp.Query:
+    return query.order_by(exp.Order(expressions=written.expressions), copy=False)
 
 
 def read_select(p: ASQLParser) -> Projection:
-    distinct_ = read_distinct(p) if p._match(TokenType.DISTINCT) else None
+    distinct_ = bool(p._match(TokenType.DISTINCT))
+    on = None
+    if distinct_ and p._match(TokenType.ON):
+        on = p._parse_wrapped_csv(p._parse_column)
+        if not on:
+            p.raise_coded(
+                dx.MISSING_EXPRESSION, what="a column list", after="distinct on"
+            )
     expressions = p.parse_step_projections()
     if not expressions:
         p.raise_coded(
             dx.MISSING_EXPRESSION, what="at least one expression", after="select"
         )
-    return Projection(expressions, distinct_)
+    return Projection(expressions, distinct_, on)
 
 
 def select(lowering: Lowering, query: exp.Query, written: Projection) -> exp.Query:
@@ -139,7 +141,8 @@ def select(lowering: Lowering, query: exp.Query, written: Projection) -> exp.Que
     three rows. (Not the `select` of a `group by k`, which is that
     grouping's projection.)
     """
-    expressions, distinct_ = written.expressions, written.distinct
+    expressions = written.columns
+    distinct_ = _distinct(written.on) if written.distinct else None
     if not query.args.get("group"):
         if any(staging.has_aggregate(each) for each in expressions):
             query = lowering.stage_for(query, "group")
@@ -159,10 +162,13 @@ def select(lowering: Lowering, query: exp.Query, written: Projection) -> exp.Que
     return query.select(*expressions, append=False, copy=False)
 
 
-def distinct(
-    lowering: Lowering, query: exp.Query, distinct_: exp.Distinct
-) -> exp.Query:
+def _distinct(on: list[exp.Expr] | None) -> exp.Distinct:
+    return exp.Distinct(on=exp.Tuple(expressions=on)) if on else exp.Distinct()
+
+
+def distinct(lowering: Lowering, query: exp.Query, written: Operands) -> exp.Query:
     """`distinct`, or `distinct on (...)`."""
+    distinct_ = _distinct(written.on)
     query = _past_a_distinct_on(lowering, query)
     if not distinct_.args.get("on"):
         query = _without_an_order_it_loses(lowering, query, query.expressions)
@@ -202,17 +208,7 @@ def _past_a_distinct_on(lowering: Lowering, query: exp.Query) -> exp.Query:
     return query
 
 
-def read_distinct(p: ASQLParser) -> exp.Distinct:
-    """What follows the word `distinct`: nothing, or `on (column, ...)`."""
-    if not p._match(TokenType.ON):
-        return exp.Distinct()
-    on_columns = p._parse_wrapped_csv(p._parse_column)
-    if not on_columns:
-        p.raise_coded(dx.MISSING_EXPRESSION, what="a column list", after="distinct on")
-    return exp.Distinct(on=exp.Tuple(expressions=on_columns))
-
-
-def having(lowering: Lowering, query: exp.Query, condition: exp.Expr) -> exp.Query:
+def having(lowering: Lowering, query: exp.Query, written: Operands) -> exp.Query:
     """`having condition`: a filter on the groups of the `group by` this
     SELECT has. With none there are no groups, and a HAVING printed anyway
     would be applied to a `group by` written after it."""
@@ -227,26 +223,17 @@ def having(lowering: Lowering, query: exp.Query, condition: exp.Expr) -> exp.Que
                 else "there is none before it"
             ),
         )
-    return t.cast(exp.Select, query).having(condition, copy=False)
+    return t.cast(exp.Select, query).having(written.condition, copy=False)
 
 
-def read_stash(p: ASQLParser) -> exp.Expr:
-    """`as name`: the name, as written."""
-    if not p._match(TokenType.ALIAS):  # AS
-        p.raise_coded(dx.MISSING_KEYWORD, keyword="as", after="`stash`")
-    alias = p._parse_id_var()
-    if alias is None:
-        p.raise_coded(dx.MISSING_NAME, what="a name for the CTE", after="stash as")
-    return t.cast(exp.Expr, alias)
-
-
-def stash(lowering: Lowering, query: exp.Query, alias: exp.Expr) -> exp.Query:
+def stash(lowering: Lowering, query: exp.Query, written: Operands) -> exp.Query:
     """`stash as name`: the query so far is the CTE `name`, and the steps
     after it read `select * from name`."""
     # Pass the alias name as a string, not TableAlias, so that the staging
     # creates a proper Table node in FROM (not TableAlias). This is needed for
     # eliminate_ctes to correctly handle the CTE reference.
     # As SQL text: the name keeps the quotes it was written with.
+    alias: exp.Expr = written.name
     alias_name = alias.sql(comments=False)
     passthrough = staging.passthrough_cte_name(query)
     # The pipeline closed that stage itself and no `stash as` named it, so
@@ -309,7 +296,7 @@ def _name_the_rows(stashed: exp.Query, name: exp.Expr) -> str:
     return stashed.sql()
 
 
-_JOIN = "orders.customer_id = customers.id"
+_ON = "orders.customer_id = customers.id"
 
 # keyword → (one line, one runnable query), for editors and the generated
 # skill. The symbol spellings (ASQL_...) are described with their word form.
@@ -358,21 +345,21 @@ _DOCS: dict[str, tuple[str, str]] = {
     "JOIN": (
         "Inner join: `join t on condition`, or `& t on condition`; with a "
         "schema that relates the tables, `on` can be left out.",
-        f"from orders join customers on {_JOIN}",
+        f"from orders join customers on {_ON}",
     ),
     "LEFT": (
         "Left join, `left join t on ...` or `&? t on ...`: keeps unmatched left rows.",
-        f"from orders left join customers on {_JOIN}",
+        f"from orders left join customers on {_ON}",
     ),
     "RIGHT": (
         "Right join, `right join t on ...` or `?& t on ...`: keeps unmatched "
         "right rows.",
-        f"from orders right join customers on {_JOIN}",
+        f"from orders right join customers on {_ON}",
     ),
     "FULL": (
         "Full outer join, `full join t on ...` or `?&? t on ...`: keeps "
         "unmatched rows of both sides.",
-        f"from orders full join customers on {_JOIN}",
+        f"from orders full join customers on {_ON}",
     ),
     "CROSS": (
         "Cross join, every pairing of rows: `cross join t`, or `* t`.",
@@ -381,111 +368,151 @@ _DOCS: dict[str, tuple[str, str]] = {
 }
 
 
-# keyword → how the clause is written back, as ASQL and as the visual JSON
-# (`asql/stdlib/writing/`). A join is one kind of clause under every word and
-# symbol: `join` is the one found where nothing says which was written.
-_WRITTEN: dict[str, dict[str, t.Any]] = {
-    "WHERE": clauses.WHERE,
-    "DISTINCT": clauses.DISTINCT,
-    "SELECT": clauses.SELECT,
-    "GROUP BY": written_grouping.GROUP_BY,
-    "HAVING": clauses.HAVING,
-    "QUALIFY": clauses.QUALIFY,
-    "ORDER BY": clauses.ORDER_BY,
-    "LIMIT": clauses.LIMIT,
-    "OFFSET": clauses.OFFSET,
-    "JOIN": written_joins.JOIN,
-    **dict.fromkeys(
-        ("LEFT", "RIGHT", "FULL", "CROSS", "ASQL_INNER_JOIN", "ASQL_QMARK_JOIN")
-        + ("ASQL_FULL_JOIN", "ASQL_CROSS_JOIN"),
-        written_joins.JOIN_WORD,
-    ),
-}
-
-
-def _clause(
-    keyword: str, token: TokenType, parse: Read, apply: Apply, **staging: t.Any
-) -> None:
+def _clause(keyword: str, token: TokenType, apply: Apply, **said: t.Any) -> None:
     doc, example = _DOCS.get(keyword, (None, ""))
-    written = _WRITTEN.get(keyword, {})
-    plugin.step(
+    plugin.step(keyword, token=token, doc=doc, example=example, **said)(apply)
+
+
+def _condition(keyword: str, token: TokenType, apply: Apply) -> None:
+    """A step that is its keyword and one condition."""
+    _clause(
         keyword,
-        token=token,
-        parse=parse,
-        doc=doc,
-        example=example,
-        **staging,
-        **written,
-    )(apply)
+        token,
+        apply,
+        shape="<condition:condition>",
+        writes=(keyword.lower(),),
+        slot=keyword.lower(),
+        recognise=lambda stage, node: Operands(condition=node.this),
+    )
 
 
 # -- rows ---------------------------------------------------------------------
 
-_clause("WHERE", TokenType.WHERE, read_where, where, writes=("where",))
-_clause("DISTINCT", TokenType.DISTINCT, read_distinct, distinct, writes=("distinct",))
+_condition("WHERE", TokenType.WHERE, where)
+_clause(
+    "DISTINCT",
+    TokenType.DISTINCT,
+    distinct,
+    shape="[on ( <on:columns> )]",
+    writes=("distinct",),
+    slot="distinct",
+    recognise=clauses.distinct,
+)
 
 # -- columns ------------------------------------------------------------------
 
 # A projection may follow a limit: it changes the columns, not the rows kept.
-_clause("SELECT", TokenType.SELECT, read_select, select, writes=("projection",))
+_clause(
+    "SELECT",
+    TokenType.SELECT,
+    select,
+    parse=read_select,
+    print=print_select,
+    writes=("projection",),
+    slot="expressions",
+    recognise=clauses.select,
+)
 
 # -- grouping -----------------------------------------------------------------
 
 _clause(
     "GROUP BY",
     TokenType.GROUP_BY,
-    lambda p: grouping.read_keys_and_block(p, "group by"),
     grouping.group_by,
+    parse=lambda p: grouping.read_keys_and_block(p, "group by"),
+    print=grouping_printer("group by"),
     writes=("group",),
+    slot="group",
+    recognise=raised_grouping.group_by,
 )
 # `|> GROUP BY` of sqlglot's pipe syntax reads the same keys.
 plugin.table("PIPE_SYNTAX_TRANSFORM_PARSERS", "GROUP BY", grouping.pipe_group_by)
 # HAVING and QUALIFY complete the SELECT they follow.
-_clause(
-    "HAVING",
-    TokenType.HAVING,
-    lambda p: staging.condition(p, "having"),
-    having,
-    writes=("having",),
-)
-_clause(
+_condition("HAVING", TokenType.HAVING, having)
+_condition(
     "QUALIFY",
     TokenType.QUALIFY,
-    lambda p: staging.condition(p, "qualify"),
-    lambda _, query, condition: query.qualify(condition, copy=False),
-    writes=("qualify",),
+    lambda _, query, written: query.qualify(written.condition, copy=False),
 )
 
 # -- ordering and paging ------------------------------------------------------
 
-_clause("ORDER BY", TokenType.ORDER_BY, read_order_by, order_by, writes=("order",))
+_clause(
+    "ORDER BY",
+    TokenType.ORDER_BY,
+    order_by,
+    shape="<expressions:ordering>",
+    writes=("order",),
+    slot="order",
+    recognise=clauses.order_by,
+)
 # SQL's pair: each stages the query itself where the other is not its own.
-_clause("LIMIT", TokenType.LIMIT, read_limit, limit, writes=())
-_clause("OFFSET", TokenType.OFFSET, read_offset, offset, writes=())
+_clause(
+    "LIMIT",
+    TokenType.LIMIT,
+    limit,
+    parse=read_limit,
+    print=print_limit,
+    writes=(),
+    slot="limit",
+    recognise=clauses.limit,
+)
+_clause(
+    "OFFSET",
+    TokenType.OFFSET,
+    offset,
+    shape="<count:number>",
+    writes=(),
+    slot="offset",
+    recognise=lambda stage, node: Operands(count=node.expression),
+)
 
 # -- joins --------------------------------------------------------------------
 
-# keyword → (token, the join's kind, the words that may follow the keyword).
+# Every word and symbol for a join is the one transform, `join`, printed
+# with the symbol of its type; `join` is the step found in a SELECT.
+_JOIN: dict[str, t.Any] = {"print": print_join, "json": "join", "writes": ("joins",)}
+
+# keyword → (token, the join's type, the words that may follow the keyword).
 _JOIN_WORDS: dict[str, tuple[TokenType, str, tuple[str, ...]]] = {
-    "JOIN": (TokenType.JOIN, "INNER", ()),
-    "LEFT": (TokenType.LEFT, "LEFT", ("JOIN", "OUTER JOIN")),
-    "RIGHT": (TokenType.RIGHT, "RIGHT", ("JOIN", "OUTER JOIN")),
-    "FULL": (TokenType.FULL, "FULL OUTER", ("OUTER", "JOIN")),
-    "CROSS": (TokenType.CROSS, "CROSS", ("JOIN",)),
+    "JOIN": (TokenType.JOIN, "inner", ()),
+    "LEFT": (TokenType.LEFT, "left", ("JOIN", "OUTER JOIN")),
+    "RIGHT": (TokenType.RIGHT, "right", ("JOIN", "OUTER JOIN")),
+    "FULL": (TokenType.FULL, "full", ("OUTER", "JOIN")),
+    "CROSS": (TokenType.CROSS, "cross", ("JOIN",)),
 }
-for _keyword, (_token, _kind, _words) in _JOIN_WORDS.items():
-    _clause(_keyword, _token, joins.reads(_kind, _words), joins.join, writes=("joins",))
+for _keyword, (_token, _type, _words) in _JOIN_WORDS.items():
+    _clause(
+        _keyword,
+        _token,
+        joins.join,
+        parse=joins.reads(_type, _words),
+        **_JOIN,
+        **(
+            {"slot": "joins", "recognise": raised_joins.join}
+            if _keyword == "JOIN"
+            else {}
+        ),
+    )
 
 # Symbolic joins: `&` inner, `&?` left, `?&` right, `?&?` full, `*` cross.
 # Spellings of the joins above: no entry of their own where steps are listed.
-_SYMBOL: dict[str, t.Any] = {"writes": ("joins",), "listed": False}
-_clause("ASQL_INNER_JOIN", TokenType.AMP, joins.reads("INNER"), joins.join, **_SYMBOL)
-_clause("ASQL_QMARK_JOIN", TokenType.QMARK_AMP, joins.read_qmark, joins.join, **_SYMBOL)
+_SYMBOL: dict[str, t.Any] = {**_JOIN, "listed": False}
+_clause(
+    "ASQL_INNER_JOIN", TokenType.AMP, joins.join, parse=joins.reads("inner"), **_SYMBOL
+)
+_clause(
+    "ASQL_QMARK_JOIN",
+    TokenType.QMARK_AMP,
+    joins.join,
+    parse=joins.read_qmark,
+    **_SYMBOL,
+)
 _clause(
     "ASQL_FULL_JOIN",
     TokenType.PLACEHOLDER,
-    joins.reads("FULL OUTER"),
     joins.join,
+    parse=joins.reads("full"),
     **_SYMBOL,
     # `?` alone is a placeholder or the ternary operator.
     guard=lambda p: p._curr.text == "?&?",
@@ -493,8 +520,8 @@ _clause(
 _clause(
     "ASQL_CROSS_JOIN",
     TokenType.STAR,
-    joins.reads("CROSS"),
     joins.join,
+    parse=joins.reads("cross"),
     **_SYMBOL,
     # `*` starts a cross join only before a table name, bare or quoted; else it is `select *`
     # or multiplication.
@@ -502,6 +529,7 @@ _clause(
         p._next and p._next.token_type in (TokenType.VAR, TokenType.IDENTIFIER)
     ),
 )
+assert set(JOIN_SYMBOLS) == {kind for _, kind, _ in _JOIN_WORDS.values()}
 
 # -- naming a stage -----------------------------------------------------------
 
@@ -511,10 +539,11 @@ plugin.step(
     "STASH",
     writes=(),
     starts_with=("AS",),
-    parse=read_stash,
+    shape="as <name:name>",
     trailing=True,
     doc="`stash as name`: name the query so far as a CTE, to read it again later.",
     example="from users where is_active stash as active_users "
     "group by country (# as users)",
-    **clauses.STASH,
+    slot="name",
+    recognise=lambda stage, cte: Operands(name=cte.args["alias"].this),
 )(stash)

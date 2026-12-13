@@ -11,19 +11,12 @@ from asql import ASQL, Plugin
 from asql.schema import Column, Relationship, Schema, Table
 
 
-def _a_print_hook_that_writes_another_step() -> Plugin:
-    """`positive` filters, and its hook writes a filter that is not the one
-    it is given."""
+def _a_print_hook_that_writes_nothing() -> Plugin:
+    """`positive` filters, and its `print` returns no text."""
     plugin = Plugin("positive")
 
-    @plugin.step(
-        "positive",
-        writes=("where",),
-        slot="where",
-        recognise=lambda stage, where: True,
-        print=lambda stage, where, w: "where amount > 1",
-    )
-    def positive(lowering: t.Any, query: exp.Query, operands: None) -> exp.Query:
+    @plugin.step("positive", writes=("where",), print=lambda operands, w: "")
+    def positive(lowering: t.Any, query: exp.Query) -> exp.Query:
         return query.where("amount > 0", copy=False)
 
     return plugin
@@ -55,12 +48,10 @@ def _two_user_keys() -> Schema:
 
 
 CASES: dict[str, dict[str, object]] = {
-    # A query that was ASQL is written as its text, so a plugin's `print`
-    # hook writes only a query that was not: this one is read as SQL.
     "ERR-STEP-PRINT-HOOK": {
-        "sql": "SELECT * FROM orders WHERE amount > 0",
-        "read": "duckdb",
-        "write": ASQL.with_plugins([_a_print_hook_that_writes_another_step()]),
+        "sql": "from orders positive",
+        "read": ASQL.with_plugins([_a_print_hook_that_writes_nothing()]),
+        "write": "asql",
     },
     "ERR-ORDER-BEFORE-SELECT-NAMES-OUTPUT": {
         "sql": "from orders order by -total select id, amount * 2 as total",

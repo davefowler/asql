@@ -1,20 +1,13 @@
-"""Stages, and finding the steps that wrote them.
+"""Stages: a SELECT that was never ASQL, read as the steps that make it.
 
-A *stage* is one SELECT, read as the *slots* its clauses fill. Whatever
-writes a SELECT back (ASQL text, the visual JSON) walks a stage's slots in
-order and asks the registry which step each one is, so a step is written
-the way its registration says and no writer knows a step by name.
-
-Which step a slot is:
-
-1. a step registered for the slot with a `recognise` hook that says yes
-   (`CROSS JOIN UNNEST(a) AS x(x)` is `explode a as x` by its shape);
-2. else the step registered for the slot without one: its owner (`where` for
-   the WHERE clause).
-
-A query the ASQL parser read has its pipeline (`asql.core.pipeline`), and
-nothing is looked for: each step is written by its own registration, from
-the stage that step lowers to by itself.
+A *stage* is one SELECT, read as the *slots* its clauses fill. A query the
+ASQL parser read has its pipeline (`asql.core.pipeline`), and is written
+from that. Any other SELECT (SQL from another dialect, a tree that was
+changed) is first made a pipeline here: `Stage.steps` walks the slots in
+order and asks the steps registered for each (`StepDef.slot`) which of them
+the node is. The first whose `recognise` hook returns operands is the step
+(`CROSS JOIN UNNEST(a) AS x(x)` is `explode a as x` by its shape; a WHERE
+is `where`). The writers then print those steps as they print any others.
 """
 
 from __future__ import annotations
@@ -23,8 +16,9 @@ import typing as t
 
 from sqlglot import exp
 
+from asql.core.pipeline import Step
+
 if t.TYPE_CHECKING:
-    from asql.core.hooks import StepDef
     from asql.core.plugin import Registry
 
 # The parts of a stage, in the order they are written back (a writer may
@@ -101,7 +95,7 @@ class Stage:
 
     A hook is handed the stage and the node of the slot it is asked about. It
     reads the rest of the SELECT through `stage.select`, and `take`s every
-    other slot it writes as part of the same step (`sample 5` is found at
+    other slot that is part of the same step (`sample 5` is found at
     the ORDER BY and takes the LIMIT), so no other step writes that too.
 
     - `name`: the CTE this SELECT is the body of, if any;
@@ -127,9 +121,6 @@ class Stage:
         # What the hooks running now took: the nodes a writer's comments
         # are collected from.
         self.touched: list[exp.Expr] = []
-        # The step this stage is what lowers to by itself, when it is
-        # written for a step of a pipeline (its keyword).
-        self.step: str | None = None
 
     def pieces(self) -> list[tuple[str, exp.Expr]]:
         """Every filled slot with its node, in the order they are written."""
@@ -205,28 +196,33 @@ class Stage:
                 left.set(key, [left.args[key][i] for i in kept] or None)
         return left
 
-    def written_as(self, keyword: str) -> bool:
-        """Whether the stage is what the step `keyword` lowers to."""
-        return self.step == keyword.upper()
-
     # -- which step ---------------------------------------------------------
 
-    def steps_for(self, slot: str, node: exp.Expr) -> t.Iterator[StepDef]:
-        """The steps `node` in `slot` may be, most specific first."""
-        for step in self.registry.steps_at(slot):
-            if self.is_step(step, slot, node):
-                yield step
+    def step(self, keyword: str, operands: t.Any) -> Step:
+        """The step `keyword` with `operands`, as if it had been read."""
+        definition = self.registry.steps[keyword.upper()]
+        return Step(definition, operands, word=keyword.lower(), text="")
 
-    def is_step(self, step: StepDef, slot: str, node: exp.Expr) -> bool:
-        """Whether `step` says `node`, in `slot`, is its own."""
-        if step.recognise is not None:
-            hook = self.registry.hook(step).of("`recognise` hook")
-            return bool(hook.call(step.recognise, self, node))
-        return slot in step.slots or not step.slots
-
-
-def lines(written: str | t.Sequence[str] | None) -> list[str]:
-    """A `print` hook's result as lines."""
-    if written is None:
-        return []
-    return [written] if isinstance(written, str) else list(written)
+    def raised(self, slot: str, node: exp.Expr) -> list[Step] | None:
+        """The steps `node`, in `slot`, is: what the first step registered
+        for the slot that knows it says. None when none does."""
+        for definition in self.registry.steps_at(slot):
+            if definition.recognise is None:
+                continue
+            hook = self.registry.hook(definition).of("`recognise` hook")
+            found = hook.call(definition.recognise, self, node)
+            if found is None:
+                continue
+            if isinstance(found, Step):
+                steps = [found]
+            elif isinstance(found, list) and all(isinstance(s, Step) for s in found):
+                steps = found
+            else:
+                steps = [Step(definition, found, definition.keyword.lower(), text="")]
+            # (The SELECT's own comments are the pipeline's.)
+            if steps and node.comments and node is not self.select:
+                inside = {id(n) for s in steps for o in s.nodes() for n in o.walk()}
+                if id(node) not in inside:
+                    steps[-1].comments += tuple(node.comments)
+            return steps
+        return None

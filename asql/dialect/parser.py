@@ -199,8 +199,12 @@ class ASQLParser(Parser):
         found = repr(self._curr.text) if self._curr else "end of the query"
         self.raise_coded(dx.UNEXPECTED_TOKEN, found=found, expected=expected)
 
-    def expect(self, parsed: _T | None, what: str, after: str) -> _T:
-        """`parsed`, or ERR-MISSING-EXPRESSION where the parser stands.
+    def expect(
+        self, parsed: _T | None, what: str, after: str, missing: str = "expression"
+    ) -> _T:
+        """`parsed`, or an error where the parser stands that says what is
+        missing: ERR-MISSING-EXPRESSION, or ERR-MISSING-NAME /
+        ERR-MISSING-NUMBER for `missing="name"` / `"number"`.
 
             n = p.expect(p._parse_number(), "a number", after="top")
 
@@ -209,20 +213,33 @@ class ASQLParser(Parser):
         message about the SQL and not the query (`SQL cannot be None`).
         """
         if parsed is None:
-            self.raise_coded(dx.MISSING_EXPRESSION, what=what, after=after)
+            if missing == "number":
+                self.raise_coded(dx.MISSING_NUMBER, after=after)
+            code = dx.MISSING_NAME if missing == "name" else dx.MISSING_EXPRESSION
+            self.raise_coded(code, what=what, after=after)
         return parsed
 
     def expect_word(self, *words: str, after: str) -> None:
-        """Consume `words`, or ERR-MISSING-KEYWORD where the parser stands.
+        """Consume `words`, or an error where the parser stands:
+        ERR-MISSING-KEYWORD, or the one of a parenthesis that is missing.
 
         p.expect_word("by", after="top 5")
         """
-        if not self._match_text_seq(*(word.upper() for word in words)):
-            self.raise_coded(
-                dx.MISSING_KEYWORD,
-                keyword=" ".join(word.lower() for word in words),
-                after=f"`{after}`",
-            )
+        if self._match_text_seq(*(word.upper() for word in words)):
+            return
+        if words == ("(",):
+            self.raise_coded(dx.MISSING_OPEN_PAREN, after=after)
+        if words == (")",):
+            self.raise_coded(dx.UNCLOSED, closer=")", opened=f"`{after}`")
+        self.raise_coded(
+            dx.MISSING_KEYWORD,
+            keyword=" ".join(word.lower() for word in words),
+            after=f"`{after}`",
+        )
+
+    def trailing_comma(self) -> t.NoReturn:
+        """The list just read ended in a comma: point at the comma."""
+        staging.trailing_comma(self)
 
     def stage_name(self, taken: t.Collection[str]) -> str:
         """The next `__tmpN` for a stage a pipeline closes: one count for
@@ -833,18 +850,8 @@ class ASQLParser(Parser):
                 statement.meta[DEFINITIONS_META] = list(self._definitions)
             if self._settings_written:
                 statement.meta[SETTINGS_META] = list(self._settings_written)
-            statement.meta[WRITTEN_META] = Written(self._statement_text(first))
+            statement.meta[WRITTEN_META] = Written()
         return statement
-
-    def _statement_text(self, first: int) -> str:
-        """The statement that began at token `first` and ends where the
-        parser stands, as written: with its comments, without the `;`."""
-        begins, ends = self._tokens[first].start, self._prev.end
-        start = max((at + 1 for at in self._semicolons if at < begins), default=0)
-        if first:
-            start = max(start, self._tokens[first - 1].end + 1)
-        end = min((at for at in self._semicolons if at > ends), default=len(self.sql))
-        return self.sql[start:end].strip()
 
     # ------------------------------------------------------------------
     # def name(a, b) = expression
@@ -1491,10 +1498,16 @@ class ASQLParser(Parser):
 
         return None
 
-    def _parse_steps(self, query: exp.Query, from_first: bool = True) -> exp.Query:
+    def _parse_steps(
+        self,
+        query: exp.Query,
+        from_first: bool = True,
+        with_: exp.With | None = None,
+        before: Pipeline | None = None,
+    ) -> exp.Query:
         """The steps that follow `query`, read into a pipeline, and the
         pipeline lowered to the query it means."""
-        pipeline = Pipeline(query, from_first=from_first)
+        pipeline = Pipeline(query, from_first=from_first, with_=with_, before=before)
         outer, self._pipeline = self._pipeline, pipeline
         try:
             while True:
@@ -1644,6 +1657,8 @@ class ASQLParser(Parser):
                 return self._parse_query(
                     nested=True, parse_set_operation=parse_set_operation
                 )
+        if self._curr and self._curr.token_type == TokenType.WITH:
+            return self._parse_with_then_statement()
         return super()._parse_select_query(
             nested=nested,
             table=table,
@@ -1651,11 +1666,48 @@ class ASQLParser(Parser):
             parse_set_operation=parse_set_operation,
         )
 
+    def _parse_with_then_statement(self) -> exp.Expr | None:
+        """`with ... <statement>`, as sqlglot reads it; a pipeline that
+        follows the WITH also records the clause as it was written, apart
+        from the stages its own steps add to it."""
+        with_ = self._parse_with()
+        assert with_ is not None
+        this = self._parse_statement()
+        if not this:
+            self.raise_error("Failed to parse any statement following CTE")
+            return with_
+        while isinstance(this, exp.Subquery) and this.is_wrapper:
+            this = this.this
+        if "with_" not in this.arg_types:
+            self.raise_error(f"{this.key} does not support CTE")
+            return with_
+        record = this.meta.get(PIPELINE_META)
+        if isinstance(this, exp.SetOperation):
+            # Its branches are pipelines of their own: the clause is the
+            # operation's.
+            this.meta[PIPELINE_META] = Pipeline(this, with_=with_.copy())
+        elif isinstance(record, Pipeline):
+            while record.before is not None:
+                record = record.before
+            written = with_.copy()
+            if record.with_ is not None:
+                written.set(
+                    "expressions", written.expressions + record.with_.expressions
+                )
+            record.with_ = written
+        if inner := this.args.get("with_"):
+            with_.set("expressions", with_.expressions + inner.expressions)
+            if inner.args.get("recursive"):
+                with_.set("recursive", True)
+        this.set("with_", with_)
+        return this
+
     def _parse_query(
         self,
         nested: bool = False,
         parse_set_operation: bool = True,
         stashed: exp.With | None = None,
+        before: Pipeline | None = None,
     ) -> exp.Query | None:
         """Parse ASQL query starting with FROM.
 
@@ -1665,12 +1717,14 @@ class ASQLParser(Parser):
 
         `stashed` holds the CTEs of the pipeline before this one (`... stash
         as x from x ...`): this one starts with them, so its steps can read
-        them and name their own stages apart from them.
+        them and name their own stages apart from them. `before` is that
+        pipeline.
         """
         start_index = self._index
 
         # Check for WITH first (CTEs from stash as)
         with_ = self._parse_with()
+        written_with = with_.copy() if with_ else None
 
         # Parse FROM clause
         self._one_pivot = True
@@ -1695,7 +1749,7 @@ class ASQLParser(Parser):
         if with_:
             query.set("with_", with_)
 
-        query = self._parse_steps(query)
+        query = self._parse_steps(query, with_=written_with, before=before)
 
         following = self._parse_pipeline_after_stash(
             query, nested=nested, parse_set_operation=parse_set_operation
@@ -1703,10 +1757,6 @@ class ASQLParser(Parser):
         if following is not None:
             query = following
             parse_set_operation = False  # read by the pipeline that followed
-        record = query.meta.get(PIPELINE_META)
-        if stashed is None and record is not None:
-            # The whole of it, with the pipelines a `stash as` put first.
-            record.text = self.written(start_index, self._index)
         if following is not None:
             return query
 
@@ -2061,6 +2111,7 @@ class ASQLParser(Parser):
             nested=nested,
             parse_set_operation=parse_set_operation,
             stashed=query.args["with_"],
+            before=pipeline,
         )
         if next_query is None:
             self.raise_coded(

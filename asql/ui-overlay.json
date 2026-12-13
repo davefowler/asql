@@ -667,9 +667,9 @@
         },
         {
           "name": "aggregates",
-          "type": "aggregate[]",
+          "type": "expression[]",
           "required": false,
-          "widget": "aggregate_list"
+          "widget": "list"
         }
       ]
     },
@@ -736,7 +736,7 @@
           "widget": "text"
         },
         {
-          "name": "condition",
+          "name": "on",
           "type": "expression",
           "required": false,
           "widget": "expression"
@@ -776,8 +776,14 @@
       "category": "transform",
       "parameters": [
         {
-          "name": "column",
+          "name": "array",
           "type": "column",
+          "required": true,
+          "widget": "text"
+        },
+        {
+          "name": "name",
+          "type": "string",
           "required": true,
           "widget": "text"
         }
@@ -816,7 +822,7 @@
       "category": "transform",
       "parameters": [
         {
-          "name": "mappings",
+          "name": "columns",
           "type": "rename_mapping[]",
           "required": true,
           "widget": "list"
@@ -852,10 +858,16 @@
       "category": "window",
       "parameters": [
         {
-          "name": "columns",
+          "name": "partition",
           "type": "column[]",
           "required": true,
           "widget": "list"
+        },
+        {
+          "name": "ordering",
+          "type": "ordered_column[]",
+          "required": true,
+          "widget": "order_list"
         }
       ]
     },
@@ -876,10 +888,16 @@
       "category": "utility",
       "parameters": [
         {
-          "name": "columns",
+          "name": "partition",
           "type": "column[]",
-          "required": false,
+          "required": true,
           "widget": "list"
+        },
+        {
+          "name": "ordering",
+          "type": "ordered_column[]",
+          "required": false,
+          "widget": "order_list"
         }
       ]
     },
@@ -888,13 +906,13 @@
       "category": "analytics",
       "parameters": [
         {
-          "name": "columns",
-          "type": "expression[]",
+          "name": "dimensions",
+          "type": "column[]",
           "required": true,
           "widget": "list"
         },
         {
-          "name": "aggregations",
+          "name": "aggregates",
           "type": "expression[]",
           "required": false,
           "widget": "list"
@@ -906,7 +924,13 @@
       "category": "advanced",
       "parameters": [
         {
-          "name": "max_depth",
+          "name": "key",
+          "type": "column",
+          "required": true,
+          "widget": "text"
+        },
+        {
+          "name": "depth",
           "type": "integer",
           "required": false,
           "widget": "number"

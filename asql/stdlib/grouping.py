@@ -10,7 +10,6 @@ key opens the aggregate block and is not a function call. Inside the block
 from __future__ import annotations
 
 import typing as t
-from dataclasses import dataclass
 
 from sqlglot import exp
 from sqlglot.errors import ErrorLevel, ParseError
@@ -26,24 +25,17 @@ from asql.dialect.staging import (
 )
 from asql.errors import ASQLError, ASQLSyntaxError
 from asql.stdlib.diagnostics import syntax as dx
+from asql.stdlib.operands import Grouping
 
 if t.TYPE_CHECKING:
     from asql.dialect.parser import ASQLParser
 
 
-@dataclass
-class Grouping:
-    """`key, ... [( aggregate, ... )]`: without a block, `aggregates` is None."""
-
-    keys: list[exp.Expr]
-    aggregates: list[exp.Expr] | None
-
-
 def group_by(lowering: Lowering, query: exp.Select, written: Grouping) -> exp.Select:
     """`group by key, ... [( aggregate, ... )]`. Without a block the stage
     is "bare": the next `select` is its projection."""
-    query.group_by(*written.keys, copy=False)
-    return project(lowering, query, written.keys, written.aggregates)
+    query.group_by(*written.dimensions, copy=False)
+    return project(lowering, query, written.dimensions, written.aggregates)
 
 
 def project(

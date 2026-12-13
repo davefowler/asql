@@ -127,16 +127,13 @@ class Lowering:
 
     # -- the pipeline -----------------------------------------------------------
 
-    def lower(self, *, whole: bool = True) -> exp.Query:
-        """The query the pipeline's steps make of its source. Not `whole`:
-        as the steps leave it, for a reader of one step (`alone`), without
-        what the end of a pipeline adds."""
+    def lower(self) -> exp.Query:
+        """The query the pipeline's steps make of its source."""
         query = self.pipeline.source.copy()
         for index in range(len(self.pipeline.steps)):
             self.index = index
             query = self._apply(query, self.step)
-        if whole:
-            self._complete_bare_group(query)
+        self._complete_bare_group(query)
         # A `from` after it starts another pipeline, which can read the stash.
         self.pipeline.stashed = self.built.stashed and (
             staging.passthrough_cte_name(query) is not None
@@ -205,11 +202,11 @@ class Lowering:
         )
         carried = staging.stage_order(query)
         self._closed.clear()
-        operands = copy.deepcopy(step.operands)
+        operands = (copy.deepcopy(step.operands),) if definition.takes_operands else ()
         # Called from this frame, not through `hook.call`: a step is on the
         # Python stack for every query nested in its operands.
         try:
-            result = definition.apply(self, query, operands)
+            result = definition.apply(self, query, *operands)
         except PASSES_THROUGH:
             raise
         except Exception as error:  # noqa: BLE001 (`fail` raises)
@@ -453,23 +450,3 @@ class Lowering:
                     why="the `distinct` rows it returns do not have the key",
                     remedy=remedy,
                 )
-
-
-# Meta key of a clause `alone` put on the source for a step that needs it.
-GIVEN = "asql_given"
-
-
-def alone(dialect: t.Any, step: Step) -> exp.Query:
-    """What `step` lowers to by itself, over `select * from _`: the SELECT
-    a writer hands the step's hooks, which read clauses. A step that is
-    refused there because it reads groups (`having`) is given a `group by`
-    to follow, marked `GIVEN`."""
-    source = staging.select_all(exp.to_table("_"))
-    try:
-        return Lowering(dialect.parser(), Pipeline(source, [step])).lower(whole=False)
-    except ASQLError:
-        grouped = source.group_by("_", copy=False)
-        grouped.args["group"].meta[GIVEN] = True
-        lowering = Lowering(dialect.parser(), Pipeline(grouped, [step]))
-        lowering.built.group = "block"
-        return lowering.lower(whole=False)

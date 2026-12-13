@@ -47,6 +47,8 @@ class Step:
       the step (None at the end of the text): where a refusal made while
       lowering points.
     - `call`: the step `def` call whose body it is part of, if any.
+    - `comments`: comments of the step that are on none of its operands
+      (on the clause a step found in SQL was).
     """
 
     definition: StepDef
@@ -56,6 +58,7 @@ class Step:
     at: Token | None = None
     after: Token | None = None
     call: Call | None = None
+    comments: tuple[str, ...] = ()
 
     @property
     def keyword(self) -> str:
@@ -105,8 +108,11 @@ class Pipeline:
       that starts at `from`, else the SQL query the steps follow.
     - `steps`: in the order written.
     - `from_first`: it starts at `from`.
-    - `text`: the pipeline as written, `from` to its last step; with the
-      pipelines a `stash as` put before it.
+    - `with_`: the WITH clause written before its `from`, if any. (A set
+      operation written after a WITH has a pipeline that says only this:
+      its `source` is the operation itself.)
+    - `before`: the pipeline that ended in a `stash as` before this one's
+      `from`, if any: this one can read what that one stashed.
     - `stashed`: said by its lowering: it ends as the rows a `stash as`
       named, so a `from` after it starts another pipeline.
     """
@@ -114,7 +120,8 @@ class Pipeline:
     source: exp.Query
     steps: list[Step] = field(default_factory=list)
     from_first: bool = True
-    text: str = ""
+    with_: exp.With | None = None
+    before: Pipeline | None = None
     stashed: bool = False
 
     def sources(self) -> set[str]:

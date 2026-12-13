@@ -63,11 +63,7 @@ KNOWN_UPWARD: set[tuple[str, str]] = {
 }
 
 # Modules that import each other, each group to be broken.
-KNOWN_CYCLES = [
-    # `reads_back.reading_dialect` imports the `ASQL` class inside the
-    # function, to build a dialect that re-reads what the generator wrote.
-    ["asql.dialect.dialect", "asql.dialect.generator", "asql.dialect.reads_back"],
-]
+KNOWN_CYCLES: list[list[str]] = []
 
 
 def _module(path: pathlib.Path) -> str:
