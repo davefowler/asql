@@ -370,7 +370,12 @@ def _extract_sql(part: str, column: str, dialect: str) -> str:
     [
         ("day of year", dict.fromkeys(DIALECTS, "DAYOFYEAR") | {"postgres": "DOY"}),
         ("day of month", dict.fromkeys(DIALECTS, "DAY")),
-        ("week of year", dict.fromkeys(DIALECTS, "WEEK")),
+        # The ISO week, under the name each dialect has for it.
+        (
+            "week of year",
+            dict.fromkeys(DIALECTS, "WEEK")
+            | {"snowflake": "WEEKISO", "bigquery": "ISOWEEK"},
+        ),
         ("month of year", dict.fromkeys(DIALECTS, "MONTH")),
         ("quarter of year", dict.fromkeys(DIALECTS, "QUARTER")),
     ],

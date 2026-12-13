@@ -376,9 +376,16 @@ def test_databricks_month_is_whole_units(con: duckdb.DuckDBPyConnection) -> None
     )
 
 
-def test_whole_quarters_have_no_spelling() -> None:
-    with pytest.raises(ASQLCompilationError, match="whole quarters"):
-        _to_asql("databricks", "DATEDIFF(QUARTER, s, e)")
+def test_whole_quarters_are_a_quarter_difference(
+    con: duckdb.DuckDBPyConnection,
+) -> None:
+    # It was refused while ASQL had no whole-quarter difference.
+    assert "DATEDIFF(e, s, QUARTER)" in _to_asql(
+        "databricks", "DATEDIFF(QUARTER, s, e)"
+    )
+    assert _round_trip(con, "databricks", "DATEDIFF(QUARTER, s, e)") == _whole(
+        con, "quarter"
+    )
 
 
 def test_quarter_boundaries_are_the_truncated_difference(

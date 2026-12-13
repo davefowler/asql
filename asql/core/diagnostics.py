@@ -449,6 +449,28 @@ HOOK_RAISED = DiagnosticDef(
     ),
 )
 
+TARGET_NOT_COVERED = DiagnosticDef(
+    code="ERR-TARGET-NOT-COVERED",
+    title="ASQL does not know how the target dialect does this",
+    message=(
+        "{what} cannot be compiled for {target}: ASQL has an entry for how "
+        "{known} do it, and none for {target}"
+    ),
+    fix="Compile for one of {known}, or write that part in {target}'s own SQL.",
+    doc=(
+        "What a query means is the same on every database, and the SQL that "
+        "gives that meaning is not: one database's `LIKE` ignores case, "
+        "another's date difference counts the boundaries crossed, a third's "
+        "week number starts on Sunday. For each such construct ASQL "
+        "holds a table of how each target dialect does it. A dialect with "
+        "no entry gets the form the SQL standard defines, where there is "
+        "one (`LIKE ... ESCAPE`, `EXTRACT(MONTH FROM d)`). Where there is "
+        "none (a week number, a date difference, a regular expression) it "
+        "is refused: the SQL another database gets could run there and "
+        "return different rows."
+    ),
+)
+
 FRAMEWORK_DIAGNOSTICS = (
     ARGUMENT_COUNT,
     ARGUMENT_EMPTY,
@@ -459,4 +481,5 @@ FRAMEWORK_DIAGNOSTICS = (
     HOOK_RAISED,
     HOOK_RESULT,
     NESTED_TOO_DEEPLY,
+    TARGET_NOT_COVERED,
 )
