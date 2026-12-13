@@ -1,17 +1,16 @@
-"""Steps a target has no clause for, written with what it has.
+"""Steps written with what every target has.
 
-`unpivot` is `UNPIVOT` and `sample 10%` is `TABLESAMPLE` where the target has
-them. Where it does not, each is a query any SQL database runs, with the
-same rows:
+- `unpivot jan, feb into month, value` is the same query on every target:
+  the rows joined with the list of names, one row per name, the value picked
+  by a CASE, and a row whose value is NULL dropped. Each row is given the
+  name of its column as the query wrote it. A database's own UNPIVOT gives
+  the name its catalog has, which is another on each, so it is not used.
+- `sample 10%` is `TABLESAMPLE` where the target has it, and elsewhere each
+  row kept when a uniform random number falls under 10. Which targets lack
+  the clause is sqlglot's knowledge, asked by having its generator write it
+  (`lacks`), not a list kept here.
 
-- `unpivot jan, feb into month, value`: the table joined with the list of
-  names, one row per name, the value picked by a CASE; a row whose value is
-  NULL is dropped, as `UNPIVOT` drops it.
-- `sample 10%`: each row kept when a uniform random number falls under 10.
-
-Which targets lack the clause is sqlglot's knowledge, asked by having its
-generator write the clause (`lacks`), not a list kept here. What has no such
-rewrite is refused under a code of its own
+What has no such rewrite is refused under a code of its own
 (`asql/stdlib/targets/unsupported.py`).
 """
 
@@ -25,18 +24,24 @@ from sqlglot.dialects.mysql import MySQL
 from sqlglot.errors import ErrorLevel, UnsupportedError
 
 from asql.dialect import staging
+from asql.dialect_features import supports_column_exclude
 from asql.errors import ASQLCompilationError, ASQLDialectError
 from asql.stdlib.diagnostics.targets import (
-    TARGET_UNPIVOT_NEEDS_COLUMNS,
+    TARGET_STAR_DUPLICATE_COLUMN,
+    TARGET_STAR_NEEDS_SCHEMA,
     UNPIVOT_NAME_TAKEN,
 )
 from asql.stdlib.targets.row_number_helper import schema_column
+
+UNPIVOT_STAR = "`unpivot` returns every column but the unpivoted ones, which requires"
 
 # The names the rewrite of `unpivot` gives: its source, the list of names
 # and, where the source had no name, the rows.
 _SOURCE = "_source"
 _NAMES = "_unpivot"
 _ROWS = "_unpivoted"
+# What a table in a FROM carries of the joins that follow it.
+_AFTER = ("joins", "laterals")
 
 # What sqlglot writes for a target that the target does not read: ClickHouse
 # samples with `SAMPLE 0.1`, and only a table declared with a sampling key.
@@ -84,11 +89,13 @@ def lacks(target: str, node: exp.Expr) -> bool:
 
 
 def write_without_native(ast: exp.Expr, target: str, schema: t.Any = None) -> exp.Expr:
-    """`ast` with each clause `target` lacks written as plain SQL."""
-    for kind, rewrite in _REWRITES.items():
-        for found in list(ast.find_all(kind)):
-            if lacks(target, found):
-                rewrite(found, target, schema)
+    """`ast` with each `unpivot` written as a join, and each `sample N%`
+    that `target` has no clause for as a filter."""
+    for pivot in list(ast.find_all(exp.Pivot)):
+        _write_unpivot(pivot, target, schema)
+    for sample in list(ast.find_all(exp.TableSample)):
+        if lacks(target, sample):
+            _write_percent_sample(sample, target)
     return ast
 
 
@@ -140,52 +147,6 @@ def _source(
     return base, known or None
 
 
-def _spelled(
-    select: exp.Select, relation: exp.Expr, name: str, schema: t.Any, target: str
-) -> str | None:
-    """The name the column `name` of `relation`, a source of `select`, has
-    in the database: what a native UNPIVOT gives its rows, however the
-    query spells the column. A table's column is spelled as the schema
-    spells it, and one a step named with `as` as the step named it. One a
-    step only reads (`select jan`) has the name of what it reads; None
-    where that is not known, as with no schema."""
-    inner = relation.this if isinstance(relation, exp.Subquery) else None
-    if isinstance(relation, exp.Table) and not relation.db:
-        inner = staging.find_stage(select, relation.name)
-    if not isinstance(inner, exp.Select):
-        if not isinstance(relation, exp.Table) or schema is None:
-            return None
-        table = schema.get_table(".".join(part.name for part in relation.parts))
-        column = table.columns.get(name.lower()) if table is not None else None
-        return schema_column(column.spelling, target).name if column else None
-
-    def read_from(table: str) -> str | None:
-        """Through the one source of `inner` the column can be read from."""
-        from_ = inner.args.get("from_")
-        sources = [from_.this] if from_ is not None else []
-        sources += [join.this for join in inner.args.get("joins") or []]
-        if table:
-            sources = [each for each in sources if each.alias_or_name == table]
-        found = {_spelled(inner, each, name, schema, target) for each in sources}
-        found.discard(None)
-        return found.pop() if len(found) == 1 else None
-
-    for projection in inner.expressions:
-        if isinstance(projection, exp.Alias):
-            if projection.alias.lower() == name.lower():
-                return str(projection.alias)
-        elif isinstance(projection, exp.Star):
-            return read_from("")
-        elif isinstance(projection, exp.Column) and (
-            isinstance(projection.this, exp.Star)
-            or projection.name.lower() == name.lower()
-        ):
-            spelled = read_from(projection.table)
-            if spelled is not None or not isinstance(projection.this, exp.Star):
-                return spelled
-    return None
-
-
 def _called(source: exp.Expr, pivot: exp.Pivot) -> str:
     """How a message names the rows `pivot` reads: a table by its name."""
     select = pivot.find_ancestor(exp.Select)
@@ -228,82 +189,84 @@ def _write_unpivot(pivot: exp.Pivot, target: str, schema: t.Any) -> None:
     """`source UNPIVOT(value FOR name IN (a, b))` as a subquery of the same
     name: the source under a name of the rewrite's own, joined with the
     list of names, returning the columns that are not unpivoted, the name
-    and the value. Every column is named, so the source has to be known in
-    full; where it is not, the step is refused."""
+    and the value. The columns that are not unpivoted are `*` less the
+    others where the target can write that, and listed where it cannot."""
     source = pivot.parent
     parts = _unpivot_parts(pivot)
     found = _source(pivot, schema, target)
     if parts is None or found is None or pivot.args.get("include_nulls"):
-        return  # another shape than ASQL's `unpivot`: the generator's to refuse
+        return  # another shape than ASQL's `unpivot`: the target's own, or refused
     assert isinstance(source, (exp.Table, exp.Subquery))
-    value, name, written = parts
+    value, name, columns = parts
     base, known = found
-
-    def refuse(reason: str) -> t.NoReturn:
-        raise ASQLDialectError.from_code(
-            TARGET_UNPIVOT_NEEDS_COLUMNS,
-            target=target,
-            columns=", ".join(column.sql(dialect="asql") for _, column in written),
-            name=name.sql(dialect="asql"),
-            value=value.sql(dialect="asql"),
-            reason=reason,
+    table = exp.to_identifier(_SOURCE)
+    unpivoted = {label.lower() for label, _ in columns}
+    kept: list[exp.Expr]
+    if supports_column_exclude(target):
+        star = exp.Star(
+            except_=[exp.column(column.this.copy()) for _, column in columns]
         )
-
-    if known is None:
-        refuse(f"the columns of {_called(base, pivot)} are not known")
-    by_name: dict[str, list[exp.Identifier]] = {}
-    for each in known:
-        by_name.setdefault(each.name.lower(), []).append(each)
-    twice = next((names[0] for names in by_name.values() if len(names) > 1), None)
-    if twice is not None:
-        refuse(f"{_called(base, pivot)} has two columns named `{twice.name}`")
-    select = source.find_ancestor(exp.Select)
-    assert select is not None
-    columns: list[tuple[str, exp.Column]] = []
-    for _, column in written:
-        if by_name.pop(column.name.lower(), None) is None:
-            refuse(
-                f"`{column.name}` is not among the columns of {_called(base, pivot)}"
+        kept = [exp.Column(this=star, table=table.copy())]
+    elif known is None:
+        raise ASQLDialectError.from_code(
+            TARGET_STAR_NEEDS_SCHEMA, target=target, what=UNPIVOT_STAR
+        )
+    else:
+        names = [each.name.lower() for each in known]
+        twice = next(
+            (each for each in known if names.count(each.name.lower()) > 1), None
+        )
+        if twice is not None:
+            raise ASQLDialectError.from_code(
+                TARGET_STAR_DUPLICATE_COLUMN,
+                target=target,
+                step="the step before `unpivot`",
+                name=twice.name,
             )
-        label = _spelled(select, source, column.name, schema, target)
-        if label is None:
-            refuse(
-                f"the name `{column.name}` has in the database, which its rows "
-                "are given, is not known"
-            )
-        columns.append((label, column))
+        kept = [
+            exp.Column(this=each.copy(), table=table.copy())
+            for each in known
+            if each.name.lower() not in unpivoted
+        ]
 
-    base.set("alias", exp.TableAlias(this=exp.to_identifier(_SOURCE)))
-    names: exp.Query = exp.select(exp.Literal.string(columns[0][0]).as_(name.copy()))
+    base.set("alias", exp.TableAlias(this=table.copy()))
+    for after in _AFTER:
+        base.set(after, None)
+    # The name the rows of a column get is the one the query wrote for it.
+    labels: exp.Query = exp.select(exp.Literal.string(columns[0][0]).as_(name.copy()))
     for label, _ in columns[1:]:
-        names = names.union(exp.select(exp.Literal.string(label)), distinct=False)
+        labels = labels.union(exp.select(exp.Literal.string(label)), distinct=False)
     picked = exp.Case(
         this=exp.column(name.copy(), table=_NAMES),
         ifs=[
             exp.If(
                 this=exp.Literal.string(label),
-                true=exp.Column(
-                    this=column.this.copy(), table=exp.to_identifier(_SOURCE)
-                ),
+                true=exp.Column(this=column.this.copy(), table=table.copy()),
             )
             for label, column in columns
         ],
     )
     rows = (
         exp.select(
-            *(
-                exp.Column(this=kept.copy(), table=exp.to_identifier(_SOURCE))
-                for (kept,) in by_name.values()
-            ),
+            *kept,
             exp.column(name.copy(), table=_NAMES).as_(name.copy()),
             picked.as_(value.copy()),
         )
         .from_(base)
-        .join(names.subquery(_NAMES), join_type="cross")
-        # A value that is NULL gives no row, as UNPIVOT gives none.
+        .join(labels.subquery(_NAMES), join_type="cross")
+        # A value that is NULL gives no row.
         .where(picked.copy().is_(exp.null()).not_())
     )
-    source.replace(rows.subquery(_outward(source, _ROWS)))
+    # `t UNPIVOT(...) AS u` is known to the rest of the query as `u`.
+    given = pivot.args.get("alias")
+    named = given.this if isinstance(given, exp.TableAlias) else None
+    outward = named.copy() if isinstance(named, exp.Identifier) else None
+    written = rows.subquery(outward or _outward(source, _ROWS))
+    # `t UNPIVOT(...) CROSS JOIN UNNEST(tags)`: what the table is joined
+    # with reads the unpivoted rows.
+    for after in _AFTER:
+        written.set(after, source.args.get(after))
+    source.replace(written)
 
 
 def _outward(source: exp.Expr, otherwise: str) -> exp.Identifier:
@@ -321,7 +284,7 @@ def _outward(source: exp.Expr, otherwise: str) -> exp.Identifier:
 # --- sample N% --------------------------------------------------------------------
 
 
-def _write_percent_sample(sample: exp.TableSample, target: str, schema: t.Any) -> None:
+def _write_percent_sample(sample: exp.TableSample, target: str) -> None:
     source = sample.parent
     percent = sample.args.get("percent")
     if percent is None or not isinstance(source, (exp.Table, exp.Subquery)):
@@ -346,9 +309,3 @@ def _write_percent_sample(sample: exp.TableSample, target: str, schema: t.Any) -
         .where(drawn)
         .subquery(_outward(source, "_sampled"))
     )
-
-
-_REWRITES: dict[type[exp.Expr], t.Callable[[t.Any, str, t.Any], None]] = {
-    exp.Pivot: _write_unpivot,
-    exp.TableSample: _write_percent_sample,
-}

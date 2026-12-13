@@ -158,18 +158,12 @@ This takes the columns `jan`, `feb`, `mar`, `apr` and creates two columns: `mont
 
 ### How It Works
 
-Where the database has `UNPIVOT` (DuckDB, BigQuery, Snowflake, Redshift, Spark, Databricks, SQL Server, Oracle), that is what it compiles to:
+`unpivot` compiles to the same query on every database: the rows joined with the list of names, and a `CASE` that picks each name's value. For `unpivot jan, feb into month, value` on DuckDB:
 
 ```sql
-SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar, apr))
-```
-
-PostgreSQL, MySQL, SQLite, ClickHouse, Trino and StarRocks have no such clause. There the rows are joined with the list of names, and a `CASE` picks each name's value. For `unpivot jan, feb into month, value select id, month, value`, with a schema that lists the table's columns as `id`, `region`, `jan`, `feb`:
-
-```sql
-SELECT id, month, value
+SELECT *
 FROM (
-  SELECT _source."id", _source."region", _unpivot.month AS month,
+  SELECT _source.* EXCLUDE (jan, feb), _unpivot.month AS month,
     CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb END AS value
   FROM monthly_metrics AS _source
   CROSS JOIN (SELECT 'jan' AS month UNION ALL SELECT 'feb') AS _unpivot
@@ -177,23 +171,13 @@ FROM (
 ) AS monthly_metrics
 ```
 
-The rows are the same either way:
-
-- A value that is NULL gives no row. `UNPIVOT` drops it, and so does the join.
-- The name each row is given is the column's name as the database has it, which is what `UNPIVOT` returns however the query spells the column: for a table whose columns are `Jan` and `FEB`, `unpivot jan, feb` gives rows named `Jan` and `FEB`.
+- A value that is NULL gives no row.
+- The name each row is given is the column's name as the query wrote it: `unpivot Jan, feb` gives rows named `Jan` and `feb`, and a quoted name is given without its quotes. A database's own `UNPIVOT` names the rows as its catalog spells the column, which differs from one database to the next, so ASQL does not use it: the rows are the same everywhere.
 - The result has the columns that were not unpivoted, then the name column, then the value column.
-
-That query names every column, so ASQL writes it only where it knows them all, and the name each unpivoted one has:
-
-- for a table, from the schema;
-- after a step that names the columns, the unpivoted ones with `as`: `select id, jan as jan, feb as feb unpivot jan, feb into month, value`. A column a step only reads (`select id, jan, feb`) has the name the table gives it, which ASQL knows from the schema and not from the query's spelling.
-
-With no schema, after a join that no `select` follows, or where two columns have one name (a join of two tables that both have an `id`), the step is refused on these targets with `ERR-TARGET-UNPIVOT-NEEDS-COLUMNS`. It is not written with a `*` the target would reject, or with rows named otherwise than a target that has `UNPIVOT` names them.
-
-On every target:
-
 - The two names after `into` have to be free. Where ASQL knows the columns and the table has a `value` that is not unpivoted, `into month, value` is refused (`ERR-UNPIVOT-NAME-TAKEN`): write another name.
 - A column whose name needs quoting is written in backticks (`` unpivot `Jan Sales`, feb ``); `"Jan Sales"` is a string, and refused.
+
+"Every column but the unpivoted ones" is `* EXCLUDE (jan, feb)` on DuckDB, Snowflake and BigQuery, and needs no schema there. The other databases cannot write that, so the columns are listed, as for `except`: from the schema, or from a step before that names them (`select id, jan, feb unpivot jan, feb into month, value`). With neither, the step is refused there with `ERR-TARGET-STAR-NEEDS-SCHEMA`; after a join whose tables share a column name, which cannot be listed by name, with `ERR-TARGET-STAR-DUPLICATE-COLUMN`.
 
 ### Example: Quarterly Data
 

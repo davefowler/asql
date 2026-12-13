@@ -112,7 +112,7 @@ from users
 | `rename` | Rename columns | `col AS new_name` |
 | `replace` | Replace column values | `expression AS col` |
 | `pivot` | Rows to columns | `CASE WHEN ... GROUP BY` |
-| `unpivot` | Columns to rows | `UNPIVOT`, or a join with the names where the target has none |
+| `unpivot` | Columns to rows | a join with the list of names and a `CASE` |
 | `explode` | Array to rows | `CROSS JOIN UNNEST` |
 | `deduplicate` | Remove duplicate rows | `ROW_NUMBER() + WHERE rn = 1` |
 

@@ -829,24 +829,17 @@ A quoted name differs by case from a column a `*` is listed as. A dialect that r
 
 ### ERR-TARGET-STAR-DUPLICATE-COLUMN
 
-Two columns of one name under a `*` the dialect has to list. A dialect without `QUALIFY` (PostgreSQL, MySQL, SQLite) computes the row number of `per ... first by`, `deduplicate by` and `sample ... per` in a column of a subquery, and one without `DISTINCT ON` does the same for `distinct on`. The query around it lists the columns to return by name, so that the row number is not one of them. After a join, `*` can hold two columns of one name (`orders.id` and `customers.id`), and a name that means two columns cannot be read from the subquery.
+Two columns of one name under a `*` the dialect has to list. A dialect without `QUALIFY` (PostgreSQL, MySQL, SQLite) computes the row number of `per ... first by`, `deduplicate by` and `sample ... per` in a column of a subquery, and one without `DISTINCT ON` does the same for `distinct on`. The query around it lists the columns to return by name, so that the row number is not one of them. After a join, `*` can hold two columns of one name (`orders.id` and `customers.id`), and a name that means two columns cannot be read from the subquery. `unpivot` reads its rows from a subquery too, and lists the columns it keeps where the dialect has no `* EXCLUDE`.
 
-- Message: The rows of {step} have two columns named `{name}`; on {target} they are chosen by a row-number column in a subquery, whose columns can only be read by name
+- Message: The rows of {step} have two columns named `{name}`; on {target} they are read from a subquery, whose columns can only be read by name
 - Fix: Select the columns before the step, each under a name of its own (`select orders.id as order_id, customers.id as customer_id, ...`).
 
 ### ERR-TARGET-STAR-NEEDS-SCHEMA
 
-A `*` that leaves a column out, on a dialect without `* EXCLUDE`. DuckDB, BigQuery and Snowflake can write `* EXCEPT (password)`. For the other dialects ASQL expands `*` to the remaining columns, and it can only do that when the schema lists the table's columns. That is what `except`, `rename` and `replace` need there. So does a `*` after `per ... first by`, `deduplicate by`, `sample ... per` or `distinct on` on a dialect that has no `QUALIFY` or no `DISTINCT ON` (PostgreSQL, MySQL, SQLite): the rows are chosen by a row number computed in a column of a subquery, and `*` around it would return that column, one more than the same query returns on DuckDB. A `select` that names the columns, before or after the step, needs no schema.
+A `*` that leaves a column out, on a dialect without `* EXCLUDE`. DuckDB, BigQuery and Snowflake can write `* EXCEPT (password)`. For the other dialects ASQL expands `*` to the remaining columns, and it can only do that when the schema lists the table's columns. That is what `except`, `rename` and `replace` need there. So does a `*` after `per ... first by`, `deduplicate by`, `sample ... per` or `distinct on` on a dialect that has no `QUALIFY` or no `DISTINCT ON` (PostgreSQL, MySQL, SQLite): the rows are chosen by a row number computed in a column of a subquery, and `*` around it would return that column, one more than the same query returns on DuckDB. A `select` that names the columns, before or after the step, needs no schema. `unpivot` returns every column but the unpivoted ones, and needs the same: the schema, or a `select` before it that names the columns.
 
 - Message: {what} a schema on {target}, which cannot exclude columns from `*`
 - Fix: Pass `schema=`, or list the columns in `select`.
-
-### ERR-TARGET-UNPIVOT-NEEDS-COLUMNS
-
-An `unpivot` for a target without UNPIVOT, over rows whose columns are not known. Where the target has no `UNPIVOT`, the step is a join of the rows with the list of names. That query returns each column that is not unpivoted by name, and gives each row the name its column has in the database, as `UNPIVOT` does. ASQL writes it only where it knows both: from the schema for a table, or from a step before that names the columns, the unpivoted ones with `as` (a column a step only reads has the name the table gives it, which the query's spelling of it does not say). It does not know them with no schema, after a join that is followed by no `select`, or where two columns have one name. It refuses rather than write a `*` the target would reject, or rows named otherwise than on a target that has `UNPIVOT`.
-
-- Message: {target} has no UNPIVOT. `unpivot {columns} into {name}, {value}` is written for it as a query that names every column of the rows it reads, and {reason}
-- Fix: Give the schema, which lists the columns of each table. Or name the columns in a `select` before it: the ones to keep, and each unpivoted one with `as` and the name its rows get (`select id, jan as jan, feb as feb unpivot jan, feb into month, value`).
 
 ### ERR-TARGET-UNSUPPORTED
 

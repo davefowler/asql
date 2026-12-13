@@ -1,13 +1,11 @@
-"""`unpivot` returns the same rows on a target with `UNPIVOT` and on one without.
+"""`unpivot` returns the rows a database's own UNPIVOT returns.
 
-DuckDB's own `UNPIVOT` is the reference. PostgreSQL, MySQL, SQLite,
-ClickHouse and Trino have no such clause; there the step compiles to a join
-with the list of names, and the SQL is run on SQLite (`sqlite3`), on
-PostgreSQL when `ASQL_TEST_POSTGRES_URL` names a server, and, re-read by
-sqlglot, on DuckDB.
-
-A NULL value gives no row, on every target: that is what `UNPIVOT` does
-where it exists.
+It is one query on every target: the rows joined with the list of names, the
+value picked by a CASE. Here it is held against DuckDB's own `UNPIVOT`, which
+ASQL does not write: for columns the query spells as the table does, the
+rows are the same, NULLs dropped included. On SQLite they are run; for the
+other targets the SQL is re-read by sqlglot and run on DuckDB. The grid of
+source kinds, schemas and targets is `test_unpivot_grid.py`.
 """
 
 from __future__ import annotations
@@ -20,6 +18,7 @@ import pytest
 import sqlglot
 
 import asql
+from asql.dialect import ASQL
 from asql.errors import ASQLDialectError, ASQLError
 from asql.testing.executors import EXECUTORS, get_available_executors
 
@@ -32,8 +31,9 @@ ROWS: list[tuple[t.Any, ...]] = [
     (5, "east", 0, -1, 2),
 ]
 SCHEMA = {"tables": {"m": {"columns": COLUMNS}, "names": {"columns": ["id", "label"]}}}
-# StarRocks has PIVOT and no UNPIVOT.
+# Targets that list the columns the step keeps, and so need to know them.
 WITHOUT_UNPIVOT = ["postgres", "mysql", "sqlite", "clickhouse", "trino", "starrocks"]
+EVERY = [*WITHOUT_UNPIVOT, "duckdb", "snowflake", "bigquery", "redshift", "spark"]
 
 QUERIES = [
     "from m unpivot jan, feb, mar into month, value",
@@ -99,8 +99,10 @@ def postgres() -> t.Iterator[t.Any]:
 
 
 def _reference(duck: duckdb.DuckDBPyConnection, query: str) -> list[tuple[t.Any, ...]]:
-    (sql,) = asql.transpile(query, write="duckdb")
-    assert "UNPIVOT" in sql  # DuckDB's own
+    """What DuckDB's own UNPIVOT returns: the query as parsed, written for
+    DuckDB without the compile passes."""
+    sql = sqlglot.parse_one(query, read=ASQL).sql("duckdb")
+    assert "UNPIVOT" in sql
     return _same(duck.execute(sql).fetchall())
 
 
@@ -130,9 +132,9 @@ def test_postgres_returns_duckdbs_rows(
     assert _same(postgres.execute(sql)) == _reference(duck, query)
 
 
-@pytest.mark.parametrize("target", WITHOUT_UNPIVOT)
+@pytest.mark.parametrize("target", EVERY)
 @pytest.mark.parametrize("query", QUERIES)
-def test_the_sql_of_every_target_without_unpivot_means_the_same(
+def test_the_sql_of_every_target_means_the_same(
     duck: duckdb.DuckDBPyConnection, target: str, query: str
 ) -> None:
     """The target's SQL, re-read by sqlglot and run on DuckDB: what cannot be
@@ -147,76 +149,75 @@ def test_the_sql_of_every_target_without_unpivot_means_the_same(
 def test_the_columns_are_the_ones_duckdb_returns(
     duck: duckdb.DuckDBPyConnection, lite: sqlite3.Connection
 ) -> None:
-    (reference,) = asql.transpile(QUERIES[0], write="duckdb")
+    reference = sqlglot.parse_one(QUERIES[0], read=ASQL).sql("duckdb")
     (sql,) = asql.transpile(QUERIES[0], write="sqlite", schema=SCHEMA)
     expected = [column[0] for column in duck.execute(reference).description]
     assert expected == ["id", "region", "month", "value"]
     assert [column[0] for column in lite.execute(sql).description] == expected
 
 
-@pytest.mark.parametrize("target", WITHOUT_UNPIVOT)
+@pytest.mark.parametrize("target", ["postgres", "mysql", "sqlite", "trino"])
 @pytest.mark.parametrize("query", [QUERIES[0], QUERIES[3]])
-def test_without_the_columns_the_step_is_refused_and_says_what_to_write(
+def test_a_target_that_lists_the_columns_needs_to_know_them(
     target: str, query: str
 ) -> None:
-    """The rewrite names every column of the rows and gives each row its
-    column's name in the database. With no schema it knows neither, whether
-    or not a `select` after it names the columns it returns."""
+    """The step returns every column but the unpivoted ones. A target with
+    no `* EXCLUDE` has them listed, from the schema or a step that names
+    them; with neither the step is refused, by the code of every `*` less
+    some columns."""
     with pytest.raises(ASQLDialectError) as refused:
         asql.transpile(query, write=target)
     diagnostic = refused.value.diagnostic
     assert diagnostic is not None
-    assert diagnostic.code == "ERR-TARGET-UNPIVOT-NEEDS-COLUMNS"
-    assert "`unpivot jan, feb, mar into month, value`" in diagnostic.message
-    assert "the columns of `m` are not known" in diagnostic.message
-    assert "PIVOT unsupported" not in str(refused.value)
-    # The fix: the schema, or the columns named in a step before.
+    assert diagnostic.code == "ERR-TARGET-STAR-NEEDS-SCHEMA"
+    assert "`unpivot` returns every column but the unpivoted ones" in diagnostic.message
+    assert diagnostic.fix == "Pass `schema=`, or list the columns in `select`."
     assert asql.transpile(query, write=target, schema=SCHEMA)
     (sql,) = asql.transpile(
-        "from m select id, jan as jan, feb as feb, mar as mar "
-        "unpivot jan, feb, mar into month, value",
+        "from m select id, jan, feb, mar unpivot jan, feb, mar into month, value",
         write=target,
     )
-    assert "UNPIVOT" not in sql and "EXCEPT" not in sql
+    assert " EXCEPT " not in sql and " EXCLUDE " not in sql
 
 
-@pytest.mark.parametrize("target", ["redshift", "bigquery", "snowflake", "spark"])
-def test_a_target_with_unpivot_keeps_its_own(target: str) -> None:
-    (sql,) = asql.transpile(QUERIES[0], write=target)
-    assert "UNPIVOT" in sql
+@pytest.mark.parametrize("target", ["duckdb", "snowflake", "bigquery"])
+@pytest.mark.parametrize("query", QUERIES)
+def test_a_target_with_star_exclude_needs_no_schema(target: str, query: str) -> None:
+    (sql,) = asql.transpile(query, write=target)
+    sqlglot.parse_one(sql, read=target)
+
+
+@pytest.mark.parametrize("target", EVERY)
+def test_no_target_gets_its_own_unpivot(target: str) -> None:
+    """A database's UNPIVOT names the rows as its catalog spells the
+    column, which is another on each. The one query names them as written."""
+    (sql,) = asql.transpile(QUERIES[0], write=target, schema=SCHEMA)
+    assert "UNPIVOT(" not in sql.upper() and " UNPIVOT " not in sql.upper()
 
 
 # --- the name each row is given ------------------------------------------------
 
 
-@pytest.mark.parametrize("written", ["Jan", "JAN", "jan", "`Jan`"])
-def test_the_label_is_the_column_s_name_as_the_table_has_it(
-    duck: duckdb.DuckDBPyConnection, lite: sqlite3.Connection, written: str
+@pytest.mark.parametrize("target", ["duckdb", "sqlite"])
+@pytest.mark.parametrize(
+    ("written", "label"),
+    [("Jan", "Jan"), ("JAN", "JAN"), ("jan", "jan"), ("`Jan`", "Jan")],
+)
+def test_the_label_is_the_name_as_the_query_wrote_it(
+    duck: duckdb.DuckDBPyConnection,
+    lite: sqlite3.Connection,
+    target: str,
+    written: str,
+    label: str,
 ) -> None:
-    """A native UNPIVOT gives the name the table has for the column, however
-    the query spells it. So does the rewrite, from the schema."""
+    """Whatever the table calls the column (`jan` here), and with or
+    without a schema."""
     query = f"from m unpivot {written}, feb into month, value select id, month, value"
-    reference = _reference(duck, query)
-    assert {row[1] for row in reference} == {"jan", "feb"}
-    (sql,) = asql.transpile(query, write="sqlite", schema=SCHEMA)
-    assert _same(lite.execute(sql).fetchall()) == reference
-
-
-def test_the_label_follows_the_schema_s_spelling(lite: sqlite3.Connection) -> None:
-    """A table whose columns are `Jan` and `FEB`: DuckDB's UNPIVOT names the
-    rows so, however the query spells them."""
-    spelled = {"tables": {"m": {"columns": ["id", "region", "Jan", "FEB", "mar"]}}}
-    (sql,) = asql.transpile(
-        "from m unpivot jan, feb into k, v select id, k, v where k = 'Jan'",
-        write="sqlite",
-        schema=spelled,
-    )
-    assert "'Jan'" in sql and "'FEB'" in sql and "'jan'" not in sql
-    assert _same(lite.execute(sql).fetchall()) == [
-        (1, "Jan", 10),
-        (4, "Jan", 7),
-        (5, "Jan", 0),
-    ]
+    for schema in (SCHEMA, None) if target == "duckdb" else (SCHEMA,):
+        (sql,) = asql.transpile(query, write=target, schema=schema)
+        rows = (duck if target == "duckdb" else lite).execute(sql).fetchall()
+        assert {row[1] for row in rows} == {label, "feb"}
+        assert (1, label, 10) in rows
 
 
 # --- a name the rows already have ----------------------------------------------
@@ -263,3 +264,21 @@ def test_a_quoted_string_is_no_column() -> None:
     assert refused.value.diagnostic.span.column == len("from m unpivot ") + 1
     (sql,) = asql.transpile("from m unpivot `Jan Sales`, feb into month, value")
     assert '"Jan Sales"' in sql
+
+
+def test_what_follows_the_unpivot_reads_its_rows() -> None:
+    """`explode` after `unpivot` is a join on the table the UNPIVOT was on.
+    It stays outside the query the unpivot is written as, and so returns
+    its column."""
+    con = duckdb.connect()
+    con.execute("create table w as select 1 as id, 5 as jan, 6 as feb, [7, 8] as tags")
+    (sql,) = asql.transpile(
+        "from w unpivot jan, feb into month, value explode tags as tag"
+    )
+    result = con.execute(sql)
+    assert [column[0] for column in result.description][-3:] == [
+        "month",
+        "value",
+        "tag",
+    ]
+    assert len(result.fetchall()) == 4

@@ -2747,18 +2747,18 @@
  },
  "unpivot": {
   "duckdb": [
-   "SELECT * FROM quarterly_metrics UNPIVOT(value FOR quarter IN (q1, q2, q3, q4))"
+   "SELECT * FROM (SELECT _source.* EXCLUDE (q1, q2, q3, q4), _unpivot.quarter AS quarter, CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 WHEN 'q3' THEN _source.q3 WHEN 'q4' THEN _source.q4 END AS value FROM quarterly_metrics AS _source CROSS JOIN (SELECT 'q1' AS quarter UNION ALL SELECT 'q2' UNION ALL SELECT 'q3' UNION ALL SELECT 'q4') AS _unpivot WHERE NOT CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 WHEN 'q3' THEN _source.q3 WHEN 'q4' THEN _source.q4 END IS NULL) AS quarterly_metrics"
   ],
   "postgres": "ERROR ASQLDialectError",
   "snowflake": [
-   "SELECT * FROM quarterly_metrics UNPIVOT(value FOR quarter IN (q1, q2, q3, q4))"
+   "SELECT * FROM (SELECT _source.* EXCLUDE (q1, q2, q3, q4), _unpivot.quarter AS quarter, CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 WHEN 'q3' THEN _source.q3 WHEN 'q4' THEN _source.q4 END AS value FROM quarterly_metrics AS _source CROSS JOIN (SELECT 'q1' AS quarter UNION ALL SELECT 'q2' UNION ALL SELECT 'q3' UNION ALL SELECT 'q4') AS _unpivot WHERE NOT CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 WHEN 'q3' THEN _source.q3 WHEN 'q4' THEN _source.q4 END IS NULL) AS quarterly_metrics"
   ],
   "bigquery": [
-   "SELECT * FROM quarterly_metrics UNPIVOT(value FOR quarter IN (q1, q2, q3, q4))"
+   "SELECT * FROM (SELECT _source.* EXCEPT (q1, q2, q3, q4), _unpivot.quarter AS quarter, CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 WHEN 'q3' THEN _source.q3 WHEN 'q4' THEN _source.q4 END AS value FROM quarterly_metrics AS _source CROSS JOIN (SELECT 'q1' AS quarter UNION ALL SELECT 'q2' UNION ALL SELECT 'q3' UNION ALL SELECT 'q4') AS _unpivot WHERE NOT CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 WHEN 'q3' THEN _source.q3 WHEN 'q4' THEN _source.q4 END IS NULL) AS quarterly_metrics"
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from quarterly_metrics\nunpivot q1, q2, q3, q4 into quarter, value"
+   "from (from quarterly_metrics AS _source\ncross join (select 'q1' AS quarter UNION ALL select 'q2' UNION ALL select 'q3' UNION ALL select 'q4') AS _unpivot\nwhere NOT CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 WHEN 'q3' THEN _source.q3 WHEN 'q4' THEN _source.q4 END IS NULL\nselect _source.* EXCEPT (q1, q2, q3, q4), _unpivot.quarter AS quarter, CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 WHEN 'q3' THEN _source.q3 WHEN 'q4' THEN _source.q4 END AS value) AS quarterly_metrics"
   ]
  },
  "pivot_after_where": {
@@ -2859,34 +2859,34 @@
  },
  "unpivot_after_where": {
   "duckdb": [
-   "WITH __tmp1 AS (SELECT * FROM quarterly_metrics WHERE region = 'north') SELECT * FROM __tmp1 UNPIVOT(value FOR quarter IN (q1, q2))"
+   "WITH __tmp1 AS (SELECT * FROM quarterly_metrics WHERE region = 'north') SELECT * FROM (SELECT _source.* EXCLUDE (q1, q2), _unpivot.quarter AS quarter, CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 END AS value FROM __tmp1 AS _source CROSS JOIN (SELECT 'q1' AS quarter UNION ALL SELECT 'q2') AS _unpivot WHERE NOT CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 END IS NULL) AS __tmp1"
   ],
   "postgres": "ERROR ASQLDialectError",
   "snowflake": [
-   "WITH __tmp1 AS (SELECT * FROM quarterly_metrics WHERE region = 'north') SELECT * FROM __tmp1 UNPIVOT(value FOR quarter IN (q1, q2))"
+   "WITH __tmp1 AS (SELECT * FROM quarterly_metrics WHERE region = 'north') SELECT * FROM (SELECT _source.* EXCLUDE (q1, q2), _unpivot.quarter AS quarter, CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 END AS value FROM __tmp1 AS _source CROSS JOIN (SELECT 'q1' AS quarter UNION ALL SELECT 'q2') AS _unpivot WHERE NOT CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 END IS NULL) AS __tmp1"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (SELECT * FROM quarterly_metrics WHERE region = 'north') SELECT * FROM __tmp1 UNPIVOT(value FOR quarter IN (q1, q2))"
+   "WITH __tmp1 AS (SELECT * FROM quarterly_metrics WHERE region = 'north') SELECT * FROM (SELECT _source.* EXCEPT (q1, q2), _unpivot.quarter AS quarter, CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 END AS value FROM __tmp1 AS _source CROSS JOIN (SELECT 'q1' AS quarter UNION ALL SELECT 'q2') AS _unpivot WHERE NOT CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 END IS NULL) AS __tmp1"
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from quarterly_metrics\nwhere region = 'north' stash as __tmp1\n\nfrom __tmp1\nunpivot q1, q2 into quarter, value"
+   "from quarterly_metrics\nwhere region = 'north' stash as __tmp1\n\nfrom (from __tmp1 AS _source\ncross join (select 'q1' AS quarter UNION ALL select 'q2') AS _unpivot\nwhere NOT CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 END IS NULL\nselect _source.* EXCEPT (q1, q2), _unpivot.quarter AS quarter, CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 END AS value) AS __tmp1"
   ]
  },
  "unpivot_after_join": {
   "duckdb": [
-   "WITH __tmp1 AS (SELECT quarterly_metrics.*, regions.* FROM quarterly_metrics INNER JOIN regions ON quarterly_metrics.region_id = regions.id) SELECT * FROM __tmp1 UNPIVOT(value FOR quarter IN (q1, q2))"
+   "WITH __tmp1 AS (SELECT quarterly_metrics.*, regions.* FROM quarterly_metrics INNER JOIN regions ON quarterly_metrics.region_id = regions.id) SELECT * FROM (SELECT _source.* EXCLUDE (q1, q2), _unpivot.quarter AS quarter, CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 END AS value FROM __tmp1 AS _source CROSS JOIN (SELECT 'q1' AS quarter UNION ALL SELECT 'q2') AS _unpivot WHERE NOT CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 END IS NULL) AS __tmp1"
   ],
   "postgres": "ERROR ASQLDialectError",
   "snowflake": [
-   "WITH __tmp1 AS (SELECT quarterly_metrics.*, regions.* FROM quarterly_metrics INNER JOIN regions ON quarterly_metrics.region_id = regions.id) SELECT * FROM __tmp1 UNPIVOT(value FOR quarter IN (q1, q2))"
+   "WITH __tmp1 AS (SELECT quarterly_metrics.*, regions.* FROM quarterly_metrics INNER JOIN regions ON quarterly_metrics.region_id = regions.id) SELECT * FROM (SELECT _source.* EXCLUDE (q1, q2), _unpivot.quarter AS quarter, CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 END AS value FROM __tmp1 AS _source CROSS JOIN (SELECT 'q1' AS quarter UNION ALL SELECT 'q2') AS _unpivot WHERE NOT CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 END IS NULL) AS __tmp1"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (SELECT quarterly_metrics.*, regions.* FROM quarterly_metrics INNER JOIN regions ON quarterly_metrics.region_id = regions.id) SELECT * FROM __tmp1 UNPIVOT(value FOR quarter IN (q1, q2))"
+   "WITH __tmp1 AS (SELECT quarterly_metrics.*, regions.* FROM quarterly_metrics INNER JOIN regions ON quarterly_metrics.region_id = regions.id) SELECT * FROM (SELECT _source.* EXCEPT (q1, q2), _unpivot.quarter AS quarter, CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 END AS value FROM __tmp1 AS _source CROSS JOIN (SELECT 'q1' AS quarter UNION ALL SELECT 'q2') AS _unpivot WHERE NOT CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 END IS NULL) AS __tmp1"
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from quarterly_metrics\n& regions on quarterly_metrics.region_id = regions.id\nselect quarterly_metrics.*, regions.* stash as __tmp1\n\nfrom __tmp1\nunpivot q1, q2 into quarter, value"
+   "from quarterly_metrics\n& regions on quarterly_metrics.region_id = regions.id\nselect quarterly_metrics.*, regions.* stash as __tmp1\n\nfrom (from __tmp1 AS _source\ncross join (select 'q1' AS quarter UNION ALL select 'q2') AS _unpivot\nwhere NOT CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 END IS NULL\nselect _source.* EXCEPT (q1, q2), _unpivot.quarter AS quarter, CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 END AS value) AS __tmp1"
   ]
  },
  "order_before_select_shadowed": {
@@ -5683,18 +5683,18 @@
  },
  "playground:reshaping:Unpivot Columns to Rows": {
   "duckdb": [
-   "/* unpivot turns columns into rows */ /* Useful for normalizing wide tables */ SELECT * FROM quarterly_metrics UNPIVOT(value FOR quarter IN (q1, q2, q3, q4))"
+   "/* unpivot turns columns into rows */ /* Useful for normalizing wide tables */ SELECT * FROM (SELECT _source.* EXCLUDE (q1, q2, q3, q4), _unpivot.quarter AS quarter, CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 WHEN 'q3' THEN _source.q3 WHEN 'q4' THEN _source.q4 END AS value FROM quarterly_metrics AS _source CROSS JOIN (SELECT 'q1' AS quarter UNION ALL SELECT 'q2' UNION ALL SELECT 'q3' UNION ALL SELECT 'q4') AS _unpivot WHERE NOT CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 WHEN 'q3' THEN _source.q3 WHEN 'q4' THEN _source.q4 END IS NULL) AS quarterly_metrics"
   ],
   "postgres": "ERROR ASQLDialectError",
   "snowflake": [
-   "/* unpivot turns columns into rows */ /* Useful for normalizing wide tables */ SELECT * FROM quarterly_metrics UNPIVOT(value FOR quarter IN (q1, q2, q3, q4))"
+   "/* unpivot turns columns into rows */ /* Useful for normalizing wide tables */ SELECT * FROM (SELECT _source.* EXCLUDE (q1, q2, q3, q4), _unpivot.quarter AS quarter, CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 WHEN 'q3' THEN _source.q3 WHEN 'q4' THEN _source.q4 END AS value FROM quarterly_metrics AS _source CROSS JOIN (SELECT 'q1' AS quarter UNION ALL SELECT 'q2' UNION ALL SELECT 'q3' UNION ALL SELECT 'q4') AS _unpivot WHERE NOT CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 WHEN 'q3' THEN _source.q3 WHEN 'q4' THEN _source.q4 END IS NULL) AS quarterly_metrics"
   ],
   "bigquery": [
-   "/* unpivot turns columns into rows */ /* Useful for normalizing wide tables */ SELECT * FROM quarterly_metrics UNPIVOT(value FOR quarter IN (q1, q2, q3, q4))"
+   "/* unpivot turns columns into rows */ /* Useful for normalizing wide tables */ SELECT * FROM (SELECT _source.* EXCEPT (q1, q2, q3, q4), _unpivot.quarter AS quarter, CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 WHEN 'q3' THEN _source.q3 WHEN 'q4' THEN _source.q4 END AS value FROM quarterly_metrics AS _source CROSS JOIN (SELECT 'q1' AS quarter UNION ALL SELECT 'q2' UNION ALL SELECT 'q3' UNION ALL SELECT 'q4') AS _unpivot WHERE NOT CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 WHEN 'q3' THEN _source.q3 WHEN 'q4' THEN _source.q4 END IS NULL) AS quarterly_metrics"
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "/* unpivot turns columns into rows */ /* Useful for normalizing wide tables */\nfrom quarterly_metrics\nunpivot q1, q2, q3, q4 into quarter, value"
+   "/* unpivot turns columns into rows */ /* Useful for normalizing wide tables */\nfrom (from quarterly_metrics AS _source\ncross join (select 'q1' AS quarter UNION ALL select 'q2' UNION ALL select 'q3' UNION ALL select 'q4') AS _unpivot\nwhere NOT CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 WHEN 'q3' THEN _source.q3 WHEN 'q4' THEN _source.q4 END IS NULL\nselect _source.* EXCEPT (q1, q2, q3, q4), _unpivot.quarter AS quarter, CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 WHEN 'q3' THEN _source.q3 WHEN 'q4' THEN _source.q4 END AS value) AS quarterly_metrics"
   ]
  },
  "playground:reshaping:Explode Array": {
@@ -6365,18 +6365,18 @@
  },
  "docs:coming-from/dbt.md#5": {
   "duckdb": [
-   "SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar))"
+   "SELECT * FROM (SELECT _source.* EXCLUDE (jan, feb, mar), _unpivot.month AS month, CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar END AS value FROM monthly_metrics AS _source CROSS JOIN (SELECT 'jan' AS month UNION ALL SELECT 'feb' UNION ALL SELECT 'mar') AS _unpivot WHERE NOT CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar END IS NULL) AS monthly_metrics"
   ],
   "postgres": "ERROR ASQLDialectError",
   "snowflake": [
-   "SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar))"
+   "SELECT * FROM (SELECT _source.* EXCLUDE (jan, feb, mar), _unpivot.month AS month, CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar END AS value FROM monthly_metrics AS _source CROSS JOIN (SELECT 'jan' AS month UNION ALL SELECT 'feb' UNION ALL SELECT 'mar') AS _unpivot WHERE NOT CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar END IS NULL) AS monthly_metrics"
   ],
   "bigquery": [
-   "SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar))"
+   "SELECT * FROM (SELECT _source.* EXCEPT (jan, feb, mar), _unpivot.month AS month, CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar END AS value FROM monthly_metrics AS _source CROSS JOIN (SELECT 'jan' AS month UNION ALL SELECT 'feb' UNION ALL SELECT 'mar') AS _unpivot WHERE NOT CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar END IS NULL) AS monthly_metrics"
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from monthly_metrics\nunpivot jan, feb, mar into month, value"
+   "from (from monthly_metrics AS _source\ncross join (select 'jan' AS month UNION ALL select 'feb' UNION ALL select 'mar') AS _unpivot\nwhere NOT CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar END IS NULL\nselect _source.* EXCEPT (jan, feb, mar), _unpivot.month AS month, CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar END AS value) AS monthly_metrics"
   ]
  },
  "docs:coming-from/dbt.md#6": {
@@ -6565,18 +6565,18 @@
  },
  "docs:coming-from/pandas.md#6": {
   "duckdb": [
-   "SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar))"
+   "SELECT * FROM (SELECT _source.* EXCLUDE (jan, feb, mar), _unpivot.month AS month, CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar END AS value FROM monthly_metrics AS _source CROSS JOIN (SELECT 'jan' AS month UNION ALL SELECT 'feb' UNION ALL SELECT 'mar') AS _unpivot WHERE NOT CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar END IS NULL) AS monthly_metrics"
   ],
   "postgres": "ERROR ASQLDialectError",
   "snowflake": [
-   "SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar))"
+   "SELECT * FROM (SELECT _source.* EXCLUDE (jan, feb, mar), _unpivot.month AS month, CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar END AS value FROM monthly_metrics AS _source CROSS JOIN (SELECT 'jan' AS month UNION ALL SELECT 'feb' UNION ALL SELECT 'mar') AS _unpivot WHERE NOT CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar END IS NULL) AS monthly_metrics"
   ],
   "bigquery": [
-   "SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar))"
+   "SELECT * FROM (SELECT _source.* EXCEPT (jan, feb, mar), _unpivot.month AS month, CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar END AS value FROM monthly_metrics AS _source CROSS JOIN (SELECT 'jan' AS month UNION ALL SELECT 'feb' UNION ALL SELECT 'mar') AS _unpivot WHERE NOT CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar END IS NULL) AS monthly_metrics"
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from monthly_metrics\nunpivot jan, feb, mar into month, value"
+   "from (from monthly_metrics AS _source\ncross join (select 'jan' AS month UNION ALL select 'feb' UNION ALL select 'mar') AS _unpivot\nwhere NOT CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar END IS NULL\nselect _source.* EXCEPT (jan, feb, mar), _unpivot.month AS month, CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar END AS value) AS monthly_metrics"
   ]
  },
  "docs:coming-from/pandas.md#7": {
@@ -9005,18 +9005,18 @@
  },
  "docs:reference/keywords.md#9": {
   "duckdb": [
-   "SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar))"
+   "SELECT * FROM (SELECT _source.* EXCLUDE (jan, feb, mar), _unpivot.month AS month, CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar END AS value FROM monthly_metrics AS _source CROSS JOIN (SELECT 'jan' AS month UNION ALL SELECT 'feb' UNION ALL SELECT 'mar') AS _unpivot WHERE NOT CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar END IS NULL) AS monthly_metrics"
   ],
   "postgres": "ERROR ASQLDialectError",
   "snowflake": [
-   "SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar))"
+   "SELECT * FROM (SELECT _source.* EXCLUDE (jan, feb, mar), _unpivot.month AS month, CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar END AS value FROM monthly_metrics AS _source CROSS JOIN (SELECT 'jan' AS month UNION ALL SELECT 'feb' UNION ALL SELECT 'mar') AS _unpivot WHERE NOT CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar END IS NULL) AS monthly_metrics"
   ],
   "bigquery": [
-   "SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar))"
+   "SELECT * FROM (SELECT _source.* EXCEPT (jan, feb, mar), _unpivot.month AS month, CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar END AS value FROM monthly_metrics AS _source CROSS JOIN (SELECT 'jan' AS month UNION ALL SELECT 'feb' UNION ALL SELECT 'mar') AS _unpivot WHERE NOT CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar END IS NULL) AS monthly_metrics"
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from monthly_metrics\nunpivot jan, feb, mar into month, value"
+   "from (from monthly_metrics AS _source\ncross join (select 'jan' AS month UNION ALL select 'feb' UNION ALL select 'mar') AS _unpivot\nwhere NOT CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar END IS NULL\nselect _source.* EXCEPT (jan, feb, mar), _unpivot.month AS month, CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar END AS value) AS monthly_metrics"
   ]
  },
  "docs:reference/keywords.md#10": {
@@ -10195,34 +10195,34 @@
  },
  "docs:syntax/pivot-unpivot.md#5": {
   "duckdb": [
-   "SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar, apr))"
+   "SELECT * FROM (SELECT _source.* EXCLUDE (jan, feb, mar, apr), _unpivot.month AS month, CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar WHEN 'apr' THEN _source.apr END AS value FROM monthly_metrics AS _source CROSS JOIN (SELECT 'jan' AS month UNION ALL SELECT 'feb' UNION ALL SELECT 'mar' UNION ALL SELECT 'apr') AS _unpivot WHERE NOT CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar WHEN 'apr' THEN _source.apr END IS NULL) AS monthly_metrics"
   ],
   "postgres": "ERROR ASQLDialectError",
   "snowflake": [
-   "SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar, apr))"
+   "SELECT * FROM (SELECT _source.* EXCLUDE (jan, feb, mar, apr), _unpivot.month AS month, CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar WHEN 'apr' THEN _source.apr END AS value FROM monthly_metrics AS _source CROSS JOIN (SELECT 'jan' AS month UNION ALL SELECT 'feb' UNION ALL SELECT 'mar' UNION ALL SELECT 'apr') AS _unpivot WHERE NOT CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar WHEN 'apr' THEN _source.apr END IS NULL) AS monthly_metrics"
   ],
   "bigquery": [
-   "SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar, apr))"
+   "SELECT * FROM (SELECT _source.* EXCEPT (jan, feb, mar, apr), _unpivot.month AS month, CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar WHEN 'apr' THEN _source.apr END AS value FROM monthly_metrics AS _source CROSS JOIN (SELECT 'jan' AS month UNION ALL SELECT 'feb' UNION ALL SELECT 'mar' UNION ALL SELECT 'apr') AS _unpivot WHERE NOT CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar WHEN 'apr' THEN _source.apr END IS NULL) AS monthly_metrics"
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from monthly_metrics\nunpivot jan, feb, mar, apr into month, value"
+   "from (from monthly_metrics AS _source\ncross join (select 'jan' AS month UNION ALL select 'feb' UNION ALL select 'mar' UNION ALL select 'apr') AS _unpivot\nwhere NOT CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar WHEN 'apr' THEN _source.apr END IS NULL\nselect _source.* EXCEPT (jan, feb, mar, apr), _unpivot.month AS month, CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb WHEN 'mar' THEN _source.mar WHEN 'apr' THEN _source.apr END AS value) AS monthly_metrics"
   ]
  },
  "docs:syntax/pivot-unpivot.md#6": {
   "duckdb": [
-   "SELECT * FROM quarterly_metrics UNPIVOT(value FOR quarter IN (q1, q2, q3, q4))"
+   "SELECT * FROM (SELECT _source.* EXCLUDE (q1, q2, q3, q4), _unpivot.quarter AS quarter, CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 WHEN 'q3' THEN _source.q3 WHEN 'q4' THEN _source.q4 END AS value FROM quarterly_metrics AS _source CROSS JOIN (SELECT 'q1' AS quarter UNION ALL SELECT 'q2' UNION ALL SELECT 'q3' UNION ALL SELECT 'q4') AS _unpivot WHERE NOT CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 WHEN 'q3' THEN _source.q3 WHEN 'q4' THEN _source.q4 END IS NULL) AS quarterly_metrics"
   ],
   "postgres": "ERROR ASQLDialectError",
   "snowflake": [
-   "SELECT * FROM quarterly_metrics UNPIVOT(value FOR quarter IN (q1, q2, q3, q4))"
+   "SELECT * FROM (SELECT _source.* EXCLUDE (q1, q2, q3, q4), _unpivot.quarter AS quarter, CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 WHEN 'q3' THEN _source.q3 WHEN 'q4' THEN _source.q4 END AS value FROM quarterly_metrics AS _source CROSS JOIN (SELECT 'q1' AS quarter UNION ALL SELECT 'q2' UNION ALL SELECT 'q3' UNION ALL SELECT 'q4') AS _unpivot WHERE NOT CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 WHEN 'q3' THEN _source.q3 WHEN 'q4' THEN _source.q4 END IS NULL) AS quarterly_metrics"
   ],
   "bigquery": [
-   "SELECT * FROM quarterly_metrics UNPIVOT(value FOR quarter IN (q1, q2, q3, q4))"
+   "SELECT * FROM (SELECT _source.* EXCEPT (q1, q2, q3, q4), _unpivot.quarter AS quarter, CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 WHEN 'q3' THEN _source.q3 WHEN 'q4' THEN _source.q4 END AS value FROM quarterly_metrics AS _source CROSS JOIN (SELECT 'q1' AS quarter UNION ALL SELECT 'q2' UNION ALL SELECT 'q3' UNION ALL SELECT 'q4') AS _unpivot WHERE NOT CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 WHEN 'q3' THEN _source.q3 WHEN 'q4' THEN _source.q4 END IS NULL) AS quarterly_metrics"
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from quarterly_metrics\nunpivot q1, q2, q3, q4 into quarter, value"
+   "from (from quarterly_metrics AS _source\ncross join (select 'q1' AS quarter UNION ALL select 'q2' UNION ALL select 'q3' UNION ALL select 'q4') AS _unpivot\nwhere NOT CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 WHEN 'q3' THEN _source.q3 WHEN 'q4' THEN _source.q4 END IS NULL\nselect _source.* EXCEPT (q1, q2, q3, q4), _unpivot.quarter AS quarter, CASE _unpivot.quarter WHEN 'q1' THEN _source.q1 WHEN 'q2' THEN _source.q2 WHEN 'q3' THEN _source.q3 WHEN 'q4' THEN _source.q4 END AS value) AS quarterly_metrics"
   ]
  },
  "docs:syntax/pivot-unpivot.md#7": {

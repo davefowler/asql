@@ -163,6 +163,3 @@ def test_pivot_straight_after_from_is_unchanged() -> None:
         "SELECT * FROM (SELECT customer_id, status FROM orders) "
         "PIVOT(COUNT(*) AS num FOR status IN ('paid', 'pending'))"
     )
-    assert transpile("from sales unpivot jan, feb into month, amount") == (
-        "SELECT * FROM sales UNPIVOT(amount FOR month IN (jan, feb))"
-    )

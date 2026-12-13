@@ -182,9 +182,13 @@ class _Keys:
             comma = self._commas[len(self._read)]
             if comma > start:
                 break
-            if self._key(self._from(), comma) is None:
+            key = self._key(self._from(), comma)
+            if key is None:
                 self.ended = True  # a whole key that does not read
                 return None
+            # `region,  -- by sales region`: the comment after a key is on
+            # its comma, as it is for the parser's own list.
+            key.add_comments(self.p._tokens[comma].comments)
         key = self._key(self._from(), start, keep=False)
         return [*self._read, key] if key is not None else None
 

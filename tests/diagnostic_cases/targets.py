@@ -27,10 +27,6 @@ CASES: dict[str, dict[str, object]] = {
         "sql": "from posts explode tags as tag",
         "write": "sqlite",
     },
-    "ERR-TARGET-UNPIVOT-NEEDS-COLUMNS": {
-        "sql": "from sales unpivot jan, feb into month, value",
-        "write": "postgres",
-    },
     "ERR-UNPIVOT-NAME-TAKEN": {
         "sql": "from sales unpivot jan, feb into month, value",
         "schema": {"tables": {"sales": {"columns": ["id", "jan", "feb", "value"]}}},

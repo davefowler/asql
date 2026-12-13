@@ -378,3 +378,14 @@ def test_the_parentheses_of_later_steps_are_not_asked_about() -> None:
     )
     plain = "from t select " + ", ".join(f"upper(a{n}) as b{n}" for n in range(400))
     assert _seconds(keys) < 3 * _seconds(plain)
+
+
+def test_a_comment_after_a_key_stays_with_it() -> None:
+    query = (
+        "from events group by\n  channel,  -- how they came\n"
+        "  month(signed_up) as cohort  -- when\n  (count(*) as n)"
+    )
+    (sql,) = asql.transpile(query)
+    assert "channel /* how they came */" in sql
+    (again,) = asql.transpile(query, write="asql")
+    assert "how they came" in again and "when" in again
