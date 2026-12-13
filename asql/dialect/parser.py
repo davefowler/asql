@@ -391,8 +391,7 @@ class ASQLParser(Parser):
         Handles:
             SET extend_dialect = 'postgres'
             SET auto_spine = false
-            SET count_alias_prefix = 'num'  → alias_prefixes['count'] = 'num'
-            SET count_alias_template = '...' → alias_templates['count'] = '...'
+            SET alias_prefixes.count = 'num'  (one entry of a mapping setting)
 
         Validates setting values where applicable.
         """
@@ -424,13 +423,19 @@ class ASQLParser(Parser):
                 # "dialect" is an alias for "extend_dialect"
                 key = "extend_dialect"
 
+            # `alias_prefixes.count`: one entry of a setting that is a mapping.
+            key, _, entry = key.partition(".")
             declared = self.REGISTRY.settings.get(key)
-            # `count_alias_prefix`: one entry of `alias_prefixes`.
-            per_function = None if declared else self.REGISTRY.entry_setting(key)
-            if per_function is not None:
-                pass
-            elif declared is None:
+            if declared is None:
                 self.raise_coded(dx.UNKNOWN_SETTING, setting=key)
+            elif bool(entry) != isinstance(declared.default, dict):
+                self.raise_coded(
+                    dx.SETTING_VALUE,
+                    problem=f"`{key}` is a mapping: set one entry of it, "
+                    f"`SET {key}.name = 'value'`"
+                    if not entry
+                    else f"`{key}` has no entries: write `SET {key} = ...`",
+                )
             elif key == "schema":
                 # The one setting that is an object, not a value.
                 self.raise_coded(dx.SCHEMA_SET_INLINE, setting=key)
@@ -438,22 +443,15 @@ class ASQLParser(Parser):
                 # The host's guard against the query; the query cannot lift it.
                 self.raise_coded(dx.SETTING_NOT_INLINE, setting=key)
             try:
+                if entry:
+                    value = {**self.setting(key, {}), entry: str(value)}
                 value = self.normalize_setting(key, value)
                 if key == "ignore_diagnostics":
                     ignored_codes(value, self.REGISTRY.diagnostics)
             except SettingError as error:
                 self.raise_coded(dx.SETTING_VALUE, problem=str(error))
 
-            if per_function is not None:
-                # e.g., count_alias_prefix = 'num' → alias_prefixes['count'] = 'num'
-                mapping, func_name = per_function
-                # DEFENSIVE: .copy() prevents mutating SETTING_DEFAULTS shared dict
-                entries = self.setting(mapping, {}).copy()
-                entries[func_name] = str(value)
-                self._set_setting(mapping, entries)
-            else:
-                # Standard setting
-                self._set_setting(key, value)
+            self._set_setting(key, value)
 
     @classmethod
     def normalize_setting(cls, key: str, value: t.Any) -> t.Any:

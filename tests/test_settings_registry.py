@@ -8,6 +8,7 @@ plugin registered (`asql/stdlib/settings.py` for ASQL's own).
 from __future__ import annotations
 
 import pytest
+import sqlglot
 
 import asql
 from asql.config import PRESETS, ASQLConfig, CompileSettings, StyleConfig
@@ -31,8 +32,7 @@ REGION = _region()
 
 def _labels() -> asql.Plugin:
     plugin = asql.Plugin("labels")
-    # One entry of the mapping has a name of its own: `tax_label`.
-    plugin.setting("labels", {}, entry_suffix="_label")
+    plugin.setting("labels", {})
     return plugin
 
 
@@ -130,7 +130,7 @@ class TestTheConfigFile:
                     "plugins": ["tests.test_settings_registry:REGION"],
                     "style": {"indent": "wide"},
                 }
-            ).validate()
+            )
 
     def test_a_setting_under_the_wrong_section_says_where_it_goes(self):
         with pytest.raises(ValueError, match=r"style\.week_start.*compile\.week_start"):
@@ -140,7 +140,7 @@ class TestTheConfigFile:
 
     def test_round_trip(self):
         config = ASQLConfig.from_dict(
-            {"preset": "sql-compat", "compile": {"count_alias_prefix": "num"}}
+            {"preset": "sql-compat", "compile": {"alias_prefixes": {"count": "num"}}}
         )
         again = ASQLConfig.from_dict(config.to_dict())
         assert again.style == config.style and again.compile == config.compile
@@ -177,7 +177,7 @@ class TestCopies:
         CompileSettings(week_start="sunday", alias_prefixes={"count": "num"}),
         StyleConfig(quotes="single"),
         ASQLConfig.from_dict(
-            {"preset": "sql-compat", "compile": {"count_alias_prefix": "num"}}
+            {"preset": "sql-compat", "compile": {"alias_prefixes": {"count": "num"}}}
         ),
     ]
 
@@ -276,23 +276,6 @@ class TestMerge:
         assert plain.merge_with(with_plugin).week_start == "sunday"
 
 
-class TestInlineSet:
-    def test_the_per_function_form_needs_a_function(self):
-        from asql.errors import ASQLSyntaxError
-
-        (sql,) = asql.transpile(
-            "SET count_alias_prefix = 'n';\nfrom t group by a (count(b))"
-        )
-        assert "n_b" in sql
-        for key in ("_alias_prefix", "_alias_template"):
-            with pytest.raises(ASQLSyntaxError, match="ERR-UNKNOWN-SETTING"):
-                asql.transpile(f"SET {key} = 'n';\nfrom t")
-        with pytest.raises(
-            ValueError, match=r"unknown setting `compile\._alias_prefix`"
-        ):
-            ASQLConfig.from_dict({"compile": {"_alias_prefix": "n"}})
-
-
 class TestTheTypedFields:
     """`asql/_settings_fields.py` gives the views their attribute types, so a
     misspelt setting is a type error. It is generated from the registry."""
@@ -307,11 +290,10 @@ class TestTheTypedFields:
     def test_every_setting_is_annotated_and_none_has_a_value(self):
         from asql import _settings_fields as fields
 
-        for view, typed, group in (
-            (CompileSettings, fields.CompileFields, "compile"),
-            (StyleConfig, fields.StyleFields, "style"),
+        for typed, group in (
+            (fields.CompileFields, "compile"),
+            (fields.StyleFields, "style"),
         ):
-            assert issubclass(view, typed)
             assert set(typed.__annotations__) == _names(group)
             # Annotations only: a value here would hide the view's lookup.
             assert not [name for name in _names(group) if name in vars(typed)]
@@ -356,77 +338,122 @@ class TestTheTypedFields:
         assert plugin.setting("tags", annotation="list[str]").annotation == "list[str]"
 
 
-class TestAPerFunctionValueInAConfigFile:
-    def test_a_value_that_is_not_text_is_a_bad_value(self):
-        with pytest.raises(ValueError, match="expected text") as error:
-            ASQLConfig.from_dict({"compile": {"count_alias_prefix": 5}})
-        message = str(error.value)
-        assert "compile.count_alias_prefix" in message
-        assert "5" in message
-        assert "unknown setting" not in message
-
-    def test_a_name_no_setting_has_is_still_unknown(self):
-        with pytest.raises(ValueError, match="unknown setting `compile.nope_prefix`"):
-            ASQLConfig.from_dict({"compile": {"nope_prefix": 5}})
+QUERY = "from t group by a (count(b), sum(c))"
+NAMED = "SELECT a, COUNT(b) AS num_b, SUM(c) AS sum_c FROM t GROUP BY a"
 
 
-class TestAPluginSettingWithAnEntrySuffix:
-    """`entry_suffix` on a plugin's mapping setting: one entry is set by a
-    name of its own, wherever a setting can be given."""
+class TestAMappingSetting:
+    """A setting whose value is a mapping (`alias_prefixes`) is given as a
+    mapping wherever the host language has one, and one entry at a time,
+    by its path, in `SET`. An entry given leaves the other functions their
+    built-in prefixes, on every route."""
 
-    def test_inline(self):
-        dialect = asql.ASQL.with_plugins([LABELS])()
-        dialect.parse("SET tax_label = 'VAT'; from orders")
-        assert dialect.settings["labels"] == {"tax": "VAT"}
+    def test_as_a_keyword_argument(self):
+        assert asql.transpile(QUERY, alias_prefixes={"count": "num"}) == [NAMED]
+        assert asql.compile(QUERY, alias_prefixes={"count": "num"}).sql == [NAMED]
 
-    def test_the_registry_names_the_setting_and_the_entry(self):
-        registry = REGISTRY.extended([LABELS])
-        assert registry.entry_setting("tax_label") == ("labels", "tax")
-        assert registry.entry_setting("count_alias_prefix") == (
-            "alias_prefixes",
-            "count",
-        )
-        assert registry.entry_setting("_label") is None
-        assert REGISTRY.entry_setting("tax_label") is None
+    def test_to_the_dialect(self):
+        dialect = asql.ASQL(alias_prefixes={"count": "num"})
+        assert sqlglot.transpile(QUERY, read=dialect, write="duckdb") == [NAMED]
+
+    def test_to_the_visual_dialect(self):
+        (document,) = asql.transpile(QUERY, write="visual_asql")
+        visual = asql.VisualASQL(alias_prefixes={"count": "num"})
+        assert sqlglot.transpile(document, read=visual, write="duckdb") == [NAMED]
+
+    def test_as_a_settings_object(self):
+        settings = CompileSettings(alias_prefixes={"count": "num"})
+        assert asql.transpile(QUERY, **settings.given()) == [NAMED]
+        settings = CompileSettings()
+        settings.alias_prefixes["count"] = "num"
+        assert settings.given() == {"alias_prefixes": {"count": "num"}}
+        del settings.alias_prefixes["count"]
+        assert settings == CompileSettings() and settings.given() == {}
+        assert type(settings.alias_prefixes) is dict
 
     def test_in_a_config_file(self):
-        config = ASQLConfig.from_dict(
-            {
-                "plugins": ["tests.test_settings_registry:LABELS"],
-                "compile": {
-                    "tax_label": "VAT",
-                    "net_label": "Net",
-                    "count_alias_prefix": "num",
-                },
-            }
+        config = ASQLConfig.from_dict({"compile": {"alias_prefixes": {"count": "num"}}})
+        assert asql.transpile(QUERY, **config.compile_kwargs()) == [NAMED]
+
+    def test_inline_one_entry_by_its_path(self):
+        assert asql.transpile(f"SET alias_prefixes.count = 'num';\n{QUERY}") == [NAMED]
+        # One entry on top of what was given, and of an earlier `SET`.
+        (sql,) = asql.transpile(
+            f"SET alias_prefixes.sum = 'total';\n{QUERY}",
+            alias_prefixes={"count": "num"},
         )
-        assert config.compile_kwargs() == {
-            "labels": {"tax": "VAT", "net": "Net"},
-            "alias_prefixes": {"count": "num"},
-        }
-        # Asked twice, filed once.
-        assert config.compile_kwargs()["labels"] == {"tax": "VAT", "net": "Net"}
+        assert "num_b" in sql and "total_c" in sql
+        (sql,) = asql.transpile(
+            f"SET alias_prefixes.sum = 'total';\nSET alias_prefixes.count = 'n';\n{QUERY}"
+        )
+        assert "n_b" in sql and "total_c" in sql
+
+    def test_a_mapping_given_whole_replaces_the_one_before(self):
+        base = asql.ASQL(alias_prefixes={"count": "num"})
+        later = asql.ASQL.standing_as(base, alias_prefixes={"sum": "total"})
+        assert later.settings["alias_prefixes"] == {"sum": "total"}
+        assert base.settings["alias_prefixes"] == {"count": "num"}
+
+    def test_a_plugin_s_mapping_is_set_the_same_ways(self):
+        dialect = asql.ASQL.with_plugins([LABELS])()
+        dialect.parse("SET labels.tax = 'VAT'; SET labels.net = 'Net'; from orders")
+        assert dialect.settings["labels"] == {"tax": "VAT", "net": "Net"}
         assert LABELS.settings[0].default == {}
-
-    def test_in_a_config_file_beside_the_mapping(self):
         config = ASQLConfig.from_dict(
             {
                 "plugins": ["tests.test_settings_registry:LABELS"],
-                "compile": {"labels": {"gross": "Gross"}, "tax_label": "VAT"},
+                "compile": {"labels": {"tax": "VAT"}},
             }
         )
-        assert config.compile_kwargs() == {"labels": {"gross": "Gross", "tax": "VAT"}}
+        assert config.compile_kwargs() == {"labels": {"tax": "VAT"}}
 
-    def test_a_value_that_is_not_text_is_a_bad_value(self):
-        config = ASQLConfig.from_dict(
-            {
-                "plugins": ["tests.test_settings_registry:LABELS"],
-                "compile": {"tax_label": 5},
-            }
-        )
-        with pytest.raises(ValueError, match=r"compile\.tax_label: expected text"):
-            config.validate()
+    def test_inline_the_whole_mapping_is_refused_with_what_to_write(self):
+        from asql.errors import ASQLSyntaxError
 
-    def test_without_the_plugin_the_name_is_unknown(self):
-        with pytest.raises(ValueError, match="unknown setting `compile.tax_label`"):
-            ASQLConfig.from_dict({"compile": {"tax_label": "VAT"}})
+        with pytest.raises(ASQLSyntaxError, match="ERR-SETTING-VALUE") as error:
+            asql.transpile(f"SET alias_prefixes = 'num';\n{QUERY}")
+        assert "`SET alias_prefixes.name = 'value'`" in str(error.value)
+        asql.transpile(f"SET alias_prefixes.name = 'value';\n{QUERY}")
+
+    def test_an_entry_of_a_setting_that_is_no_mapping_is_refused(self):
+        from asql.errors import ASQLSyntaxError
+
+        with pytest.raises(ASQLSyntaxError, match="ERR-SETTING-VALUE") as error:
+            asql.transpile(f"SET week_start.count = 'sunday';\n{QUERY}")
+        assert "`SET week_start = ...`" in str(error.value)
+        asql.transpile(f"SET week_start = 'sunday';\n{QUERY}")
+
+    def test_in_a_config_file_a_value_that_is_no_mapping_is_refused(self):
+        with pytest.raises(
+            ValueError, match=r"compile\.alias_prefixes: expected a mapping, got 5"
+        ):
+            ASQLConfig.from_dict({"compile": {"alias_prefixes": 5}})
+
+
+class TestAnUnknownSettingIsRefused:
+    """On every route, and the flat per-function names are unknown too."""
+
+    @pytest.mark.parametrize("name", ["week_strat", "count_alias_prefix"])
+    def test_on_every_route(self, name):
+        from asql.errors import ASQLSyntaxError
+
+        with pytest.raises(ValueError, match=name):
+            asql.transpile(QUERY, **{name: "n"})
+        with pytest.raises(ValueError, match=name):
+            asql.ASQL(**{name: "n"})
+        with pytest.raises(ValueError, match=name):
+            asql.VisualASQL(**{name: "n"})
+        with pytest.raises(TypeError, match=name):
+            CompileSettings(**{name: "n"})
+        with pytest.raises(AttributeError, match=name):
+            setattr(CompileSettings(), name, "n")
+        with pytest.raises(ValueError, match=f"unknown setting `compile.{name}`"):
+            ASQLConfig.from_dict({"compile": {name: "n"}})
+        with pytest.raises(ASQLSyntaxError, match="ERR-UNKNOWN-SETTING"):
+            asql.transpile(f"SET {name} = 'n';\n{QUERY}")
+        with pytest.raises(ASQLSyntaxError, match="ERR-UNKNOWN-SETTING"):
+            asql.transpile(f"SET {name}.count = 'n';\n{QUERY}")
+
+    def test_a_plugin_s_setting_without_the_plugin(self):
+        with pytest.raises(ValueError, match="unknown setting `compile.labels`"):
+            ASQLConfig.from_dict({"compile": {"labels": {"tax": "VAT"}}})

@@ -12,8 +12,8 @@ from __future__ import annotations
 
 from sqlglot import exp
 
-from asql.config import CompileSettings
 from asql.core.hooks import aggregate_above
+from asql.core.settings import CompileSettings
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 from asql.functions import week_trunc

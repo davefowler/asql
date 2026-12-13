@@ -64,14 +64,12 @@ plugin.setting(
 plugin.setting(
     "alias_prefixes",
     {},
-    entry_suffix="_alias_prefix",
     annotation="dict[str, str]",
     description="Per-function prefixes for auto-aliases, e.g. count: num",
 )
 plugin.setting(
     "alias_templates",
     {},
-    entry_suffix="_alias_template",
     annotation="dict[str, str]",
     description="Per-function alias templates, overriding alias_template",
 )

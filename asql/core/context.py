@@ -9,9 +9,9 @@ from functools import cached_property
 from sqlglot import exp
 
 from asql.core.diagnostics import Diagnostic, DiagnosticDef, ignored_codes
+from asql.core.settings import CompileSettings
 
 if t.TYPE_CHECKING:
-    from asql.config import CompileSettings
     from asql.core.plugin import Registry
     from asql.schema import Schema
 
@@ -93,7 +93,6 @@ class Context:
     @cached_property
     def compile(self) -> CompileSettings:
         """The settings as the `CompileSettings` object the passes take."""
-        from asql.config import CompileSettings
 
         return CompileSettings.from_dict(dict(self.settings), registry=self.registry)
 
