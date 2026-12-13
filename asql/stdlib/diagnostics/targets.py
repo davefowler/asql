@@ -356,14 +356,13 @@ TARGET_NO_FILL = plugin.diagnostic(
     "ERR-TARGET-NO-FILL",
     title="The target dialect cannot skip NULLs in a window",
     message=(
-        "{target} has no IGNORE NULLS in a window function, which {written} "
-        "needs. The same value is {taken}, once the runs of rows a value "
+        "{target} has no IGNORE NULLS in a window function, needed by "
+        "{written}. The same value is {taken}, once the runs of rows a value "
         "fills are numbered: {runs}"
     ),
     fix=(
         "Number the runs in a step of their own, then take each run's value: "
-        "{runs}, and in the next step {taken}. Where the function has a "
-        "`partition by` of its own, its keys go before the run."
+        "{runs}, and in the next step {taken}."
     ),
     doc=(
         "`fill_forward(x)` is the last value of `x` that is not NULL, up to "
@@ -395,27 +394,5 @@ TARGET_NO_EXPLODE = plugin.diagnostic(
         "or JSON that only `json_each` reads, with other columns than an "
         "unnested array has. Rows in a second table, joined, are the same "
         "data on every dialect."
-    ),
-)
-
-TARGET_SAMPLE_NEEDS_ALIAS = plugin.diagnostic(
-    "ERR-TARGET-SAMPLE-NEEDS-ALIAS",
-    title="A sampled table beside a join, named with its schema and no alias",
-    message=(
-        "{target} has no TABLESAMPLE, so `{table}` is sampled in a subquery "
-        "beside the join, and a subquery has a name of one part: a column "
-        "written `{table}.column` would name nothing"
-    ),
-    fix=(
-        "Give the table an alias and write its columns with it: `{table} AS "
-        "s TABLESAMPLE ...`, `s.column`."
-    ),
-    doc=(
-        "Where the target has no TABLESAMPLE, a percentage sample is a "
-        "filter on a random number. A sample on one table of a join (which "
-        "SQL read as ASQL can hold) filters that table in a subquery, named "
-        "as the table is, so the rest of the query reads it as before. A "
-        "table written with its schema (`main.orders`) has no one name to "
-        "give the subquery unless it has an alias."
     ),
 )

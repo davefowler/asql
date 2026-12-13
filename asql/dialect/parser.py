@@ -914,10 +914,14 @@ class ASQLParser(Parser):
                 )
                 if misspelt is not None:
                     raise misspelt
-            if not self._curr or self._curr.token_type == TokenType.SEMICOLON:
-                # Where the statement ends before the text does, the token
-                # that ends it is the error (sqlglot reports it next), not
-                # what was read before it with that token unplaced.
+            if not self._curr or self._curr.token_type in (
+                TokenType.SEMICOLON,
+                TokenType.R_PAREN,
+            ):
+                # The statement ended where one ends: the text, a `;`, or the
+                # `)` of the body it is. Any other token that stops it is the
+                # error (sqlglot reports it next), not what was read before
+                # it with that token unplaced.
                 self._reject_aggregates_in_group_by(statement, first)
             staging.repoint_stage_references(statement, self.setting("schema"))
             if self._definitions:

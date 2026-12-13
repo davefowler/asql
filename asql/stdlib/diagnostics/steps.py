@@ -167,23 +167,3 @@ ORDER_READS_INPUT_COLUMN = plugin.diagnostic(
         "the table has such a column, and tells you which one it took."
     ),
 )
-
-RENAME_NAME_TAKEN = plugin.diagnostic(
-    "ERR-RENAME-NAME-TAKEN",
-    title="Two columns renamed to one name",
-    message=(
-        "`rename {old} as {new}` would give two columns named `{new}`: "
-        "another rename of the step gives that name too"
-    ),
-    fix="Rename one of them to another name than `{new}`.",
-    doc=(
-        "`rename a as c, b as c` returns every column, with `a` and `b` "
-        "both under the name `c`: a database either refuses it or returns "
-        "both, and nothing after it can say which `c` it means. Whether "
-        "two names are one is the target's rule for identifiers: `x` and "
-        '`X` are one column on DuckDB and on PostgreSQL, `"x"` and `"X"` '
-        "are two on PostgreSQL and Snowflake. A rename to a name that a column the "
-        "step keeps already has is not checked: the step does not look up "
-        "the columns of its rows."
-    ),
-)

@@ -401,3 +401,22 @@ def test_a_misspelt_step_after_an_aggregate_block_is_the_error() -> None:
     error = _error(query)
     assert error.code == "ERR-UNKNOWN-STEP"
     assert _column(error) == (1, query.index("wher") + 1)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "with x as (from orders group by sum(amount)) select * from x",
+        "from (from orders group by sum(amount))",
+        "from orders group by sum(amount);",
+        "from users where id in (from orders group by sum(amount) select id)",
+    ],
+)
+def test_an_aggregate_key_reads_the_same_wherever_its_query_stands(query: str) -> None:
+    """A body in parentheses ends at the `)`: a placed token, as the end of
+    the text is, and the body is judged as it is standing alone."""
+    alone = _error("from orders group by sum(amount)")
+    nested = _error(query)
+    assert nested.code == alone.code == "ERR-AGGREGATE-IN-GROUP-BY"
+    assert nested.diagnostic.message == alone.diagnostic.message
+    assert nested.diagnostic.fix == alone.diagnostic.fix

@@ -1962,8 +1962,6 @@ from users
 
 **Compiles to**: `SELECT * EXCEPT(id, name), id AS user_id, name AS user_name FROM users`
 
-Two renames of one step to the same name (`rename a as c, b as c`) are refused (`ERR-RENAME-NAME-TAKEN`): the result would have two columns of one name. Whether two names are one is the target's rule for identifiers: `x` and `X` are one column on DuckDB and PostgreSQL; quoted, they are two on PostgreSQL and Snowflake.
-
 #### `replace` - Replace Column Values
 
 Replace column values with new expressions:

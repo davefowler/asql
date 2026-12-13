@@ -7,9 +7,6 @@ feature behind: each has a code of its own, a message that names the ASQL
 feature and a fix that is ASQL the target compiles. Any other is
 `ERR-TARGET-UNSUPPORTED` with sqlglot's description.
 
-A step the target has no clause for and that can be written with what it
-has (`sample N%`) never gets here: `capabilities.py` rewrites it.
-
 sqlglot reports everything it could not write in one error, a description
 to a paragraph. One kind of refusal is reported under its code. Several
 kinds are all reported, under `ERR-TARGET-UNSUPPORTED`, each as ASQL
@@ -104,8 +101,8 @@ def _a_fill(nodes: list[exp.Expr]) -> dict[str, str] | None:
     """Every fill among the refused IGNORE NULLS, as the user wrote it, with
     the running count that numbers the rows each value fills (over the
     window's own partition and order, the order turned round for a fill
-    backward) and what takes the value of a run. None when none of them is
-    a fill."""
+    backward) and what takes the value of a run, within the window's own
+    partition. None when none of them is a fill."""
     fills: list[tuple[str, str, str]] = []
     for node in nodes:
         window = node.parent
@@ -131,7 +128,14 @@ def _a_fill(nodes: list[exp.Expr]) -> dict[str, str] | None:
             if origin is not None
             else f"{'first' if backward else 'last'}_value({value} ignore nulls)"
         )
-        fills.append((written, value, f"count({value}) over ({over})"))
+        runs = ", ".join([*partition, "{run}"])
+        fills.append(
+            (
+                written,
+                f"max({value}) over (partition by {runs})",
+                f"count({value}) over ({over})",
+            )
+        )
     if not fills:
         return None
     # One fill numbers its runs `run`; several, `run_1`, `run_2`.
@@ -143,8 +147,8 @@ def _a_fill(nodes: list[exp.Expr]) -> dict[str, str] | None:
         "written": " and ".join(f"`{written}`" for written, _, _ in fills),
         "runs": f"`extend {numbered}`",
         "taken": " and ".join(
-            f"`max({value}) over (partition by {name})` in place of `{written}`"
-            for (written, value, _), name in zip(fills, names, strict=True)
+            f"`{taken.format(run=name)}` in place of `{written}`"
+            for (written, taken, _), name in zip(fills, names, strict=True)
         ),
     }
 

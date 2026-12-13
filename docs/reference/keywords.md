@@ -106,7 +106,7 @@ from users
 
 | Keyword | Description | SQL Equivalent |
 |---------|-------------|----------------|
-| `sample` | Random sampling | `ORDER BY RANDOM() LIMIT` / `TABLESAMPLE`, or a filter on a random number where the target has none |
+| `sample` | Random sampling | `ORDER BY RANDOM() LIMIT` / `TABLESAMPLE` |
 | `except` | Exclude columns | `SELECT * EXCEPT(...)` |
 | `extend` | Add computed columns | `SELECT *, expr AS alias` |
 | `rename` | Rename columns | `col AS new_name` |

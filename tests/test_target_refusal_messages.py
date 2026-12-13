@@ -82,10 +82,8 @@ def test_the_casts_the_interval_message_shows_compile(
 
 
 def test_another_refusal_keeps_the_general_code() -> None:
-    # Not a step or function of ASQL's: a list literal, on a target with no arrays.
-    diagnostic = _refused("from orders select [1, 2] as xs", "mysql")
+    diagnostic = _refused("from orders sample 10%", "mysql")
     assert diagnostic.code == "ERR-TARGET-UNSUPPORTED"
-    assert "Arrays are not supported by MySQL" in diagnostic.message
 
 
 class TestSeveralRefusalsInOneQuery:
@@ -103,10 +101,7 @@ class TestSeveralRefusalsInOneQuery:
     @pytest.mark.parametrize(
         ("query", "also"),
         [
-            (
-                "from posts explode tags as tag select d + 7 days as due",
-                "`explode`",
-            ),
+            ("from orders select order_date + 7 days as due sample 10%", "TABLESAMPLE"),
             (
                 "from orders pivot sum(amount) by region values ('a', 'b') "
                 "select *, d + 7 days as due",
@@ -153,9 +148,6 @@ def test_the_join_the_explode_message_shows_compiles() -> None:
 @pytest.mark.parametrize(
     ("query", "target"),
     [
-        ("from orders sample 10%", "mysql"),
-        ("from orders sample 10%", "sqlite"),
-        ("from orders sample 10%", "redshift"),
         ("from prices order by day select fill_forward(price) as p", "postgres"),
         ("from posts explode tags as tag", "sqlite"),
     ],

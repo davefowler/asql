@@ -16,19 +16,12 @@ CASES: dict[str, dict[str, object]] = {
     },
     # sqlglot's generator, not an ASQL pass, refuses this one.
     "ERR-TARGET-UNSUPPORTED": {
-        "sql": "from orders select [1, 2] as xs",
+        "sql": "from orders sample 10%",
         "write": "mysql",
     },
     "ERR-TARGET-NO-FILL": {
         "sql": "from prices order by day select day, fill_forward(price) as p",
         "write": "postgres",
-    },
-    "ERR-TARGET-SAMPLE-NEEDS-ALIAS": {
-        "sql": (
-            "SELECT * FROM main.n TABLESAMPLE BERNOULLI (50 PERCENT) "
-            "JOIN kinds ON kinds.kind = main.n.kind"
-        ),
-        "write": "sqlite",
     },
     "ERR-TARGET-NO-EXPLODE": {
         "sql": "from posts explode tags as tag",

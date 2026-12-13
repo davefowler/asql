@@ -486,8 +486,13 @@ class TestADecoratorWithoutParentheses:
             before = {key: list(value) for key, value in _lists(plugin).items()}
             try:
                 returned = getattr(plugin, name)(hook)
-            except TypeError:
-                continue  # refused where it was written
+            except TypeError as refused:
+                # Refused where it was written, in the method's own words;
+                # another TypeError is a defect of the method.
+                if f"@plugin.{name}(" not in str(refused):
+                    raise
+                assert _lists(plugin) == before
+                continue
             assert returned is hook, f"@plugin.{name} bare returned {returned!r}"
             assert _lists(plugin) != before, f"@plugin.{name} bare registered nothing"
 

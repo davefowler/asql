@@ -2532,9 +2532,7 @@
   "bigquery": [
    "SELECT * FROM orders TABLESAMPLE BERNOULLI (10 PERCENT)"
   ],
-  "mysql": [
-   "SELECT * FROM orders WHERE RAND() * 100 < 10"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from orders\nsample 10%"
   ]
@@ -4148,9 +4146,7 @@
   "bigquery": [
    "SELECT * FROM t TABLESAMPLE (10 PERCENT)"
   ],
-  "mysql": [
-   "SELECT * FROM t WHERE RAND() * 100 < 10"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from t TABLESAMPLE SYSTEM (10 PERCENT)"
   ]
@@ -4168,9 +4164,7 @@
   "bigquery": [
    "SELECT * FROM t TABLESAMPLE BERNOULLI (10 PERCENT)"
   ],
-  "mysql": [
-   "SELECT * FROM t WHERE RAND() * 100 < 10"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from t\nsample 10%"
   ]
@@ -4188,9 +4182,7 @@
   "bigquery": [
    "SELECT * FROM t TABLESAMPLE SYSTEM (10 PERCENT)"
   ],
-  "mysql": [
-   "SELECT * FROM t WHERE RAND() * 100 < 10"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from t TABLESAMPLE SYSTEM (10 PERCENT)"
   ]
@@ -5622,9 +5614,7 @@
   "bigquery": [
    "/* sample N% returns roughly N percent of rows */ /* The exact count varies (it's probabilistic) */ SELECT * FROM orders TABLESAMPLE BERNOULLI (10 PERCENT)"
   ],
-  "mysql": [
-   "/* sample N% returns roughly N percent of rows */ /* The exact count varies (it's probabilistic) */ SELECT * FROM orders WHERE RAND() * 100 < 10"
-  ],
+  "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "/* sample N% returns roughly N percent of rows */ /* The exact count varies (it's probabilistic) */\nfrom orders\nsample 10%"
   ]

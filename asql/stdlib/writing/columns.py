@@ -87,7 +87,7 @@ EXTEND: Hooks = {
 Op = tuple[str, list[t.Any]]
 
 
-def column_ops(select: exp.Select) -> list[Op] | None:
+def _column_ops(select: exp.Select) -> list[Op] | None:
     """`* EXCLUDE (a)`, `* EXCLUDE (a), a AS b` or `* EXCLUDE (c), f(c) AS c`
     as the one `except`, `rename` or `replace` step it stands for (a list of
     one); None for any other projection, a mix of the three included.
@@ -142,12 +142,12 @@ def _bare_column(node: exp.Expr) -> bool:
 
 
 def _is_column_ops(stage: Stage, select: exp.Select) -> bool:
-    return column_ops(select) is not None
+    return _column_ops(select) is not None
 
 
 def _ops_print(stage: Stage, select: exp.Select, w: t.Any) -> list[str]:
     written = []
-    for kind, entries in column_ops(select) or []:
+    for kind, entries in _column_ops(select) or []:
         if kind == "except":
             items = [w.sql(column) for column in entries]
         elif kind == "rename":
@@ -166,7 +166,7 @@ def _ops_print(stage: Stage, select: exp.Select, w: t.Any) -> list[str]:
 def _ops_json(
     stage: Stage, select: exp.Select, g: t.Any
 ) -> list[dict[str, t.Any]] | None:
-    ops = column_ops(select) or []
+    ops = _column_ops(select) or []
     columns = [
         column for kind, entries in ops if kind == "except" for column in entries
     ]
