@@ -26,7 +26,10 @@ from asql.stdlib.rewrites import (
 from asql.stdlib.rewrites.alias_reuse import apply_alias_reuse
 from asql.stdlib.rewrites.auto_alias import apply_auto_aliasing
 from asql.stdlib.rewrites.auto_qualify import auto_qualify_columns
-from asql.stdlib.rewrites.column_operators import transform_column_operators_for_dialect
+from asql.stdlib.rewrites.column_operators import (
+    reject_rename_onto_existing,
+    transform_column_operators_for_dialect,
+)
 from asql.stdlib.rewrites.count_entity import resolve_count_entities
 from asql.stdlib.rewrites.date_units import (
     fill_default_week_start,
@@ -47,6 +50,7 @@ from asql.stdlib.rewrites.underscore_shorthands import (
     apply_since_until_underscore_shorthands,
 )
 from asql.stdlib.targets import (
+    capabilities,
     casts,
     date_diff,
     date_parts,
@@ -262,6 +266,20 @@ _compile(
     lambda ast, ctx: carried_order.hide_carried_helpers(ast, ctx),
     after=["carried_order", "alias_reuse", "arg_max", "spine"],
     before=["column_operators", "qualify_paging"],
+)
+# `rename a as b` beside a `b`: two columns of one name, on any target.
+# On the stages as written, before a pass adds an exclusion of its own.
+plugin.check(
+    "rename_name_taken", before=["carried_order_helpers", "without_native_clause"]
+)(lambda ast, ctx: reject_rename_onto_existing(ast, ctx.schema))
+# `unpivot` and `sample N%` for a target without the clause. Before
+# `column_operators`, which lists the columns of the `*` an unpivot leaves;
+# after the passes that move a SELECT into a chain of CTEs.
+_compile(
+    "without_native_clause",
+    lambda ast, ctx: capabilities.write_without_native(ast, ctx.target or ""),
+    after=["alias_reuse", "spine"],
+    before=["carried_order_helpers", "column_operators"],
 )
 _compile(
     "column_operators",

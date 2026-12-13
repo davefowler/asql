@@ -18,6 +18,38 @@ from asql.dialect.tokenizer import ASQLTokenizer
 _SQLGLOT_SETTINGS = ("version", "normalization_strategy")
 
 
+_C = t.TypeVar("_C")
+
+
+class RecentClasses(t.Generic[_C]):
+    """The dialect classes built for the plugin sets used most recently.
+
+    A class holds its registry and so its plugins; a server that builds a
+    plugin set per request would otherwise keep every one it ever saw. Past
+    `LIMIT` the set used longest ago is forgotten, and built again if it
+    comes back.
+    """
+
+    LIMIT = 32
+
+    def __init__(self) -> None:
+        self._classes: dict[tuple[t.Any, ...], _C] = {}
+
+    def __len__(self) -> int:
+        return len(self._classes)
+
+    def get(self, key: tuple[t.Any, ...]) -> _C | None:
+        found = self._classes.pop(key, None)
+        if found is not None:
+            self._classes[key] = found  # the most recent is last
+        return found
+
+    def put(self, key: tuple[t.Any, ...], built: _C) -> None:
+        self._classes[key] = built
+        while len(self._classes) > self.LIMIT:
+            del self._classes[next(iter(self._classes))]
+
+
 class ASQL(Dialect):
     """ASQL (Analytic SQL) dialect for SQLGlot.
 
@@ -81,7 +113,7 @@ class ASQL(Dialect):
     class Generator(ASQLGenerator):
         pass
 
-    _extended: t.ClassVar[dict[tuple[t.Any, ...], type[ASQL]]] = {}
+    _extended: t.ClassVar[RecentClasses[type[ASQL]]] = RecentClasses()
 
     @classmethod
     def with_plugins(cls, plugins: t.Sequence[Plugin]) -> type[ASQL]:
@@ -127,7 +159,7 @@ class ASQL(Dialect):
         extended().parser()._load_shared_definitions()
         # The key holds ids: the class keeps its registry, and so the
         # plugins, alive for as long as the entry is there.
-        cls._extended[key] = extended
+        cls._extended.put(key, extended)
         return extended
 
     @classmethod

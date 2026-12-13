@@ -241,7 +241,7 @@ from users
 
 ```asql-play
 from users
-  rename id as user_id
+  rename id as uid
 ```
 
 ### Replace Values

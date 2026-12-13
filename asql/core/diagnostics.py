@@ -209,19 +209,25 @@ class Diagnostic:
     fields: dict[str, t.Any] = field(default_factory=dict, compare=False)
     docs_url: str = ""
 
-    def render(self) -> str:
+    def render(self, excerpt: t.Sequence[str] = ()) -> str:
         """The text form, one diagnostic per block:
 
         warning[WARN-CODE]: what is wrong
           Fix: what to write
           At: line 3, column 9
+            from orders wher total > 5
+                        ^^^^
           Docs: https://...
+
+        `excerpt` is the lines shown under the position: the query's line
+        and the mark under the token, from who has the query text.
         """
         lines = [f"{self.level}[{self.code}]: {self.message}"]
         if self.fix:
             lines.append(f"  Fix: {self.fix}")
         if self.span:
             lines.append(f"  At: line {self.span.line}, column {self.span.column}")
+            lines.extend(f"    {line}" for line in excerpt)
         if self.docs_url:
             lines.append(f"  Docs: {self.docs_url}")
         return "\n".join(lines)

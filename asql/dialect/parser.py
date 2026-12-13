@@ -32,6 +32,7 @@ import re
 import typing as t
 
 from sqlglot import exp
+from sqlglot.errors import ParseError
 from sqlglot.parser import Parser
 from sqlglot.tokens import Token, TokenType
 
@@ -64,7 +65,7 @@ from asql.core.provenance import (
 from asql.core.settings import SettingError
 from asql.core.shapes import kept
 from asql.core.targets import building
-from asql.dialect import diagnostics as dx, language, staging
+from asql.dialect import diagnostics as dx, language, staging, step_words
 from asql.dialect.staging import (
     GROUP_STAGE,
     STASHED,
@@ -358,6 +359,12 @@ class ASQLParser(Parser):
         self._shared_definitions = self._load_shared_definitions()
         try:
             return self._parse_and_transform(raw_tokens, sql)
+        except ParseError as error:
+            # Where the parser stopped is often one token past the mistake.
+            misspelt = step_words.misspelt_step(self, error)
+            if misspelt is None:
+                raise
+            raise misspelt from error
         except RecursionError:
             # sqlglot parses, and the passes walk, on the Python stack.
             raise macros.nested_too_deeply() from None
@@ -846,7 +853,15 @@ class ASQLParser(Parser):
                 self._settings_written.append((len(self._definitions), written))
             self._reload_shared_definitions()
         elif statement is not None:
-            self._reject_aggregates_in_group_by(statement, first)
+            if isinstance(statement, (exp.Alias, exp.Column)):
+                # `form users`: a column named `form`, called `users`.
+                if step_words.nearest_step(self, first, among=["from"]):
+                    raise step_words.unknown_step(self, first, "from")
+            if not self._curr or self._curr.token_type == TokenType.SEMICOLON:
+                # Where the statement ends before the text does, the token
+                # that ends it is the error (sqlglot reports it next), not
+                # what was read before it with that token unplaced.
+                self._reject_aggregates_in_group_by(statement, first)
             staging.repoint_stage_references(statement, self.setting("schema"))
             if self._definitions:
                 statement.meta[DEFINITIONS_META] = list(self._definitions)

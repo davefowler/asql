@@ -309,3 +309,113 @@ TARGET_NO_TRY_CAST = plugin.diagnostic(
         "number the text starts with), so the compiler does not pick it."
     ),
 )
+
+TARGET_DATEDIFF_REPEATS_OPERAND = plugin.diagnostic(
+    "ERR-TARGET-DATEDIFF-REPEATS-OPERAND",
+    title="A month or year difference of a value that cannot be written twice",
+    message=(
+        "A difference in {unit}s on {target} evaluates each value more than "
+        "once, and `{written}` is {reason}"
+    ),
+    fix=(
+        "Compute it in an earlier step (`select ..., {written} as x`) and "
+        "take the difference of that column."
+    ),
+    doc=(
+        "The whole months or years between two values are, on most targets, "
+        "SQL that names each value several times. A subquery would run each "
+        "time, and a volatile call (`random()`, `uuid()`) would give a "
+        "different value each time, so the difference would be of values "
+        "that never existed together. A column computed in an earlier step "
+        "is one value."
+    ),
+)
+
+TARGET_DATEDIFF_TOO_DEEP = plugin.diagnostic(
+    "ERR-TARGET-DATEDIFF-TOO-DEEP",
+    title="Month or year differences nested more than two deep",
+    message=(
+        "Differences in months or years inside one another, {depth} deep: "
+        "on {target} each one writes its values several times, so the SQL "
+        "multiplies at every level"
+    ),
+    fix=(
+        "Compute the inner difference in an earlier step (`select ..., "
+        "datediff(end, start, month) as x`) and use that column."
+    ),
+    doc=(
+        "A month or year difference names each operand several times in the "
+        "SQL of most targets. One inside the operand of another is written "
+        "that many times over, and a third level again: the query grows "
+        "some sevenfold per level. Two levels compile; past that the inner "
+        "one has to be a column of an earlier step."
+    ),
+)
+
+TARGET_NO_FILL = plugin.diagnostic(
+    "ERR-TARGET-NO-FILL",
+    title="The target dialect cannot skip NULLs in a window",
+    message=(
+        "{target} has no IGNORE NULLS in a window function: `{function}` "
+        "cannot be compiled for it"
+    ),
+    fix=(
+        "Number the runs of rows that take one value in a step of their own, "
+        "then take each run's value: `extend count(price) over (order by "
+        "day) as run` and after it `select day, max(price) over (partition "
+        "by run) as price`. To fill backward, count in the other direction "
+        "(`over (order by -day)`)."
+    ),
+    doc=(
+        "`fill_forward(x)` is the last value of `x` that is not NULL, up to "
+        "the current row: `LAST_VALUE(x IGNORE NULLS)` over the rows so far, "
+        "and `fill_backward` is `FIRST_VALUE` over the rows that follow. "
+        "PostgreSQL, MySQL and SQLite have no IGNORE NULLS, and without it "
+        "the function returns the current row's own value, NULLs included. "
+        "The same result takes two steps there: a running `count(x)` goes up "
+        "by one at each value that is not NULL, so it numbers the runs a "
+        "value fills, and the one value of a run is its `max`. Partition "
+        "both windows alike to fill within groups."
+    ),
+)
+
+TARGET_NO_EXPLODE = plugin.diagnostic(
+    "ERR-TARGET-NO-EXPLODE",
+    title="The target dialect has no arrays to turn into rows",
+    message=(
+        "{target} has no array type and no UNNEST: `explode` cannot be compiled for it"
+    ),
+    fix=(
+        "Keep the elements as rows of a table of their own and join it: "
+        "`from posts & post_tags on post_tags.post_id = posts.id`."
+    ),
+    doc=(
+        "`explode tags as tag` gives one row per element of the array "
+        "`tags`, which is `UNNEST` (or `FLATTEN`, `EXPLODE`) on the "
+        "databases that have arrays. SQLite has none: a list there is text, "
+        "or JSON that only `json_each` reads, with other columns than an "
+        "unnested array has. Rows in a second table, joined, are the same "
+        "data on every dialect."
+    ),
+)
+
+RENAME_NAME_TAKEN = plugin.diagnostic(
+    "ERR-RENAME-NAME-TAKEN",
+    title="A column renamed to a name another column has",
+    message=(
+        "`rename {old} as {new}` would give two columns named `{new}`: "
+        "{relation} already has one"
+    ),
+    fix=(
+        "Leave the other one out first (`except {new} rename {old} as "
+        "{new}`), or rename to a name that is free."
+    ),
+    doc=(
+        "`rename a as b` returns every column, with `a` under the name `b`. "
+        "Where the rows already have a column `b`, the result has two of "
+        "that name: a database either refuses it or returns both, and "
+        "nothing after it can say which `b` it means. ASQL knows the "
+        "columns from the schema, or from the steps before when they name "
+        "them, and refuses on every target; without either it cannot tell."
+    ),
+)

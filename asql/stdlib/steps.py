@@ -864,7 +864,7 @@ plugin.step(
     writes=("projection",),
     trailing=True,
     doc="Rename columns and keep the rest: `rename old as new, ...`.",
-    example="from users rename id as user_id, name as full_name",
+    example="from users rename id as uid, name as full_name",
     **columns.RENAME,
 )(rename)
 plugin.step(

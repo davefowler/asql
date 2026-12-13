@@ -82,8 +82,10 @@ def test_the_casts_the_interval_message_shows_compile(
 
 
 def test_another_refusal_keeps_the_general_code() -> None:
-    diagnostic = _refused("from orders sample 10%", "mysql")
+    # Not a step or function of ASQL's: a list literal, on a target with no arrays.
+    diagnostic = _refused("from orders select [1, 2] as xs", "mysql")
     assert diagnostic.code == "ERR-TARGET-UNSUPPORTED"
+    assert "Arrays are not supported by MySQL" in diagnostic.message
 
 
 class TestSeveralRefusalsInOneQuery:
@@ -101,7 +103,10 @@ class TestSeveralRefusalsInOneQuery:
     @pytest.mark.parametrize(
         ("query", "also"),
         [
-            ("from orders select order_date + 7 days as due sample 10%", "TABLESAMPLE"),
+            (
+                "from posts explode tags as tag select d + 7 days as due",
+                "`explode`",
+            ),
             (
                 "from orders pivot sum(amount) by region values ('a', 'b') "
                 "select *, d + 7 days as due",
@@ -127,3 +132,60 @@ class TestSeveralRefusalsInOneQuery:
             "sqlite",
         )
         assert "case when" in diagnostic.message
+
+
+def test_explode_on_sqlite_names_the_step_and_what_to_write() -> None:
+    diagnostic = _refused("from posts explode tags as tag", "sqlite")
+    assert diagnostic.code == "ERR-TARGET-NO-EXPLODE"
+    assert "`explode`" in diagnostic.message
+    assert "Named columns" not in diagnostic.message
+    assert diagnostic.fix is not None
+    assert "`from posts & post_tags on post_tags.post_id = posts.id`" in diagnostic.fix
+
+
+def test_the_join_the_explode_message_shows_compiles() -> None:
+    (sql,) = asql.transpile(
+        "from posts & post_tags on post_tags.post_id = posts.id", write="sqlite"
+    )
+    assert "JOIN post_tags ON post_tags.post_id = posts.id" in sql
+
+
+@pytest.mark.parametrize(
+    ("query", "target"),
+    [
+        ("from monthly_metrics unpivot jan, feb into month, value", "postgres"),
+        ("from orders sample 10%", "mysql"),
+        ("from orders sample 10%", "sqlite"),
+        ("from orders sample 10%", "redshift"),
+        ("from prices order by day select fill_forward(price) as p", "postgres"),
+        ("from posts explode tags as tag", "sqlite"),
+    ],
+)
+def test_no_step_of_the_language_gets_the_generic_refusal(
+    query: str, target: str
+) -> None:
+    """Each compiles, or is refused under a code that names it."""
+    code, said = None, ""
+    try:
+        asql.transpile(query, write=target, schema=SCHEMA_FOR_STARS)
+    except ASQLDialectError as refused:
+        code, said = refused.code, str(refused)
+    assert code != "ERR-TARGET-UNSUPPORTED"
+    assert "Rewrite that part" not in said
+
+
+SCHEMA_FOR_STARS = {
+    "tables": {"monthly_metrics": {"columns": ["id", "jan", "feb"]}},
+}
+
+
+def test_two_refusals_are_both_said_as_asql_describes_them() -> None:
+    diagnostic = _refused(
+        "from sales pivot sum(amount) by region values ('east', 'west') "
+        "order by day select fill_forward(east) as e",
+        "postgres",
+    )
+    assert diagnostic.code == "ERR-TARGET-UNSUPPORTED"
+    assert "`pivot`" in diagnostic.message
+    assert "`fill_forward`" in diagnostic.message
+    assert "PIVOT unsupported" not in diagnostic.message

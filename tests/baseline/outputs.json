@@ -2532,7 +2532,9 @@
   "bigquery": [
    "SELECT * FROM orders TABLESAMPLE BERNOULLI (10 PERCENT)"
   ],
-  "mysql": "ERROR ASQLDialectError",
+  "mysql": [
+   "SELECT * FROM orders WHERE RAND() * 100 < 10"
+  ],
   "asql<-duckdb": [
    "from orders\nsample 10%"
   ]
@@ -4146,7 +4148,9 @@
   "bigquery": [
    "SELECT * FROM t TABLESAMPLE (10 PERCENT)"
   ],
-  "mysql": "ERROR ASQLDialectError",
+  "mysql": [
+   "SELECT * FROM t WHERE RAND() * 100 < 10"
+  ],
   "asql<-duckdb": [
    "from t TABLESAMPLE SYSTEM (10 PERCENT)"
   ]
@@ -4164,7 +4168,9 @@
   "bigquery": [
    "SELECT * FROM t TABLESAMPLE BERNOULLI (10 PERCENT)"
   ],
-  "mysql": "ERROR ASQLDialectError",
+  "mysql": [
+   "SELECT * FROM t WHERE RAND() * 100 < 10"
+  ],
   "asql<-duckdb": [
    "from t\nsample 10%"
   ]
@@ -4182,7 +4188,9 @@
   "bigquery": [
    "SELECT * FROM t TABLESAMPLE SYSTEM (10 PERCENT)"
   ],
-  "mysql": "ERROR ASQLDialectError",
+  "mysql": [
+   "SELECT * FROM t WHERE RAND() * 100 < 10"
+  ],
   "asql<-duckdb": [
    "from t TABLESAMPLE SYSTEM (10 PERCENT)"
   ]
@@ -5614,7 +5622,9 @@
   "bigquery": [
    "/* sample N% returns roughly N percent of rows */ /* The exact count varies (it's probabilistic) */ SELECT * FROM orders TABLESAMPLE BERNOULLI (10 PERCENT)"
   ],
-  "mysql": "ERROR ASQLDialectError",
+  "mysql": [
+   "/* sample N% returns roughly N percent of rows */ /* The exact count varies (it's probabilistic) */ SELECT * FROM orders WHERE RAND() * 100 < 10"
+  ],
   "asql<-duckdb": [
    "/* sample N% returns roughly N percent of rows */ /* The exact count varies (it's probabilistic) */\nfrom orders\nsample 10%"
   ]
@@ -5745,18 +5755,18 @@
  },
  "playground:column_operators:Rename Columns": {
   "duckdb": [
-   "/* rename changes column names */ /* Can rename multiple columns at once */ SELECT * EXCLUDE (id, name), id AS user_id, name AS full_name FROM users"
+   "/* rename changes column names */ /* Can rename multiple columns at once */ SELECT * EXCLUDE (id, name), id AS uid, name AS full_name FROM users"
   ],
   "postgres": "ERROR ASQLDialectError",
   "snowflake": [
-   "/* rename changes column names */ /* Can rename multiple columns at once */ SELECT * EXCLUDE (id, name), id AS user_id, name AS full_name FROM users"
+   "/* rename changes column names */ /* Can rename multiple columns at once */ SELECT * EXCLUDE (id, name), id AS uid, name AS full_name FROM users"
   ],
   "bigquery": [
-   "/* rename changes column names */ /* Can rename multiple columns at once */ SELECT * EXCEPT (id, name), id AS user_id, name AS full_name FROM users"
+   "/* rename changes column names */ /* Can rename multiple columns at once */ SELECT * EXCEPT (id, name), id AS uid, name AS full_name FROM users"
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "/* rename changes column names */ /* Can rename multiple columns at once */\nfrom users\nrename id as user_id, name as full_name"
+   "/* rename changes column names */ /* Can rename multiple columns at once */\nfrom users\nrename id as uid, name as full_name"
   ]
  },
  "playground:column_operators:Replace Column Values": {
@@ -7257,18 +7267,18 @@
  },
  "docs:dialect-limitations.md#1": {
   "duckdb": [
-   "WITH __tmp1 AS (SELECT * EXCLUDE (password_hash) FROM users), __tmp2 AS (SELECT * EXCLUDE (id), id AS user_id FROM __tmp1) SELECT * EXCLUDE (name), UPPER(name) AS name FROM __tmp2"
+   "WITH __tmp1 AS (SELECT * EXCLUDE (password_hash) FROM users), __tmp2 AS (SELECT * EXCLUDE (id), id AS uid FROM __tmp1) SELECT * EXCLUDE (name), UPPER(name) AS name FROM __tmp2"
   ],
   "postgres": "ERROR ASQLDialectError",
   "snowflake": [
-   "WITH __tmp1 AS (SELECT * EXCLUDE (password_hash) FROM users), __tmp2 AS (SELECT * EXCLUDE (id), id AS user_id FROM __tmp1) SELECT * EXCLUDE (name), UPPER(name) AS name FROM __tmp2"
+   "WITH __tmp1 AS (SELECT * EXCLUDE (password_hash) FROM users), __tmp2 AS (SELECT * EXCLUDE (id), id AS uid FROM __tmp1) SELECT * EXCLUDE (name), UPPER(name) AS name FROM __tmp2"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (SELECT * EXCEPT (password_hash) FROM users), __tmp2 AS (SELECT * EXCEPT (id), id AS user_id FROM __tmp1) SELECT * EXCEPT (name), UPPER(name) AS name FROM __tmp2"
+   "WITH __tmp1 AS (SELECT * EXCEPT (password_hash) FROM users), __tmp2 AS (SELECT * EXCEPT (id), id AS uid FROM __tmp1) SELECT * EXCEPT (name), UPPER(name) AS name FROM __tmp2"
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from users\nexcept password_hash stash as __tmp1\n\nfrom __tmp1\nrename id as user_id stash as __tmp2\n\nfrom __tmp2\nreplace name with UPPER(name)"
+   "from users\nexcept password_hash stash as __tmp1\n\nfrom __tmp1\nrename id as uid stash as __tmp2\n\nfrom __tmp2\nreplace name with UPPER(name)"
   ]
  },
  "docs:examples.md#1": {
@@ -8383,18 +8393,18 @@
  },
  "docs:index.md#12": {
   "duckdb": [
-   "SELECT * EXCLUDE (id), id AS user_id FROM users"
+   "SELECT * EXCLUDE (id), id AS uid FROM users"
   ],
   "postgres": "ERROR ASQLDialectError",
   "snowflake": [
-   "SELECT * EXCLUDE (id), id AS user_id FROM users"
+   "SELECT * EXCLUDE (id), id AS uid FROM users"
   ],
   "bigquery": [
-   "SELECT * EXCEPT (id), id AS user_id FROM users"
+   "SELECT * EXCEPT (id), id AS uid FROM users"
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from users\nrename id as user_id"
+   "from users\nrename id as uid"
   ]
  },
  "docs:index.md#13": {
@@ -8947,18 +8957,18 @@
  },
  "docs:reference/keywords.md#6": {
   "duckdb": [
-   "SELECT * EXCLUDE (id, name), id AS user_id, name AS full_name FROM users"
+   "SELECT * EXCLUDE (id, name), id AS uid, name AS full_name FROM users"
   ],
   "postgres": "ERROR ASQLDialectError",
   "snowflake": [
-   "SELECT * EXCLUDE (id, name), id AS user_id, name AS full_name FROM users"
+   "SELECT * EXCLUDE (id, name), id AS uid, name AS full_name FROM users"
   ],
   "bigquery": [
-   "SELECT * EXCEPT (id, name), id AS user_id, name AS full_name FROM users"
+   "SELECT * EXCEPT (id, name), id AS uid, name AS full_name FROM users"
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from users\nrename id as user_id, name as full_name"
+   "from users\nrename id as uid, name as full_name"
   ]
  },
  "docs:reference/keywords.md#7": {
@@ -10293,34 +10303,34 @@
  },
  "docs:syntax/pivot-unpivot.md#11": {
   "duckdb": [
-   "SELECT * EXCLUDE (id, name), id AS user_id, name AS user_name FROM users"
+   "SELECT * EXCLUDE (id, name), id AS uid, name AS user_name FROM users"
   ],
   "postgres": "ERROR ASQLDialectError",
   "snowflake": [
-   "SELECT * EXCLUDE (id, name), id AS user_id, name AS user_name FROM users"
+   "SELECT * EXCLUDE (id, name), id AS uid, name AS user_name FROM users"
   ],
   "bigquery": [
-   "SELECT * EXCEPT (id, name), id AS user_id, name AS user_name FROM users"
+   "SELECT * EXCEPT (id, name), id AS uid, name AS user_name FROM users"
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from users\nrename id as user_id, name as user_name"
+   "from users\nrename id as uid, name as user_name"
   ]
  },
  "docs:syntax/pivot-unpivot.md#12": {
   "duckdb": [
-   "WITH __tmp1 AS (SELECT * EXCLUDE (password_hash) FROM users), __tmp2 AS (SELECT * EXCLUDE (id), id AS user_id FROM __tmp1) SELECT * EXCLUDE (name), UPPER(name) AS name FROM __tmp2"
+   "WITH __tmp1 AS (SELECT * EXCLUDE (password_hash) FROM users), __tmp2 AS (SELECT * EXCLUDE (id), id AS uid FROM __tmp1) SELECT * EXCLUDE (name), UPPER(name) AS name FROM __tmp2"
   ],
   "postgres": "ERROR ASQLDialectError",
   "snowflake": [
-   "WITH __tmp1 AS (SELECT * EXCLUDE (password_hash) FROM users), __tmp2 AS (SELECT * EXCLUDE (id), id AS user_id FROM __tmp1) SELECT * EXCLUDE (name), UPPER(name) AS name FROM __tmp2"
+   "WITH __tmp1 AS (SELECT * EXCLUDE (password_hash) FROM users), __tmp2 AS (SELECT * EXCLUDE (id), id AS uid FROM __tmp1) SELECT * EXCLUDE (name), UPPER(name) AS name FROM __tmp2"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (SELECT * EXCEPT (password_hash) FROM users), __tmp2 AS (SELECT * EXCEPT (id), id AS user_id FROM __tmp1) SELECT * EXCEPT (name), UPPER(name) AS name FROM __tmp2"
+   "WITH __tmp1 AS (SELECT * EXCEPT (password_hash) FROM users), __tmp2 AS (SELECT * EXCEPT (id), id AS uid FROM __tmp1) SELECT * EXCEPT (name), UPPER(name) AS name FROM __tmp2"
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from users\nexcept password_hash stash as __tmp1\n\nfrom __tmp1\nrename id as user_id stash as __tmp2\n\nfrom __tmp2\nreplace name with UPPER(name)"
+   "from users\nexcept password_hash stash as __tmp1\n\nfrom __tmp1\nrename id as uid stash as __tmp2\n\nfrom __tmp2\nreplace name with UPPER(name)"
   ]
  },
  "docs:syntax/window-functions.md#1": {

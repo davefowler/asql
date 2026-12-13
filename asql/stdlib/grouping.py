@@ -65,6 +65,7 @@ def keys_and_block(
     """
     block = _block_start(p, query)
     if block is None:
+        _reject_after_block(p, query)
         _reject_unclosed(p, after)
         keys = expression_list(p, after)
         return keys, None
@@ -110,6 +111,13 @@ def _reject_unclosed(p: ASQLParser, after: str) -> None:
 
 
 _WORD = (TokenType.VAR, TokenType.IDENTIFIER)
+# What a key can end with, other than a word.
+_ENDS_KEY = (
+    TokenType.R_PAREN,
+    TokenType.R_BRACKET,
+    TokenType.NUMBER,
+    TokenType.STRING,
+)
 
 
 def _source_names(query: exp.Select) -> set[str]:
@@ -136,54 +144,113 @@ def _qualifier(p: ASQLParser, name: int) -> list[str]:
 def _block_start(p: ASQLParser, query: exp.Select) -> int | None:
     """Index of the `(` that opens the step's aggregate block, or None.
 
-    The block is the parenthesized group that ends the step. `name (...)` at
-    the end is ambiguous: `month(created_at)` is a key, `region (sum(x) as
-    s)` a key and a block. A quoted name, an alias or a column of a source
-    of the query (`t.region`) is never a function; otherwise the contents
-    decide (`_looks_like_aggregate_block_at`), so `util.clean(region)` is a
-    call to a qualified function and `x.region (sum(v))` a key and a block.
+    The block is the parenthesized group that ends the step, where the step
+    ends at the next step word or, after a `)`, at a join operator (`... (
+    sum(x) as s ) & regions`). `_opens_block` says whether the group is a
+    block or the arguments of a call.
     """
     tokens = p._tokens
-    end = p.step_end()
-    last = end - 1
-    if last <= p._index or tokens[last].token_type != TokenType.R_PAREN:
+    for end in dict.fromkeys((p.step_end(), p.step_end(stop_at_join=True))):
+        last = end - 1
+        if last <= p._index or tokens[last].token_type != TokenType.R_PAREN:
+            continue
+        start = _opening(p, last)
+        if start is not None and _opens_block(p, query, start, last):
+            return start
         return None
+    return None
+
+
+def _opening(p: ASQLParser, last: int) -> int | None:
+    """The index of the `(` the `)` at `last` closes, within the step."""
     depth, start = 0, last
     while start >= p._index:
-        kind = tokens[start].token_type
+        kind = p._tokens[start].token_type
         depth += (kind == TokenType.R_PAREN) - (kind == TokenType.L_PAREN)
         if depth == 0:
-            break
+            return start
         start -= 1
-    else:
-        return None
+    return None
+
+
+def _opens_block(
+    p: ASQLParser, query: exp.Select, start: int, last: int, strict: bool = False
+) -> bool:
+    """Whether the parentheses from `start` to `last` are an aggregate block.
+
+    `name (...)` is ambiguous: `month(created_at)` is a key, `region (sum(x)
+    as s)` a key and a block. A quoted name, an alias or a column of a
+    source of the query (`t.region`) is never a function; otherwise the
+    contents decide, so `util.clean(region)` is a call to a qualified
+    function and `x.region (sum(v))` a key and a block. A function with
+    argument syntax of its own (`cast(a as int)`) has an `as` that names
+    nothing, so there the contents are read and not scanned.
+
+    `strict` is for parentheses that do not end the step: a block only if
+    their contents read as aggregates, which no call's arguments do.
+    """
+    tokens = p._tokens
     if start == p._index:
-        return start  # a block with no keys; the caller reports it
+        return not strict  # a block with no keys; the caller reports it
+    if strict and not _reads_as_aggregates(p, start, last):
+        return False
     before = tokens[start - 1]
     word = before.token_type in _WORD or (
         before.text.replace("_", "").isalnum()
         and not before.text[0].isdigit()
         and before.token_type not in (TokenType.STRING, TokenType.NUMBER)
     )
+    if strict and not word and before.token_type not in _ENDS_KEY:
+        return False  # `a, (count(*) > 1) as y`: a key in parentheses
     if not word or before.token_type == TokenType.IDENTIFIER:
-        return start
+        return True
     if start - 2 >= p._index and tokens[start - 2].token_type == TokenType.ALIAS:
-        return start  # `... as cohort (`: a name, not a function
+        return True  # `... as cohort (`: a name, not a function
     qualifier = _qualifier(p, start - 1)
     if qualifier and not _source_names(query).isdisjoint(qualifier):
-        return start  # `t.region (`: a column of `t`, not a function
+        return True  # `t.region (`: a column of `t`, not a function
     name = before.text.upper()
     # A qualified function is the user's own: none of ours has a dot.
     known_function = not qualifier and (
         name in p.FUNCTION_PARSERS or name in p.FUNCTIONS
     )
     if tokens[start + 1].token_type == TokenType.R_PAREN:
-        return None if known_function else start  # `now()` / `region ()`
+        return not known_function  # `now()` / `region ()`
+    if not qualifier and name in p.FUNCTION_PARSERS:
+        return _reads_as_aggregates(p, start, last)
     if _looks_like_aggregate_block_at(p, start, allow_unaliased=not known_function):
-        return start
-    if not known_function and _reads_as_aggregates(p, start, last):
-        return start
-    return None
+        return True
+    return not known_function and _reads_as_aggregates(p, start, last)
+
+
+def _reject_after_block(p: ASQLParser, query: exp.Select) -> None:
+    """An aggregate block with something after it that starts no step:
+    `status (sum(amount) as total) wher total > 5`. The step does not end
+    at the block, which would so be read as a call to its last key, and the
+    error would be about the block. It is the token after it."""
+    tokens, end = p._tokens, p.step_end()
+    index = p._index
+    while index < end:
+        if tokens[index].token_type == TokenType.L_PAREN:
+            depth, last = 0, index
+            while last < end:
+                kind = tokens[last].token_type
+                depth += (kind == TokenType.L_PAREN) - (kind == TokenType.R_PAREN)
+                if depth == 0:
+                    break
+                last += 1
+            else:
+                return  # never closed: `_reject_unclosed` says so
+            if last + 1 < end and _opens_block(p, query, index, last, strict=True):
+                stray = tokens[last + 1]
+                p.raise_coded(
+                    dx.UNEXPECTED_TOKEN,
+                    token=stray,
+                    found=repr(stray.text),
+                    expected="the next pipeline step after the aggregate block",
+                )
+            index = last
+        index += 1
 
 
 def _reads_as_aggregates(p: ASQLParser, start: int, last: int) -> bool:

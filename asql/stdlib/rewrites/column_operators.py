@@ -9,6 +9,8 @@ expand `*` into an explicit column list instead.
 
 from __future__ import annotations
 
+import typing as t
+
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.optimizer.qualify_columns import qualify_columns
@@ -17,11 +19,13 @@ from asql.config import CompileSettings
 from asql.dialect import staging
 from asql.dialect.staging import CARRIED_HELPERS, read_by
 from asql.dialect_features import supports_column_exclude
-from asql.errors import ASQLDialectError
+from asql.errors import ASQLCompilationError, ASQLDialectError
 from asql.stdlib.diagnostics.targets import (
+    RENAME_NAME_TAKEN,
     TARGET_ORDER_KEY_NEEDS_SCHEMA,
     TARGET_STAR_NEEDS_SCHEMA,
 )
+from asql.stdlib.targets.capabilities import STAR_REASON_META
 from asql.stdlib.targets.sqlglot_schema_adapter import to_sqlglot_schema
 
 COLUMN_OPERATORS_REQUIRE = "Column operators ('except', 'rename', 'replace') require"
@@ -59,6 +63,41 @@ def _one_exclusion_per_column(stmt: exp.Expr, dialect: str) -> None:
                 kept.append(column)
         if len(kept) < len(excluded):
             star.set("except_", kept)
+
+
+def reject_rename_onto_existing(stmt: exp.Expr, schema: t.Any) -> None:
+    """Refuse `rename a as b` where the rows it reads already have a `b`:
+    the result would have two columns of that name. Asked where the columns
+    are known, from `schema` or from a step that names them."""
+    for star in stmt.find_all(exp.Star):
+        excluded = star.args.get("except_")
+        projection = star.parent if isinstance(star.parent, exp.Column) else star
+        select = projection.parent
+        if not excluded or not isinstance(select, exp.Select):
+            continue
+        table = projection.args.get("table")
+        relation = staging.relation_of(select, table.name if table else None)
+        if relation is None:
+            continue
+        names = staging.relation_identifiers(select, relation, schema)
+        if names is None:
+            continue
+        kept = {name.name.lower() for name in names} - {
+            each.name.lower() for each in excluded
+        }
+        for other in select.expressions:
+            if isinstance(other, exp.Alias) and other.alias.lower() in kept:
+                stage = staging.find_stage(select, relation.name)
+                raise ASQLCompilationError.from_code(
+                    RENAME_NAME_TAKEN,
+                    old=other.this.sql(dialect="asql"),
+                    new=other.alias,
+                    relation=(
+                        "the step before it"
+                        if stage is not None or isinstance(relation, exp.Subquery)
+                        else f"`{relation.name}`"
+                    ),
+                )
 
 
 def transform_column_operators_for_dialect(
@@ -105,8 +144,17 @@ def transform_column_operators_for_dialect(
             raise ASQLDialectError.from_code(
                 TARGET_ORDER_KEY_NEEDS_SCHEMA, target=dialect, key=keys
             )
+        # A `*` a target rewrite left to be listed says why itself.
+        what = next(
+            (
+                star.meta[STAR_REASON_META]
+                for star in stmt.find_all(exp.Star)
+                if star.meta.get(STAR_REASON_META)
+            ),
+            COLUMN_OPERATORS_REQUIRE,
+        )
         raise ASQLDialectError.from_code(
-            TARGET_STAR_NEEDS_SCHEMA, target=dialect, what=COLUMN_OPERATORS_REQUIRE
+            TARGET_STAR_NEEDS_SCHEMA, target=dialect, what=what
         )
 
     sqlglot_schema = to_sqlglot_schema(schema, dialect=dialect)

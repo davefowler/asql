@@ -158,17 +158,33 @@ This takes the columns `jan`, `feb`, `mar`, `apr` and creates two columns: `mont
 
 ### How It Works
 
-Unpivot compiles to a UNION ALL query:
+Where the database has `UNPIVOT` (DuckDB, BigQuery, Snowflake, Redshift, Spark, Databricks, SQL Server, Oracle), that is what it compiles to:
 
 ```sql
-SELECT *, 'jan' AS month, jan AS value FROM monthly_metrics
-UNION ALL
-SELECT *, 'feb' AS month, feb AS value FROM monthly_metrics
-UNION ALL
-SELECT *, 'mar' AS month, mar AS value FROM monthly_metrics
-UNION ALL
-SELECT *, 'apr' AS month, apr AS value FROM monthly_metrics
+SELECT * FROM monthly_metrics UNPIVOT(value FOR month IN (jan, feb, mar, apr))
 ```
+
+PostgreSQL, MySQL, SQLite, ClickHouse and Trino have no such clause. There the table is joined with the list of names, and a `CASE` picks each name's value. For `unpivot jan, feb into month, value select id, month, value`:
+
+```sql
+SELECT id, month, value
+FROM (
+  SELECT *
+  FROM (
+    SELECT monthly_metrics.*, _unpivot.month AS month,
+      CASE _unpivot.month WHEN 'jan' THEN monthly_metrics.jan WHEN 'feb' THEN monthly_metrics.feb END AS value
+    FROM monthly_metrics
+    CROSS JOIN (SELECT 'jan' AS month UNION ALL SELECT 'feb') AS _unpivot
+  ) AS monthly_metrics
+  WHERE NOT value IS NULL
+) AS monthly_metrics
+```
+
+The rows are the same either way:
+
+- A value that is NULL gives no row. `UNPIVOT` drops it, and so does the join.
+- The result has the columns that were not unpivoted, then the name column, then the value column.
+- On PostgreSQL, MySQL and SQLite, which cannot write `*` less some columns, `unpivot` followed by `*` needs the schema to list the remaining columns (`ERR-TARGET-STAR-NEEDS-SCHEMA`). A `select` that names the columns, as above, needs none.
 
 ### Example: Quarterly Data
 
@@ -255,6 +271,7 @@ from posts
 | Snowflake | `CROSS JOIN LATERAL FLATTEN(INPUT => tags) AS tag` |
 | PostgreSQL | `CROSS JOIN LATERAL unnest(tags) AS tag` |
 | DuckDB | `CROSS JOIN UNNEST(tags) AS t(tag)` |
+| SQLite | refused (`ERR-TARGET-NO-EXPLODE`): no arrays; keep the elements in a table of their own and join it |
 
 ### Use Cases
 
@@ -299,13 +316,13 @@ Rename columns inline:
 
 ```asql-play
 from users
-  rename id as user_id, name as user_name
+  rename id as uid, name as user_name
 ```
 
 **Compiles to:**
 
 ```sql
-SELECT * EXCEPT(id, name), id AS user_id, name AS user_name FROM users
+SELECT * EXCEPT(id, name), id AS uid, name AS user_name FROM users
 ```
 
 ### `replace` — Replace Column Values
@@ -332,7 +349,7 @@ SELECT * EXCEPT(name, email), upper(name) AS name, lower(email) AS email FROM us
 ```asql-play
 from users
   except password_hash
-  rename id as user_id
+  rename id as uid
   replace name with upper(name)
 ```
 
@@ -355,7 +372,7 @@ For PostgreSQL, MySQL, and SQLite, you need to list columns explicitly.
 | Unpivot (columns → rows) | `unpivot cols into name, value` | `unpivot jan, feb, mar into month, value` |
 | Explode (array → rows) | `explode array_col as alias` | `explode tags as tag` |
 | Exclude columns | `except col1, col2` | `except password_hash` |
-| Rename columns | `rename old as new` | `rename id as user_id` |
+| Rename columns | `rename old as new` | `rename id as uid` |
 | Replace values | `replace col with expr` | `replace name with upper(name)` |
 
 ## Next Steps

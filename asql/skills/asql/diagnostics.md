@@ -125,6 +125,20 @@ A date truncation compared with a number. In ASQL `month(created_at)` is the fir
 - Message: {unit}({column}) truncates to the start of the {unit} (a date), so it cannot be compared with the number {number}
 - Fix: Use extract({unit} from {column}) for the {unit} number, or compare {column} against a date range.
 
+### ERR-DATEDIFF-NO-UNIT
+
+A three-argument date difference that names no unit. A `datediff` with three arguments has two values and a unit. A bare word is the unit by its full name or plural (`day`, `months`); any other bare word is a column, also one that abbreviates a unit: `datediff(a, b, c)` is not a difference in centuries and `datediff(x, y, d)` not one in days, because tables do have columns called `c` and `d`. A string is a unit in any spelling the databases use (`'d'`, `'dd'`, `'days'`). `datediff(end, start)` with no unit is days.
+
+- Message: `{written}` names no unit{abbreviation}
+- Fix: Write the unit last (`datediff(end, start, day)`) or first (`datediff('day', start, end)`): second, minute, hour, day, week, month or year for the whole units elapsed; quarter, decade, century, millennium, millisecond, microsecond and nanosecond are left to the database.
+
+### ERR-DATEDIFF-TWO-UNITS
+
+A date difference whose first and last arguments both name a unit. `datediff` takes its unit last (`datediff(end, start, day)`) or first, as DuckDB and Snowflake write it (`datediff('day', start, end)`). With columns named `day` and `quarter`, `datediff(day, a, quarter)` could be either, and the two readings give different numbers. A string is always the unit and a qualified name always a column.
+
+- Message: `{written}` is ambiguous: both `{first}` and `{last}` name a unit
+- Fix: Write the unit as a string, last (`datediff(end, start, 'day')`) or first (`datediff('day', start, end)`), and qualify a column that is named like a unit with its table (`t.day`).
+
 ### ERR-DEF-EXPANSION-LIMIT
 
 Definitions that expand to more than the limit. A definition is expanded in place where it is used. One that uses another several times is that many times its size, and a few levels of that make a query too large to compile in reasonable time. What the definitions of one statement expand to is counted, and the statement is refused past the limit. The limit is a setting of the caller's, not of the query: a `SET` cannot raise it.
@@ -526,6 +540,13 @@ An attribute is read through a relationship keyed by a predicate. ASQL reads `re
 - Message: Relationship "{relationship}" on model "{model}" uses a predicate key; only equality-map keys can be traversed
 - Fix: Declare the key as a mapping of the entity's key fields to columns of "{model}", or join the model that has the attribute explicitly.
 
+### ERR-RENAME-NAME-TAKEN
+
+A column renamed to a name another column has. `rename a as b` returns every column, with `a` under the name `b`. Where the rows already have a column `b`, the result has two of that name: a database either refuses it or returns both, and nothing after it can say which `b` it means. ASQL knows the columns from the schema, or from the steps before when they name them, and refuses on every target; without either it cannot tell.
+
+- Message: `rename {old} as {new}` would give two columns named `{new}`: {relation} already has one
+- Fix: Leave the other one out first (`except {new} rename {old} as {new}`), or rename to a name that is free.
+
 ### ERR-ROLLING-WINDOW-SIZE
 
 A rolling function's window size is not a positive whole number. `rolling_avg(amount, 7)` averages the current row and the six before it. The size becomes part of the window frame, which SQL only accepts as a literal count of rows: not a column, an expression, zero or a fraction.
@@ -701,6 +722,20 @@ Month or year arithmetic on a value of unknown type on BigQuery. BigQuery adds a
 - Message: Can't compile month/year arithmetic on BigQuery for `{operand}`: its type is unknown, and BigQuery handles TIMESTAMP and DATE differently
 - Fix: Declare the column's type in the schema, or cast it (`{operand}::DATE`, `{operand}::TIMESTAMP`).
 
+### ERR-TARGET-DATEDIFF-REPEATS-OPERAND
+
+A month or year difference of a value that cannot be written twice. The whole months or years between two values are, on most targets, SQL that names each value several times. A subquery would run each time, and a volatile call (`random()`, `uuid()`) would give a different value each time, so the difference would be of values that never existed together. A column computed in an earlier step is one value.
+
+- Message: A difference in {unit}s on {target} evaluates each value more than once, and `{written}` is {reason}
+- Fix: Compute it in an earlier step (`select ..., {written} as x`) and take the difference of that column.
+
+### ERR-TARGET-DATEDIFF-TOO-DEEP
+
+Month or year differences nested more than two deep. A month or year difference names each operand several times in the SQL of most targets. One inside the operand of another is written that many times over, and a third level again: the query grows some sevenfold per level. Two levels compile; past that the inner one has to be a column of an earlier step.
+
+- Message: Differences in months or years inside one another, {depth} deep: on {target} each one writes its values several times, so the SQL multiplies at every level
+- Fix: Compute the inner difference in an earlier step (`select ..., datediff(end, start, month) as x`) and use that column.
+
 ### ERR-TARGET-DISTINCT-ON-ORDER
 
 A `distinct on` sorted by a key PostgreSQL cannot sort by again. PostgreSQL wants the `DISTINCT ON` expressions to lead the `ORDER BY`: `order by x distinct on (g)` is sorted by `g, x` there, which keeps the same row for each `g`, and a `SELECT` around it sorts the rows by `x`. That `SELECT` reads `x` from the rows by its name. Under a `*` whose columns are not known, a name that a named column of the rows has too (an alias that shadows the key), or a column of one table of a join, could be another column, and ASQL stops.
@@ -735,6 +770,20 @@ The target dialect cannot generate a date spine. `spine by month(created_at)` bu
 
 - Message: A date spine needs a series generator, which {target} does not have
 - Fix: Join a calendar table instead, or spine a column whose values exist in the data (`spine by region`).
+
+### ERR-TARGET-NO-EXPLODE
+
+The target dialect has no arrays to turn into rows. `explode tags as tag` gives one row per element of the array `tags`, which is `UNNEST` (or `FLATTEN`, `EXPLODE`) on the databases that have arrays. SQLite has none: a list there is text, or JSON that only `json_each` reads, with other columns than an unnested array has. Rows in a second table, joined, are the same data on every dialect.
+
+- Message: {target} has no array type and no UNNEST: `explode` cannot be compiled for it
+- Fix: Keep the elements as rows of a table of their own and join it: `from posts & post_tags on post_tags.post_id = posts.id`.
+
+### ERR-TARGET-NO-FILL
+
+The target dialect cannot skip NULLs in a window. `fill_forward(x)` is the last value of `x` that is not NULL, up to the current row: `LAST_VALUE(x IGNORE NULLS)` over the rows so far, and `fill_backward` is `FIRST_VALUE` over the rows that follow. PostgreSQL, MySQL and SQLite have no IGNORE NULLS, and without it the function returns the current row's own value, NULLs included. The same result takes two steps there: a running `count(x)` goes up by one at each value that is not NULL, so it numbers the runs a value fills, and the one value of a run is its `max`. Partition both windows alike to fill within groups.
+
+- Message: {target} has no IGNORE NULLS in a window function: `{function}` cannot be compiled for it
+- Fix: Number the runs of rows that take one value in a step of their own, then take each run's value: `extend count(price) over (order by day) as run` and after it `select day, max(price) over (partition by run) as price`. To fill backward, count in the other direction (`over (order by -day)`).
 
 ### ERR-TARGET-NO-PIVOT
 
@@ -826,6 +875,13 @@ SET names a setting ASQL does not have. `SET name = value;` before a query sets 
 
 - Message: Unknown setting '{setting}'
 - Fix: Use the name of an ASQL setting (see the settings reference). `SET` changes how ASQL compiles the statements after it; a database session setting belongs in the session, not in the query.
+
+### ERR-UNKNOWN-STEP
+
+A word where a pipeline step was expected. A query is `from` and a list of steps, each starting with its word: `where`, `select`, `group by`, `order by`, `limit`. A word that is none of them is read as a name where a name can stand (`from users wher` names the table `wher`), and the query stops making sense at the next token (`age`, in `from users wher age > 30`). Where such a word is one or two letters from a step word, the error is at the word and names that step. The step words are those of the language as it is loaded, a plugin's included.
+
+- Message: `{word}` is not a pipeline step; `{step}` is
+- Fix: Write `{step}` in place of `{word}`.
 
 ### ERR-WINDOW-NEEDS-ORDER
 

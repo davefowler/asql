@@ -3,10 +3,33 @@
 from __future__ import annotations
 
 CASES: dict[str, dict[str, object]] = {
+    "ERR-TARGET-DATEDIFF-REPEATS-OPERAND": {
+        "sql": "from t select datediff(e + random(), s, month) as n",
+        "write": "duckdb",
+    },
+    "ERR-TARGET-DATEDIFF-TOO-DEEP": {
+        "sql": (
+            "from t select datediff(e, datediff(e, datediff(e, s, year) > 1 "
+            "? s : f, month) > 1 ? s : f, month) as n"
+        ),
+        "write": "duckdb",
+    },
     # sqlglot's generator, not an ASQL pass, refuses this one.
     "ERR-TARGET-UNSUPPORTED": {
-        "sql": "from orders sample 10%",
+        "sql": "from orders select [1, 2] as xs",
         "write": "mysql",
+    },
+    "ERR-TARGET-NO-FILL": {
+        "sql": "from prices order by day select day, fill_forward(price) as p",
+        "write": "postgres",
+    },
+    "ERR-TARGET-NO-EXPLODE": {
+        "sql": "from posts explode tags as tag",
+        "write": "sqlite",
+    },
+    "ERR-RENAME-NAME-TAKEN": {
+        "sql": "from users rename id as user_id",
+        "schema": {"tables": {"users": {"columns": ["id", "user_id"]}}},
     },
     # Two of its refusals that ASQL says more about.
     "ERR-TARGET-NO-PIVOT": {

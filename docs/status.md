@@ -114,7 +114,7 @@ These features are documented as future/planned work in `docs/spec_future.md` (o
 
 ### Column Operators (Section 13.1) ✅
 - `except email, phone` - exclude columns ✅
-- `rename id as user_id` - rename columns ✅
+- `rename id as uid` - rename columns ✅
 - `replace name with upper(name)` - replace column values ✅
 - Column override via `select *, expr as col` ✅
 

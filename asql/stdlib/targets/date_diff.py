@@ -26,6 +26,10 @@ from sqlglot import exp
 
 from asql import date_differences
 from asql.errors import ASQLDialectError
+from asql.stdlib.diagnostics.targets import (
+    TARGET_DATEDIFF_REPEATS_OPERAND,
+    TARGET_DATEDIFF_TOO_DEEP,
+)
 
 ELAPSED_SECONDS = {
     "SECOND": 1,
@@ -383,23 +387,20 @@ def _check_repeatable(unit: str, target: str, *operands: exp.Expr) -> int:
         reason = _why_not_repeatable(operand)
         written = operand.sql(dialect="asql")
         if reason is not None:
-            raise ASQLDialectError(
-                f"A difference in {unit.lower()}s on {target} evaluates each "
-                f"value more than once, and `{written}` is {reason}. Compute "
-                f"it in an earlier step (`select ..., {written} as x`) and "
-                "take the difference of that column."
+            raise ASQLDialectError.from_code(
+                TARGET_DATEDIFF_REPEATS_OPERAND,
+                unit=unit.lower(),
+                target=target,
+                written=written,
+                reason=reason,
             )
         inner = max(
             (node.meta.get(_DEPTH_META, 0) for node in operand.walk()), default=0
         )
         depth = max(depth, inner + 1)
     if depth > _MAX_DEPTH:
-        raise ASQLDialectError(
-            f"Differences in months or years inside one another, "
-            f"{depth} deep: on {target} each one writes its values several "
-            "times, so the SQL multiplies at every level. Compute the inner "
-            "difference in an earlier step (`select ..., datediff(end, start, "
-            "month) as x`) and use that column."
+        raise ASQLDialectError.from_code(
+            TARGET_DATEDIFF_TOO_DEEP, depth=depth, target=target
         )
     return depth
 

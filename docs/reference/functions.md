@@ -638,6 +638,16 @@ from forecasts
 
 Compiles to: `FIRST_VALUE(col) IGNORE NULLS OVER (ROWS CURRENT ROW TO UNBOUNDED FOLLOWING)`
 
+PostgreSQL, MySQL and SQLite have no `IGNORE NULLS`; `fill_forward` and `fill_backward` are refused there (`ERR-TARGET-NO-FILL`). The same result takes two steps on those targets: a running count numbers the runs of rows that take one value, and each run's value is its maximum.
+
+```asql
+from daily_prices
+  extend count(price) over (order by date) as run
+  select date, max(price) over (partition by run) as price
+```
+
+To fill backward, count in the other direction (`over (order by -date)`); to fill within groups, partition both windows alike.
+
 ---
 
 ## Special Functions

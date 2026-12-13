@@ -106,13 +106,13 @@ from users
 
 | Keyword | Description | SQL Equivalent |
 |---------|-------------|----------------|
-| `sample` | Random sampling | `ORDER BY RANDOM() LIMIT` / `TABLESAMPLE` |
+| `sample` | Random sampling | `ORDER BY RANDOM() LIMIT` / `TABLESAMPLE`, or a filter on a random number where the target has none |
 | `except` | Exclude columns | `SELECT * EXCEPT(...)` |
 | `extend` | Add computed columns | `SELECT *, expr AS alias` |
 | `rename` | Rename columns | `col AS new_name` |
 | `replace` | Replace column values | `expression AS col` |
 | `pivot` | Rows to columns | `CASE WHEN ... GROUP BY` |
-| `unpivot` | Columns to rows | `UNION ALL` |
+| `unpivot` | Columns to rows | `UNPIVOT`, or a join with the names where the target has none |
 | `explode` | Array to rows | `CROSS JOIN UNNEST` |
 | `deduplicate` | Remove duplicate rows | `ROW_NUMBER() + WHERE rn = 1` |
 
@@ -131,7 +131,7 @@ Rename columns inline:
 
 ```asql-play
 from users
-  rename id as user_id, name as full_name
+  rename id as uid, name as full_name
 ```
 
 ### replace

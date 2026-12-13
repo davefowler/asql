@@ -446,6 +446,7 @@ class TestRepeatedOperands:
     ) -> None:
         with pytest.raises(ASQLDialectError) as raised:
             _compile(f"datediff({operand}, s, month)", write)
+        assert raised.value.code == "ERR-TARGET-DATEDIFF-REPEATS-OPERAND"
         message = str(raised.value)
         assert f"A difference in months on {write}" in message
         assert reason in message
@@ -559,10 +560,10 @@ class TestWhichArgumentIsTheUnit:
             # One-letter names are columns: `s` and `d` here are not units.
             ("datediff(d, s, day)", "datediff(t.d, t.s, 'day')"),
             ("datediff(day, s, d)", "datediff(t.d, t.s, 'day')"),
-            # Last, where ASQL puts the unit, an abbreviation is one too.
-            ("datediff(e, s, d)", "datediff(e, s, 'day')"),
-            ("datediff(e, s, hh)", "datediff(e, s, 'hour')"),
-            ("datediff(d, s, d)", "datediff(t.d, t.s, 'day')"),
+            # An abbreviation is a unit as a string, in either place.
+            ("datediff(e, s, 'd')", "datediff(e, s, 'day')"),
+            ("datediff(e, s, 'hh')", "datediff(e, s, 'hour')"),
+            ("datediff(d, s, 'd')", "datediff(t.d, t.s, 'day')"),
         ],
     )
     def test_reads_as(self, written: str, same_as: str) -> None:
@@ -588,6 +589,7 @@ class TestWhichArgumentIsTheUnit:
     def test_two_units_are_ambiguous(self, written: str) -> None:
         with pytest.raises(ASQLCompilationError, match="is ambiguous") as raised:
             _compile(written, "duckdb")
+        assert raised.value.code == "ERR-DATEDIFF-TWO-UNITS"
         message = str(raised.value)
         assert "datediff(end, start, 'day')" in message
         assert "t.day" in message
@@ -602,13 +604,38 @@ class TestWhichArgumentIsTheUnit:
             "datediff(e, s, s + 1)",
             "datediff('fortnight', s, e)",
             "datediff(e, s, t.day)",
+            # A bare word that is only an abbreviation of a unit is a column:
+            # `c` read as centuries, or `d` as days, would be a guess.
+            "datediff(a, b, c)",
+            "datediff(x, y, d)",
+            "datediff(e, s, hh)",
+            "datediff(d, s, d)",
+            "datediff(m, s, e)",
         ],
     )
     def test_no_unit_is_refused(self, written: str) -> None:
         # It compiled to SQL without the third argument, or with it where
         # the target wants a date part.
-        with pytest.raises(ASQLCompilationError, match="names no unit"):
+        with pytest.raises(ASQLCompilationError, match="names no unit") as raised:
             _compile(written, "duckdb")
+        assert raised.value.code == "ERR-DATEDIFF-NO-UNIT"
+
+    @pytest.mark.parametrize(
+        ("written", "unit"), [("datediff(x, y, d)", "day"), ("datediff(a, b, c)", None)]
+    )
+    def test_the_refusal_of_an_abbreviation_says_how_to_write_it(
+        self, written: str, unit: str | None
+    ) -> None:
+        with pytest.raises(ASQLCompilationError) as raised:
+            _compile(written, "duckdb")
+        fix = raised.value.diagnostic.message
+        last = written[-2]
+        # The string is offered; what it would mean is said, not assumed.
+        assert f"'{last}'" in fix
+        assert _compile(written.replace(f", {last})", f", '{last}')"), "duckdb")
+        if unit:
+            assert f"`{unit}`" in fix
+        assert "datediff(end, start, day)" in raised.value.diagnostic.fix
 
     @pytest.mark.parametrize("unit", ["quarter", "decade", "millisecond"])
     def test_a_unit_asql_does_not_define_is_the_targets_own(self, unit: str) -> None:
@@ -774,6 +801,7 @@ class TestNestingIsBounded:
     def test_three_deep_is_refused(self, write: str) -> None:
         with pytest.raises(ASQLDialectError, match="in an earlier step") as raised:
             _compile(self.THREE, write)
+        assert raised.value.code == "ERR-TARGET-DATEDIFF-TOO-DEEP"
         assert "inside one another" in str(raised.value)
 
     def test_mysql_writes_each_once_at_any_depth(self) -> None:

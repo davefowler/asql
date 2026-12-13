@@ -73,28 +73,44 @@ def build_date_diff(unit: str, from_col: bool = True) -> t.Callable[..., t.Any]:
 DATE_DIFF_UNITS = date_differences.DATE_DIFF_UNITS
 
 
-def _unit_argument(arg: t.Any, last: bool = False) -> tuple[str | None, int]:
-    """The unit an argument names (or None), and how surely it is a unit.
+def _unit_argument(arg: t.Any) -> tuple[str | None, bool]:
+    """The unit an argument names (or None), and whether it can be nothing
+    else.
 
     A string names a unit in any spelling sqlglot knows (`'days'`, `'dd'`),
-    and is nothing else (3). A bare word may also be a column: it names a unit
-    by its full name or plural (`day`, `months`; 2), and by an abbreviation
-    (`d`, `hh`; 1) only as the last argument, where ASQL puts the unit.
+    and is nothing else. A bare word may also be a column: it names a unit
+    by its full name or plural (`day`, `months`) and never by an
+    abbreviation, so a column called `d` or `c` is not read as days or
+    centuries.
     """
     if isinstance(arg, exp.Literal):
         unit = date_differences.date_diff_unit(arg.name) if arg.is_string else None
-        return unit, 3
-    bare = isinstance(arg, exp.Var) or (
+        return unit, True
+    if not _bare_word(arg):
+        return None, False
+    return date_differences.date_diff_unit(arg.name, abbreviations=False), False
+
+
+def _bare_word(arg: t.Any) -> bool:
+    return isinstance(arg, exp.Var) or (
         isinstance(arg, exp.Column)
         and not arg.table
         and not (isinstance(arg.this, exp.Identifier) and arg.this.quoted)
     )
-    if not bare:
-        return None, 0
-    unit = date_differences.date_diff_unit(arg.name, abbreviations=False)
-    if unit is None and last:
-        return date_differences.date_diff_unit(arg.name), 1
-    return unit, 2
+
+
+def _abbreviation_hint(*args: t.Any) -> str:
+    """What to write for a bare word that abbreviates a unit."""
+    for arg in reversed(args):
+        if not _bare_word(arg):
+            continue
+        unit = date_differences.date_diff_unit(arg.name)
+        if unit is not None:
+            return (
+                f": a bare `{arg.name}` is a column, and the unit is written "
+                f"`{unit.lower()}` or as the string `'{arg.name}'`"
+            )
+    return ""
 
 
 def _difference(end: t.Any, start: t.Any, unit: str) -> exp.DateDiff:
@@ -119,21 +135,21 @@ def build_two_date_diff(args: list[t.Any]) -> exp.DateDiff | None:
     if len(args) != 3:
         return None
     first, second, third = args
+    from asql.stdlib.diagnostics.dates import DATEDIFF_NO_UNIT, DATEDIFF_TWO_UNITS
+
     first_unit, first_sure = _unit_argument(first)
-    third_unit, third_sure = _unit_argument(third, last=True)
+    third_unit, third_sure = _unit_argument(third)
+    written = (
+        f"datediff({first.sql(dialect='asql')}, {second.sql(dialect='asql')}, "
+        f"{third.sql(dialect='asql')})"
+    )
     if first_unit is not None and third_unit is not None:
-        # The surer one is the unit; two of a kind do not decide.
+        # A string is the unit; two of a kind do not decide.
         if first_sure == third_sure:
-            raise ASQLCompilationError(
-                f"`datediff({first.sql(dialect='asql')}, "
-                f"{second.sql(dialect='asql')}, {third.sql(dialect='asql')})` "
-                f"is ambiguous: both `{first.name}` and `{third.name}` name a "
-                "unit. Write the unit as a string, last "
-                "(`datediff(end, start, 'day')`) or first "
-                "(`datediff('day', start, end)`), and qualify a column that "
-                "is named like a unit with its table (`t.day`)."
+            raise ASQLCompilationError.from_code(
+                DATEDIFF_TWO_UNITS, written=written, first=first.name, last=third.name
             )
-        if first_sure > third_sure:
+        if first_sure:
             third_unit = None
         else:
             first_unit = None
@@ -143,13 +159,10 @@ def build_two_date_diff(args: list[t.Any]) -> exp.DateDiff | None:
         return _difference(third, second, first_unit)
     # Neither names a unit: compiled, the third argument would be dropped or
     # printed where the target expects a date part.
-    raise ASQLCompilationError(
-        f"`datediff({first.sql(dialect='asql')}, {second.sql(dialect='asql')}, "
-        f"{third.sql(dialect='asql')})` names no unit. Write it last "
-        "(`datediff(end, start, day)`) or first (`datediff('day', start, "
-        "end)`): second, minute, hour, day, week, month or year for the "
-        "whole units elapsed; quarter, decade, century, millennium, "
-        "millisecond, microsecond and nanosecond are left to the database."
+    raise ASQLCompilationError.from_code(
+        DATEDIFF_NO_UNIT,
+        written=written,
+        abbreviation=_abbreviation_hint(first, third),
     )
 
 

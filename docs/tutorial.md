@@ -323,7 +323,7 @@ from users
 
 ```asql
 from users
-  rename id as user_id
+  rename id as uid
 ```
 
 ### Replace Values

@@ -651,12 +651,12 @@ select least(start_date, end_date) as earliest_date
 -- Preferred (column operators)
 from users
   except password, ssn
-  rename id as user_id
+  rename id as uid
   replace name with upper(name)
 
 -- Also works (explicit SELECT)
 from users
-  select id as user_id, upper(name) as name, email, ...
+  select id as uid, upper(name) as name, email, ...
 ```
 
 **Rationale**: Column operators are more concise and work well with `select *`. They're especially useful when you want most columns with a few modifications.
