@@ -102,7 +102,7 @@ _parse(
 # After the shorthands, which also write `week(...)` calls.
 _parse(
     "week_start",
-    lambda ast, ctx: fill_default_week_start(ast, ctx.get("week_start", "monday")),
+    lambda ast, ctx: fill_default_week_start(ast, ctx.compile.week_start),
     after=["underscore_shorthands", "implicit_function_aliases"],
 )
 # Names every unaliased call, so it follows the passes that create calls.
@@ -334,7 +334,7 @@ _compile(
 
 
 def _strip_comments(ast: exp.Expr, ctx: Context) -> exp.Expr | None:
-    if ctx.get("passthrough_comments", True):
+    if ctx.compile.passthrough_comments:
         return None
     for node in ast.walk():
         if node.comments:

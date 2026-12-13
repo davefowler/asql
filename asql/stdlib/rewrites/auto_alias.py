@@ -16,9 +16,9 @@ from typing import Any
 from jinja2 import Environment
 from sqlglot import exp
 
-from asql.config import CompileSettings
 from asql.core.hooks import is_declared_aggregate
 from asql.core.provenance import origin_of
+from asql.core.settings import CompileSettings
 from asql.dialect.staging import has_aggregate
 from asql.functions import ALIAS_FUNC_META, unit_function_arg
 

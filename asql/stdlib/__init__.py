@@ -7,8 +7,8 @@ This package imports the skeleton (`asql.dialect`), never the other way
 round: where it ends, it installs the language it built in the skeleton.
 """
 
-from asql.config import CompileSettings
 from asql.core import Registry
+from asql.core.settings import CompileSettings
 from asql.dialect.dialect import install
 from asql.dialect.language import Language
 from asql.stdlib import (
@@ -43,7 +43,7 @@ install(
     Language(
         registry=REGISTRY,
         column_names=lambda projections: auto_alias.auto_alias_names(
-            projections, CompileSettings()
+            projections, CompileSettings.from_dict({}, REGISTRY)
         ),
         name_columns=auto_alias.apply_auto_aliasing,
         written_out=carried_order.written_out,
