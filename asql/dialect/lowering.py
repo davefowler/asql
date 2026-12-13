@@ -74,6 +74,8 @@ class Lowering:
         self.built = Built()
         # The SELECTs the step being applied closed the query into, if it did.
         self._closed: list[exp.Select] = []
+        # The SELECTs a step said are in no order of a stage (`no_order`).
+        self._unordered: list[exp.Expr] = []
 
     @property
     def step(self) -> Step:
@@ -114,6 +116,14 @@ class Lowering:
     ) -> t.NoReturn:
         """Refuse the step with a coded error (see `coded_error`)."""
         raise self.coded_error(definition, token, error, **fields)
+
+    def no_order(self, query: exp.Query) -> exp.Query:
+        """The rows of `query` are in no order of a stage any more: a step
+        sorted them, grouped them or drew a sample. Lowering does not look
+        for an order to keep there."""
+        staging.end_stage_order(query)
+        self._unordered.append(query)
+        return query
 
     # -- the pipeline -----------------------------------------------------------
 
@@ -187,7 +197,7 @@ class Lowering:
         if ends_order:
             # Not before the stage is closed: the rows it keeps may be the
             # first ones in that order (`limit 2 group by ...`).
-            staging.end_stage_order(query)
+            self.no_order(query)
         order = query.args.get("order")
         # Copies: a step may change a projection in place (`rename` the `*`).
         projection = (
@@ -213,7 +223,7 @@ class Lowering:
             and staging.stage_order(given) is not None
             # A step that ended the order itself (`recurse`, `sample`) has
             # nothing to keep.
-            and not result.meta.get(staging.ORDER_ENDED)
+            and not any(result is each for each in self._unordered)
         ):
             self._order_after_step(given, result)
         reader = result if staging.stage_order(result) else None
@@ -282,7 +292,7 @@ class Lowering:
         self._complete_bare_group(query)
         if not ordered or not isinstance(query, exp.Select):
             if not staging.uses_its_order(query):
-                staging.end_stage_order(query)
+                self.no_order(query)
             return self._stage(query, name)
         schema = self.setting("schema")
         try:
@@ -316,7 +326,7 @@ class Lowering:
         if staging.stage_before(query, writes):
             query = self.close_stage(query, ordered=not ends_order)
         if ends_order:
-            staging.end_stage_order(query)
+            self.no_order(query)
         return query
 
     def _stage(self, query: exp.Query, name: str | None) -> exp.Select:
@@ -393,14 +403,14 @@ class Lowering:
                     stage is not None
                     and select.meta.get(staging.ORDER_OF_STAGE) == stage
                 ):
-                    staging.end_stage_order(select)
-            staging.end_stage_order(query)
+                    self.no_order(select)
+            self.no_order(query)
             return
         if result is query or staging.ends_carried_order(result):
             # A new SELECT that sorts or groups the rows reads `query` as a
             # stage, which keeps its own order (it may keep the first rows).
             if result is query and staging.ends_carried_order(result):
-                staging.end_stage_order(query)
+                self.no_order(query)
             return
         if staging.stage_order(result) is not None:
             return
@@ -434,7 +444,7 @@ class Lowering:
             if order is not None and not staging.distinct_keeps_order(
                 order, list(result.expressions)
             ):
-                staging.end_stage_order(result)
+                self.no_order(result)
                 self.raise_coded(
                     dx.ORDER_NOT_KEPT,
                     error=ASQLCompilationError,

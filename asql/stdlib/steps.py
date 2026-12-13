@@ -19,7 +19,6 @@ from sqlglot.tokens import TokenType
 from asql.core import Plugin, followed_by
 from asql.dialect.staging import (
     clauses,
-    end_stage_order,
     except_columns,
     expression_list,
     is_plain_star_projection,
@@ -456,7 +455,7 @@ def sample(lowering: Lowering, query: exp.Select, sampled: Sample) -> exp.Query:
         or (percent and "source" in clauses(query))
     ):
         query = lowering.close_stage(query, ordered=False)
-    end_stage_order(query)  # a sample is drawn in no order
+    lowering.no_order(query)  # a sample is drawn in no order
 
     if percent:
         # A filter and a per-row sample commute, so the table is sampled in
@@ -464,7 +463,7 @@ def sample(lowering: Lowering, query: exp.Select, sampled: Sample) -> exp.Query:
         query.args["from_"].this.set(
             "sample", exp.TableSample(method="BERNOULLI", percent=n)
         )
-        return _in_no_order(query)
+        return query
 
     if sampled.per is not None:
         window = exp.Window(
@@ -474,22 +473,13 @@ def sample(lowering: Lowering, query: exp.Select, sampled: Sample) -> exp.Query:
         )
         sampled_query = query.qualify(exp.LTE(this=window, expression=n), copy=False)
         sampled_query.meta[SAMPLE_META] = {"size": n.this, "per": sampled.per.copy()}
-        return _in_no_order(lowering.close_stage(sampled_query))
+        return lowering.no_order(lowering.close_stage(sampled_query))
 
     sampled_query = query.order_by(
         exp.Order(expressions=[exp.Ordered(this=exp.Rand())]), copy=False
     ).limit(n, copy=False)
     sampled_query.meta[SAMPLE_META] = {"size": n.this, "per": None}
-    return _in_no_order(lowering.close_stage(sampled_query))
-
-
-def _in_no_order(query: exp.Query) -> exp.Query:
-    """The rows of a step that are in no order (a sample is drawn in none, a
-    walk returns its rows in none), though the step declares no part that
-    ends one: the SELECT is marked so (`staging.ORDER_ENDED`), and lowering
-    does not look for an order to keep there."""
-    end_stage_order(query)
-    return query
+    return lowering.no_order(lowering.close_stage(sampled_query))
 
 
 # What `recurse` cannot carry into the recursion, and how the user wrote it.
@@ -622,7 +612,7 @@ def recurse(lowering: Lowering, query: exp.Query, walk: Walk) -> exp.Query:
     if query.args.get("limit") or query.args.get("offset"):
         # the walk is over the rows kept (in their order: the stage keeps it)
         query = lowering.close_stage(query, ordered=False)
-    end_stage_order(query)  # the rows of a walk come in no order
+    lowering.no_order(query)  # the rows of a walk come in no order
     source = _recursion_source(query)
     where = query.args.get("where")
     earlier = query.args.get("with_")
@@ -684,7 +674,7 @@ def recurse(lowering: Lowering, query: exp.Query, walk: Walk) -> exp.Query:
     ctes = [*(earlier.expressions if earlier else []), cte_expr]
     new_query.set("with_", exp.With(expressions=ctes, recursive=True))
 
-    return _in_no_order(new_query)
+    return lowering.no_order(new_query)
 
 
 # =============================================================================

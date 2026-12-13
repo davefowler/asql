@@ -184,7 +184,7 @@ def _without_an_order_it_loses(
         except staging.OrderNotKept:
             carried = None
         if carried is None or not staging.distinct_keeps_order(carried, projections):
-            staging.end_stage_order(query)
+            lowering.no_order(query)
         return query
     order = query.args.get("order")
     if order is None or staging.distinct_keeps_order(order, projections):

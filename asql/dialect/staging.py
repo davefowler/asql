@@ -441,12 +441,6 @@ def end_stage_order(query: exp.Expr) -> None:
     sorted them, grouped them or drew a sample."""
     if isinstance(query, exp.Select):
         query.meta.pop(ORDER_OF_STAGE, None)
-        query.meta[ORDER_ENDED] = True
-
-
-# Select.meta key: a step said the rows of this SELECT are in no order of a
-# stage (`end_stage_order`), so the parser does not look for one to keep.
-ORDER_ENDED = "asql_order_ended"
 
 
 def ends_carried_order(query: exp.Expr) -> bool:
