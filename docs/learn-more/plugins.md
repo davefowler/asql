@@ -204,7 +204,7 @@ def net(amount):
 An unaliased call is named as the built-in aggregates are, from the function
 and its first argument: `net(amount)` is `net_amount`, which a later step can
 read (`order by -net_amount`). The alias settings apply to the name as
-written (`SET net_alias_template = '{prefix}'` names it `net`). A function
+written (`SET alias_templates.net = '{prefix}'` names it `net`). A function
 that is not declared is named this way only where its expansion has no name
 of its own; `total(amount)`, which expands to `SUM(amount)`, stays
 `sum_amount`.
@@ -564,48 +564,31 @@ mine.setting("rounding", "half_up", choices=("half_up", "half_even"))
 
 A declared setting is accepted as a keyword argument
 (`asql.transpile(q, plugins=[mine], pct_scale=1)`), inline
-(`SET pct_scale = 1;`) and under `compile:` in `asql.config.yaml`, and read
-with `ctx.get("pct_scale")`. A setting with
-`choices` accepts only those; one with `boolean=True` only true or false; one
-whose default is a number takes a number, also when set inline.
+(`SET pct_scale = 1;`) and under `compile:` in `asql.config.yaml`. A setting
+with `choices` accepts only those; one with `boolean=True` only true or false;
+one whose default is a number takes a number, also when set inline.
 
-A setting whose value is a mapping can give each entry a name of its own with
-`entry_suffix=`:
+A hook reads settings from its context. `ctx.compile` is the settings as an
+object, each with its default: `ctx.compile.week_start` is ASQL's own, typed,
+and a misspelt name is an error. That is how the standard library's passes
+read them. Your own setting is not among the typed names, so read it by
+name: `ctx.get("pct_scale")`.
+
+A setting whose default is a mapping is given as a mapping, and inline one
+entry at a time, by its path:
 
 ```python
-mine.setting("labels", {}, entry_suffix="_label")
-# SET tax_label = 'VAT'      is the entry `tax` of `labels`
-# compile: {tax_label: VAT}  in asql.config.yaml, the same
+mine.setting("labels", {})
+# asql.transpile(q, plugins=[mine], labels={"tax": "VAT"})
+# compile: {labels: {tax: VAT}}   in asql.config.yaml
+# SET labels.tax = 'VAT';         one entry, on top of what was given
 ```
 
-The value of an entry set this way is text. ASQL's own `count_alias_prefix`
-is the entry `count` of `alias_prefixes` by the same declaration. A key is
-the entry of one setting: the one whose suffix is the longest the key ends
-with (beside a plugin's `_prefix`, `count_alias_prefix` is still ASQL's and
-`tax_prefix` is the plugin's). A suffix another setting already has is
-refused when the plugins are loaded.
-
-Settings objects merged before the plugins are known
-(`base.merge_with(override)`) keep what each was given, and read the later
-over the earlier. A mapping read from a settings object is what the object
-means: an entry given as a key of its own (`count_alias_prefix`) is in
-`settings.alias_prefixes` as `count`. A key that only a plugin not loaded
-yet could claim is not shown in that plugin's mapping until the plugin is
-known. What is done to the mapping is done to the setting as it is at that
-moment, and nothing more:
-
-- `settings.alias_prefixes["sum"] = "s"` (or `update`, `setdefault`, `|=`)
-  sets that entry. Every other entry keeps its value, whether a key or the
-  mapping gave it.
-- `del settings.alias_prefixes["count"]` (or `pop`, `popitem`, `clear`)
-  removes the entry however it was given, by the mapping, by
-  `count_alias_prefix`, or both: it then has the default. Nothing given
-  earlier for it comes back.
-- `settings.alias_prefixes = {...}` is the whole mapping: no entry is left
-  from a key given before.
-
-A `count_alias_prefix` removed in one of these ways is still given to a
-plugin that turns out to claim the key for a setting of its own.
+An entry set inline is text. ASQL's own `alias_prefixes` and
+`alias_templates` are set the same ways (`SET alias_prefixes.count = 'num'`).
+A settings object holds the mapping as an ordinary `dict`:
+`settings.alias_prefixes["sum"] = "s"` sets that entry and
+`settings.alias_prefixes = {...}` replaces the mapping.
 
 For any other rule, give a validator. It raises `ValueError` with the reason,
 which the user sees whichever way the value was given; it may return the
@@ -801,7 +784,8 @@ The playground loads no plugins; its editor shows the standard language.
 
 | Member | What it is |
 |---|---|
-| `ctx.get(name, default)` | A setting's value |
+| `ctx.compile` | The compile settings as an object, defaults included: `ctx.compile.week_start` |
+| `ctx.get(name, default)` | A setting's value by name, for a setting of your own |
 | `ctx.schema` | The schema passed to `transpile`, if any |
 | `ctx.target` | The output dialect name; `None` in parse-stage hooks |
 | `ctx.now()` | The current moment, typed per `relative_date_type` |
@@ -835,8 +819,7 @@ failure raises `PluginCheckError` naming each example and what went wrong.
 ## Conflicts
 
 Two plugins, or a plugin and the standard library, cannot register the same
-function name, step keyword, operator spelling, pass name or setting, nor
-two settings the same `entry_suffix`. The
+function name, step keyword, operator spelling, pass name or setting. The
 error names both owners and is raised when the plugins are loaded, not when a
 query happens to hit the clash.
 

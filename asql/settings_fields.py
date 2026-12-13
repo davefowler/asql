@@ -1,6 +1,6 @@
 """The typed side of the settings objects, generated from the registry.
 
-`CompileSettings` and `StyleConfig` (`asql/config.py`) read every name and
+`CompileSettings` and `StyleConfig` (`asql/core/settings.py`) read every name and
 default from the registered settings at run time. So that a type checker and
 an editor know the same names, `asql/_settings_fields.py` declares one
 annotated attribute per setting of the standard library: `settings.week_strat`

@@ -35,7 +35,7 @@ from asql.stdlib.diagnostics.metrics import (
 from asql.stdlib.rewrites.fanout import adds_unmatched_rows, equi_join_columns
 
 if t.TYPE_CHECKING:
-    from asql.config import CompileSettings
+    from asql.core.settings import CompileSettings
 
 
 @dataclass(frozen=True)

@@ -87,15 +87,10 @@ class VisualASQL(Dialect):
     def __init__(self, **kwargs: t.Any) -> None:
         """The settings, kept as given for the ASQL dialect this one reads
         with. What that one refuses without asking a setting's own check is
-        refused here, when the dialect is built: an unknown name, and the
-        key of one entry of a mapping (`count_alias_prefix`) that is not
-        text. A value is checked by its declaration when the settings are
-        used, once: one given over it (`transpile(..., scale=3)`) is the
-        one checked."""
-        filed = self.ASQL_DIALECT.REGISTRY.filed(kwargs)
-        super().__init__(
-            **{key: value for key, value in kwargs.items() if key in filed}
-        )
+        refused here, when the dialect is built: an unknown name. A value
+        is checked by its declaration when the settings are used, once: one
+        given over it (`transpile(..., scale=3)`) is the one checked."""
+        super().__init__(**kwargs)
         self.settings = kwargs
 
     def parse(self, sql: str, **opts: t.Any) -> list[exp.Expr | None]:

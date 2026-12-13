@@ -11,7 +11,7 @@ import sqlglot
 
 import asql
 from asql import CompileSettings
-from asql.config import KNOWN_COMPILE_SETTINGS, ASQLConfig
+from asql.config import ASQLConfig
 from asql.dialect import ASQL
 from asql.errors import ASQLError
 
@@ -145,10 +145,10 @@ class TestInlineSetStatements:
         assert asql.settings.get("extend_dialect") == "postgres"
 
     def test_inline_set_alias_prefix(self):
-        """Test SET {func}_alias_prefix updates alias_prefixes dict."""
+        """Test SET alias_prefixes.{func} updates alias_prefixes dict."""
         asql = ASQL()
 
-        query = "SET count_alias_prefix = 'num'; from orders"
+        query = "SET alias_prefixes.count = 'num'; from orders"
         sqlglot.transpile(query, read=asql, write="postgres")
 
         prefixes = asql.settings.get("alias_prefixes", {})
@@ -304,16 +304,6 @@ class TestASQLConfigWithCompileSettings:
 
         assert "compile" in d
         assert d["compile"]["week_start"] == "sunday"
-
-
-class TestKnownSettings:
-    """Test the KNOWN_COMPILE_SETTINGS registry."""
-
-    def test_known_settings_contains_expected(self):
-        """Test that KNOWN_COMPILE_SETTINGS has expected entries."""
-        assert "week_start" in KNOWN_COMPILE_SETTINGS
-        assert "dialect" in KNOWN_COMPILE_SETTINGS
-        assert "fanout_protection" in KNOWN_COMPILE_SETTINGS
 
 
 class TestDialectSubclass:
