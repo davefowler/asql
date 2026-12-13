@@ -158,26 +158,17 @@ This takes the columns `jan`, `feb`, `mar`, `apr` and creates two columns: `mont
 
 ### How It Works
 
-`unpivot` compiles to the same query on every database: the rows joined with the list of names, and a `CASE` that picks each name's value. For `unpivot jan, feb into month, value` on DuckDB:
+Unpivot compiles to a UNION ALL query:
 
 ```sql
-SELECT *
-FROM (
-  SELECT _source.* EXCLUDE (jan, feb), _unpivot.month AS month,
-    CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb END AS value
-  FROM monthly_metrics AS _source
-  CROSS JOIN (SELECT 'jan' AS month UNION ALL SELECT 'feb') AS _unpivot
-  WHERE NOT CASE _unpivot.month WHEN 'jan' THEN _source.jan WHEN 'feb' THEN _source.feb END IS NULL
-) AS monthly_metrics
+SELECT *, 'jan' AS month, jan AS value FROM monthly_metrics
+UNION ALL
+SELECT *, 'feb' AS month, feb AS value FROM monthly_metrics
+UNION ALL
+SELECT *, 'mar' AS month, mar AS value FROM monthly_metrics
+UNION ALL
+SELECT *, 'apr' AS month, apr AS value FROM monthly_metrics
 ```
-
-- A value that is NULL gives no row.
-- The name each row is given is the column's name as the query wrote it: `unpivot Jan, feb` gives rows named `Jan` and `feb`, and a quoted name is given without its quotes. A database's own `UNPIVOT` names the rows as its catalog spells the column, which differs from one database to the next, so ASQL does not use it: the rows are the same everywhere.
-- The result has the columns that were not unpivoted, then the name column, then the value column.
-- The two names after `into` have to be free. Where ASQL knows the columns and the table has a `value` that is not unpivoted, `into month, value` is refused (`ERR-UNPIVOT-NAME-TAKEN`): write another name.
-- A column whose name needs quoting is written in backticks (`` unpivot `Jan Sales`, feb ``); `"Jan Sales"` is a string, and refused.
-
-"Every column but the unpivoted ones" is `* EXCLUDE (jan, feb)` on DuckDB, Snowflake and BigQuery, and needs no schema there. The other databases cannot write that, so the columns are listed, as for `except`: from the schema, or from a step before that names them (`select id, jan, feb unpivot jan, feb into month, value`). With neither, the step is refused there with `ERR-TARGET-STAR-NEEDS-SCHEMA`; after a join whose tables share a column name, which cannot be listed by name, with `ERR-TARGET-STAR-DUPLICATE-COLUMN`.
 
 ### Example: Quarterly Data
 
@@ -309,13 +300,13 @@ Rename columns inline:
 
 ```asql-play
 from users
-  rename id as uid, name as user_name
+  rename id as user_id, name as user_name
 ```
 
 **Compiles to:**
 
 ```sql
-SELECT * EXCEPT(id, name), id AS uid, name AS user_name FROM users
+SELECT * EXCEPT(id, name), id AS user_id, name AS user_name FROM users
 ```
 
 ### `replace` — Replace Column Values
@@ -342,7 +333,7 @@ SELECT * EXCEPT(name, email), upper(name) AS name, lower(email) AS email FROM us
 ```asql-play
 from users
   except password_hash
-  rename id as uid
+  rename id as user_id
   replace name with upper(name)
 ```
 
@@ -365,7 +356,7 @@ For PostgreSQL, MySQL, and SQLite, you need to list columns explicitly.
 | Unpivot (columns → rows) | `unpivot cols into name, value` | `unpivot jan, feb, mar into month, value` |
 | Explode (array → rows) | `explode array_col as alias` | `explode tags as tag` |
 | Exclude columns | `except col1, col2` | `except password_hash` |
-| Rename columns | `rename old as new` | `rename id as uid` |
+| Rename columns | `rename old as new` | `rename id as user_id` |
 | Replace values | `replace col with expr` | `replace name with upper(name)` |
 
 ## Next Steps

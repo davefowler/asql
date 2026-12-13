@@ -637,6 +637,29 @@ class TestWhichArgumentIsTheUnit:
             assert f"`{unit}`" in fix
         assert "datediff(end, start, day)" in raised.value.diagnostic.fix
 
+    @pytest.mark.parametrize(
+        ("written", "hinted"),
+        [
+            # The unit goes first or last: the one abbreviation there.
+            ("datediff(d, x, z)", "d"),
+            ("datediff(x, z, d)", "d"),
+            # Two of them: which was meant for the unit is not said.
+            ("datediff(d, x, y)", None),
+            # The middle argument is never the unit.
+            ("datediff(x, d, z)", None),
+        ],
+    )
+    def test_the_hint_is_about_the_one_abbreviation_where_a_unit_goes(
+        self, written: str, hinted: str | None
+    ) -> None:
+        with pytest.raises(ASQLCompilationError) as raised:
+            _compile(written, "duckdb")
+        message = raised.value.diagnostic.message
+        assert raised.value.code == "ERR-DATEDIFF-NO-UNIT"
+        assert ("a bare `" in message) == (hinted is not None)
+        if hinted:
+            assert f"a bare `{hinted}` is a column" in message
+
     @pytest.mark.parametrize("unit", ["quarter", "decade", "millisecond"])
     def test_a_unit_asql_does_not_define_is_the_targets_own(self, unit: str) -> None:
         assert _expression(f"datediff(e, s, {unit})", "duckdb") == (

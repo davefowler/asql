@@ -165,9 +165,7 @@ TARGET_STAR_NEEDS_SCHEMA = plugin.diagnostic(
         "number computed in a column of a subquery, and `*` around it "
         "would return that column, one more than the same query returns "
         "on DuckDB. A `select` that names the columns, before or after the "
-        "step, needs no schema. `unpivot` returns every column but the "
-        "unpivoted ones, and needs the same: the schema, or a `select` "
-        "before it that names the columns."
+        "step, needs no schema."
     ),
 )
 
@@ -176,8 +174,8 @@ TARGET_STAR_DUPLICATE_COLUMN = plugin.diagnostic(
     title="Two columns of one name under a `*` the dialect has to list",
     message=(
         "The rows of {step} have two columns named `{name}`; on {target} "
-        "they are read from a subquery, whose columns can only be read by "
-        "name"
+        "they are chosen by a row-number column in a subquery, whose "
+        "columns can only be read by name"
     ),
     fix=(
         "Select the columns before the step, each under a name of its own "
@@ -191,9 +189,7 @@ TARGET_STAR_DUPLICATE_COLUMN = plugin.diagnostic(
         "columns to return by name, so that the row number is not one of "
         "them. After a join, `*` can hold two columns of one name "
         "(`orders.id` and `customers.id`), and a name that means two columns "
-        "cannot be read from the subquery. `unpivot` reads its rows from a "
-        "subquery too, and lists the columns it keeps where the dialect "
-        "has no `* EXCLUDE`."
+        "cannot be read from the subquery."
     ),
 )
 
@@ -405,44 +401,18 @@ TARGET_NO_EXPLODE = plugin.diagnostic(
 
 RENAME_NAME_TAKEN = plugin.diagnostic(
     "ERR-RENAME-NAME-TAKEN",
-    title="A column renamed to a name another column has",
+    title="Two columns renamed to one name",
     message=(
         "`rename {old} as {new}` would give two columns named `{new}`: "
-        "{relation} has one too"
+        "another rename of the step gives that name too"
     ),
-    fix=(
-        "Leave the other one out first (`except {new} rename {old} as "
-        "{new}`), or rename to a name that is free."
-    ),
+    fix="Rename one of them to another name than `{new}`.",
     doc=(
-        "`rename a as b` returns every column, with `a` under the name `b`. "
-        "Where the rows already have a column `b`, the result has two of "
-        "that name: a database either refuses it or returns both, and "
-        "nothing after it can say which `b` it means. The step refuses it "
-        "where it knows the columns of the rows it is given, from the "
-        "schema or from a step before that names them, and two renames to "
-        "one name (`rename a as c, b as c`) with no schema at all. It "
-        "compares the names as written: one spelled in another case is the "
-        "database's to judge. A `select` that lists `*` with an expression "
-        "of the same name is not a rename, and is compiled as written."
-    ),
-)
-
-UNPIVOT_NAME_TAKEN = plugin.diagnostic(
-    "ERR-UNPIVOT-NAME-TAKEN",
-    title="A column of `unpivot` named as another column is",
-    message=(
-        "`unpivot ... into` would give two columns named `{name}`: "
-        "{relation} has one too"
-    ),
-    fix="Write another name for `{name}` after `into`.",
-    doc=(
-        "`unpivot jan, feb into month, value` returns the columns that are "
-        "not unpivoted, with a `month` and a `value` beside them. Where the "
-        "table already has a `value` that stays, the rows have two columns "
-        "of that name, which a database refuses or returns both of. ASQL "
-        "knows the columns from the schema, or from the steps before when "
-        "they name them, and refuses on every target; two names are one "
-        "column by the target's rule for identifiers."
+        "`rename a as c, b as c` returns every column, with `a` and `b` "
+        "both under the name `c`: a database either refuses it or returns "
+        "both, and nothing after it can say which `c` it means. The names "
+        "are compared as written. A rename to a name that a column the "
+        "step keeps already has is not checked: the step does not look up "
+        "the columns of its rows."
     ),
 )

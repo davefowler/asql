@@ -165,10 +165,15 @@ def _reads_on(
     sql = parser.sql
     start, end = tokens[index].start, tokens[index + count - 1].end + 1
     corrected = sql[:start] + step + sql[end:]
-    again = parser.dialect.parser()
+    # The query is read from its start, so with the settings it started
+    # with: a `SET` in it has changed the dialect's since.
+    dialect = type(parser.dialect).standing_as(parser.dialect)
+    dialect.settings.clear()
+    dialect.settings.update(parser.settings_at_start)
+    again = dialect.parser()
     again.offers_steps = False
     try:
-        again.parse(parser.dialect.tokenize(corrected), corrected)
+        again.parse(dialect.tokenize(corrected), corrected)
     except (ParseError, ASQLError) as error:
         offset = _offset(again, corrected, error)
         if offset is None:

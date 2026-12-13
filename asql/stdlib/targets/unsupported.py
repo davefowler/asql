@@ -8,7 +8,7 @@ feature and a fix that is ASQL the target compiles. Any other is
 `ERR-TARGET-UNSUPPORTED` with sqlglot's description.
 
 A step the target has no clause for and that can be written with what it
-has (`unpivot`, `sample N%`) never gets here: `capabilities.py` rewrites it.
+has (`sample N%`) never gets here: `capabilities.py` rewrites it.
 
 sqlglot reports everything it could not write in one error, a description
 to a paragraph. One kind of refusal is reported under its code. Several

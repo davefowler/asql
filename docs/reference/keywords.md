@@ -112,7 +112,7 @@ from users
 | `rename` | Rename columns | `col AS new_name` |
 | `replace` | Replace column values | `expression AS col` |
 | `pivot` | Rows to columns | `CASE WHEN ... GROUP BY` |
-| `unpivot` | Columns to rows | a join with the list of names and a `CASE` |
+| `unpivot` | Columns to rows | `UNION ALL` |
 | `explode` | Array to rows | `CROSS JOIN UNNEST` |
 | `deduplicate` | Remove duplicate rows | `ROW_NUMBER() + WHERE rn = 1` |
 
@@ -131,7 +131,7 @@ Rename columns inline:
 
 ```asql-play
 from users
-  rename id as uid, name as full_name
+  rename id as user_id, name as full_name
 ```
 
 ### replace

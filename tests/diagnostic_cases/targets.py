@@ -27,14 +27,7 @@ CASES: dict[str, dict[str, object]] = {
         "sql": "from posts explode tags as tag",
         "write": "sqlite",
     },
-    "ERR-UNPIVOT-NAME-TAKEN": {
-        "sql": "from sales unpivot jan, feb into month, value",
-        "schema": {"tables": {"sales": {"columns": ["id", "jan", "feb", "value"]}}},
-    },
-    "ERR-RENAME-NAME-TAKEN": {
-        "sql": "from users rename id as user_id",
-        "schema": {"tables": {"users": {"columns": ["id", "user_id"]}}},
-    },
+    "ERR-RENAME-NAME-TAKEN": {"sql": "from users rename id as a, name as a"},
     # Two of its refusals that ASQL says more about.
     "ERR-TARGET-NO-PIVOT": {
         "sql": "from sales pivot sum(amount) by region values ('east', 'west')",

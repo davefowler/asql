@@ -23,7 +23,7 @@ target refuses, with the error.
 | `select` | Choose the output columns; without it every column is kept. | `from users select name, email` |
 | `extend` | Add computed columns and keep the existing ones: `extend expr as name, ...`. | `from orders extend amount * 1.1 as amount_with_tax` |
 | `except` | Drop the named columns and keep the rest. (postgres: `ERR-TARGET-STAR-NEEDS-SCHEMA`) | `from users except password_hash, internal_notes` |
-| `rename` | Rename columns and keep the rest: `rename old as new, ...`. (postgres: `ERR-TARGET-STAR-NEEDS-SCHEMA`) | `from users rename id as uid, name as full_name` |
+| `rename` | Rename columns and keep the rest: `rename old as new, ...`. (postgres: `ERR-TARGET-STAR-NEEDS-SCHEMA`) | `from users rename id as user_id, name as full_name` |
 | `replace` | Recompute a column in place and keep the rest: `replace col with expr, ...`. (postgres: `ERR-TARGET-STAR-NEEDS-SCHEMA`) | `from users replace email with lower(email)` |
 
 ## Grouping and reshaping
@@ -34,7 +34,7 @@ target refuses, with the error.
 | `having` | Filter the groups of the `group by` it follows (a `where` there does the same). | `from orders group by region (sum(amount) as revenue) having revenue > 1000` |
 | `spine` | `spine by key ( aggregate, ... )`: a `group by` that fills gaps, so every period in the range gets a row. | `from orders spine by month(created_at) (sum(amount) as revenue)` |
 | `pivot` | Rows to columns, one per listed value: `pivot aggregate by col values ('a', 'b')`, then `group by` the columns that stay as rows. (postgres: `ERR-TARGET-NO-PIVOT`) | `from sales pivot sum(amount) by channel values ('web', 'store') group by region` |
-| `unpivot` | Columns to rows: `unpivot jan, feb into month, amount`. (postgres: `ERR-TARGET-STAR-NEEDS-SCHEMA`) | `from quarterly_metrics unpivot q1, q2, q3, q4 into quarter, value` |
+| `unpivot` | Columns to rows: `unpivot jan, feb into month, amount`. (postgres: `ERR-TARGET-UNSUPPORTED`) | `from quarterly_metrics unpivot q1, q2, q3, q4 into quarter, value` |
 | `explode` | One row per element of an array column: `explode tags as tag`. | `from posts explode tags as tag` |
 
 ## Joins

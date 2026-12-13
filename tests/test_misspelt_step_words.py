@@ -361,3 +361,34 @@ def test_the_caret_is_under_the_misspelt_word(
     carets = line[marked + 1]
     assert carets.strip() == "^" * len(under)
     assert line[marked][carets.index("^") :].startswith(under)
+
+
+def test_the_query_is_read_again_with_the_settings_it_started_with(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `SET` of the query has changed the dialect by the time the error is
+    looked at; the second reading starts where the first did, and reports
+    nothing into the first one's warnings."""
+    from asql.dialect import ASQLParser
+
+    seen: list[tuple[bool, object, int]] = []
+    parse = ASQLParser.parse
+
+    def spy(self: ASQLParser, tokens: list[object], sql: str) -> object:
+        seen.append(
+            (
+                self.offers_steps,
+                self.dialect.settings.get("auto_spine"),
+                id(self.dialect.diagnostics),
+            )
+        )
+        return parse(self, tokens, sql)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(ASQLParser, "parse", spy)
+    error = _error("set auto_spine = false; from users wher age > 30")
+    assert error.code == "ERR-UNKNOWN-STEP"
+    (first, *again) = seen
+    assert first[0] and again and not any(offers for offers, _, _ in again)
+    assert first[1] is not False
+    assert {setting for _, setting, _ in again} == {first[1]}
+    assert first[2] not in {warnings for _, _, warnings in again}

@@ -50,6 +50,22 @@ KEYS = {
     "case": "case when a > 1 then 'x' else 'y' end",
     "a call ASQL knows": "coalesce(a, 0)",
     "named like a step": "sample",
+    # A word of the grammar before a parenthesis: the key holds it.
+    "in a subquery": "a in (from u select id)",
+    "in a SQL subquery": "a in (select id from u)",
+    "not in a list": "a not in (1, 2)",
+    "not in a subquery": "a not in (from u select id)",
+    "in a list of one name": "a in (sum_total)",
+    "exists": "exists (from u select id)",
+    "compared with any": "a = any (from u select id)",
+    "a window": "row_number() over (partition by a order by b)",
+    "case with a subquery": "case when a > 1 then (from u select id limit 1) end",
+    "nested calls": "coalesce(nullif(a, 1), 2)",
+    "a call of a call": "upper(left(status, 2))",
+    "a subquery": "(from u select id limit 1)",
+    "a SQL subquery": "(select id from u limit 1)",
+    "is null": "a is null",
+    "is not null": "a is not null",
 }
 PLACES = {"alone": "{key}", "first": "{key}, region", "last": "region, {key}"}
 BLOCKS = {
@@ -175,6 +191,48 @@ def test_a_comma_after_a_block_that_reads_as_nothing_else(key: str, place: str) 
     error = _refused(query + ", x")
     assert error.code == "ERR-UNEXPECTED-TOKEN"
     assert _at(error) == len(query) + 1
+
+
+AGGREGATE_KEYS = [
+    "count(*) filter (where x > 1)",
+    "count(distinct a)",
+    "lag(a) over (order by b)",
+    "sum(a) over (partition by b)",
+    "percentile_cont(0.5) within group (order by a)",
+]
+
+
+@pytest.mark.parametrize("place", PLACES)
+@pytest.mark.parametrize("key", AGGREGATE_KEYS)
+def test_an_aggregate_with_a_parenthesis_of_its_own_is_refused_as_the_key(
+    key: str, place: str
+) -> None:
+    """`filter (...)`, `over (...)`, `within group (...)` belong to the
+    aggregate before them: none is taken for the block, with or without one
+    after it."""
+    keys = PLACES[place].format(key=key)
+    for after in ("", " (sum(amount) as total)", " (sum(amount) as total) limit 5"):
+        query = f"from orders as o group by {keys}{after}"
+        error = _refused(query)
+        assert error.code == "ERR-AGGREGATE-IN-GROUP-BY", query
+        assert _at(error) == query.index(key) + 1, query
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [
+        # What the word takes does not read, so `a in` was never a key.
+        "a in (sum(x) as s)",
+        "a not in (count(*) as n)",
+        "region, a in (sum(x) as s)",
+        "row_number() over (sum(x) as s)",
+        "a = any (sum(x) as s)",
+    ],
+)
+def test_a_word_left_without_its_operand_is_not_a_key(keys: str) -> None:
+    error = _refused(f"from orders as o group by {keys}")
+    assert error.code in ("ERR-SYNTAX", "ERR-AGGREGATE-IN-GROUP-BY"), keys
+    assert "aggregate block" not in str(error).split("Fix:")[0]
 
 
 # --- the two readings of `name (...)` -----------------------------------------
@@ -320,6 +378,21 @@ def test_rollup_among_the_keys_is_refused_with_its_code(
         asql.transpile(f"from orders group by {keys}")
     assert refused.value.code == "ERR-GROUPING-SETS"
     assert f"`{written} (...)`" in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "written", ["rollup(region, status)", "grouping sets ((region), ())"]
+)
+def test_the_form_the_rollup_message_offers_compiles(written: str) -> None:
+    with pytest.raises(ASQLError) as refused:
+        asql.transpile(f"from orders group by {written}")
+    word = written.split("(")[0].strip()
+    assert f"group by {word} (...)`" in (refused.value.diagnostic.fix or "")
+    (sql,) = asql.transpile(
+        f"select region, sum(amount) as total from orders group by {written}"
+    )
+    group = sqlglot.parse_one(sql, read="duckdb").args["group"]
+    assert group.find(exp.Rollup, exp.GroupingSets) is not None
 
 
 def test_a_column_called_rollup_is_a_key() -> None:

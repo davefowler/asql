@@ -19,12 +19,12 @@ This document tracks features that have inconsistent behavior or limited support
 ```asql-play
 from users
   except password_hash
-  rename id as uid
+  rename id as user_id
   replace name with upper(name)
 ```
 
 **Compiles to**:
-- BigQuery: `SELECT * EXCEPT(password, id, name), id AS uid, upper(name) AS name FROM users` ✅
+- BigQuery: `SELECT * EXCEPT(password, id, name), id AS user_id, upper(name) AS name FROM users` ✅
 - Snowflake: `SELECT * EXCLUDE(...), ... FROM users` ✅
 - DuckDB: `SELECT * EXCLUDE(...), ... FROM users` ✅
 - PostgreSQL: ❌ **Not supported** - no `EXCEPT`/`EXCLUDE` syntax
@@ -100,7 +100,6 @@ group by rollup(year(date), month(date)) (
 |---------|----------|-----------|--------|------------|-------|--------|----------|
 | Column operators (`except`, `rename`, `replace`) | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
 | `try_cast` | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ |
-| `unpivot` | ✅ | ✅ | ✅ | ✅ (a join with the names) | ✅ (same) | ✅ (same) | ✅ |
 | `sample N%` | ✅ | ✅ | ✅ | ✅ | ✅ (a filter on a random number) | ✅ (same) | ✅ (same) |
 | `fill_forward` / `fill_backward` | ✅ | ✅ | ✅ | ❌ `ERR-TARGET-NO-FILL` | ❌ | ❌ | ✅ |
 | `explode` | ✅ | ✅ | ✅ | ✅ | ⚠️ | ❌ `ERR-TARGET-NO-EXPLODE` | ✅ |

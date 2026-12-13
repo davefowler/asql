@@ -26,9 +26,7 @@ from asql.stdlib.rewrites import (
 from asql.stdlib.rewrites.alias_reuse import apply_alias_reuse
 from asql.stdlib.rewrites.auto_alias import apply_auto_aliasing
 from asql.stdlib.rewrites.auto_qualify import auto_qualify_columns
-from asql.stdlib.rewrites.column_operators import (
-    transform_column_operators_for_dialect,
-)
+from asql.stdlib.rewrites.column_operators import transform_column_operators_for_dialect
 from asql.stdlib.rewrites.count_entity import resolve_count_entities
 from asql.stdlib.rewrites.date_units import (
     fill_default_week_start,
@@ -266,21 +264,11 @@ _compile(
     after=["carried_order", "alias_reuse", "arg_max", "spine"],
     before=["column_operators", "qualify_paging"],
 )
-# `unpivot ... into name, value` beside a `name` or a `value`: two columns of
-# one name, on any target.
-plugin.check("unpivot_name_taken", before=["without_native_clause"])(
-    lambda ast, ctx: capabilities.reject_unpivot_onto_existing(
-        ast, ctx.schema, ctx.target or "duckdb"
-    )
-)
-# `unpivot` and `sample N%` for a target without the clause. Before
-# `column_operators`, which lists the columns of the `*` an unpivot leaves;
-# after the passes that move a SELECT into a chain of CTEs.
+# `sample N%` for a target without the clause, after the passes that move a
+# SELECT into a chain of CTEs.
 _compile(
     "without_native_clause",
-    lambda ast, ctx: capabilities.write_without_native(
-        ast, ctx.target or "", ctx.schema
-    ),
+    lambda ast, ctx: capabilities.write_without_native(ast, ctx.target or ""),
     after=["alias_reuse", "spine"],
     before=["carried_order_helpers", "column_operators"],
 )

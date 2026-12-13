@@ -1952,19 +1952,17 @@ Rename columns inline:
 
 ```asql
 from users
-  rename id as uid, name as user_name
+  rename id as user_id, name as user_name
 
 -- Rename with table prefix after join
 from users
   & orders on users.id = orders.user_id
-  rename users.id as uid
+  rename users.id as user_id
 ```
 
-**Compiles to**: `SELECT * EXCEPT(id, name), id AS uid, name AS user_name FROM users`
+**Compiles to**: `SELECT * EXCEPT(id, name), id AS user_id, name AS user_name FROM users`
 
-The new name has to be free. Where the step knows the columns of the rows it is given (from the schema, or from a step that names them) and they have a column of the new name that stays, the rename is refused on every target (`ERR-RENAME-NAME-TAKEN`): the result would have two columns of one name. Leave the other one out first: `except user_id rename id as user_id`. Two renames of one step to the same name are refused with or without a schema. The names are compared as written; one spelled in another case, or quoted, is the database's to judge. A `rename` to the name the column has is the column, and adds nothing to the query.
-
-Every name in one `rename` is read from the rows the step is given, so names can be swapped: `rename id as user_id, user_id as id`.
+Two renames of one step to the same name (`rename a as c, b as c`) are refused (`ERR-RENAME-NAME-TAKEN`): the result would have two columns of one name.
 
 #### `replace` - Replace Column Values
 
@@ -1988,8 +1986,8 @@ from users
 
 After a join, `*` is one `table.*` per table, and what a step or a SQL
 star modifier names goes to the star of its table: `except users.ssn`,
-`rename users.id as uid`, `replace users.name with upper(users.name)`,
-`select * rename (users.id as uid)`. A column with no table is
+`rename users.id as user_id`, `replace users.name with upper(users.name)`,
+`select * rename (users.id as user_id)`. A column with no table is
 `ERR-STAR-COLUMN-NEEDS-TABLE`, and so is `select * replace (... as name)`:
 its name is an alias and cannot say a table, so write it on the table's
 star, `select users.* replace (upper(name) as name), orders.*`, or as the
@@ -2000,12 +1998,12 @@ star, `select users.* replace (upper(name) as name), orders.*`, or as the
 ```asql
 from users
   except password_hash, internal_notes
-  rename id as uid
+  rename id as user_id
   replace name with upper(name)
 ```
 
 After a join, name the table in the first of them (`rename users.id as
-uid`); a later step reads the result of the one before it, where
+user_id`); a later step reads the result of the one before it, where
 `users.id` is no longer a name (`ERR-CLOSED-STAGE-REFERENCE`).
 
 ### 13.2 Deduplicate
@@ -2053,9 +2051,7 @@ from monthly_metrics
   unpivot jan, feb, mar, apr into month, value
 ```
 
-**Compiles to**: the same query on every target: the rows joined with the list of names (a `UNION ALL` of one row per name), the value picked by a `CASE`. A target's own `UNPIVOT` is not used: it names the rows as its catalog spells the column, which differs between databases.
-
-A row whose value is NULL is dropped. The result has the remaining columns, then the name column, then the value column. The name each row is given is the column's name as the query wrote it (`unpivot Jan, feb` gives `Jan` and `feb`; a quoted name without its quotes), on every target. The remaining columns are `*` less the unpivoted ones where the target can write that (DuckDB, Snowflake, BigQuery), with no schema needed. On the other targets they are listed, from the schema or from a step before that names them (`select id, jan, feb unpivot jan, feb into month, value`); with neither the step is refused there (`ERR-TARGET-STAR-NEEDS-SCHEMA`, or `ERR-TARGET-STAR-DUPLICATE-COLUMN` after a join whose tables share a column name). The names after `into` have to be free: beside a column of the same name that is not unpivoted, the step is refused on every target where the columns are known (`ERR-UNPIVOT-NAME-TAKEN`).
+**Compiles to**: `UNION ALL` subquery that works across all dialects.
 
 #### `explode` - Array to Rows
 
@@ -2108,7 +2104,7 @@ from orders
 | Operator | Purpose | Example |
 |----------|---------|---------|
 | `except` | Exclude columns | `except email, phone` |
-| `rename` | Rename columns | `rename id as uid` |
+| `rename` | Rename columns | `rename id as user_id` |
 | `replace` | Replace column values | `replace name with upper(name)` |
 | `pivot ... by ... values` | Rows to columns | `pivot sum(amount) by category values ('A', 'B')` |
 | `unpivot ... into` | Columns to rows | `unpivot jan, feb into month, value` |

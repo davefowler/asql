@@ -383,6 +383,11 @@ class ASQLParser(Parser):
         2. Drop SET and `def` statements from the result (ASQL config, not SQL)
         """
         self._shared_definitions = self._load_shared_definitions()
+        # A `SET` of the query changes the dialect's settings as it is read.
+        self.settings_at_start = {
+            key: dict(value) if isinstance(value, dict) else value
+            for key, value in self.dialect.settings.items()
+        }
         try:
             return self._parse_and_transform(raw_tokens, sql)
         except ParseError as error:
@@ -457,6 +462,12 @@ class ASQLParser(Parser):
                         value = False
             elif isinstance(value_expr, exp.Var):
                 value = value_expr.this
+            elif isinstance(value_expr, Definition):
+                self.raise_coded(
+                    dx.SETTING_VALUE,
+                    problem=f"`{written}` is set to a value, and a `def` is a "
+                    "statement of its own",
+                )
             else:
                 value = value_expr.sql().strip("\"'")
 

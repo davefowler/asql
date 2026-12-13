@@ -20,12 +20,9 @@ from asql.dialect.staging import (
     end_stage_order,
     except_columns,
     expression_list,
-    find_stage,
     is_plain_star_projection,
-    output_identifiers,
     passthrough_cte_name,
     reads_all_rows,
-    relation_of,
 )
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
@@ -462,66 +459,16 @@ def rename(p: ASQLParser, query: exp.Query) -> exp.Query:
         if not p._match(TokenType.COMMA):
             break
 
-    _refuse_taken_names(p, query, rename_pairs)
-    if any(
-        old.name.lower() == new.name.lower()
-        for at, (old, _) in enumerate(rename_pairs)
-        for other, (_, new) in enumerate(rename_pairs)
-        if at != other
-    ):
-        # `rename a as b, b as a`: each name is read from the rows the step
-        # was given, which one SELECT cannot say (a `b` beside `a as b` is
-        # the renamed one). Through names of their own, in a stage before.
-        held = [exp.to_identifier(f"_renamed_{n}") for n in range(len(rename_pairs))]
-        news = [new for _, new in rename_pairs]
-        first = [(old, name) for (old, _), name in zip(rename_pairs, held, strict=True)]
-        query = p.close_stage(_renamed(query, first))
-        rename_pairs = [
-            (exp.column(name.copy()), new) for name, new in zip(held, news, strict=True)
-        ]
-    return _renamed(query, rename_pairs)
-
-
-def _refuse_taken_names(
-    p: ASQLParser, query: exp.Query, rename_pairs: list[tuple[exp.Column, exp.Expr]]
-) -> None:
-    """`rename a as b` where the result has two columns `b`: another rename
-    of the step gives the name, or the rows the step is given have a `b`
-    that stays. The second where the step knows their columns, from the
-    schema or from a step that names them; a name spelled another way is
-    left to the database, whose rule for that it is."""
-    known = (
-        output_identifiers(query, p.setting("schema"))
-        if isinstance(query, exp.Select)
-        else None
-    )
-    renamed = {old.name for old, _ in rename_pairs}
-    stay = {name.name for name in known or ()} - renamed
+    # Two renames to one name are two columns of that name, whatever the
+    # rows hold. Names are compared as written.
     given: set[str] = set()
     for old, new in rename_pairs:
         if new.name in given:
-            where = "another rename of the step"
-        elif new.name in stay:
-            source = relation_of(query, None) if isinstance(query, exp.Select) else None
-            plain = (
-                isinstance(query, exp.Select)
-                and isinstance(source, exp.Table)
-                and is_plain_star_projection(query)
-                and find_stage(query, source.name) is None
+            raise ASQLCompilationError.from_code(
+                RENAME_NAME_TAKEN, old=old.sql(dialect="asql"), new=new.name
             )
-            where = f"`{source.name}`" if plain and source else "the step before it"
-        else:
-            given.add(new.name)
-            continue
-        raise ASQLCompilationError.from_code(
-            RENAME_NAME_TAKEN, old=old.sql(dialect="asql"), new=new.name, relation=where
-        )
+        given.add(new.name)
 
-
-def _renamed(
-    query: exp.Query, rename_pairs: t.Sequence[tuple[exp.Column, exp.Expr]]
-) -> exp.Query:
-    """`query` returning each column of the pairs under its new name."""
     expressions: list[exp.Expr] = list(query.expressions)
     star = next((e for e in expressions if isinstance(e, exp.Star)), None)
     if not star:
@@ -926,7 +873,7 @@ plugin.step(
     writes=("projection",),
     trailing=True,
     doc="Rename columns and keep the rest: `rename old as new, ...`.",
-    example="from users rename id as uid, name as full_name",
+    example="from users rename id as user_id, name as full_name",
     **columns.RENAME,
 )(rename)
 plugin.step(

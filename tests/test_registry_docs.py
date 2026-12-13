@@ -110,8 +110,7 @@ def test_examples_that_a_target_refuses_are_the_known_ones():
         "FILL_FORWARD": nulls,
         "FILL_BACKWARD": nulls,
         "PIVOT": {"postgres": "ERR-TARGET-NO-PIVOT"},
-        # every column but the unpivoted ones, with no schema
-        "UNPIVOT": star,
+        "UNPIVOT": {"postgres": "ERR-TARGET-UNSUPPORTED"},
         "EXCEPT": star,
         "RENAME": star,
         "REPLACE": star,

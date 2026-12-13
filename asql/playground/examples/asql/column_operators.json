@@ -7,7 +7,7 @@
   {
     "title": "Rename Columns",
     "desc": "Rename columns inline",
-    "query": "-- rename changes column names\n-- Can rename multiple columns at once\nfrom users\n  rename id as uid, name as full_name"
+    "query": "-- rename changes column names\n-- Can rename multiple columns at once\nfrom users\n  rename id as user_id, name as full_name"
   },
   {
     "title": "Replace Column Values",

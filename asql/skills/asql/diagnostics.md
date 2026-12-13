@@ -228,7 +228,7 @@ A join would inflate an aggregate. The schema says one row of a table matches ma
 ROLLUP, CUBE or GROUPING SETS among the keys. `group by` in ASQL groups at one level: its keys are columns and expressions. `rollup(a, b)`, `cube(a, b)` and `grouping sets ((a), (b))` ask for several levels in one result. They were read as a key called `rollup` and compiled to SQL no database takes.
 
 - Message: `{written} (...)` after `{after}` is SQL's grouping at several levels at once, which the keys of `{after}` are not
-- Fix: Write one query for each level of grouping and combine them with `union all`.
+- Fix: Write the query as SQL, whose GROUP BY is kept as written: `select ..., sum(x) as total from ... group by {written} (...)`. Or write one query for each level of grouping and combine them with `union all`.
 
 ### ERR-HAVING-WITHOUT-GROUP
 
@@ -549,10 +549,10 @@ An attribute is read through a relationship keyed by a predicate. ASQL reads `re
 
 ### ERR-RENAME-NAME-TAKEN
 
-A column renamed to a name another column has. `rename a as b` returns every column, with `a` under the name `b`. Where the rows already have a column `b`, the result has two of that name: a database either refuses it or returns both, and nothing after it can say which `b` it means. The step refuses it where it knows the columns of the rows it is given, from the schema or from a step before that names them, and two renames to one name (`rename a as c, b as c`) with no schema at all. It compares the names as written: one spelled in another case is the database's to judge. A `select` that lists `*` with an expression of the same name is not a rename, and is compiled as written.
+Two columns renamed to one name. `rename a as c, b as c` returns every column, with `a` and `b` both under the name `c`: a database either refuses it or returns both, and nothing after it can say which `c` it means. The names are compared as written. A rename to a name that a column the step keeps already has is not checked: the step does not look up the columns of its rows.
 
-- Message: `rename {old} as {new}` would give two columns named `{new}`: {relation} has one too
-- Fix: Leave the other one out first (`except {new} rename {old} as {new}`), or rename to a name that is free.
+- Message: `rename {old} as {new}` would give two columns named `{new}`: another rename of the step gives that name too
+- Fix: Rename one of them to another name than `{new}`.
 
 ### ERR-ROLLING-WINDOW-SIZE
 
@@ -829,14 +829,14 @@ A quoted name differs by case from a column a `*` is listed as. A dialect that r
 
 ### ERR-TARGET-STAR-DUPLICATE-COLUMN
 
-Two columns of one name under a `*` the dialect has to list. A dialect without `QUALIFY` (PostgreSQL, MySQL, SQLite) computes the row number of `per ... first by`, `deduplicate by` and `sample ... per` in a column of a subquery, and one without `DISTINCT ON` does the same for `distinct on`. The query around it lists the columns to return by name, so that the row number is not one of them. After a join, `*` can hold two columns of one name (`orders.id` and `customers.id`), and a name that means two columns cannot be read from the subquery. `unpivot` reads its rows from a subquery too, and lists the columns it keeps where the dialect has no `* EXCLUDE`.
+Two columns of one name under a `*` the dialect has to list. A dialect without `QUALIFY` (PostgreSQL, MySQL, SQLite) computes the row number of `per ... first by`, `deduplicate by` and `sample ... per` in a column of a subquery, and one without `DISTINCT ON` does the same for `distinct on`. The query around it lists the columns to return by name, so that the row number is not one of them. After a join, `*` can hold two columns of one name (`orders.id` and `customers.id`), and a name that means two columns cannot be read from the subquery.
 
-- Message: The rows of {step} have two columns named `{name}`; on {target} they are read from a subquery, whose columns can only be read by name
+- Message: The rows of {step} have two columns named `{name}`; on {target} they are chosen by a row-number column in a subquery, whose columns can only be read by name
 - Fix: Select the columns before the step, each under a name of its own (`select orders.id as order_id, customers.id as customer_id, ...`).
 
 ### ERR-TARGET-STAR-NEEDS-SCHEMA
 
-A `*` that leaves a column out, on a dialect without `* EXCLUDE`. DuckDB, BigQuery and Snowflake can write `* EXCEPT (password)`. For the other dialects ASQL expands `*` to the remaining columns, and it can only do that when the schema lists the table's columns. That is what `except`, `rename` and `replace` need there. So does a `*` after `per ... first by`, `deduplicate by`, `sample ... per` or `distinct on` on a dialect that has no `QUALIFY` or no `DISTINCT ON` (PostgreSQL, MySQL, SQLite): the rows are chosen by a row number computed in a column of a subquery, and `*` around it would return that column, one more than the same query returns on DuckDB. A `select` that names the columns, before or after the step, needs no schema. `unpivot` returns every column but the unpivoted ones, and needs the same: the schema, or a `select` before it that names the columns.
+A `*` that leaves a column out, on a dialect without `* EXCLUDE`. DuckDB, BigQuery and Snowflake can write `* EXCEPT (password)`. For the other dialects ASQL expands `*` to the remaining columns, and it can only do that when the schema lists the table's columns. That is what `except`, `rename` and `replace` need there. So does a `*` after `per ... first by`, `deduplicate by`, `sample ... per` or `distinct on` on a dialect that has no `QUALIFY` or no `DISTINCT ON` (PostgreSQL, MySQL, SQLite): the rows are chosen by a row number computed in a column of a subquery, and `*` around it would return that column, one more than the same query returns on DuckDB. A `select` that names the columns, before or after the step, needs no schema.
 
 - Message: {what} a schema on {target}, which cannot exclude columns from `*`
 - Fix: Pass `schema=`, or list the columns in `select`.
@@ -889,13 +889,6 @@ A word where a pipeline step was expected. A query is `from` and a list of steps
 
 - Message: `{word}` is not a pipeline step; `{step}` is
 - Fix: Write `{step}` in place of `{word}`.
-
-### ERR-UNPIVOT-NAME-TAKEN
-
-A column of `unpivot` named as another column is. `unpivot jan, feb into month, value` returns the columns that are not unpivoted, with a `month` and a `value` beside them. Where the table already has a `value` that stays, the rows have two columns of that name, which a database refuses or returns both of. ASQL knows the columns from the schema, or from the steps before when they name them, and refuses on every target; two names are one column by the target's rule for identifiers.
-
-- Message: `unpivot ... into` would give two columns named `{name}`: {relation} has one too
-- Fix: Write another name for `{name}` after `into`.
 
 ### ERR-WINDOW-NEEDS-ORDER
 

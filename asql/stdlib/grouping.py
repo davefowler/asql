@@ -14,7 +14,7 @@ import weakref
 
 from sqlglot import exp
 from sqlglot.errors import ErrorLevel, ParseError
-from sqlglot.tokens import TokenType
+from sqlglot.tokens import Token, TokenType
 
 from asql.dialect import staging
 from asql.dialect.staging import (
@@ -154,6 +154,7 @@ class _Keys:
         self.p = p
         self.groups: list[tuple[int, int]] = []
         self.ended = False
+        self.last_from = p._index  # where the key `before` read last starts
         self._commas: list[int] = []
         self._read: list[exp.Expr] = []  # the keys before `_commas[len - 1]`
         opened: list[int] = []
@@ -189,7 +190,8 @@ class _Keys:
             # `region,  -- by sales region`: the comment after a key is on
             # its comma, as it is for the parser's own list.
             key.add_comments(self.p._tokens[comma].comments)
-        key = self._key(self._from(), start, keep=False)
+        self.last_from = self._from()
+        key = self._key(self.last_from, start, keep=False)
         return [*self._read, key] if key is not None else None
 
     def _from(self) -> int:
@@ -221,6 +223,9 @@ def _reject_unclosed(p: ASQLParser, after: str) -> None:
             opened=f"the parenthesis opened after `{after}`",
         )
 
+
+# A name no query has, read where an operand may be missing.
+_OPERAND = "_asql_operand"
 
 # What each parser has read ahead of itself, by the tokens it read them of:
 # (what, from, to, in a block) to the result and where the reading stopped.
@@ -307,6 +312,10 @@ def _is_block(
       block, unless a comma follows: a block ends the keys, so `a,
       myfn(sum(x)), b` is three keys.
 
+    A word of the grammar before it (`in`, `over`, `filter`; the tokenizer's
+    keyword table says which) may take the parenthesis itself: `a in (from u
+    select id)` is a key, and `a in` alone never is one.
+
     It does not read as a call when an argument would be named (`as`), or
     when the name is quoted, an alias, or a column of a source of the query.
     A parenthesis after the keys that does not read as a call is the block
@@ -336,6 +345,21 @@ def _is_block(
         return True
     if items is not None and tokens[call_from - 1].token_type == TokenType.DCOLON:
         return True  # `d::date (sum(x))`: a type has no aggregate for a parameter
+    if _is_keyword(p, tokens[start - 1]):
+        # A word of the grammar (`in`, `over`, `filter`) is no name the
+        # user chose, so the parenthesis may be what the word takes.
+        if _awaits_operand(p, keys.last_from, start):
+            return False  # `a in (sum(x) as s)`: `a in` was never a key
+        alone = _read(p, "call", call_from, last + 1, p._parse_expression)
+        # Without a name after it: sqlglot takes `x (a, b)` for a list of
+        # names given to `x`.
+        if alone is None and _read(
+            p, "unnamed key", keys.last_from, last + 1, p._parse_assignment
+        ):
+            # `a in (from u select id)`, `count(*) filter (where x)`: the
+            # key reads through the parenthesis, and not as a call of the
+            # word (`date (...)`, `number (...)`), which is read as a name's.
+            return False
     comma = last + 1 < p._tokens_size and tokens[last + 1].token_type == TokenType.COMMA
     if items is not None and not known and not comma:
         return True  # whether it reads as a call or not
@@ -377,6 +401,40 @@ def _callable_name(
     # A qualified function is the user's own: none of ours has a dot.
     known = not qualifier and (name in p.FUNCTION_PARSERS or name in p.FUNCTIONS)
     return known, start - 1 - 2 * len(qualifier)
+
+
+def _awaits_operand(p: ASQLParser, key_from: int, start: int) -> bool:
+    """Whether the key read from `key_from` up to the `(` at `start` reads
+    only because sqlglot lets an operand be missing (`a in`, `f() over`):
+    with a name in place of the parenthesis, the name is taken for the
+    operand. After a key that is whole, a name is the key's alias, or is
+    not read at all."""
+    tokens = p._tokens
+    opening = tokens[start]
+    tokens[start] = Token(
+        TokenType.VAR,
+        _OPERAND,
+        opening.line,
+        opening.col,
+        opening.start,
+        opening.end,
+    )
+    try:
+        read = _read(p, "key and operand", key_from, start + 1, p._parse_expression)
+    finally:
+        tokens[start] = opening
+    return read is not None and not (
+        isinstance(read, exp.Alias) and read.alias == _OPERAND
+    )
+
+
+def _is_keyword(p: ASQLParser, token: t.Any) -> bool:
+    """Whether `token` is a word the tokenizer has in its keyword table
+    (`in`, `over`, `date`), and so not a name the user chose."""
+    return (
+        token.token_type != TokenType.VAR
+        and token.text.upper() in p.dialect.tokenizer_class.KEYWORDS
+    )
 
 
 def _metric_names(p: ASQLParser) -> t.Collection[str]:

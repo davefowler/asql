@@ -263,7 +263,11 @@ GROUPING_SETS = plugin.diagnostic(
         "`{written} (...)` after `{after}` is SQL's grouping at several "
         "levels at once, which the keys of `{after}` are not"
     ),
-    fix="Write one query for each level of grouping and combine them with `union all`.",
+    fix=(
+        "Write the query as SQL, whose GROUP BY is kept as written: `select "
+        "..., sum(x) as total from ... group by {written} (...)`. Or write one "
+        "query for each level of grouping and combine them with `union all`."
+    ),
     doc=(
         "`group by` in ASQL groups at one level: its keys are columns and "
         "expressions. `rollup(a, b)`, `cube(a, b)` and `grouping sets ((a), "

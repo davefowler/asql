@@ -153,7 +153,6 @@ def test_the_join_the_explode_message_shows_compiles() -> None:
 @pytest.mark.parametrize(
     ("query", "target"),
     [
-        ("from monthly_metrics unpivot jan, feb into month, value", "postgres"),
         ("from orders sample 10%", "mysql"),
         ("from orders sample 10%", "sqlite"),
         ("from orders sample 10%", "redshift"),
@@ -167,16 +166,11 @@ def test_no_step_of_the_language_gets_the_generic_refusal(
     """Each compiles, or is refused under a code that names it."""
     code, said = None, ""
     try:
-        asql.transpile(query, write=target, schema=SCHEMA_FOR_STARS)
+        asql.transpile(query, write=target)
     except ASQLDialectError as refused:
         code, said = refused.code, str(refused)
     assert code != "ERR-TARGET-UNSUPPORTED"
     assert "Rewrite that part" not in said
-
-
-SCHEMA_FOR_STARS = {
-    "tables": {"monthly_metrics": {"columns": ["id", "jan", "feb"]}},
-}
 
 
 def test_two_refusals_are_both_said_as_asql_describes_them() -> None:

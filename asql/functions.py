@@ -99,18 +99,23 @@ def _bare_word(arg: t.Any) -> bool:
     )
 
 
-def _abbreviation_hint(*args: t.Any) -> str:
-    """What to write for a bare word that abbreviates a unit."""
-    for arg in reversed(args):
-        if not _bare_word(arg):
-            continue
-        unit = date_differences.date_diff_unit(arg.name)
-        if unit is not None:
-            return (
-                f": a bare `{arg.name}` is a column, and the unit is written "
-                f"`{unit.lower()}` or as the string `'{arg.name}'`"
-            )
-    return ""
+def _abbreviation_hint(*places: t.Any) -> str:
+    """What to write for the bare word, among the arguments where a unit
+    goes, that abbreviates one. Nothing when two do: which of them was meant
+    for the unit is not ours to say."""
+    found = [
+        (place.name, unit)
+        for place in places
+        if _bare_word(place)
+        and (unit := date_differences.date_diff_unit(place.name)) is not None
+    ]
+    if len(found) != 1:
+        return ""
+    ((name, unit),) = found
+    return (
+        f": a bare `{name}` is a column, and the unit is written "
+        f"`{unit.lower()}` or as the string `'{name}'`"
+    )
 
 
 def _difference(end: t.Any, start: t.Any, unit: str) -> exp.DateDiff:
