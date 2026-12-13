@@ -1328,10 +1328,21 @@
       "parameters": [
         {
           "name": "columns",
-          "type": "expression[]",
+          "type": "aliased_expression[]",
           "required": true,
-          "widget": "list",
-          "help": "Column names or expressions like month(date), upper(name)"
+          "widget": "list"
+        },
+        {
+          "name": "distinct",
+          "type": "boolean",
+          "required": false,
+          "widget": "checkbox"
+        },
+        {
+          "name": "on",
+          "type": "column[]",
+          "required": false,
+          "widget": "list"
         }
       ]
     },
@@ -1348,7 +1359,26 @@
           "type": "integer",
           "required": true,
           "widget": "number",
-          "min": 1
+          "min": 0
+        },
+        {
+          "name": "percent",
+          "type": "boolean",
+          "required": false,
+          "widget": "checkbox"
+        },
+        {
+          "name": "ties",
+          "type": "boolean",
+          "required": false,
+          "widget": "checkbox"
+        },
+        {
+          "name": "skip",
+          "type": "integer",
+          "required": false,
+          "widget": "number",
+          "min": 0
         }
       ]
     },
@@ -1395,13 +1425,13 @@
       "parameters": [
         {
           "name": "dimensions",
-          "type": "column[]",
+          "type": "aliased_expression[]",
           "required": true,
           "widget": "list"
         },
         {
           "name": "aggregates",
-          "type": "expression[]",
+          "type": "aliased_expression[]",
           "required": false,
           "widget": "list"
         }
@@ -1441,7 +1471,11 @@
     },
     "join": {
       "keywords": [
-        "JOIN"
+        "JOIN",
+        "LEFT",
+        "RIGHT",
+        "FULL",
+        "CROSS"
       ],
       "label": "Join",
       "category": "join",
@@ -1488,42 +1522,6 @@
           "widget": "expression"
         }
       ]
-    },
-    "left": {
-      "keywords": [
-        "LEFT"
-      ],
-      "label": "Left Join",
-      "category": "join",
-      "description": "Left join, `left join t on ...` or `&? t on ...`: keeps unmatched left rows.",
-      "parameters": []
-    },
-    "right": {
-      "keywords": [
-        "RIGHT"
-      ],
-      "label": "Right Join",
-      "category": "join",
-      "description": "Right join, `right join t on ...` or `?& t on ...`: keeps unmatched right rows.",
-      "parameters": []
-    },
-    "full": {
-      "keywords": [
-        "FULL"
-      ],
-      "label": "Full Join",
-      "category": "join",
-      "description": "Full outer join, `full join t on ...` or `?&? t on ...`: keeps unmatched rows of both sides.",
-      "parameters": []
-    },
-    "cross": {
-      "keywords": [
-        "CROSS"
-      ],
-      "label": "Cross Join",
-      "category": "join",
-      "description": "Cross join, every pairing of rows: `cross join t`, or `* t`.",
-      "parameters": []
     },
     "extend": {
       "keywords": [
@@ -1586,7 +1584,14 @@
       "label": "Distinct",
       "category": "utility",
       "description": "Drop duplicate rows.",
-      "parameters": []
+      "parameters": [
+        {
+          "name": "on",
+          "type": "column[]",
+          "required": false,
+          "widget": "list"
+        }
+      ]
     },
     "except": {
       "keywords": [
@@ -1614,9 +1619,13 @@
       "parameters": [
         {
           "name": "columns",
-          "type": "rename_mapping[]",
+          "type": "rename[]",
           "required": true,
-          "widget": "list"
+          "widget": "pair_list",
+          "item": [
+            "column",
+            "name"
+          ]
         }
       ]
     },
@@ -1630,9 +1639,13 @@
       "parameters": [
         {
           "name": "columns",
-          "type": "aliased_expression[]",
+          "type": "replacement[]",
           "required": true,
-          "widget": "list"
+          "widget": "pair_list",
+          "item": [
+            "column",
+            "expression"
+          ]
         }
       ]
     },
@@ -1649,6 +1662,18 @@
           "type": "number",
           "required": true,
           "widget": "number"
+        },
+        {
+          "name": "percent",
+          "type": "boolean",
+          "required": false,
+          "widget": "checkbox"
+        },
+        {
+          "name": "per",
+          "type": "column",
+          "required": false,
+          "widget": "text"
         }
       ]
     },
@@ -1667,10 +1692,44 @@
           "widget": "list"
         },
         {
+          "name": "operation",
+          "type": "enum",
+          "required": true,
+          "widget": "dropdown",
+          "options": [
+            {
+              "value": "first",
+              "label": "first"
+            },
+            {
+              "value": "last",
+              "label": "last"
+            },
+            {
+              "value": "number",
+              "label": "number"
+            },
+            {
+              "value": "rank",
+              "label": "rank"
+            },
+            {
+              "value": "dense rank",
+              "label": "dense rank"
+            }
+          ]
+        },
+        {
           "name": "ordering",
           "type": "ordered_column[]",
           "required": true,
           "widget": "order_list"
+        },
+        {
+          "name": "name",
+          "type": "identifier",
+          "required": false,
+          "widget": "text"
         }
       ]
     },
@@ -1681,7 +1740,20 @@
       "label": "Number",
       "category": "window",
       "description": "Add a row number in the given order: `number by -col [as name]`.",
-      "parameters": []
+      "parameters": [
+        {
+          "name": "ordering",
+          "type": "ordered_column[]",
+          "required": true,
+          "widget": "order_list"
+        },
+        {
+          "name": "name",
+          "type": "identifier",
+          "required": false,
+          "widget": "text"
+        }
+      ]
     },
     "rank": {
       "keywords": [
@@ -1690,7 +1762,20 @@
       "label": "Rank",
       "category": "window",
       "description": "Add a rank, ties sharing a rank and leaving gaps: `rank by -col [as name]`.",
-      "parameters": []
+      "parameters": [
+        {
+          "name": "ordering",
+          "type": "ordered_column[]",
+          "required": true,
+          "widget": "order_list"
+        },
+        {
+          "name": "name",
+          "type": "identifier",
+          "required": false,
+          "widget": "text"
+        }
+      ]
     },
     "dense": {
       "keywords": [
@@ -1699,7 +1784,20 @@
       "label": "Dense Rank",
       "category": "window",
       "description": "Add a rank with no gaps after ties: `dense rank by -col [as name]`.",
-      "parameters": []
+      "parameters": [
+        {
+          "name": "ordering",
+          "type": "ordered_column[]",
+          "required": true,
+          "widget": "order_list"
+        },
+        {
+          "name": "name",
+          "type": "identifier",
+          "required": false,
+          "widget": "text"
+        }
+      ]
     },
     "deduplicate": {
       "keywords": [
@@ -1718,7 +1816,7 @@
         {
           "name": "ordering",
           "type": "ordered_column[]",
-          "required": false,
+          "required": true,
           "widget": "order_list"
         }
       ]
@@ -1733,13 +1831,13 @@
       "parameters": [
         {
           "name": "dimensions",
-          "type": "column[]",
+          "type": "aliased_expression[]",
           "required": true,
           "widget": "list"
         },
         {
           "name": "aggregates",
-          "type": "expression[]",
+          "type": "aliased_expression[]",
           "required": false,
           "widget": "list"
         }
@@ -1774,7 +1872,26 @@
       "label": "Pivot",
       "category": "transform",
       "description": "Rows to columns, one per listed value: `pivot aggregate by col values ('a', 'b')`, then `group by` the columns that stay as rows.",
-      "parameters": []
+      "parameters": [
+        {
+          "name": "aggregate",
+          "type": "expression",
+          "required": true,
+          "widget": "expression"
+        },
+        {
+          "name": "column",
+          "type": "column",
+          "required": true,
+          "widget": "text"
+        },
+        {
+          "name": "values",
+          "type": "expression[]",
+          "required": false,
+          "widget": "list"
+        }
+      ]
     },
     "unpivot": {
       "keywords": [
@@ -1783,7 +1900,26 @@
       "label": "Unpivot",
       "category": "transform",
       "description": "Columns to rows: `unpivot jan, feb into month, amount`.",
-      "parameters": []
+      "parameters": [
+        {
+          "name": "columns",
+          "type": "column[]",
+          "required": true,
+          "widget": "list"
+        },
+        {
+          "name": "name",
+          "type": "identifier",
+          "required": true,
+          "widget": "text"
+        },
+        {
+          "name": "value",
+          "type": "identifier",
+          "required": true,
+          "widget": "text"
+        }
+      ]
     }
   },
   "time_units": [

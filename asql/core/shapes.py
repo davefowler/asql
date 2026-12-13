@@ -31,6 +31,7 @@ the words of a choice. The kinds (the standard library adds its own,
 
 from __future__ import annotations
 
+import dataclasses
 import re
 import typing as t
 from dataclasses import dataclass
@@ -42,18 +43,34 @@ class Operands(SimpleNamespace):
     node, a list of nodes, a word of a choice, or None for one left out."""
 
 
+def record(operands: t.Any) -> dict[str, t.Any] | None:
+    """The fields of a record of operands (a dataclass, or `Operands`);
+    None for anything else."""
+    if dataclasses.is_dataclass(operands) and not isinstance(operands, type):
+        return {f.name: getattr(operands, f.name) for f in dataclasses.fields(operands)}
+    if isinstance(operands, SimpleNamespace):
+        return dict(vars(operands))
+    return None
+
+
 @dataclass(frozen=True)
 class Kind:
     """One kind of operand: how it is read, and what to call it when it is
     missing. `several`: a comma-separated list of them. `name`: it is a
     name, quoted where it has to be when it comes from the visual JSON.
-    `number`: it is a number (which error a missing one is)."""
+    `number`: it is a number (which error a missing one is). `many`: what
+    `read` returns is a list already."""
 
     read: t.Callable[[t.Any], t.Any]
     what: str
     several: bool = False
     name: bool = False
     number: bool = False
+    many: bool = False
+
+    @property
+    def is_list(self) -> bool:
+        return self.several or self.many
 
     @property
     def missing(self) -> str:
@@ -82,11 +99,12 @@ def kind(
     several: bool = False,
     is_name: bool = False,
     is_number: bool = False,
+    many: bool = False,
 ) -> None:
     """Add a kind of operand. The language's own are added by its standard
     library (`asql/stdlib/shapes.py`): what an operand is written as is
     syntax, and this module has none."""
-    KINDS[name] = Kind(read, what, several, is_name, is_number)
+    KINDS[name] = Kind(read, what, several, is_name, is_number, many)
 
 
 @dataclass(frozen=True)
@@ -275,6 +293,20 @@ class Shape:
 
     # -- writing ------------------------------------------------------------
 
+    def wrong(self, operands: t.Any) -> str | None:
+        """What `operands` would have to be, when they are not a record of
+        this shape's operands; None when they are."""
+        names = [part.name for part in self.operands]
+        found = record(operands)
+        if (
+            found is None
+            or set(found) - set(names)
+            or self.missing(SimpleNamespace(**found))
+        ):
+            listed = ", ".join(f"`{name}`" for name in names)
+            return f"`asql.Operands` with the step's operands ({listed})"
+        return None
+
     def missing(self, operands: t.Any) -> list[str]:
         """The operands outside every `[...]` that `operands` has nothing for."""
         return [
@@ -305,7 +337,13 @@ class Shape:
                 if isinstance(each, Choice):
                     written.append(w.word(value, each.words))
                     continue
-                write = w.name if KINDS[each.kind].name else w.sql
+                kind = KINDS[each.kind]
+                write = w.name if kind.name else w.sql
+                if isinstance(value, (list, tuple)) is not kind.is_list:
+                    raise TypeError(
+                        f"`{each.name}` is "
+                        + ("a list" if kind.is_list else "one value, not a list")
+                    )
                 if isinstance(value, (list, tuple)):
                     written.append(", ".join(str(write(v)).strip() for v in value))
                 else:

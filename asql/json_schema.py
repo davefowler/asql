@@ -43,10 +43,10 @@ from typing import TYPE_CHECKING, Any
 from sqlglot.parser import Parser
 from sqlglot.tokens import TokenType
 
-from asql.core.checked import PASSES_THROUGH, Signal
+from asql.core.checked import Signal
 from asql.core.macros import nested_too_deeply
 from asql.core.steps import RAW_TRANSFORM
-from asql.dialect.generator import comment_text, ordered_text, set_off
+from asql.dialect.generator import comment_text, ordered_text, printed, set_off
 from asql.dialect.tokenizer import ASQLTokenizer
 from asql.errors import ASQLCompilationError
 from asql.stdlib.diagnostics import visual as dx
@@ -81,8 +81,14 @@ class WrongValue(Signal):
     else a reader raises is its own defect and is left as it is.
     """
 
-    def __init__(self, found: Any, expected: str, at: str | None = None) -> None:
-        super().__init__(f"{kind_of(found)} where {expected} is read")
+    def __init__(
+        self,
+        found: Any,
+        expected: str,
+        at: str | None = None,
+        problem: str | None = None,
+    ) -> None:
+        super().__init__(problem or f"{kind_of(found)} where {expected} is read")
         self.found = found
         # The path of the field, where the reader gives it (`r.place`).
         self.at = at
@@ -148,7 +154,7 @@ class _Text(str):
     path: str
 
     def __iter__(self) -> Any:
-        raise TypeError("text where a list is read")
+        raise WrongValue(self, "a list")
 
 
 class _Whole(int):
@@ -453,16 +459,56 @@ def _json_to_asql(pipelines: list[dict[str, Any]], registry: "Registry") -> str:
     return "\n".join(result_lines)
 
 
+# What a transform holds beside its step's operands.
+_ENVELOPE = ("id", "type", "comments", "output_columns")
+# The fields of an expression given as an object.
+_EXPRESSION_FIELDS = ("expression", "name", "direction", "nulls")
+_RAW_FIELDS = ("type", "asql")
+
+
 class _Fields:
     """A transform (or an object inside one) as the record a step's `print`
     reads: an attribute for each field, None for one that is absent or
-    empty text."""
+    empty text. It keeps which fields were read: one that holds something
+    and that the step never read would be dropped, and is refused."""
 
-    def __init__(self, node: dict[str, Any]) -> None:
+    def __init__(self, node: dict[str, Any], read: tuple[str, ...] = ()) -> None:
         self.node = node
+        self.taken: dict[str, Any] = dict.fromkeys(read)
 
     def __getattr__(self, name: str) -> Any:
-        return _field(self.node.get(name))
+        if name.startswith("__"):
+            raise AttributeError(name)
+        if name not in self.taken:
+            self.taken[name] = _field(self.node.get(name))
+        return self.taken[name]
+
+    def reads(self, *names: str) -> None:
+        """`names` are read from the node itself, not through the record."""
+        for name in names:
+            self.taken.setdefault(name)
+
+    def refuse_unread(self, by: str) -> None:
+        """Refuse a field that holds something and was not read."""
+        for key, value in self.node.items():
+            if key not in self.taken:
+                if value is None or value is False or value == "" or value == []:
+                    continue
+                raise WrongValue(
+                    value,
+                    "",
+                    at=place_of(self.node, key),
+                    problem=f"a field `{key}` that {by} does not read",
+                )
+            _refuse_unread(self.taken[key], by)
+
+
+def _refuse_unread(taken: Any, by: str) -> None:
+    if isinstance(taken, _Fields):
+        taken.refuse_unread(by)
+    elif isinstance(taken, list):
+        for item in taken:
+            _refuse_unread(item, by)
 
 
 def _field(value: Any) -> Any:
@@ -488,7 +534,9 @@ class _Reader:
             return _text_needed(value, "ASQL text")
         node = value.node
         if node.get("type") == RAW_TRANSFORM:
+            value.reads(*_RAW_FIELDS)
             return _text_needed(node.get("asql"), "ASQL text")
+        value.reads(*_EXPRESSION_FIELDS)
         expression = node.get("expression")
         if "direction" in node or "nulls" in node:
             nulls, direction = node.get("nulls"), node.get("direction")
@@ -539,8 +587,10 @@ def _text_needed(value: Any, expected: str) -> str:
 
 
 def _step_lines(step: Any, transform: dict[str, Any], registry: "Registry") -> Any:
-    """The transform as the lines its step prints."""
-    fields = _Fields(transform)
+    """The transform as the lines its step prints: each field of it read
+    as the operand of that name, and none left unread."""
+    fields = _Fields(transform, read=_ENVELOPE)
+    said = f"`{step.keyword.lower()}`"
     if step.shape is not None and (missing := step.shape.missing(fields)):
         raise ASQLCompilationError.from_code(
             dx.JSON_MISSING_OPERAND,
@@ -549,17 +599,14 @@ def _step_lines(step: Any, transform: dict[str, Any], registry: "Registry") -> A
             step=f"{step.keyword.lower()} {step.shape.text}",
         )
     try:
-        return step.lines(fields, _READER)
+        lines = printed(registry, step, fields, _READER, checked=False)
     except (TypeError, AttributeError) as error:
-        # A field of another kind than the step reads there: a list where
-        # an object is, text where a list is, nothing where a list is.
-        raise WrongValue(
-            transform, f"`{step.keyword.lower()}` with each field of its kind"
-        ) from error
-    except PASSES_THROUGH:
-        raise
-    except Exception as error:  # noqa: BLE001 (`fail` raises)
-        registry.hook(step).of("`print` hook").fail(error)
+        # From a step of the language (a plugin's is reported as its own):
+        # a field of another kind than the step reads there, a list where
+        # an object is, nothing where a list is.
+        raise WrongValue(transform, f"{said} with each field of its kind") from error
+    fields.refuse_unread(said)
+    return lines
 
 
 def _named(name: Any, registry: "Registry") -> str:

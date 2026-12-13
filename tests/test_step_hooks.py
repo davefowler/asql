@@ -97,7 +97,7 @@ class TestTheParserReadsAPipeline:
             "where a > 1",
         )
         assert where.definition is ASQL.REGISTRY.steps["WHERE"]
-        assert where.span == (12, 22)
+        assert (where.at.start, where.at.start + len(where.text) - 1) == (12, 22)
         assert limit.text == "limit 3"
 
     def test_the_pipeline_is_the_trees_while_the_tree_is_that_one(self) -> None:
@@ -350,6 +350,19 @@ class TestRegistrationsThatCannotBothBeWritten:
         with pytest.raises(ValueError, match="recognise"):
             Plugin("half").step("cap", writes=(), slot="limit")(
                 lambda lowering, query: query
+            )
+
+    @pytest.mark.parametrize("given", [{}, {"writes": None}, {"writes": "where"}])
+    def test_writes_is_a_tuple_of_parts(self, given: dict[str, t.Any]) -> None:
+        with pytest.raises(
+            ValueError, match=r"writes=\(\) for a step that writes none"
+        ):
+            Plugin("p").step("cap", **given)
+
+    def test_a_shape_is_the_parse_half(self) -> None:
+        with pytest.raises(ValueError, match="give one of the two"):
+            Plugin("p").step(
+                "cap", shape="<n:number>", parse=lambda p: None, writes=("limit",)
             )
 
     @pytest.mark.parametrize("hooks", [{"json": "raw"}, {"shape": "<n:number>"}])

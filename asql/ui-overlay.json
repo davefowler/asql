@@ -610,10 +610,21 @@
       "parameters": [
         {
           "name": "columns",
-          "type": "expression[]",
+          "type": "aliased_expression[]",
           "required": true,
-          "widget": "list",
-          "help": "Column names or expressions like month(date), upper(name)"
+          "widget": "list"
+        },
+        {
+          "name": "distinct",
+          "type": "boolean",
+          "required": false,
+          "widget": "checkbox"
+        },
+        {
+          "name": "on",
+          "type": "column[]",
+          "required": false,
+          "widget": "list"
         }
       ]
     },
@@ -626,7 +637,26 @@
           "type": "integer",
           "required": true,
           "widget": "number",
-          "min": 1
+          "min": 0
+        },
+        {
+          "name": "percent",
+          "type": "boolean",
+          "required": false,
+          "widget": "checkbox"
+        },
+        {
+          "name": "ties",
+          "type": "boolean",
+          "required": false,
+          "widget": "checkbox"
+        },
+        {
+          "name": "skip",
+          "type": "integer",
+          "required": false,
+          "widget": "number",
+          "min": 0
         }
       ]
     },
@@ -661,13 +691,13 @@
       "parameters": [
         {
           "name": "dimensions",
-          "type": "column[]",
+          "type": "aliased_expression[]",
           "required": true,
           "widget": "list"
         },
         {
           "name": "aggregates",
-          "type": "expression[]",
+          "type": "aliased_expression[]",
           "required": false,
           "widget": "list"
         }
@@ -743,22 +773,6 @@
         }
       ]
     },
-    "left": {
-      "label": "Left Join",
-      "category": "join"
-    },
-    "right": {
-      "label": "Right Join",
-      "category": "join"
-    },
-    "full": {
-      "label": "Full Join",
-      "category": "join"
-    },
-    "cross": {
-      "label": "Cross Join",
-      "category": "join"
-    },
     "extend": {
       "label": "Extend",
       "category": "transform",
@@ -803,7 +817,15 @@
     },
     "distinct": {
       "label": "Distinct",
-      "category": "utility"
+      "category": "utility",
+      "parameters": [
+        {
+          "name": "on",
+          "type": "column[]",
+          "required": false,
+          "widget": "list"
+        }
+      ]
     },
     "except": {
       "label": "Except",
@@ -823,9 +845,13 @@
       "parameters": [
         {
           "name": "columns",
-          "type": "rename_mapping[]",
+          "type": "rename[]",
           "required": true,
-          "widget": "list"
+          "widget": "pair_list",
+          "item": [
+            "column",
+            "name"
+          ]
         }
       ]
     },
@@ -835,9 +861,13 @@
       "parameters": [
         {
           "name": "columns",
-          "type": "aliased_expression[]",
+          "type": "replacement[]",
           "required": true,
-          "widget": "list"
+          "widget": "pair_list",
+          "item": [
+            "column",
+            "expression"
+          ]
         }
       ]
     },
@@ -850,6 +880,18 @@
           "type": "number",
           "required": true,
           "widget": "number"
+        },
+        {
+          "name": "percent",
+          "type": "boolean",
+          "required": false,
+          "widget": "checkbox"
+        },
+        {
+          "name": "per",
+          "type": "column",
+          "required": false,
+          "widget": "text"
         }
       ]
     },
@@ -864,24 +906,100 @@
           "widget": "list"
         },
         {
+          "name": "operation",
+          "type": "enum",
+          "required": true,
+          "widget": "dropdown",
+          "options": [
+            {
+              "value": "first",
+              "label": "first"
+            },
+            {
+              "value": "last",
+              "label": "last"
+            },
+            {
+              "value": "number",
+              "label": "number"
+            },
+            {
+              "value": "rank",
+              "label": "rank"
+            },
+            {
+              "value": "dense rank",
+              "label": "dense rank"
+            }
+          ]
+        },
+        {
           "name": "ordering",
           "type": "ordered_column[]",
           "required": true,
           "widget": "order_list"
+        },
+        {
+          "name": "name",
+          "type": "identifier",
+          "required": false,
+          "widget": "text"
         }
       ]
     },
     "number": {
       "label": "Number",
-      "category": "window"
+      "category": "window",
+      "parameters": [
+        {
+          "name": "ordering",
+          "type": "ordered_column[]",
+          "required": true,
+          "widget": "order_list"
+        },
+        {
+          "name": "name",
+          "type": "identifier",
+          "required": false,
+          "widget": "text"
+        }
+      ]
     },
     "rank": {
       "label": "Rank",
-      "category": "window"
+      "category": "window",
+      "parameters": [
+        {
+          "name": "ordering",
+          "type": "ordered_column[]",
+          "required": true,
+          "widget": "order_list"
+        },
+        {
+          "name": "name",
+          "type": "identifier",
+          "required": false,
+          "widget": "text"
+        }
+      ]
     },
     "dense": {
       "label": "Dense Rank",
-      "category": "window"
+      "category": "window",
+      "parameters": [
+        {
+          "name": "ordering",
+          "type": "ordered_column[]",
+          "required": true,
+          "widget": "order_list"
+        },
+        {
+          "name": "name",
+          "type": "identifier",
+          "required": false,
+          "widget": "text"
+        }
+      ]
     },
     "deduplicate": {
       "label": "Deduplicate",
@@ -896,7 +1014,7 @@
         {
           "name": "ordering",
           "type": "ordered_column[]",
-          "required": false,
+          "required": true,
           "widget": "order_list"
         }
       ]
@@ -907,13 +1025,13 @@
       "parameters": [
         {
           "name": "dimensions",
-          "type": "column[]",
+          "type": "aliased_expression[]",
           "required": true,
           "widget": "list"
         },
         {
           "name": "aggregates",
-          "type": "expression[]",
+          "type": "aliased_expression[]",
           "required": false,
           "widget": "list"
         }
@@ -939,11 +1057,51 @@
     },
     "pivot": {
       "label": "Pivot",
-      "category": "transform"
+      "category": "transform",
+      "parameters": [
+        {
+          "name": "aggregate",
+          "type": "expression",
+          "required": true,
+          "widget": "expression"
+        },
+        {
+          "name": "column",
+          "type": "column",
+          "required": true,
+          "widget": "text"
+        },
+        {
+          "name": "values",
+          "type": "expression[]",
+          "required": false,
+          "widget": "list"
+        }
+      ]
     },
     "unpivot": {
       "label": "Unpivot",
-      "category": "transform"
+      "category": "transform",
+      "parameters": [
+        {
+          "name": "columns",
+          "type": "column[]",
+          "required": true,
+          "widget": "list"
+        },
+        {
+          "name": "name",
+          "type": "identifier",
+          "required": true,
+          "widget": "text"
+        },
+        {
+          "name": "value",
+          "type": "identifier",
+          "required": true,
+          "widget": "text"
+        }
+      ]
     }
   },
   "time_units": [

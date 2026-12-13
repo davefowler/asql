@@ -74,17 +74,16 @@ class TestTransformsSync:
         from asql.dialect import ASQLParser
 
         schema = get_schema()
-        schema_transforms = set(schema["transforms"].keys())
-
-        # Get parser transforms, normalize to lowercase with underscores
-        parser_transforms = set()
-        for key in ASQLParser.STEPS:
-            # Skip internal ASQL_ prefixed keys (these are implementation details)
-            if key.startswith("ASQL_"):
-                continue
-            # Normalize: "ORDER BY" -> "order_by", "WHERE" -> "where"
-            normalized = key.lower().replace(" ", "_")
-            parser_transforms.add(normalized)
+        # A step is a form by its transform type, which lists its keywords
+        # (`join` has `LEFT`, `RIGHT`, ...).
+        schema_transforms = {
+            keyword
+            for entry in schema["transforms"].values()
+            for keyword in entry.get("keywords", [])
+        }
+        parser_transforms = {
+            key for key in ASQLParser.STEPS if not key.startswith("ASQL_")
+        }
 
         missing_in_schema = parser_transforms - schema_transforms
         assert not missing_in_schema, (

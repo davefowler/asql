@@ -1539,6 +1539,12 @@ class ASQLParser(Parser):
             self.REGISTRY.hook(definition).fail(error)
         if self._expansions is not spliced:
             return None  # a step `def`, just spliced in where its call was
+        if wanted := definition.wrong(operands):
+            raise (
+                self.REGISTRY.hook(definition)
+                .of("`parse` hook")
+                .wrong(operands, wanted)
+            )
         return Step(
             definition,
             operands,

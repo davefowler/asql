@@ -219,6 +219,9 @@ class Stage:
                 steps = found
             else:
                 steps = [Step(definition, found, definition.keyword.lower(), text="")]
+            for step in steps:
+                if wanted := step.definition.wrong(step.operands):
+                    raise hook.wrong(found, wanted)
             # (The SELECT's own comments are the pipeline's.)
             if steps and node.comments and node is not self.select:
                 inside = {id(n) for s in steps for o in s.nodes() for n in o.walk()}

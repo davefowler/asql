@@ -62,9 +62,9 @@ shapes.kind(
 # `explode <array:term> as tag`: an expression that takes no `as` of its own
 shapes.kind("term", lambda p: p._parse_unary(), "an expression")
 # `number by <ordering:sortcolumns>`: -amount, id
-shapes.kind("sortcolumns", sort_columns, "a column to order by")
+shapes.kind("sortcolumns", sort_columns, "a column to order by", many=True)
 # `except <columns:names>`: a, b
-shapes.kind("names", _column_names, "one or more column names", is_name=True)
+shapes.kind("names", _column_names, "one or more column names", is_name=True, many=True)
 
 
 def _whole(p: t.Any) -> exp.Expr | None:

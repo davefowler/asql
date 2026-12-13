@@ -557,6 +557,12 @@ CASES += [
     ("sql_exclude_and_read", "SELECT * EXCLUDE (a, b), f(a) AS b FROM t"),
     ("sql_rename_and_read", "SELECT * EXCLUDE (a, c), a AS z, a + 1 AS c FROM t"),
     ("sql_replace_and_read", "SELECT * EXCLUDE (a, c), a + 1 AS c, c AS z FROM t"),
+    # Outside a group the call is a window; it is written back as the call.
+    (
+        "arg_min_outside_group",
+        "from orders select customer_id, arg_min(id, d) as first, "
+        "arg_max(id, d) as last",
+    ),
     (
         "sql_replace_twice_reading",
         "SELECT * EXCLUDE (a, c), c + 1 AS a, a + 1 AS c FROM t",
@@ -926,6 +932,35 @@ def test_unsupported_nodes_are_explicit(name: str, query: str) -> None:
             assert "error" not in pipeline["from"], pipeline
 
 
+_STAR_REPLACE = [
+    "SELECT * REPLACE (a + 1 AS a) FROM t",
+    "SELECT * REPLACE (a + 1 AS a) FROM t WHERE b",
+    "SELECT * EXCLUDE (x) REPLACE (a + 1 AS a), 2 AS k FROM t",
+]
+
+
+@pytest.mark.parametrize("dialect", DIALECTS)
+@pytest.mark.parametrize("sql", _STAR_REPLACE)
+def test_sql_star_replace_is_kept_in_the_select(sql: str, dialect: str) -> None:
+    """`SELECT * REPLACE (...)` read from SQL is one `select`, with the star
+    and its modifier as they are: in the ASQL text and through the JSON."""
+    (text,) = sqlglot.transpile(sql, read="duckdb", write="asql")
+    (js,) = sqlglot.transpile(sql, read="duckdb", write="visual_asql")
+    pipelines = json.loads(js)
+    assert [t["type"] for t in pipelines[0]["transforms"]][-1] == "select"
+    assert "raw" not in js
+    (expected,) = sqlglot.transpile(sql, read="duckdb", write=dialect)
+    want = _normalize(expected, dialect)
+    for back in (text, json_to_asql(pipelines)):
+        if dialect == "postgres":
+            # No `* REPLACE` there, and no schema to list the columns from.
+            with pytest.raises(ASQLDialectError):
+                asql.transpile(back, write=dialect)
+            continue
+        (actual,) = asql.transpile(back, write=dialect)
+        assert _normalize(actual, dialect) == want, back
+
+
 # What the user wrote must come back as written, not as what it expanded to:
 # (case name, text the regenerated ASQL has, text it must not have).
 _SPELLED = [
@@ -939,6 +974,8 @@ _SPELLED = [
     ("def_around_over_shorthand", "same(running_sum(x) over cohort)", "COALESCE"),
     ("over_shorthand_on_a_call", "running_sum(x) over cohort", "COALESCE"),
     ("def_body_nested_calls", "f(d) as m, days_since(d) as s", "REGEXP_REPLACE"),
+    ("arg_min_outside_group", "arg_min(id, d) as first", "FIRST_VALUE"),
+    ("arg_min_outside_group", "arg_max(id, d) as last", "FIRST_VALUE"),
 ]
 
 

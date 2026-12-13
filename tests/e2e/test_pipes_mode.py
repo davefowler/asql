@@ -72,15 +72,6 @@ SELECT * FROM step3 ORDER BY total DESC""",
 }
 
 
-@pytest.fixture
-def playground_page(page: Page, server_url: str):
-    """Navigate to the playground and wait for it to load."""
-    page.goto(server_url)
-    # Wait for the playground to initialize
-    page.wait_for_selector("#from-dialect", timeout=10000)
-    return page
-
-
 class TestPipesStyleToggle:
     """Tests for the pipes style toggle button functionality."""
 

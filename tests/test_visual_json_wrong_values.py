@@ -213,8 +213,6 @@ def test_the_error_names_the_field(transform: dict[str, t.Any], path: str) -> No
     "transform",
     [
         {"type": "select", "columns": 5},
-        # Text is not a list of its letters.
-        {"type": "select", "columns": "ab"},
         {"type": "rename", "columns": [5]},
         {"type": "group_by", "aggregates": [{"expression": "sum(a)"}]},
         {"type": "unpivot", "name": None, "value": None},
@@ -228,6 +226,14 @@ def test_a_field_of_another_kind_than_the_step_reads(
     assert raised.value.code == "ERR-JSON-WRONG-VALUE"
     assert "`[0].transforms[0]`" in str(raised.value)
     assert repr(transform["type"]) in str(raised.value)
+
+
+def test_text_is_not_a_list_of_its_letters() -> None:
+    transform = {"type": "select", "columns": "ab"}
+    with pytest.raises(ASQLError) as raised:
+        json_to_asql([{"from": {"table": "t"}, "transforms": [transform]}])
+    assert raised.value.code == "ERR-JSON-WRONG-VALUE"
+    assert "`[0].transforms[0].columns`" in str(raised.value)
 
 
 def test_an_operand_that_is_missing_is_named() -> None:

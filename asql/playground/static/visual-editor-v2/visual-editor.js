@@ -1160,6 +1160,12 @@ class VisualEditorV2 {
       case 'order_list':
         container.appendChild(this.renderOrderList(transform, param, pipelineIdx, transformIdx));
         break;
+      case 'pair_list':
+        container.appendChild(this.renderPairList(transform, param));
+        break;
+      case 'checkbox':
+        container.appendChild(this.renderCheckbox(transform, param));
+        break;
       case 'table_select':
         container.appendChild(this.renderTableSelect(transform, param, pipelineIdx));
         break;
@@ -1288,7 +1294,7 @@ class VisualEditorV2 {
     const isExpressionType = param.type === 'expression[]' ||
                             param.name === 'columns' ||
                             param.name === 'dimensions';
-    const showAlias = ['select', 'extend', 'group_by'].includes(transform.type);
+    const showAlias = param.type === 'aliased_expression[]';
 
     const container = document.createElement('div');
     container.className = 'expression-list';
@@ -1395,6 +1401,82 @@ class VisualEditorV2 {
     wrapper.appendChild(removeBtn);
 
     return wrapper;
+  }
+
+  /**
+   * A switch (`percent`, `with ties`, `distinct`): sent only when it is on.
+   */
+  renderCheckbox(transform, param) {
+    const label = document.createElement('label');
+    label.className = 'inline-checkbox';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.dataset.param = param.name;
+    input.checked = transform[param.name] === true;
+    input.addEventListener('change', (e) => {
+      if (e.target.checked) {
+        transform[param.name] = true;
+      } else {
+        delete transform[param.name];
+      }
+      this.notifyChange();
+    });
+    label.appendChild(input);
+    label.appendChild(document.createTextNode(` ${param.label || param.name}`));
+    return label;
+  }
+
+  /**
+   * A list of objects with two text fields, named by `param.item`:
+   * `rename` ({column, name}) and `replace` ({column, expression}).
+   */
+  renderPairList(transform, param) {
+    const [first, second] = param.item;
+    const items = (transform[param.name] || []).filter(item => item && typeof item === 'object');
+    transform[param.name] = items;
+
+    const container = document.createElement('div');
+    container.className = 'pair-list';
+
+    items.forEach((item, idx) => {
+      const row = document.createElement('div');
+      row.className = 'pair-item';
+      [first, second].forEach(field => {
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'inline-input';
+        input.dataset.field = field;
+        input.placeholder = field;
+        input.value = item[field] || '';
+        input.addEventListener('input', (e) => {
+          item[field] = e.target.value;
+          this.notifyChange();
+        });
+        row.appendChild(input);
+      });
+      const removeBtn = document.createElement('button');
+      removeBtn.className = 'expr-remove';
+      removeBtn.textContent = '×';
+      removeBtn.addEventListener('click', () => {
+        items.splice(idx, 1);
+        this.renderAll();
+        this.notifyChange();
+      });
+      row.appendChild(removeBtn);
+      container.appendChild(row);
+    });
+
+    const addBtn = document.createElement('button');
+    addBtn.className = 'list-add-btn';
+    addBtn.textContent = '+ Add';
+    addBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      items.push({ [first]: '', [second]: '' });
+      this.renderAll();
+      this.notifyChange();
+    });
+    container.appendChild(addBtn);
+    return container;
   }
 
   /**
@@ -1748,6 +1830,9 @@ class VisualEditorV2 {
       schema.parameters.forEach(param => {
         if (param.default !== undefined) {
           transform[param.name] = param.default;
+        } else if (param.widget === 'dropdown' && param.options?.length) {
+          // What the dropdown shows as chosen
+          transform[param.name] = param.options[0].value;
         } else if (param.widget?.includes('list')) {
           transform[param.name] = [];
         }
@@ -1909,7 +1994,45 @@ class VisualEditorV2 {
    * Get current query data
    */
   getQuery() {
-    return this.pipelines.length === 1 ? this.pipelines[0] : this.pipelines;
+    return this.pipelines.map(pipeline => ({
+      ...pipeline,
+      transforms: (pipeline.transforms || [])
+        .map(transform => this.filled(transform))
+        .filter(Boolean)
+    }));
+  }
+
+  /**
+   * A step as it is sent: without the fields and list items still empty,
+   * or null while a field its form requires is. A step being filled in is
+   * the editor's until then; the server refuses a step without an operand.
+   */
+  filled(transform) {
+    const parameters = this.schemas[transform.type]?.parameters;
+    if (!parameters) return transform;
+    const blank = (value) => value === undefined || value === null || value === false ||
+      (typeof value === 'string' && !value.trim());
+    const emptyItem = (item, param) => {
+      if (item && typeof item === 'object') {
+        return (param.item || ['expression']).some(field => blank(item[field]));
+      }
+      return blank(item);
+    };
+    const sent = { ...transform };
+    for (const param of parameters) {
+      let value = sent[param.name];
+      if (Array.isArray(value)) {
+        value = value.filter(item => !emptyItem(item, param));
+        if (!value.length) value = undefined;
+      }
+      if (blank(value)) {
+        delete sent[param.name];
+        if (param.required) return null;
+      } else {
+        sent[param.name] = value;
+      }
+    }
+    return sent;
   }
 
   /**
@@ -1984,7 +2107,7 @@ class VisualEditorV2 {
    */
   async getASQL() {
     try {
-      const queryData = this.pipelines.length > 1 ? this.pipelines : this.pipelines[0];
+      const queryData = this.getQuery();
 
       const response = await fetch('/api/visual/compile', {
         method: 'POST',

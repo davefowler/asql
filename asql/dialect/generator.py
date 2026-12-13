@@ -290,6 +290,37 @@ def ordered_text(key: str, descending: bool, nulls: str, prefix: bool = True) ->
     return f"{key} DESC{nulls}" if descending else f"{key}{nulls}"
 
 
+def printed(
+    registry: t.Any,
+    definition: t.Any,
+    operands: t.Any,
+    writer: t.Any,
+    checked: bool = True,
+) -> list[str] | None:
+    """The lines a step's registration prints `operands` as, written with
+    `writer`; None when it does not say how the step is written. Operands
+    that are not the step's (`checked`: unless they are a transform of the
+    JSON, which its reader checks) and a `print` that gives no text are
+    the registration's mistake."""
+    hook = registry.hook(definition)
+    if checked and (wanted := definition.wrong(operands)):
+        raise hook.of("operands").wrong(operands, wanted)
+    # A hook's result is not known to be lines of text.
+    lines: t.Any = hook.of("`print` hook").call(definition.lines, operands, writer)
+    if lines is None:
+        return None
+    found: list[t.Any] = list(lines)
+    if not found or any(
+        not isinstance(line, str) or not line.strip() for line in found
+    ):
+        raise ASQLCompilationError.from_code(
+            dx.STEP_PRINT_HOOK,
+            step=definition.keyword.lower(),
+            why="it returned no text",
+        )
+    return found
+
+
 def comments_in(nodes: t.Iterable[exp.Expr], own: t.Iterable[str] = ()) -> list[str]:
     """The comments written on `nodes` and anywhere inside them, after
     those in `own`, in the order written: a comment follows what it is on."""
@@ -1158,22 +1189,14 @@ class ASQLGenerator(Generator):
     def step_lines(self, step: Step) -> list[str]:
         """One step, from its operands: as its registration prints them,
         or its text as it was read when the registration does not say."""
-        definition = step.definition
-        hook = self.REGISTRY.hook(definition).of("`print` hook")
-
-        def write() -> list[str]:
-            # A hook's result is not known to be lines of text.
-            lines: t.Any = hook.call(definition.lines, step.operands, self)
-            found: list[t.Any] = [step.text] if lines is None else list(lines)
-            if any(not isinstance(line, str) or not line.strip() for line in found):
-                raise ASQLCompilationError.from_code(
-                    dx.STEP_PRINT_HOOK,
-                    step=definition.keyword.lower(),
-                    why="it returned no text",
-                )
-            return found
-
-        return self.commented(step.nodes(), write, step.comments)
+        return self.commented(
+            step.nodes(),
+            lambda: (
+                printed(self.REGISTRY, step.definition, step.operands, self)
+                or [step.text]
+            ),
+            step.comments,
+        )
 
     def commented(
         self,

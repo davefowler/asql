@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 
 from sqlglot import exp
 
+from asql.core.shapes import record
 from asql.core.steps import NAME_SLOT, SLOTS
 
 if t.TYPE_CHECKING:
@@ -366,11 +367,29 @@ class StepDef:
         half or a `shape`."""
         return self.parse is not None or self.shape is not None
 
+    def wrong(self, operands: t.Any) -> str | None:
+        """What `operands` would have to be, when they are not what this
+        step declares; None when they are. Checked wherever operands come
+        in: from `parse`, from `recognise`, and before they are printed."""
+        if not self.takes_operands:
+            return None if operands is None else "None: the step has no operands"
+        if self.shape is not None:
+            return self.shape.wrong(operands)
+        if self.print is not None and record(operands) is None:
+            return (
+                "a record of the step's operands (a dataclass, or "
+                "`asql.Operands`), which its `print` reads"
+            )
+        return None  # `parse` alone: the step is kept as its text
+
     def lines(self, operands: t.Any, writer: t.Any) -> list[str] | None:
         """The step as lines of ASQL; None when the registration does not
         say how it is written."""
         if self.print is not None:
-            written = self.print(operands, writer)
+            # (What a plugin's hook returns is not known to be that.)
+            written: t.Any = self.print(operands, writer)
+            if written is None:
+                return []  # no text: the writers refuse it
             return [written] if isinstance(written, str) else list(written)
         if self.shape is not None:
             return [self.shape.spell(self.keyword, operands, writer)]

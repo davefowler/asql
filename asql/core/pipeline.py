@@ -64,13 +64,6 @@ class Step:
     def keyword(self) -> str:
         return self.definition.keyword
 
-    @property
-    def span(self) -> tuple[int, int] | None:
-        """Where the step is in the source text: first and last character."""
-        if self.at is None:
-            return None
-        return self.at.start, self.at.start + len(self.text) - 1
-
     def nodes(self) -> t.Iterator[exp.Expr]:
         """Every expression among the operands."""
         yield from _nodes(self.operands)

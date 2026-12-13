@@ -32,10 +32,8 @@ it is:
 from __future__ import annotations
 
 import contextlib
-import dataclasses
 import json
 import typing as t
-from types import SimpleNamespace
 
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
@@ -46,6 +44,7 @@ from asql.core.checked import Signal, is_hook_failure
 from asql.core.macros import nested_too_deeply
 from asql.core.pipeline import PIPELINE_META, Pipeline, Step
 from asql.core.provenance import DEFINITIONS_META, SETTINGS_META, written
+from asql.core.shapes import record
 from asql.core.steps import RAW_TRANSFORM
 from asql.dialect import ASQL
 from asql.dialect.generator import ASQLGenerator, comments_in
@@ -358,6 +357,12 @@ class VisualASQLGenerator(Generator):
         if definition.json is None:
             found = {"type": RAW_TRANSFORM, "asql": step.text}
         else:
+            if wanted := definition.wrong(step.operands):
+                raise (
+                    self.REGISTRY.hook(definition)
+                    .of("operands")
+                    .wrong(step.operands, wanted)
+                )
             found = {"type": definition.json, **self.fields(step.operands)}
         return self.commented(found, step.nodes(), step.comments)
 
@@ -374,14 +379,8 @@ class VisualASQLGenerator(Generator):
         """A record of operands as the fields of a transform."""
         if operands is None:
             return {}  # a step that is its keyword
-        if dataclasses.is_dataclass(operands) and not isinstance(operands, type):
-            named = {
-                field.name: getattr(operands, field.name)
-                for field in dataclasses.fields(operands)
-            }
-        elif isinstance(operands, SimpleNamespace):
-            named = vars(operands)
-        else:
+        named = record(operands)
+        if named is None:
             raise TypeError(
                 f"the operands of a step are a record (a dataclass, or "
                 f"`asql.core.shapes.Operands`), not {type(operands).__name__}"

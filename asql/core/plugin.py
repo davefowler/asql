@@ -24,6 +24,7 @@ from asql.core.checked import PASSES_THROUGH, UNREGISTERED, Hook
 from asql.core.context import Context
 from asql.core.diagnostics import ARGUMENT_COUNT, ARGUMENTS_REFUSED, DiagnosticDef
 from asql.core.hooks import (
+    WRITES,
     Builder,
     FunctionDef,
     OperatorDef,
@@ -439,7 +440,7 @@ class Plugin:
         self,
         keyword: str,
         *,
-        writes: t.Sequence[str],
+        writes: t.Sequence[str] | None = None,
         parse: t.Callable[[t.Any], t.Any] | None = None,
         trailing: bool = False,
         token: t.Any = None,
@@ -496,6 +497,14 @@ class Plugin:
                 f"a step keyword is one word, not {keyword!r}: the rest of the "
                 "phrase is for the step's parser to match"
             )
+        if writes is None or isinstance(writes, str):
+            names = ", ".join(repr(name) for name in sorted(WRITES))
+            raise ValueError(
+                f"step {keyword.lower()!r}: writes={writes!r} is not a tuple of "
+                f"the parts of a SELECT the step writes ({names}); give "
+                "writes=() for a step that writes none, or that stages the "
+                "query itself"
+            )
         described = Shape(shape) if shape is not None else None
         if described is not None and parse is not None:
             raise ValueError(
@@ -527,11 +536,7 @@ class Plugin:
                     keyword=keyword.upper(),
                     apply=func,
                     parse=parse,
-                    # A str is passed on as it is, for StepDef to refuse.
-                    writes=t.cast(
-                        "tuple[str, ...]",
-                        writes if isinstance(writes, str) else tuple(writes),
-                    ),
+                    writes=tuple(writes),
                     trailing=trailing,
                     token=token,
                     doc=summary(func, doc),
