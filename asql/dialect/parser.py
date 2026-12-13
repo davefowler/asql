@@ -468,13 +468,21 @@ class ASQLParser(Parser):
                 self.raise_coded(dx.SETTING_NOT_INLINE, setting=key)
             try:
                 if entry is not None:
-                    # An entry is what was written: text (in quotes, also
-                    # 'true' and '5'), a number, null. The mapping's
-                    # declaration says which it takes.
+                    # An entry is the one value written: text (in quotes,
+                    # also 'true' and '5'; or a bare word), a number, true,
+                    # false or null. The mapping's declaration says which
+                    # of those it takes. Anything else is not a value.
                     if isinstance(value_expr, exp.Null):
                         value = None
-                    elif isinstance(value_expr, exp.Literal):
+                    elif isinstance(value_expr, exp.Literal) or value_expr.is_number:
                         value = value_expr.to_py()
+                    elif not isinstance(value_expr, (exp.Boolean, exp.Var)):
+                        raise SettingError(
+                            f"Invalid value for {name}.{entry}: "
+                            f"`{value_expr.sql(dialect=self.dialect)}` - write "
+                            "one value: text in quotes, a number, true, false "
+                            "or null"
+                        )
                     value = {**self.setting(key, {}), entry: value}
                 value = self.normalize_setting(key, value)
                 if key == "ignore_diagnostics":

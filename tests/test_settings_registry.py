@@ -528,6 +528,33 @@ class TestAMappingSetting:
         # In quotes it is text, whatever it says.
         asql.transpile(f"SET {setting}.count = '{written}';\n{QUERY}")
 
+    @pytest.mark.parametrize(
+        "written",
+        ["-5", "- 1.5", "+5", "1 + 2", "'a' || 'b'", "lower('N')", "(5)", "[1]"],
+    )
+    @pytest.mark.parametrize("setting", ["alias_prefixes", "labels"])
+    def test_an_entry_that_is_not_one_value_of_its_kind_is_refused(
+        self, setting, written
+    ):
+        # Unquoted and not a bare word: a signed number is a number, which a
+        # mapping of text refuses; an expression is no value for any mapping.
+        from asql.errors import ASQLSyntaxError
+
+        dialect = asql.ASQL.with_plugins([LABELS])()
+        number = written.replace(" ", "") in ("-5", "-1.5", "+5")
+        if setting == "labels" and number:
+            dialect.parse(f"SET labels.x = {written}; from t")
+            assert dialect.settings["labels"] == {"x": float(written.replace(" ", ""))}
+            return
+        with pytest.raises(ASQLSyntaxError, match="ERR-SETTING-VALUE") as error:
+            dialect.parse(f"SET {setting}.x = {written}; from t")
+        assert f"{setting}.x" in str(error.value)
+        assert setting not in dialect.settings
+        # In quotes, the same characters are text.
+        quoted = written.replace("'", "")
+        dialect.parse(f"SET {setting}.x = '{quoted}'; from t")
+        assert dialect.settings[setting] == {"x": quoted}
+
     def test_a_plugin_s_mapping_takes_what_its_declaration_says(self):
         # `labels` is declared with `{}` and no annotation: any entry.
         dialect = asql.ASQL.with_plugins([LABELS])(labels={"rate": 5})
