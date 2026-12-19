@@ -19,7 +19,7 @@ import sqlglot
 from sqlglot import exp
 
 import asql
-from asql import Plugin
+from asql import Operands, Plugin
 from asql.cli import ISSUES_URL, main
 from asql.core.checked import Hook
 from asql.errors import ASQLCompilationError, ASQLError
@@ -220,8 +220,11 @@ def test_a_plugins_pass_that_raises_is_still_the_plugins() -> None:
 def _where_step(**hooks: t.Any) -> Plugin:
     plugin = Plugin("acme")
 
-    @plugin.step("recent", writes=("where",), **hooks)
-    def recent(lowering: t.Any, query: exp.Select) -> exp.Select:
+    # (`print` writes the operands `parse` returns: here, none.)
+    hooks.setdefault("print", lambda operands, writer: "recent")
+
+    @plugin.step("recent", writes=("where",), parse=lambda p: Operands(), **hooks)
+    def recent(lowering: t.Any, query: exp.Select, operands: t.Any) -> exp.Select:
         return query.where(exp.column("fresh"), copy=False)
 
     return plugin

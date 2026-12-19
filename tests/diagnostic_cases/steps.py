@@ -7,7 +7,7 @@ import typing as t
 
 from sqlglot import exp
 
-from asql import ASQL, Plugin
+from asql import ASQL, Operands, Plugin
 from asql.schema import Column, Relationship, Schema, Table
 
 
@@ -15,9 +15,14 @@ def _a_print_hook_that_writes_nothing() -> Plugin:
     """`positive` filters, and its `print` returns no text."""
     plugin = Plugin("positive")
 
-    @plugin.step("positive", writes=("where",), print=lambda operands, w: "")
-    def positive(lowering: t.Any, query: exp.Query) -> exp.Query:
-        return query.where("amount > 0", copy=False)
+    @plugin.step(
+        "positive",
+        writes=("where",),
+        parse=lambda p: Operands(least=exp.Literal.number(0)),
+        print=lambda operands, w: "",
+    )
+    def positive(lowering: t.Any, query: exp.Query, operands: t.Any) -> exp.Query:
+        return query.where(exp.column("amount") > operands.least, copy=False)
 
     return plugin
 

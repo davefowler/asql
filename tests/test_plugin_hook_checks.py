@@ -17,7 +17,7 @@ import sqlglot
 from sqlglot import exp
 
 import asql
-from asql import Plugin
+from asql import Operands, Plugin
 from asql.core.diagnostics import Diagnostic
 from asql.errors import ASQLCompilationError, ASQLError
 
@@ -382,8 +382,13 @@ def test_step_guard_that_raises() -> None:
 def test_step_print_that_raises() -> None:
     plugin, cause = Plugin("bad"), KeyError("missing")
 
-    @plugin.step("s_printed", writes=("limit",), print=_raises(cause))
-    def s_printed(lowering: t.Any, query: t.Any) -> t.Any:
+    @plugin.step(
+        "s_printed",
+        writes=("limit",),
+        parse=lambda p: Operands(),
+        print=_raises(cause),
+    )
+    def s_printed(lowering: t.Any, query: t.Any, operands: t.Any) -> t.Any:
         return query.limit(1, copy=False)
 
     with pytest.raises(ASQLError) as raised:
