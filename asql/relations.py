@@ -129,6 +129,7 @@ class Relations:
         self.target = target or None
         self.schema: Schema | None = schema if hasattr(schema, "table_of") else None
         self._scopes: dict[int, Scope] | None = None
+        self._open: set[int] = set()
 
     def key(self, name: exp.Expr | str) -> str:
         return name_key(name, self.target)
@@ -312,8 +313,15 @@ class Relations:
         """The identifiers of the columns `query` returns, in order, as it
         wrote them; None when a projection has no name or a `*` reads a
         relation whose columns are not known."""
-        if not isinstance(query, exp.Select):
-            return None
+        if not isinstance(query, exp.Select) or id(query) in self._open:
+            return None  # (a recursive stage reading itself is not known)
+        self._open.add(id(query))
+        try:
+            return self._outputs(query)
+        finally:
+            self._open.discard(id(query))
+
+    def _outputs(self, query: exp.Select) -> list[exp.Identifier] | None:
         names: list[exp.Identifier] = []
         for projection in query.expressions:
             listed = (
