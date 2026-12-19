@@ -11,7 +11,7 @@ points here; keep this file the single source of truth.
 | `just test [args]` | pytest, excluding `slow` and `e2e` (`just test tests/test_x.py -k name`) |
 | `just slow [args]` | the tests marked `slow`: the whole step-folding matrix, of which `just test` runs one case in eight (CI's `matrix` job) |
 | `just coverage [args]` | `just test` with a line-coverage report for `asql/` (what CI's `test` job runs) |
-| `just e2e [args]` | Playwright tests of the playground in Chromium (`uv run --all-extras --locked playwright install chromium` once; `ASQL_E2E_CHROMIUM=/path/to/chrome` to use a browser you already have) |
+| `just e2e [args]` | Playwright tests of the playground in Chromium (`uv run --all-extras --locked playwright install chromium` once; `ASQL_E2E_CHROMIUM=/path/to/chrome` to use a browser you already have; without a browser the run fails, `ASQL_E2E_SKIP_WITHOUT_BROWSER=1` skips) |
 | `just lint` | ruff check, ruff format check, mypy (strict), ESLint |
 | `just fix` | ruff autofix + format |
 | `just check` | `lint` then `test`: everything CI's `test` and `lint` jobs run, minus `smoke` |

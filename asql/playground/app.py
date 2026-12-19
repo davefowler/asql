@@ -778,7 +778,9 @@ def compile_from_visual(request: VisualCompileRequest) -> dict[str, t.Any]:
     Convert JSON representation from visual editor to ASQL text.
 
     Request body:
-        {"query": {"from": {"table": "users"}, "transforms": [...]}}
+        {"query": [{"from": {"table": "users"}, "transforms": [...]}]}
+
+    The query is a list of pipelines, also when there is one.
 
     Response:
         {"success": true, "asql": "from users\\n  where ..."} or {"success": false, "error": "..."}
@@ -805,7 +807,7 @@ def transpile_from_visual(request: VisualTranspileRequest) -> dict[str, t.Any]:
 
     Request body:
         {
-            "query": {"from": {"table": "orders"}, "transforms": [...]},
+            "query": [{"from": {"table": "orders"}, "transforms": [...]}],
             "target_dialect": "duckdb",  // optional, defaults to "duckdb"
             "settings": {...},           // optional compile settings
             "schema": {...}              // optional {table: {column: type}}
@@ -816,7 +818,7 @@ def transpile_from_visual(request: VisualTranspileRequest) -> dict[str, t.Any]:
             "success": true,
             "asql": "from orders...",
             "sql": "SELECT * FROM orders...",
-            "enriched_query": {...}  // query with output_columns populated
+            "enriched_query": [...]  // the pipelines, with output_columns populated
         }
     """
     query_json = request.query

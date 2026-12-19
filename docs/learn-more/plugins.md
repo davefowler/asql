@@ -230,8 +230,11 @@ def top(lowering, query, operands):
 A step is declared in two halves.
 
 - `parse` receives the parser, positioned after the step's keyword, reads
-  the step's tokens and returns its operands: whatever record suits the step
-  (one expression, a tuple, a dataclass). It sees no query and builds none.
+  the step's tokens and returns its operands: whatever suits the step (one
+  expression, a tuple, a dataclass) when the step has no `print`, and a
+  record with named fields (a dataclass, or `asql.Operands`) when it has
+  one, since [`print` and the JSON](#how-a-step-is-written-back) read the operands
+  by name. It sees no query and builds none.
 - The decorated function is the `apply` half. It receives `lowering` (see
   [What `apply` is given](#what-apply-is-given)), the `SELECT` built so far
   and the operands, and returns the query: the `SELECT` it was given,
@@ -682,7 +685,9 @@ What each hook returns:
 | a raw builder (`plugin.builder`) | a sqlglot expression | the function has no reading for these arguments: `ERR-ARGUMENTS-REFUSED`, about the query |
 | a function's own parser (`plugin.function_parser`) | a sqlglot expression | sqlglot's protocol: nothing was parsed |
 | a step's `apply` | a query: the `SELECT` it was given, another, or a set operation | refused. A word that is not always the step says so with `guard=`, before the step is parsed |
-| a step's `parse` | the step's operands, of any kind | the step has no operands |
+| a step's `parse` | the step's operands: of any kind, or a record with named fields when the step has a `print` | the step has no operands |
+| a step's `print` | the step as text: one line, or a list of lines | refused: `ERR-STEP-PRINT-HOOK`, the query would be written without the step |
+| a step's `recognise` | the step's operands, as its `parse` returns them | the node is not this step: the clause is written as its own step |
 | a pass | a query when it was given one (any expression for a statement that is not a query) | the statement stays as it is |
 | a syntax layer around a parser method that returns an expression | a sqlglot expression | nothing was read there, as the method itself says it |
 | a spelling | text | the node is left to the spelling registered before it, or printed the default way |
@@ -768,7 +773,8 @@ steps leave it out. Nothing is read off a step's name: every other step is
 listed, whatever its keyword.
 
 ```python
-@mine.step("only", writes=("where",), doc="Keep the rows a condition holds for.")
+@mine.step("only", shape="<condition:condition>", writes=("where",),
+           doc="Keep the rows a condition holds for.")
 def only(lowering, query, operands): ...
 
 mine.step("keep", writes=("where",), listed=False)(only)

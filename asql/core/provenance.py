@@ -7,8 +7,8 @@ operator, whichever plugin defined it. The printers that give ASQL back
 (SQL → ASQL, the visual editor) read it to spell what was written.
 
 A pipeline is kept whole beside the tree it was lowered to
-(`asql.core.pipeline`); here is the statement's text, in a `Written`, with
-the hash that tells whether the tree is still the one that was read.
+(`asql.core.pipeline`); here is the `Written` of a statement, the hash
+that tells whether its tree is still the one that was read.
 """
 
 from __future__ import annotations

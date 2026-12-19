@@ -5,7 +5,6 @@ Most steps are a keyword followed by words and operands in a fixed order:
     top 5 by -revenue                 "<n:number> by <key:ordered>"
     bucket price into 10 as band      "<value:expression> into <n:number> [as <name:name>]"
     recurse(manager_id, 5)            "( <key:column> [, <depth:number>] )"
-    sample 10 %                       "<size:number> [<unit:%>]"
 
 `plugin.step("top", shape="<n:number> by <key:ordered>")` says what the step
 is made of. The parser reads it into a record (`Operands`: `operands.n`,
@@ -13,7 +12,7 @@ is made of. The parser reads it into a record (`Operands`: `operands.n`,
 printed back as ASQL (`spell`) and is the step's transform in the visual
 JSON, so a step with a shape has no code for either.
 
-A shape is words, punctuation (`(`, `)`, `,`, `%`), operands `<name:kind>`
+A shape is words, punctuation (`(`, `)`, `,`), operands `<name:kind>`
 and optional groups `[...]`. An operand whose kind is words with `|` between
 them is one of those words, kept as text (`<keep:first|last>`). A group is
 read when what it starts with is there: a word, a punctuation mark or one of
@@ -128,8 +127,8 @@ class Optional:
 
 Part = str | Operand | Choice | Optional
 
-_PUNCTUATION = "(),%"
-_TOKEN = re.compile(r"\[|\]|<[^<>]+>|[(),%]|[^\s\[\]<>(),%]+")
+_PUNCTUATION = "(),"
+_TOKEN = re.compile(r"\[|\]|<[^<>]+>|[(),]|[^\s\[\]<>(),]+")
 _OPERAND = re.compile(r"<([A-Za-z_][A-Za-z0-9_]*):([^<>]+)>")
 
 
@@ -352,14 +351,13 @@ class Shape:
 
 
 def _joined(words: list[str]) -> str:
-    """Words a space apart, punctuation where it is written: `f(a, b)`,
-    `10%`."""
+    """Words a space apart, punctuation where it is written: `f(a, b)`."""
     text = ""
     for index, word in enumerate(words):
         if not word:
             continue
         attached = (
-            word in "),%"
+            word in "),"
             or text.endswith("(")
             # `recurse(`: a parenthesis straight after the keyword
             or (word == "(" and index == 1)

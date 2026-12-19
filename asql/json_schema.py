@@ -40,6 +40,7 @@ import json
 import re
 from typing import TYPE_CHECKING, Any
 
+from sqlglot.errors import SqlglotError
 from sqlglot.parser import Parser
 from sqlglot.tokens import TokenType
 
@@ -54,7 +55,7 @@ from asql.dialect.generator import (
     with_comments,
 )
 from asql.dialect.tokenizer import ASQLTokenizer
-from asql.errors import ASQLCompilationError
+from asql.errors import ASQLCompilationError, ASQLError
 from asql.stdlib.diagnostics import visual as dx
 
 if TYPE_CHECKING:
@@ -329,8 +330,9 @@ def json_to_asql(
 
     Args:
         query_json: the list of pipelines (anything else is refused)
-        registry: The steps that read the transforms back; the standard
-            library's, unless plugins add transform types of their own
+        registry: The steps that read the transforms back, and the syntax
+            their text is in; the standard library's, unless plugins add
+            transform types or syntax of their own
             (`ASQL.with_plugins([...]).REGISTRY`).
 
     Returns:
@@ -532,12 +534,52 @@ _NULLS = ("first", "last")
 class _Reader:
     """What a step's `print` writes a transform's fields with, in the place
     of the ASQL generator: a field is ASQL text already. A value of another
-    kind is refused (`ERR-JSON-WRONG-VALUE`)."""
+    kind is refused (`ERR-JSON-WRONG-VALUE`), and so is text that is not one
+    expression: nothing a field holds can end its step or add an item to it.
+    Without a registry the text is the generator's own and is not read."""
+
+    def __init__(self, registry: "Registry | None" = None) -> None:
+        self.registry = registry
+
+    def one(self, text: str, value: Any, expected: str) -> str:
+        """`text`, which is one operand (an expression, or a table) and
+        nothing after it."""
+        if self.registry is None:
+            return text
+        from asql.dialect import ASQL
+        from asql.dialect.parser import ASQLParser
+
+        dialect = ASQL.with_plugins(self.registry.plugins)()
+        parser = dialect.parser()
+        assert isinstance(parser, ASQLParser)
+        where = ""
+        try:
+            tokens = dialect.tokenize(text)
+            tree = parser.parse_operand(tokens, text)
+        except (SqlglotError, ASQLError) as error:
+            tokens, tree = [], None
+            for found in getattr(error, "errors", None) or ():
+                where = f" (line {found.get('line')}, col {found.get('col')} of it)"
+                break
+        if any(token.comments for token in tokens):
+            raise WrongValue(
+                value,
+                expected,
+                problem="a comment in the text of an expression; a step's "
+                "comments are its `comments`",
+            )
+        if tree is None:
+            raise WrongValue(
+                value,
+                expected,
+                problem=f"text that is not {expected}: {text!r}{where}",
+            )
+        return text
 
     def sql(self, value: Any) -> str:
         """An expression: its text, or one of the two structures."""
         if not isinstance(value, _Fields):
-            return _text_needed(value, "ASQL text")
+            return self.one(_text_needed(value, "ASQL text"), value, "one expression")
         node = value.node
         if node.get("type") == RAW_TRANSFORM:
             value.reads(*_RAW_FIELDS)
@@ -547,7 +589,11 @@ class _Reader:
         if "direction" in node or "nulls" in node:
             nulls, direction = node.get("nulls"), node.get("direction")
             return ordered_text(
-                _text_needed(expression, "an expression to order by"),
+                self.one(
+                    _text_needed(expression, "an expression to order by"),
+                    expression,
+                    "one expression",
+                ),
                 not is_nothing(direction)
                 and self.word(direction, _DIRECTIONS) == "desc",
                 "" if is_nothing(nulls) else f" nulls {self.word(nulls, _NULLS)}",
@@ -557,17 +603,18 @@ class _Reader:
             if is_nothing(name):
                 raise WrongValue(node, "ASQL text")
             return self.name(name)
-        text = _text_needed(expression, "an expression")
+        text = self.one(
+            _text_needed(expression, "an expression"), expression, "one expression"
+        )
         return text if is_nothing(name) else f"{text} AS {_alias_sql(name)}"
 
-    @staticmethod
-    def name(value: Any) -> str:
+    def name(self, value: Any) -> str:
         if isinstance(value, _Fields):
             raise WrongValue(value.node, "a name")
         text = name_sql(value)
         if not text.strip():
             raise WrongValue(value, "a name")
-        return text
+        return self.one(text, value, "a name or one expression")
 
     @staticmethod
     def word(value: Any, words: Any) -> str:
@@ -605,7 +652,7 @@ def _step_lines(step: Any, transform: dict[str, Any], registry: "Registry") -> A
             step=f"{step.keyword.lower()} {step.shape.text}",
         )
     try:
-        lines = printed(registry, step, fields, _READER, checked=False)
+        lines = printed(registry, step, fields, _Reader(registry), checked=False)
     except (TypeError, AttributeError) as error:
         # From a step of the language (a plugin's is reported as its own):
         # a field of another kind than the step reads there, a list where
@@ -686,6 +733,7 @@ def _pipeline_to_asql(pipeline: dict[str, Any], registry: "Registry") -> str:
     if source:
         lines.append(f"from {text_of(source, 'the text of a source').strip()}")
     elif table:
+        _Reader(registry).one(name_sql(table), table, "the name of a table")
         lines.append(f"from {_table_sql(table, from_clause.get('alias'))}")
     else:
         raise ASQLCompilationError.from_code(

@@ -498,7 +498,8 @@ class TestRoundTrip:
 
         plugins = [self._plugin()]
         _, pipelines = self._visual(self.QUERY)
-        back = json_to_asql(pipelines)
+        # (The text holds the plugin's operator: its registry reads it.)
+        back = json_to_asql(pipelines, asql.ASQL.with_plugins(plugins).REGISTRY)
         assert asql.transpile(back, plugins=plugins) == asql.transpile(
             self.QUERY, plugins=plugins
         )

@@ -31,6 +31,7 @@ import re
 import typing as t
 
 from sqlglot import exp
+from sqlglot.errors import SqlglotError
 from sqlglot.parser import Parser
 from sqlglot.tokens import Token, TokenType
 
@@ -2047,6 +2048,30 @@ class ASQLParser(Parser):
         """
         if self._curr and self._index < end_index:
             self.unexpected("a comma, an operator or the next pipeline step")
+
+    def parse_operand(self, tokens: list[Token], text: str) -> exp.Expr | None:
+        """`text` (as `tokens`) read as one operand of a step: an expression,
+        a table with its alias, or SQL's own `PIVOT(...)`. When it is none
+        of them, or anything follows it (another item, the next step,
+        another statement), the error of reading it as an expression is
+        raised; None for no tokens at all."""
+        readings: tuple[t.Callable[[Parser], exp.Expr | None], ...] = (
+            lambda p: p._parse_expression(),
+            lambda p: p._parse_table(),
+            lambda p: p._parse_pivot(),
+        )
+        refused: Exception | None = None
+        for read in readings:
+            try:
+                trees = self._parse(read, tokens, text)
+            except (SqlglotError, ASQLError) as error:
+                refused = refused or error
+                continue
+            if len(trees) == 1 and trees[0] is not None:
+                return trees[0]
+        if refused is not None:
+            raise refused
+        return None
 
     def _parse_table(
         self,
