@@ -86,8 +86,6 @@ def _extract_template_variables(
     - col: shorthand for arg1 (single-arg only)
     - arg1, arg2, ...: function arguments
     - distinct: "distinct" if DISTINCT modifier used
-    - order_by: order column if ORDER BY clause used
-    - partition_by: partition column if PARTITION BY used
     """
     vars_dict: dict[str, Any] = {
         "func": func_name,
@@ -132,38 +130,6 @@ def _extract_template_variables(
         vars_dict["distinct"] = "distinct"
     else:
         vars_dict["distinct"] = ""
-
-    # Extract ORDER BY (for window functions and ordered aggregates)
-    order_by_col = None
-    if func_call.expressions:
-        # Check for ORDER BY in window function (WITHIN GROUP)
-        within_group = func_call.args.get("within_group")
-        if within_group:
-            order_exprs = within_group.expressions
-            if order_exprs:
-                order_by_col = _get_column_name_from_expr(order_exprs[0])
-        # Check for ORDER BY in OVER clause
-        over = func_call.args.get("over")
-        if over:
-            over_order = over.args.get("order")
-            if over_order:
-                order_exprs = over_order.expressions
-                if order_exprs:
-                    order_by_col = _get_column_name_from_expr(order_exprs[0])
-
-    vars_dict["order_by"] = order_by_col or ""
-
-    # Extract PARTITION BY (for window functions)
-    partition_by_col = None
-    over = func_call.args.get("over")
-    if over:
-        over_partition = over.args.get("partition")
-        if over_partition:
-            partition_exprs = over_partition.expressions
-            if partition_exprs:
-                partition_by_col = _get_column_name_from_expr(partition_exprs[0])
-
-    vars_dict["partition_by"] = partition_by_col or ""
 
     return vars_dict
 

@@ -13,12 +13,16 @@ Run with: pytest tests/test_playground_examples.py -v
 
 from __future__ import annotations
 
+import json
+import typing as t
 from typing import Any
 
 import pytest
 import sqlglot
 import sqlglot.errors
 from sqlglot.schema import MappingSchema
+
+from asql.errors import ASQLError
 
 # Import examples directly from playground package
 from asql.playground.examples import (
@@ -29,6 +33,14 @@ from asql.playground.examples import (
 from asql.playground.schema import PLAYGROUND_SCHEMA, playground_schema
 
 from .fixtures import transpile
+
+# What `test_sql_can_reverse_transpile` may be refused when it compiles an
+# example for PostgreSQL with no schema.
+POSTGRES_REFUSES_WITHOUT_SCHEMA = {
+    "ERR-TARGET-NO-PIVOT",
+    "ERR-TARGET-UNSUPPORTED",
+    "ERR-TARGET-STAR-NEEDS-SCHEMA",
+}
 
 # All supported dialects to test
 DIALECTS = [
@@ -43,29 +55,8 @@ DIALECTS = [
     "trino",
 ]
 
-# Dialects that don't support column operators (except, rename, replace)
-# These require EXCLUDE/EXCEPT syntax which only BigQuery, Snowflake, DuckDB support
-#
-# NOTE (Issue #80 - IMPLEMENTED): Schema-aware column expansion fallback is now available!
-#   - WITHOUT schema: transpile() raises ASQLDialectError (as expected)
-#   - WITH schema: transpile() succeeds, expanding to explicit column list
-#
-#   The playground examples don't have schema attached, so they still need to be skipped
-#   for dialects without native EXCLUDE support. See tests/test_column_operators_fallback.py
-#   for comprehensive tests of the schema-aware fallback feature.
-#
-_NO_COLUMN_OPS_DIALECTS = ["trino", "mysql", "redshift", "sqlite", "postgres", "spark"]
-_COLUMN_OP_EXAMPLES = [
-    "Exclude Columns",
-    "Rename Columns",
-    "Replace Column Values",
-    "Combined Column Ops",
-]
-
 # Known dialect-specific limitations
 DIALECT_LIMITATIONS = {
-    # "per...first by" uses QUALIFY which Trino doesn't support
-    ("trino", "First Event per User"): "QUALIFY not supported in Trino",
     # The target has no PIVOT / TABLESAMPLE; the query is refused
     **{
         (dialect, example): f"{dialect} has no PIVOT"
@@ -91,12 +82,6 @@ DIALECT_LIMITATIONS = {
             "Weekly Spine",
             "Spine with Filters",
         )
-    },
-    # Column operators limitations (generated) - see TODO above for Issue #80
-    **{
-        (dialect, example): f"Column operators not supported in {dialect}"
-        for dialect in _NO_COLUMN_OPS_DIALECTS
-        for example in _COLUMN_OP_EXAMPLES
     },
 }
 
@@ -148,64 +133,44 @@ class TestPlaygroundExamplesCompile:
             pytest.fail(f"[{category}] '{title}' failed to compile: {e}")
 
 
+def _per_dialect(limited: bool) -> list[t.Any]:
+    """Each example for each dialect: the pairs listed in DIALECT_LIMITATIONS
+    (`limited`) or the rest."""
+    return [
+        pytest.param(dialect, category, title, query, id=f"{dialect}-{title}")
+        for dialect in DIALECTS
+        for category, title, query in cached_examples()
+        if ((dialect, title) in DIALECT_LIMITATIONS) is limited
+    ]
+
+
 class TestPlaygroundExamplesAllDialects:
-    """Test that all examples compile to every supported dialect."""
+    """Every example compiles to every supported dialect, or is refused with
+    a code where DIALECT_LIMITATIONS says the dialect cannot express it."""
 
-    @pytest.mark.parametrize(("category", "title", "query"), cached_examples())
-    @pytest.mark.parametrize("dialect", DIALECTS)
+    @pytest.mark.parametrize(
+        ("dialect", "category", "title", "query"), _per_dialect(limited=False)
+    )
     def test_example_compiles_to_dialect(
-        self, category: str, title: str, query: str, dialect: str
+        self, dialect: str, category: str, title: str, query: str
     ) -> None:
-        """Test that each example compiles to each dialect."""
-        limitation_key = (dialect, title)
-        if limitation_key in DIALECT_LIMITATIONS:
-            pytest.skip(f"Known limitation: {DIALECT_LIMITATIONS[limitation_key]}")
+        sql = transpile(query, dialect=dialect, pretty=True, schema=playground_schema())
+        # The generated SQL is the dialect's own: sqlglot reads it back.
+        assert all(sqlglot.parse(sql, dialect=dialect))
 
-        try:
-            result = transpile(
-                query, dialect=dialect, pretty=True, schema=playground_schema()
-            )
-            assert result is not None, "Compilation returned None"
-            assert len(result) > 0, "Compilation returned empty string"
-        except Exception as e:  # noqa: BLE001
-            pytest.fail(f"[{category}] '{title}' failed to compile to {dialect}: {e}")
-
-
-class TestGeneratedSQLIsValid:
-    """Test that generated SQL is valid (parseable by SQLGlot)."""
-
-    @pytest.mark.parametrize(("category", "title", "query"), cached_examples())
-    @pytest.mark.parametrize("dialect", DIALECTS)
-    def test_generated_sql_is_parseable(
-        self, category: str, title: str, query: str, dialect: str
+    @pytest.mark.parametrize(
+        ("dialect", "category", "title", "query"), _per_dialect(limited=True)
+    )
+    def test_a_known_limitation_is_refused_with_a_code(
+        self, dialect: str, category: str, title: str, query: str
     ) -> None:
-        """Test that generated SQL can be parsed back by SQLGlot."""
-        limitation_key = (dialect, title)
-        if limitation_key in DIALECT_LIMITATIONS:
-            pytest.skip(f"Known limitation: {DIALECT_LIMITATIONS[limitation_key]}")
+        with pytest.raises(ASQLError) as refused:
+            transpile(query, dialect=dialect, schema=playground_schema())
+        assert refused.value.code, refused.value
 
-        sql = ""
-        try:
-            sql = transpile(
-                query, dialect=dialect, pretty=True, schema=playground_schema()
-            )
-            parsed = sqlglot.parse(sql, dialect=dialect)
-
-            assert parsed is not None, "SQLGlot returned None"
-            assert len(parsed) > 0, "SQLGlot returned empty parse result"
-
-            for stmt in parsed:
-                assert stmt is not None, "Parsed statement is None"
-                assert hasattr(stmt, "sql"), "Parsed result doesn't have sql() method"
-
-        except sqlglot.errors.ParseError as e:
-            pytest.fail(
-                f"[{category}] '{title}' generated invalid {dialect} SQL:\n"
-                f"SQL: {sql[:500]}...\n"
-                f"Parse Error: {e}"
-            )
-        except Exception as e:  # noqa: BLE001
-            pytest.fail(f"[{category}] '{title}' failed: {e}")
+    def test_every_listed_limitation_names_an_example(self) -> None:
+        titles = {title for _, title, _ in cached_examples()}
+        assert {title for _, title in DIALECT_LIMITATIONS} <= titles
 
 
 class TestRoundTrip:
@@ -218,13 +183,13 @@ class TestRoundTrip:
         """Test that generated SQL can be transpiled back to ASQL."""
         try:
             sql = transpile(query, dialect="postgres", pretty=True)
-            asql_result = sqlglot.transpile(sql, read="postgres", write="asql")[0]
-
-            assert asql_result is not None, "Transpile returned None"
-            assert len(asql_result) > 0, "Transpile returned empty string"
-
-        except Exception as e:  # noqa: BLE001
-            pytest.skip(f"Reverse transpilation not supported for this pattern: {e}")
+        except ASQLError as refused:
+            # Without a schema PostgreSQL cannot be given these; nothing else
+            # may stop the example from compiling.
+            if refused.code not in POSTGRES_REFUSES_WITHOUT_SCHEMA:
+                raise
+            return
+        assert sqlglot.transpile(sql, read="postgres", write="asql")[0]
 
 
 class TestVisualASQLExamples:
@@ -240,7 +205,6 @@ class TestVisualASQLExamples:
     )
     def test_visual_asql_example_is_valid_json(self, example: dict[str, Any]) -> None:
         """Test that Visual ASQL examples have valid JSON query."""
-        import json
 
         query = example.get("query", "")
         assert query, f"Example '{example.get('title')}' has empty query"
@@ -269,7 +233,6 @@ class TestVisualASQLExamples:
         self, example: dict[str, Any]
     ) -> None:
         """Test that Visual ASQL examples can be compiled to ASQL text."""
-        import json
 
         from asql.json_schema import json_to_asql
 
@@ -419,7 +382,6 @@ class TestVisualModeWithSchema:
 
     def test_visual_parse_simple_query(self, schema: MappingSchema) -> None:
         """Test visual parsing with schema for type info."""
-        import json
 
         from asql.visual_dialect import VisualASQLGenerator
 
@@ -450,7 +412,6 @@ class TestVisualModeWithSchema:
 
     def test_visual_parse_with_join(self, schema: MappingSchema) -> None:
         """Test visual parsing of join query with schema."""
-        import json
 
         from asql.visual_dialect import VisualASQLGenerator
 
@@ -478,28 +439,16 @@ class TestVisualModeWithSchema:
         self, category: str, title: str, query: str, schema: MappingSchema
     ) -> None:
         """Test that examples can be parsed to visual JSON format."""
-        import json
 
         from asql.visual_dialect import VisualASQLGenerator
 
-        # Skip CTEs/stash which aren't supported in visual mode
-        if "stash" in query.lower():
-            pytest.skip("Visual mode doesn't support CTEs")
+        ast = sqlglot.parse(query, dialect="asql")[-1]
+        assert ast is not None
+        result = json.loads(VisualASQLGenerator(schema=schema).generate(ast))
 
-        try:
-            ast = sqlglot.parse(query, dialect="asql")[0]
-            assert ast is not None
-            generator = VisualASQLGenerator(schema=schema)
-            json_str = generator.generate(ast)
-            result = json.loads(json_str)
-
-            assert isinstance(result, list)
-            assert len(result) >= 1
-            assert result[0].get("from") is not None
-
-        except Exception as e:  # noqa: BLE001
-            # Some examples may use features not supported in visual mode
-            pytest.skip(f"Visual parsing not supported for this example: {e}")
+        assert isinstance(result, list)
+        assert len(result) >= 1
+        assert result[-1].get("from") is not None
 
 
 if __name__ == "__main__":

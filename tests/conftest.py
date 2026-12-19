@@ -1,0 +1,161 @@
+"""What the test modules share: compiling, comparing SQL by its tree, running
+it on DuckDB, and calling the playground's HTTP endpoints.
+
+The helpers are plain functions (`from tests.conftest import compile_`); `db`
+is a fixture. The collection hook at the end fails a run that has a module
+which skips itself whatever the environment: such a module tests nothing and
+says so only in a summary line nobody reads.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import typing as t
+
+import pytest
+import sqlglot
+
+import asql
+
+Row = tuple[t.Any, ...]
+
+
+def compile_(query: str, write: str = "duckdb", **settings: t.Any) -> str:
+    """The first statement `query` compiles to."""
+    return asql.transpile(query, write=write, **settings)[0]
+
+
+def compile_one(query: str, write: str = "duckdb", **settings: t.Any) -> str:
+    """The one statement `query` compiles to; more than one is a failure."""
+    (sql,) = asql.transpile(query, write=write, **settings)
+    return sql
+
+
+def tree(sql: str, dialect: str = "duckdb") -> sqlglot.exp.Expr:
+    return sqlglot.parse_one(sql, read=dialect)
+
+
+def same_sql(left: str, right: str, dialect: str = "duckdb") -> bool:
+    """Two SQL texts that parse to the same tree."""
+    return tree(left, dialect) == tree(right, dialect)
+
+
+def run(sql: str, setup: str) -> list[Row]:
+    """The rows `sql` returns on a fresh DuckDB seeded by `setup`."""
+    import duckdb
+
+    con = duckdb.connect()
+    try:
+        con.execute(setup)
+        return con.execute(sql).fetchall()
+    finally:
+        con.close()
+
+
+def rows(query: str, setup: str, **settings: t.Any) -> list[Row]:
+    """The rows an ASQL `query` returns on a fresh DuckDB seeded by `setup`,
+    in the order the database gave them."""
+    return run(compile_(query, **settings), setup)
+
+
+def unordered(result: t.Iterable[Row]) -> list[Row]:
+    """Rows as a multiset: for a query that does not order its result."""
+    return sorted(result, key=repr)
+
+
+@pytest.fixture
+def db() -> t.Iterator[t.Any]:
+    """DuckDB with three users and four orders."""
+    import duckdb
+
+    con = duckdb.connect()
+    con.execute(
+        """
+        create table users(id int, name text, region text, signup_date date);
+        create table orders(
+            id int, user_id int, amount int, status text, created_at timestamp
+        );
+        insert into users values
+            (1, 'a', 'east', '2024-01-05'), (2, 'b', 'west', '2024-03-10'),
+            (3, 'c', 'north', '2024-03-11');
+        insert into orders values
+            (1, 1, 10, 'paid', '2024-01-10'), (2, 1, 20, 'paid', '2024-03-02'),
+            (3, 2, 5, 'open', '2024-03-20'), (4, 2, 7, 'paid', '2024-05-01');
+        """
+    )
+    yield con
+    con.close()
+
+
+def db_rows(db: t.Any, query: str, **settings: t.Any) -> list[Row]:
+    """What `query` returns on the `db` fixture, as a multiset."""
+    return unordered(db.execute(compile_one(query, **settings)).fetchall())
+
+
+# The playground over HTTP -----------------------------------------------------
+
+
+def call(
+    method: str,
+    path: str,
+    body: t.Any = None,
+    *,
+    raw: bytes | None = None,
+    headers: t.Sequence[tuple[bytes, bytes]] = (
+        (b"content-type", b"application/json"),
+    ),
+) -> tuple[int, t.Any]:
+    """One request through the playground's ASGI app: (status, decoded JSON
+    body). Routing, JSON decoding and the error handler are the real ones.
+    `raw` sends those bytes as the body in place of `body` as JSON."""
+    from asql.playground import app
+
+    payload = (
+        raw if raw is not None else b"" if body is None else json.dumps(body).encode()
+    )
+    sent: list[dict[str, t.Any]] = []
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "root_path": "",
+        "query_string": b"",
+        "headers": list(headers),
+        "client": ("test", 1),
+        "server": ("test", 80),
+    }
+
+    async def receive() -> dict[str, t.Any]:
+        return {"type": "http.request", "body": payload, "more_body": False}
+
+    async def send(message: dict[str, t.Any]) -> None:
+        sent.append(message)
+
+    try:
+        asyncio.run(app(scope, receive, send))
+    except Exception:
+        # Starlette answers 500 and then re-raises for the server's log.
+        if not sent:
+            raise
+    status = next(m["status"] for m in sent if m["type"] == "http.response.start")
+    raw_answer = b"".join(
+        m.get("body", b"") for m in sent if m["type"] == "http.response.body"
+    )
+    return status, json.loads(raw_answer)
+
+
+def post(path: str, body: t.Any) -> t.Any:
+    status, data = call("POST", path, body)
+    assert status == 200, data
+    return data
+
+
+def get(path: str) -> t.Any:
+    status, data = call("GET", path)
+    assert status == 200, data
+    return data

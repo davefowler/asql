@@ -20,6 +20,7 @@ import sqlglot
 import asql.dialect  # noqa: F401 — registers 'asql' dialect  # pyright: ignore[reportUnusedImport]
 import asql.visual_dialect  # noqa: F401 — registers 'visual_asql' dialect  # pyright: ignore[reportUnusedImport]
 from asql.json_schema import json_to_asql
+from tests.conftest import same_sql
 
 
 def normalize_visual_json(data: Any) -> Any:
@@ -480,20 +481,10 @@ class TestSwapWithDifferentDialects:
             }
         ]
 
-        try:
-            # Visual → SQL
-            sql = visual_json_to_sql(query, dialect)
-            assert sql
-
-            # SQL → Visual
-            result = sql_to_visual_json(sql, dialect)
-            assert result
-
-            print(f"\n{dialect}:")
-            print(f"  SQL: {sql[:100]}...")
-
-        except Exception as e:  # noqa: BLE001
-            pytest.skip(f"Dialect {dialect} error: {e}")
+        sql = visual_json_to_sql(query, dialect)
+        assert sqlglot.parse_one(sql, read=dialect).find(sqlglot.exp.Where)
+        back = sql_to_visual_json(sql, dialect)
+        assert same_sql(visual_json_to_sql(back, dialect), sql, dialect)
 
 
 class TestSqlSemanticPreservation:

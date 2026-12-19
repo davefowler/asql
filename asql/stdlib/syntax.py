@@ -475,15 +475,11 @@ def _when(p: ASQLParser) -> exp.Expr:
             value = p._parse_unary()
             condition = _build_comparison(p, maybe_base.copy(), op_token, value)
 
-            # Check if there's AND/OR after - if so, this is searched case
-            if p._match(TokenType.AND):
-                # Searched case with compound condition
-                right = p._parse_conjunction()
-                condition = exp.And(this=condition, expression=right)
-                base_expr = None
-            elif p._match(TokenType.OR):
-                right = p._parse_disjunction()
-                condition = exp.Or(this=condition, expression=right)
+            # AND/OR after it: a searched case, and the whole condition is
+            # read again so `and` binds tighter than `or` across all of it.
+            if p._curr and p._curr.token_type in (TokenType.AND, TokenType.OR):
+                p._retreat(start)
+                condition = p._parse_disjunction()
                 base_expr = None
             else:
                 # Simple case with comparison
@@ -501,14 +497,14 @@ def _when(p: ASQLParser) -> exp.Expr:
         else:
             # More complex: retreat and parse full condition
             p._retreat(start)
-            condition = p._parse_conjunction()
+            condition = p._parse_disjunction()
             p._match(TokenType.THEN)
             result = _when_result(p)
             ifs.append(exp.If(this=condition, true=result))
             base_expr = None  # Searched case
     else:
         # Not an identifier - parse as full condition (searched case)
-        condition = p._parse_conjunction()
+        condition = p._parse_disjunction()
         p._match(TokenType.THEN)
         result = _when_result(p)
         ifs.append(exp.If(this=condition, true=result))
@@ -531,6 +527,8 @@ def _when(p: ASQLParser) -> exp.Expr:
         default = _otherwise(p)
 
     for branch in ifs:
+        if branch.this is None:
+            p.raise_coded(dx.MISSING_EXPRESSION, what="a condition", after="when")
         if branch.args.get("true") is None:
             p.raise_coded(dx.MISSING_EXPRESSION, what="a result", after="then")
     return exp.Case(ifs=ifs, default=default)
@@ -590,14 +588,14 @@ def _when_branch(p: ASQLParser, base_expr: exp.Expr | None) -> exp.If | None:
             # Implied equality (`"pending" then …`), or a condition of its
             # own (`when n < 10 then a, n < 100 then b`): a predicate
             # stands alone, anything else compares against the base.
-            value = p._parse_conjunction()
+            value = p._parse_disjunction()
             if isinstance(value, (exp.Predicate, exp.Connector, exp.Not)):
                 condition = value
             elif value:
                 condition = exp.EQ(this=base_expr.copy(), expression=value)
     else:
         # Searched case: full condition
-        condition = p._parse_conjunction()
+        condition = p._parse_disjunction()
 
     if condition is None:
         return None
