@@ -97,7 +97,7 @@ class _Scope:
             table = None
             if isinstance(source, exp.Table):
                 self.tables[alias] = source.name.lower()
-                table = schema.get_table(source.name)
+                table = schema.table_of(source)
             self._known[alias] = table if table is not None and table.columns else None
 
         self._output_names = {

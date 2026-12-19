@@ -11,12 +11,13 @@ around it:
 
 It lists the columns outside by name when the SELECT names them; for a `*`
 it writes `*`, which returns `_w` too: one column more than the same query
-returns on DuckDB. A target with `* EXCLUDE` could leave it out; these have
-none, so the `*` is written as its columns here, before sqlglot wraps the
-SELECT:
+returns on DuckDB. A target with `* EXCLUDE` leaves it out there
+(`qualify.wrapped`). For the others the `*` is written as its columns here
+(`Relations.expand_stars`), before sqlglot wraps the SELECT:
 
-- from the schema, named as the schema spells them and quoted, or from a
-  subquery or stage that names its columns, as it wrote them;
+- from the schema, named as the schema spells them and quoted (as the
+  query names one it names), or from a subquery, a stage or an alias's
+  column list, as written there;
 - where neither says what the columns are, the query is refused
   (`ERR-TARGET-STAR-NEEDS-SCHEMA`): pass `schema=` or select the columns;
 - two columns of one name (`orders.id` and `customers.id` under a join's

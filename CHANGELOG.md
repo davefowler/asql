@@ -67,6 +67,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `just ui-metadata` writes `asql/ui-metadata.json` from the registry and `asql/ui-overlay.json`; `just generate` regenerates every committed file that follows the registry (the editor vocabulary, the UI metadata, the skill pages). `asql.ui_schema.build_schema(registry)` is the schema for any registry
 
 ### Changed
+- Redshift, Databricks and Spark: `except`, `rename` and `replace` compile to the target's own `* EXCLUDE` / `* EXCEPT` and need no schema (they asked for one). Redshift: `arg_max`/`arg_min` in an aggregate block are refused there (`ERR-TARGET-NO-ARG-MAX`): Redshift has no `ARRAY_AGG`, which the expansion used
+- BigQuery, Snowflake, Databricks and Spark: a `*` beside a row number the target filters on in a subquery (`distinct on` on BigQuery and Snowflake, `per ... first by` on Spark) is `* EXCEPT (_row_number)` around it; the helper was returned as a column
+- A `*` written as its columns (column operators and row-number filters on targets without `* EXCLUDE`) names each column unqualified, quoted as the schema spells it, or as the query itself names it; it was `t.col AS col`. An alias's column list (`from orders as o (a, b)`, `WITH s (a, b) AS`) gives the names, where such a query was refused; a dotted table (`raw.orders`) is the table the schema lists under its last name when it lists no dotted one, in every pass
+- `ERR-TARGET-STAR-COLUMN-CASE` is gone: a column is written as the query names it, so no target needs the refusal
+- Names the compiler makes up in a date spine (`bounds`, `<table>_spine`, `__asql_row`) get a suffix (`bounds_2`) when the statement or the schema's tables already have the name
 - **Breaking:** a bare word is a `datediff` unit by its full name or plural only, in either place. `datediff(e, s, d)` and `datediff(a, b, c)` were read as days and centuries when the abbreviation stood last; they are refused (`ERR-DATEDIFF-NO-UNIT`, which says to write `day` or the string `'d'`). A string is a unit in any spelling, as before
 - `@plugin.rewrite` and `@plugin.check` written without parentheses register the pass under the function's name; they took the function for the name and registered nothing. `@plugin.step`, `@plugin.operator`, `@plugin.spelling` and `@plugin.syntax` written bare raise `TypeError` where they are written. An operator whose first word is a SQL keyword is refused by `plugin.operator(...)` itself, not at the first compile
 - The dialect classes built by `ASQL.with_plugins` / `VisualASQL.with_plugins` are kept for the 32 plugin sets used most recently; every set ever used was kept. The cache is safe to use from several threads
@@ -176,6 +181,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `asql.errors.ASQLDialectWarning`: defined, never raised and in no documented API. A warning is a `Diagnostic` of the compile (`asql.compile(...).diagnostics`, declared with `plugin.diagnostic` and reported with `ctx.warn`); nothing in ASQL goes through the `warnings` module
 
 ### Fixed
+- `stash as Big` then `from big except x` on a target without `* EXCLUDE`: the stage is found whatever case it is read in (it asked for a schema)
+- `rename AMT as total` with a schema renames the column `amt`, as it does without one (the rename was dropped and both columns returned)
+- `from raw.orders` with a schema that lists `orders`: `except` and `per ... first by` both use it (one asked for a schema, the other compiled)
+- A date spine over a table named `bounds` no longer reads its own `bounds` stage in place of the table
+- A spine by `minute(...)` or `second(...)` fills the gaps, as `hour(...)` does (it returned only the values present)
 - `from t number x`, `from t rank x`: `ERR-MISSING-KEYWORD` (`by`). A `TypeError` left `asql.transpile`
 - `SET auto_spine = def f(x) = x + 1` is `ERR-SETTING-VALUE` at the `def`, with the values the setting takes; a bare `ValueError` left `asql.transpile`
 - `ERR-TARGET-NO-FILL` and `ERR-TARGET-NO-EXPLODE` are judged from the node the target refused, so a hand-written `last_value(x ignore nulls) over (... rows between unbounded preceding and current row)` is a fill, and a fill beside another `IGNORE NULLS` window is named with it
