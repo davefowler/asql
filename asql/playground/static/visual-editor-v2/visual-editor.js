@@ -233,7 +233,7 @@ class VisualEditorV2 {
         const opText = pipeline.set_operation.all
           ? `${pipeline.set_operation.type.toUpperCase()} ALL`
           : pipeline.set_operation.type.toUpperCase();
-        setOpDiv.innerHTML = `<span class="pipe-set-op-badge">${opText}</span>`;
+        setOpDiv.innerHTML = `<span class="pipe-set-op-badge">${escapeHtml(opText)}</span>`;
         pipesContainer.appendChild(setOpDiv);
       }
     });
@@ -391,7 +391,7 @@ class VisualEditorV2 {
           <span class="pipe-step-type select">FROM</span>
         </div>
         <div class="pipe-step-content">
-          <span class="value-column">${this.escapeHtml(tableName)}</span>
+          <span class="value-column">${escapeHtml(tableName)}</span>
         </div>
       `;
       body.appendChild(fromStep);
@@ -473,7 +473,7 @@ class VisualEditorV2 {
    * Render the content of a pipe step based on transform type
    */
   renderPipeStepContent(transform) {
-    const escape = (str) => this.escapeHtml(str);
+    const escape = escapeHtml;
 
     switch (transform.type) {
       case 'where':
@@ -509,7 +509,7 @@ class VisualEditorV2 {
         return `<span class="value-operator">${escape(joinType)}</span> <span class="value-column">${escape(joinTable)}</span>${joinOn ? ` <span class="value-operator">on</span> ${escape(joinOn)}` : ''}`;
 
       default:
-        return JSON.stringify(transform).slice(0, 100);
+        return escape(JSON.stringify(transform).slice(0, 100));
     }
   }
 
@@ -548,7 +548,7 @@ class VisualEditorV2 {
         const opText = pipeline.set_operation.all
           ? `${pipeline.set_operation.type.toUpperCase()} ALL`
           : pipeline.set_operation.type.toUpperCase();
-        setOpDiv.innerHTML = `<span class="accordion-set-op-badge">${opText}</span>`;
+        setOpDiv.innerHTML = `<span class="accordion-set-op-badge">${escapeHtml(opText)}</span>`;
         accordionContainer.appendChild(setOpDiv);
       }
     });
@@ -571,7 +571,7 @@ class VisualEditorV2 {
     if (pipeline.name) {
       const header = document.createElement('div');
       header.className = 'accordion-pipeline-header';
-      header.innerHTML = `<span class="accordion-cte-badge">CTE</span> <span class="accordion-cte-name">${this.escapeHtml(pipeline.name)}</span>`;
+      header.innerHTML = `<span class="accordion-cte-badge">CTE</span> <span class="accordion-cte-name">${escapeHtml(pipeline.name)}</span>`;
       pipelineDiv.appendChild(header);
     }
 
@@ -1716,7 +1716,7 @@ class VisualEditorV2 {
   renderErrorBlock(transform, message) {
     const block = document.createElement('div');
     block.className = 'block error-block';
-    block.innerHTML = `<div class="block-body"><span class="error">${this.escapeHtml(message)}</span></div>`;
+    block.innerHTML = `<div class="block-body"><span class="error">${escapeHtml(message)}</span></div>`;
     return block;
   }
 
@@ -1995,15 +1995,23 @@ class VisualEditorV2 {
    * Get current query data
    */
   getQuery() {
-    // (A pipeline with no source yet is the editor's until it has one.)
-    const sourced = (pipeline) => pipeline.raw || pipeline.from?.raw ||
-      String(pipeline.from?.table ?? '').trim();
-    return this.pipelines.filter(sourced).map(pipeline => ({
+    return this.sent().map(pipeline => ({
       ...pipeline,
       transforms: (pipeline.transforms || [])
         .map(transform => this.filled(transform))
         .filter(Boolean)
     }));
+  }
+
+  /**
+   * The editor's pipelines that are sent, in order: one with no source yet
+   * is the editor's until it has one. What the server says of the query's
+   * pipelines is said of these.
+   */
+  sent() {
+    const sourced = (pipeline) => pipeline.raw || pipeline.from?.raw ||
+      String(pipeline.from?.table ?? '').trim();
+    return this.pipelines.filter(sourced);
   }
 
   /**
@@ -2163,15 +2171,6 @@ class VisualEditorV2 {
     this.sortableInstances.clear();
   }
 
-  /**
-   * Escape HTML special characters
-   */
-  escapeHtml(str) {
-    if (typeof str !== 'string') return str;
-    const div = document.createElement('div');
-    div.textContent = str;
-    return div.innerHTML;
-  }
 }
 
 // Export for use

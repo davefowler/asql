@@ -310,13 +310,14 @@ def printed(
     if lines is None:
         return None
     found: list[t.Any] = list(lines)
-    if not found or any(
-        not isinstance(line, str) or not line.strip() for line in found
-    ):
+    other = [line for line in found if not isinstance(line, str)]
+    if other or not found or not all(line.strip() for line in found):
         raise ASQLCompilationError.from_code(
             dx.STEP_PRINT_HOOK,
             step=definition.keyword.lower(),
-            why="it returned no text",
+            why=f"it returned {type(other[0]).__name__}, not text: return a str"
+            if other
+            else "it returned no text",
         )
     return found
 
@@ -324,7 +325,7 @@ def printed(
 def comment_lines(texts: t.Iterable[str]) -> list[str]:
     """Comments on lines of their own, as `-- text`: any text is one, line
     by line."""
-    return [f"-- {line.strip()}" for text in texts for line in text.split("\n")]
+    return [f"-- {line.strip()}" for text in texts for line in text.splitlines()]
 
 
 def with_comments(lines: list[str], comments: t.Sequence[str]) -> list[str]:
@@ -338,7 +339,7 @@ def with_comments(lines: list[str], comments: t.Sequence[str]) -> list[str]:
     if not comments:
         return lines
     if not lines or any(
-        mark in text for text in comments for mark in ("/*", "*/", "\n")
+        mark in text for text in comments for mark in ("/*", "*/", "\n", "\r")
     ):
         return [*comment_lines(comments), *lines]
     blocks = "".join(f" /* {text} */" for text in comments)

@@ -2612,7 +2612,7 @@ function renderPipeStepContent(transform) {
 // server or from a share link goes through it.
 function escapeHtml(text) {
     const div = document.createElement('div');
-    div.textContent = text;
+    div.textContent = text === null || text === undefined ? '' : String(text);
     return div.innerHTML;
 }
 
@@ -2755,6 +2755,8 @@ const onVisualEditorChange = debounce(async () => {
     if (isVisualDialect('from-dialect') && visualEditor) {
         const query = visualEditor.getQuery();
         if (!query) return;
+        // The pipelines the query was made of: the answer is about these.
+        const sent = visualEditor.sent();
 
         const toDialect = document.getElementById('to-dialect')?.value || 'duckdb';
 
@@ -2793,7 +2795,7 @@ const onVisualEditorChange = debounce(async () => {
 
                     // Merge output_columns into existing transforms
                     enrichedPipelines.forEach((enrichedPipeline, pIdx) => {
-                        const existingPipeline = visualEditor.pipelines[pIdx];
+                        const existingPipeline = sent[pIdx];
                         if (!existingPipeline) return;
 
                         // Merge from output_columns

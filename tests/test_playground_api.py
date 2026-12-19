@@ -386,8 +386,16 @@ class TestVisualEndpointsUseSchemaAndSettings:
             ["total"],
             ["total"],
         ]
-        # The query that was sent is not changed by it.
-        assert "output_columns" not in query[0]["from"]
+        # Nothing else of the query comes back changed.
+        returned = {
+            **pipeline,
+            "from": {"table": pipeline["from"]["table"]},
+            "transforms": [
+                {key: value for key, value in step.items() if key != "output_columns"}
+                for step in pipeline["transforms"]
+            ],
+        }
+        assert [returned] == query
 
     def test_parse_sql_types_columns_from_the_playground_schema(self) -> None:
         data = post(

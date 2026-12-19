@@ -1597,13 +1597,6 @@
           "type": "boolean",
           "required": false,
           "widget": "checkbox"
-        },
-        {
-          "name": "skip",
-          "type": "integer",
-          "required": false,
-          "widget": "number",
-          "min": 0
         }
       ]
     },

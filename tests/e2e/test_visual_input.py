@@ -150,3 +150,66 @@ def test_a_pipeline_just_added_is_not_sent(playground_page: Page) -> None:
     page.locator(f"{EDITOR} .add-pipeline-btn").click()
     _no_error(page, errors)
     assert _sql(page).split() == before
+
+
+_PLANTED = "<img class=planted src=x>"
+_PLANTED_TRANSFORMS = [
+    {"type": "join", "join_type": _PLANTED, "table": _PLANTED, "on": _PLANTED},
+    {"type": "order_by", "expressions": [{"expression": _PLANTED}]},
+    {"type": "limit", "count": _PLANTED},
+    {"type": _PLANTED, "anything": [_PLANTED], _PLANTED: 1},
+    {"type": "sample", "size": {"nested": _PLANTED}},
+]
+
+
+def test_the_editors_views_show_what_a_query_holds_as_text(
+    playground_page: Page,
+) -> None:
+    """The pipes and accordion views of the editor put a query into the
+    page as HTML: nothing it holds is markup there."""
+    page = playground_page
+    _open(page, "from orders where amount > 10")
+    planted = page.evaluate(
+        """([transforms, planted]) => {
+            const holder = document.createElement('div');
+            for (const transform of transforms) {
+                holder.innerHTML += visualEditor.renderPipeStepContent(transform);
+            }
+            const kept = visualEditor.pipelines;
+            visualEditor.pipelines = [
+                {name: planted, from: {table: planted}, transforms,
+                 set_operation: {type: planted, all: true}},
+                {name: null, from: {table: 't'}, transforms: []},
+            ];
+            for (const view of ['renderPipesMode', 'renderAccordionMode']) {
+                const container = document.createElement('div');
+                try { visualEditor[view](container); } catch (error) { /* drawn so far */ }
+                holder.appendChild(container);
+            }
+            visualEditor.pipelines = kept;
+            return holder.querySelectorAll('.planted').length;
+        }""",
+        [_PLANTED_TRANSFORMS, _PLANTED],
+    )
+    assert planted == 0
+
+
+def test_columns_come_back_to_the_pipeline_they_are_of(playground_page: Page) -> None:
+    """A pipeline with no table yet is not sent: the columns the server
+    works out belong to the pipelines that were, whichever place they have."""
+    page = playground_page
+    errors = _open(page, "from orders where amount > 10")
+    page.evaluate(
+        """() => {
+            delete visualEditor.pipelines[0].from.output_columns;
+            visualEditor.pipelines.unshift(
+                {name: null, from: {table: ''}, transforms: []});
+            visualEditor.notifyChange();
+        }"""
+    )
+    _no_error(page, errors)
+    first, second = page.evaluate(
+        "() => visualEditor.pipelines.map(p => (p.from.output_columns || []).length)"
+    )
+    assert first == 0
+    assert second > 0

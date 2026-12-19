@@ -22,6 +22,7 @@ import pytest
 
 import asql
 from asql.errors import ASQLError
+from asql.json_schema import json_to_asql
 
 from .test_visual_json_wrong_values import TRANSFORMS, _read
 
@@ -150,3 +151,32 @@ def test_text_of_a_pipeline_stays_where_it_is(
         return
     with contextlib.suppress(ASQLError):
         assert _outline(read) == outline, read
+
+
+@pytest.mark.parametrize("ending", ENDINGS.values(), ids=list(ENDINGS))
+@pytest.mark.parametrize("kind", ["union", "intersect", "except"])
+def test_a_set_operation_is_one_of_three_words(
+    kind: str, ending: str | tuple[str, str]
+) -> None:
+    def pipelines(said: str) -> list[dict[str, t.Any]]:
+        return [
+            {"from": {"table": "t"}, "transforms": [], "set_operation": {"type": said}},
+            {"from": {"table": "u"}, "transforms": []},
+        ]
+
+    assert _read(pipelines(kind)) is not None
+    assert _read(pipelines(kind.upper())) is None
+    assert _read(pipelines(_with(kind, ending))) is None
+
+
+@pytest.mark.parametrize("given", ["", "union all", "minus", 3, None, ["union"]])
+def test_a_set_operation_of_another_kind_is_refused(given: t.Any) -> None:
+    with pytest.raises(ASQLError) as raised:
+        json_to_asql(
+            [
+                {"from": {"table": "t"}, "set_operation": {"type": given}},
+                {"from": {"table": "u"}},
+            ]
+        )
+    assert raised.value.code == "ERR-JSON-WRONG-VALUE"
+    assert "set_operation.type" in str(raised.value)

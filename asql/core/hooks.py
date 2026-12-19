@@ -423,7 +423,9 @@ class StepDef:
             written: t.Any = self.print(operands, writer)
             if written is None:
                 return []  # no text: the writers refuse it
-            return [written] if isinstance(written, str) else list(written)
+            # (Anything but lines is one line; the writers refuse what
+            # is not text.)
+            return list(written) if isinstance(written, (list, tuple)) else [written]
         if self.shape is not None:
             return [self.shape.spell(self.keyword, operands, writer)]
         if not self.takes_operands:

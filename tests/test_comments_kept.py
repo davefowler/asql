@@ -140,17 +140,20 @@ _TEXTS = [
     "a -- b",
     "a ` b",
     "one line\nand another",
+    "one line\rwhere 1 = 0",
+    "one line\r\nwhere 1 = 0",
 ]
 
 
 def _lines(comments: list[str]) -> list[str]:
     """Comment texts line by line: text of several lines may be written
     as several comments."""
-    return [line.strip() for text in comments for line in text.split("\n")]
+    return [line.strip() for text in comments for line in text.splitlines()]
 
 
 def _commented(step: str, comment: str, position: str) -> list[str]:
-    source = f"/* {comment} */" if "\n" in comment else f"-- {comment}"
+    several = "\n" in comment or "\r" in comment
+    source = f"/* {comment} */" if several else f"-- {comment}"
     if position == "own line before the step":
         return [source, step]
     return [f"{step} {source}"]

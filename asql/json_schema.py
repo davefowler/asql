@@ -457,7 +457,17 @@ def _json_to_asql(pipelines: list[dict[str, Any]], registry: "Registry") -> str:
             set_op = previous.get("set_operation") if previous else None
             if set_op:
                 set_op = node_of(set_op, "a set operation object")
-                op_type = text_of(set_op.get("type", "union")).upper()
+                kind = set_op.get("type", "union")
+                if kind not in ("union", "intersect", "except"):
+                    raise WrongValue(
+                        kind,
+                        "`union`, `intersect` or `except`",
+                        problem=f"{kind!r} where `union`, `intersect` or "
+                        "`except` is read"
+                        if isinstance(kind, str)
+                        else None,
+                    )
+                op_type = kind.upper()
                 if flag_of(set_op.get("all")):
                     op_type += " ALL"
                 result_lines.append(op_type)
@@ -666,6 +676,9 @@ def _step_lines(step: Any, transform: dict[str, Any], registry: "Registry") -> A
             operand=missing[0],
             step=f"{step.keyword.lower()} {step.shape.text}",
         )
+    if step.shape is not None and (miscounted := step.shape.miscounted(transform)):
+        field, wanted = miscounted
+        raise WrongValue(transform[field], wanted, at=place_of(transform, field))
     try:
         lines = printed(registry, step, fields, _Reader(registry), checked=False)
     except (TypeError, AttributeError) as error:

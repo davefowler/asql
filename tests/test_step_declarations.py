@@ -188,3 +188,64 @@ REFUSED = {
 def test_a_combination_that_is_no_kind_says_what_to_add(given: str, says: str) -> None:
     with pytest.raises(ValueError, match=says):
         _plugin(frozenset(given.split("+")), "record")
+
+
+# What a `print` may give that is not text of the step.
+NOT_TEXT: dict[str, t.Any] = {
+    "a number": 5,
+    "a list of numbers": [5],
+    "true": True,
+    "a node": exp.Literal.number(3),
+    "bytes": b"cap 3",
+}
+
+
+@pytest.mark.parametrize("returned", sorted(NOT_TEXT))
+@pytest.mark.parametrize("write", ["asql", "visual_asql"])
+def test_a_print_that_returns_no_text_is_told_to_return_a_str(
+    returned: str, write: str
+) -> None:
+    plugin = Plugin("capped")
+
+    @plugin.step(
+        "cap",
+        writes=("limit",),
+        parse=lambda p: Operands(n=p._parse_number()),
+        print=lambda o, w: NOT_TEXT[returned],
+    )
+    def cap(lowering: t.Any, query: exp.Select, operands: t.Any) -> exp.Select:
+        return query.limit(operands.n, copy=False)
+
+    def there_and_back() -> None:
+        (written,) = asql.transpile("from t cap 3", write=write, plugins=[plugin])
+        json_to_asql(json.loads(written), ASQL.with_plugins([plugin]).REGISTRY)
+
+    with pytest.raises(ASQLError) as raised:
+        there_and_back()
+    assert raised.value.code == "ERR-STEP-PRINT-HOOK"
+    assert "return a str" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("shape", "field", "given"),
+    [
+        ("<n:number>", "n", ["3"]),
+        ("<n:number>", "n", [["3"]]),
+        ("<keys:columns>", "keys", "a"),
+    ],
+)
+def test_a_list_where_a_shape_takes_one_value_is_the_jsons_mistake(
+    shape: str, field: str, given: t.Any
+) -> None:
+    plugin = Plugin("capped")
+
+    @plugin.step("cap", writes=("limit",), shape=shape)
+    def cap(lowering: t.Any, query: exp.Select, operands: t.Any) -> exp.Select:
+        return query.limit(3, copy=False)
+
+    registry = ASQL.with_plugins([plugin]).REGISTRY
+    transform = {"type": "cap", field: given}
+    with pytest.raises(ASQLError) as raised:
+        json_to_asql([{"from": {"table": "t"}, "transforms": [transform]}], registry)
+    assert raised.value.code == "ERR-JSON-WRONG-VALUE"
+    assert f"transforms[0].{field}" in str(raised.value)

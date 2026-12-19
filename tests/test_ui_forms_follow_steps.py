@@ -35,8 +35,8 @@ _SAMPLES: dict[str, t.Any] = {
     "string": "n",
     "identifier": "n",
     "table": "u",
-    "integer": "3",
-    "number": "3",
+    "integer": 3,
+    "number": 2.5,
     "boolean": True,
     "rename[]": [{"column": "a", "name": "b"}],
     "replacement[]": [{"column": "a", "expression": "a + 1"}],
@@ -65,6 +65,13 @@ def _operands(step: t.Any) -> set[str]:
     }
 
 
+# Operands the editor has no field for, and why.
+_NOT_OFFERED = {
+    # `limit 5, 10` compiles to `LIMIT 5, 10` on every target, which only
+    # MySQL reads; the `offset` step is the form for rows to skip.
+    "limit": {"skip"},
+}
+
 _STEPS = {
     step.json: step
     for step in reversed(list(REGISTRY.steps.values()))
@@ -79,7 +86,7 @@ def test_the_menu_is_the_steps_by_their_transform_type() -> None:
 @pytest.mark.parametrize("kind", sorted(_STEPS))
 def test_a_form_has_the_steps_operands(kind: str) -> None:
     fields = {param["name"] for param in _FORMS[kind].get("parameters", [])}
-    assert fields == _operands(_STEPS[kind])
+    assert fields == _operands(_STEPS[kind]) - _NOT_OFFERED.get(kind, set())
 
 
 # The query each form writes: with every field filled (a switch off), and
@@ -94,7 +101,7 @@ _WRITTEN: dict[str, str] = {
     "group_by": "from t\n  group by a + 1 AS b, c (\n    a + 1 AS b,\n    c\n  )",
     "having": "from t\n  having a > 1",
     "join": "from t\n  & u on a > 1",
-    "limit": "from t\n  limit 3, 3",
+    "limit": "from t\n  limit 3",
     "limit:percent": "from t\n  limit 3 percent",
     "limit:ties": "from t\n  limit 3 with ties",
     "number": "from t\n  number by -a as n",
@@ -107,8 +114,8 @@ _WRITTEN: dict[str, str] = {
     "recurse": "from t\n  recurse(a, 3)",
     "rename": "from t\n  rename a as b",
     "replace": "from t\n  replace a with a + 1",
-    "sample": "from t\n  sample 3 per a",
-    "sample:percent": "from t\n  sample 3%",
+    "sample": "from t\n  sample 2.5 per a",
+    "sample:percent": "from t\n  sample 2.5%",
     "select": "from t\n  select distinct on (a, b) a + 1 AS b, c",
     "select:distinct": "from t\n  select distinct a + 1 AS b, c",
     "spine": "from t\n  spine by a + 1 AS b, c (\n    a + 1 AS b,\n    c\n  )",

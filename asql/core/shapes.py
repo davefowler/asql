@@ -309,15 +309,21 @@ class Shape:
         ):
             listed = ", ".join(f"`{name}`" for name in names)
             return f"`asql.Operands` with the step's operands ({listed})"
+        if miscounted := self.miscounted(found):
+            name, wanted = miscounted
+            return f"`{name}` as {wanted}"
+        return None
+
+    def miscounted(self, found: t.Mapping[str, t.Any]) -> tuple[str, str] | None:
+        """The first operand given as a list where the shape takes one
+        value, or the other way round, and what it takes."""
         for part in self.operands:
             value = found.get(part.name)
             if value is None or isinstance(part, Choice):
                 continue
             several = KINDS[part.kind].is_list
             if isinstance(value, (list, tuple)) is not several:
-                return f"`{part.name}` as " + (
-                    "a list" if several else "one value, not a list"
-                )
+                return part.name, "a list" if several else "one value, not a list"
         return None
 
     def missing(self, operands: t.Any) -> list[str]:

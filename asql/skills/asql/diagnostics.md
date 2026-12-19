@@ -675,7 +675,7 @@ A step after the limit of a set operation. In `from a union all from b limit 2 w
 
 ### ERR-STEP-PRINT-HOOK
 
-A step's print hook that does not write the step. A step is written back, as ASQL or from the visual JSON, by the `print` of its registration: a function of the step's operands that returns its text. Here it returned no text, or a line that is empty: the query would be written without the step, so the conversion stops.
+A step's print hook that does not write the step. A step is written back, as ASQL or from the visual JSON, by the `print` of its registration: a function of the step's operands that returns its text (a `str`, or a list of them for several lines). Here it returned no text, a line that is empty, or something that is not a `str`: the query would be written without the step, so the conversion stops.
 
 - Message: Cannot write the query back with the step `{step}`: {why}
 - Fix: In the plugin: make the `print` hook of `{step}` return the step as text.
