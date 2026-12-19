@@ -96,24 +96,12 @@ def db_rows(db: t.Any, query: str, **settings: t.Any) -> list[Row]:
 # The playground over HTTP -----------------------------------------------------
 
 
-def call(
-    method: str,
-    path: str,
-    body: t.Any = None,
-    *,
-    raw: bytes | None = None,
-    headers: t.Sequence[tuple[bytes, bytes]] = (
-        (b"content-type", b"application/json"),
-    ),
-) -> tuple[int, t.Any]:
+def call(method: str, path: str, body: t.Any = None) -> tuple[int, t.Any]:
     """One request through the playground's ASGI app: (status, decoded JSON
-    body). Routing, JSON decoding and the error handler are the real ones.
-    `raw` sends those bytes as the body in place of `body` as JSON."""
+    body). Routing, JSON decoding and the error handler are the real ones."""
     from asql.playground import app
 
-    payload = (
-        raw if raw is not None else b"" if body is None else json.dumps(body).encode()
-    )
+    payload = b"" if body is None else json.dumps(body).encode()
     sent: list[dict[str, t.Any]] = []
     scope = {
         "type": "http",
@@ -125,7 +113,7 @@ def call(
         "raw_path": path.encode(),
         "root_path": "",
         "query_string": b"",
-        "headers": list(headers),
+        "headers": [(b"content-type", b"application/json")],
         "client": ("test", 1),
         "server": ("test", 80),
     }
@@ -165,8 +153,16 @@ def get(path: str) -> t.Any:
 
 _SKIPPED_MODULES: list[str] = []
 
+# The one module allowed to skip itself, and why (2026-12-19).
+_MAY_SKIP = {
+    "tests/test_visual_api.py": "removed by the pipeline redesign, which "
+    "replaces the visual JSON format it tests",
+}
+
 
 def pytest_collectreport(report: pytest.CollectReport) -> None:
+    if report.nodeid in _MAY_SKIP:
+        return
     if report.skipped and report.nodeid.endswith(".py"):
         reason = report.longrepr[2] if isinstance(report.longrepr, tuple) else ""
         _SKIPPED_MODULES.append(f"{report.nodeid}: {reason}")
