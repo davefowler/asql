@@ -66,6 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `just ui-metadata` writes `asql/ui-metadata.json` from the registry and `asql/ui-overlay.json`; `just generate` regenerates every committed file that follows the registry (the editor vocabulary, the UI metadata, the skill pages). `asql.ui_schema.build_schema(registry)` is the schema for any registry
 
 ### Changed
+- Tests: `tests/test_visual_api.py` (28 HTTP tests that were always skipped) runs; `when` is tested by the rows each form gives on DuckDB; a test module that skips itself whole fails the run; catch-all `skip`/`xfail` are assertions or name the code they expect; the shared helpers are in `tests/conftest.py`; the nesting limits are recorded as numbers (`tests/test_nesting_depth.py`); the two step-folding read-back sweeps run with `just slow`. CI's `test` job runs on Python 3.11, 3.13 and 3.14
 - **Breaking:** a bare word is a `datediff` unit by its full name or plural only, in either place. `datediff(e, s, d)` and `datediff(a, b, c)` were read as days and centuries when the abbreviation stood last; they are refused (`ERR-DATEDIFF-NO-UNIT`, which says to write `day` or the string `'d'`). A string is a unit in any spelling, as before
 - `@plugin.rewrite` and `@plugin.check` written without parentheses register the pass under the function's name; they took the function for the name and registered nothing. `@plugin.step`, `@plugin.operator`, `@plugin.spelling` and `@plugin.syntax` written bare raise `TypeError` where they are written. An operator whose first word is a SQL keyword is refused by `plugin.operator(...)` itself, not at the first compile
 - The dialect classes built by `ASQL.with_plugins` / `VisualASQL.with_plugins` are kept for the 32 plugin sets used most recently; every set ever used was kept. The cache is safe to use from several threads
@@ -171,10 +172,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/architecture.md` is rewritten to describe the code as it is (core, standard library, pipeline parser, passes)
 
 ### Removed
+- The auto-alias template variables `{order_by}` and `{partition_by}`: no function node carries an `over` or a `within_group`, so they were always empty; a template that names them still renders them empty
 - `plugin.setting(..., entry_suffix=)`, `Setting.entry_suffix`, `Registry.entry_setting` and `Registry.filed` (see the path form of `SET` under Changed); `asql.config.KNOWN_COMPILE_SETTINGS` and `Setting.inline` / `plugin.setting(..., inline=)`, which nothing read (`SET` takes every setting but `schema` and `max_def_expansion`, and refuses those by name)
 - `asql.errors.ASQLDialectWarning`: defined, never raised and in no documented API. A warning is a `Diagnostic` of the compile (`asql.compile(...).diagnostics`, declared with `plugin.diagnostic` and reported with `ctx.warn`); nothing in ASQL goes through the `warnings` module
 
 ### Fixed
+- `when`: `and` binds tighter than `or` across the whole of a condition. `when a > 1 and b = 2 or c then …` and `when a > 1 or b = 0 then x, a = 0 or c then y` were refused with "Required keyword: 'this' missing for Or"; a condition after a bare column or a call (`when flag or n = 40 then …`) the same
+- `when then 1` (no condition) is `ERR-MISSING-EXPRESSION`; it compiled to `CASE WHEN  THEN 1 END`
 - `from t number x`, `from t rank x`: `ERR-MISSING-KEYWORD` (`by`). A `TypeError` left `asql.transpile`
 - `SET auto_spine = def f(x) = x + 1` is `ERR-SETTING-VALUE` at the `def`, with the values the setting takes; a bare `ValueError` left `asql.transpile`
 - `ERR-TARGET-NO-FILL` and `ERR-TARGET-NO-EXPLODE` are judged from the node the target refused, so a hand-written `last_value(x ignore nulls) over (... rows between unbounded preceding and current row)` is a fill, and a fill beside another `IGNORE NULLS` window is named with it

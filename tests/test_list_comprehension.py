@@ -153,18 +153,13 @@ class TestListComprehensionDialects:
         )
 
     def test_mysql_dialect_error(self) -> None:
-        """Test that MySQL raises error (no array support)."""
-        asql = "from events select [lower(tag) for tag in tags] as normalized"
-
-        # MySQL doesn't support arrays, so this should fail at SQLGlot parsing/transpilation
-        # The exact error depends on SQLGlot's MySQL handling
-        try:
-            sql = transpile(asql, dialect="mysql")
-            # If it doesn't error, the SQL should be invalid or MySQL-specific
-            # For now, we'll just verify it compiles (MySQL might reject it at execution time)
-            assert "ARRAY" in sql or "array" in sql.lower()
-        except Exception:  # noqa: BLE001, S110 - MySQL array failure expected
-            pass
+        """MySQL has no arrays to map over: the comprehension is refused."""
+        with pytest.raises(ASQLDialectError) as refused:
+            transpile(
+                "from events select [lower(tag) for tag in tags] as normalized",
+                dialect="mysql",
+            )
+        assert refused.value.code == "ERR-TARGET-NO-COMPREHENSION"
 
 
 class TestListComprehensionEdgeCases:

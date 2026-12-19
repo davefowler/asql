@@ -236,25 +236,8 @@ class TestVisualASQLExamples:
 
         from asql.json_schema import json_to_asql
 
-        query = example.get("query", "")
-        if not query:
-            pytest.skip("Empty query")
-
-        parsed = json.loads(query)
-
-        try:
-            asql = json_to_asql(parsed)
-            assert asql is not None
-            assert len(asql) > 0
-
-            # Try to compile the ASQL to SQL
-            result = transpile(asql, dialect="snowflake", pretty=True)
-            assert result is not None
-
-        except Exception as e:  # noqa: BLE001
-            pytest.fail(
-                f"Visual ASQL example '{example.get('title')}' failed to compile: {e}"
-            )
+        written = json_to_asql(json.loads(example["query"]))
+        assert transpile(written, dialect="snowflake", pretty=True)
 
 
 class TestSQLExamples:
@@ -269,27 +252,10 @@ class TestSQLExamples:
         "example", SQL_EXAMPLES, ids=lambda ex: ex.get("title", "unknown")
     )
     def test_sql_example_can_reverse_transpile(self, example: dict[str, Any]) -> None:
-        """Test that SQL examples can be transpiled to ASQL."""
-        try:
-            dialect = example.get("dialect", "") or "postgres"
-            query = example.get("query", "")
-
-            if not query:
-                pytest.skip("Empty query")
-
-            asql = sqlglot.transpile(query, read=dialect, write="asql")[0]
-
-            assert asql is not None
-            assert len(asql) > 0
-
-            # Verify the ASQL can compile back to SQL
-            sql = transpile(asql, dialect=dialect)
-            assert sql is not None
-
-        except Exception as e:  # noqa: BLE001
-            pytest.skip(
-                f"SQL example '{example.get('title', 'unknown')}' not supported: {str(e)[:100]}"
-            )
+        """A SQL example prints as ASQL that compiles back for its dialect."""
+        dialect = example.get("dialect", "") or "postgres"
+        (written,) = sqlglot.transpile(example["query"], read=dialect, write="asql")
+        assert transpile(written, dialect=dialect)
 
 
 class TestDialectSpecificFeatures:
