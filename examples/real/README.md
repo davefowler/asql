@@ -50,14 +50,6 @@ When creating ASQL equivalents:
 3. **Use pipe syntax**: Convert nested queries to pipeline operations
 4. **Test compilation**: All ASQL files should compile successfully
 
-### Testing
-
-Run the test script to validate all ASQL files compile:
-
-```bash
-python3 scripts/test_real_examples.py
-```
-
 ## Usage
 
 These examples are invaluable for:
