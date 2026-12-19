@@ -172,6 +172,24 @@ def pytest_collectreport(report: pytest.CollectReport) -> None:
         _SKIPPED_MODULES.append(f"{report.nodeid}: {reason}")
 
 
+def pytest_sessionstart(session: pytest.Session) -> None:
+    """A PostgreSQL that was asked for and cannot be reached is a failure:
+    every test that needs it would skip, and the run would look green."""
+    import os
+
+    from asql.testing.executors import EXECUTORS
+
+    if not os.environ.get("ASQL_TEST_POSTGRES_URL"):
+        return
+    try:
+        EXECUTORS["postgres"]().teardown()
+    except Exception as error:
+        raise pytest.UsageError(
+            "ASQL_TEST_POSTGRES_URL is set and the server cannot be used: "
+            f"{type(error).__name__}: {error}"
+        ) from error
+
+
 def pytest_collection_finish(session: pytest.Session) -> None:
     """A module-level skip (`pytest.skip(allow_module_level=True)`,
     `pytest.importorskip`) is a failure: everything a test module imports is

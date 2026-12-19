@@ -353,6 +353,14 @@ def test_a_warning_said_twice_about_one_node_is_reported_once() -> None:
     assert _codes(both) == ["WARN-ACME-WIDE", "WARN-ACME-WIDE"]
 
 
+def test_a_defined_step_used_twice_warns_once_about_its_one_position() -> None:
+    step = "order by id replace id with 100 - id limit 3"
+    (once,) = asql.compile(f"def s3() = {step}; from t s3() s3()").warnings
+    assert once.code == "WARN-ORDER-READS-INPUT-COLUMN"
+    # Written out twice, they are two places in the query: two warnings.
+    assert _codes(asql.compile(f"from t {step} {step}")) == [once.code, once.code]
+
+
 def test_warn_refuses_an_undeclared_code() -> None:
     plugin = Plugin("acme")
     stray = DiagnosticDef(
