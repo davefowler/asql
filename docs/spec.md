@@ -107,10 +107,11 @@ Each step reads the result of the one before it, one step to a line or after a p
 | `limit` | Limit rows | `LIMIT` | `limit 10` |
 | `stash as` | Define reusable CTE | `WITH ... AS` | `stash as active_users` |
 
-The steps SQL has no clause for (`extend`, `except`, `rename`, `replace`,
-`per`, `deduplicate`, `pivot`, `unpivot`, `explode`, `sample`, `spine by`)
-are in sections 5.7, 6.4 and 13; [Keywords](reference/keywords.md) lists
-every step the compiler has.
+The steps SQL has no clause for are in sections 5.7 (`per`), 6.4 (`spine
+by`) and 13 (`except`, `rename`, `replace`, `deduplicate`, `pivot`,
+`unpivot`, `explode`); `sample` is in [Sampling](syntax/sampling.md), and
+[Keywords](reference/keywords.md) lists every step the compiler has, `extend`
+among them.
 
 ### Planned / not implemented (section 3)
 

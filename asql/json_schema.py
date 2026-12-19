@@ -343,8 +343,8 @@ def json_to_asql(
 
     Args:
         query_json: Either:
-            - List of pipeline dicts (new format)
-            - Single dict with 'from' and 'transforms' keys (legacy format)
+            - List of pipeline dicts, as the generator writes it
+            - Single dict with 'from' and 'transforms' keys: one pipeline
         registry: The steps that read the transforms back; the standard
             library's, unless plugins add transform types of their own
             (`ASQL.with_plugins([...]).REGISTRY`).
@@ -394,7 +394,7 @@ def _wrong_value(where: str, error: WrongValue, trail: _Trail) -> ASQLCompilatio
 def _json_to_asql(
     query_json: dict[str, Any] | list[dict[str, Any]], registry: "Registry"
 ) -> str:
-    # Handle legacy single-pipeline format
+    # One pipeline may be given on its own, without the list
     pipelines = [query_json] if isinstance(query_json, dict) else query_json
 
     if not pipelines:
@@ -769,7 +769,7 @@ def _expression_to_asql(expr: Any) -> str:
         return f"({_operand(expr, 'expression')})"
 
     elif expr_type == "binary" or expr_type == "binary_op":
-        # Support both 'op' (generator format) and 'operator' (legacy format)
+        # The generator writes 'op'; 'operator' is read too
         given = expr.get("op")
         if is_nothing(given):
             given = expr.get("operator", "=")
@@ -860,7 +860,7 @@ def _expression_to_asql(expr: Any) -> str:
         return text_of(expr.get("asql", "")).strip()
 
     elif expr_type == "unknown":
-        # Legacy spelling of `raw`
+        # `unknown` is read as `raw` is: its text as it stands
         return text_of(expr.get("value", "")).strip()
 
     else:

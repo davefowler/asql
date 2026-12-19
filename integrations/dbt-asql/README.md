@@ -172,8 +172,6 @@ Jinja conditionals work unchanged:
 
 dbt's current plugin API (`dbtPlugin`) is designed for injecting nodes into the DAG, not for custom file extensions. The file extension handling is hardcoded in `dbt/parser/read_files.py` and only supports `.sql` and `.py` for models. The CLI preprocessor works with any dbt version because it compiles `.asql` to `.sql` before dbt ever runs.
 
-See the [research document](../../ai_notes/2026-01-07-dbt-plugin-api-research.md) for details.
-
 ## Development
 
 ```bash
@@ -203,7 +201,6 @@ cd asql
 
 - [ASQL Documentation](https://analyticsql.com)
 - [dbt Documentation](https://docs.getdbt.com)
-- [Design Document](../../ai_notes/archive/designs/2026-01-06-dbt-asql-integration.md)
 
 ## License
 
