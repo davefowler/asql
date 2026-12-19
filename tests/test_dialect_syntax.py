@@ -4,8 +4,12 @@ These tests ensure that ASQL generates valid SQL for all target dialects
 using SQLGlot's parsing capabilities, without requiring database connections.
 """
 
+from pathlib import Path
+
 import pytest
 
+import asql
+from asql.errors import ASQLSyntaxError
 from asql.testing.syntax_validator import (
     DIALECT_LIMITATIONS,
     SUPPORTED_DIALECTS,
@@ -242,6 +246,37 @@ class TestQualifySyntax:
         assert is_valid, (
             f"Invalid {dialect} SQL for '{asql_query}':\n{error}\nGenerated SQL:\n{sql}"
         )
+
+
+EXAMPLE_FILES = sorted(
+    (Path(__file__).parent.parent / "examples" / "pairs").glob("*.asql")
+)
+
+# Examples that no longer compile, with why.
+STALE_EXAMPLES = {
+    "11_ranking_top_n.asql": "the example ends with `take 50`; the step is `limit 50`",
+}
+
+
+class TestExampleFiles:
+    """Every query in `examples/pairs/` compiles to valid SQL for every
+    supported dialect."""
+
+    def test_the_examples_are_found(self) -> None:
+        assert len(EXAMPLE_FILES) == 20
+
+    @pytest.mark.parametrize("dialect", SUPPORTED_DIALECTS)
+    @pytest.mark.parametrize("example", EXAMPLE_FILES, ids=lambda path: path.name)
+    def test_an_example_compiles_to_valid_sql(
+        self, example: Path, dialect: str
+    ) -> None:
+        if example.name in STALE_EXAMPLES:
+            with pytest.raises(ASQLSyntaxError, match="take 50"):
+                asql.transpile(example.read_text(), write=dialect)
+            return
+        for sql in asql.transpile(example.read_text(), write=dialect):
+            is_valid, error = validate_syntax(sql, dialect)
+            assert is_valid, f"{example.name} for {dialect}: {error}\n{sql}"
 
 
 class TestDialectLimitations:
