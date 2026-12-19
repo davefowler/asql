@@ -327,6 +327,32 @@ def test_a_parse_stage_warning_reaches_the_result() -> None:
     assert _codes(asql.compile("from t", plugins=[plugin])) == ["WARN-ACME-SEEN"]
 
 
+def test_a_warning_said_twice_about_one_node_is_reported_once() -> None:
+    plugin = Plugin("acme")
+    wide = plugin.diagnostic(
+        "WARN-ACME-WIDE",
+        title="Table is wide",
+        message="{table} is wide",
+        fix="Select the columns you need.",
+        doc="Shows that a pass may meet a node twice and report it once.",
+    )
+
+    @plugin.check()
+    def twice(ast: exp.Expr, ctx: asql.Context) -> None:
+        for _ in range(2):
+            for table in ast.find_all(exp.Table):
+                ctx.warn(wide, node=table, table=table.name)
+
+    # One table met twice: one warning.
+    assert _codes(asql.compile("from a", plugins=[plugin])) == ["WARN-ACME-WIDE"]
+    # Two tables: a warning each, in the order they were first met.
+    joined = asql.compile("from a join b on a.id = b.id", plugins=[plugin])
+    assert [w.message for w in joined.warnings] == ["a is wide", "b is wide"]
+    # Two statements that each earn it report it twice.
+    both = asql.compile("from a; from a", plugins=[plugin])
+    assert _codes(both) == ["WARN-ACME-WIDE", "WARN-ACME-WIDE"]
+
+
 def test_warn_refuses_an_undeclared_code() -> None:
     plugin = Plugin("acme")
     stray = DiagnosticDef(

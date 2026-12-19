@@ -5,13 +5,10 @@ from __future__ import annotations
 import re
 
 import pytest
-import sqlglot
+
+from tests.conftest import tree as _tree
 
 from .fixtures import transpile
-
-
-def _tree(sql: str) -> sqlglot.exp.Expr:
-    return sqlglot.parse_one(sql, read="duckdb")
 
 
 # A column named like a function, then a word step -----------------------------

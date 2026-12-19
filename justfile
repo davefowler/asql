@@ -16,7 +16,8 @@ install:
 test *ARGS="tests":
     uv run --all-extras --locked pytest -q --tb=short -m "not slow and not e2e" {{ARGS}}
 
-# The tests `just test` leaves out as slow: the whole step-folding matrix
+# The tests `just test` leaves out as slow: the whole step-folding matrix and
+# its read-back sweeps
 slow *ARGS="tests":
     uv run --all-extras --locked pytest -q --tb=short -m "slow" {{ARGS}}
 

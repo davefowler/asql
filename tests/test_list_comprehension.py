@@ -8,8 +8,8 @@ import pytest
 import sqlglot
 from sqlglot import exp
 
-import asql
 from asql.errors import ASQLDialectError
+from tests.conftest import compile_one, same_sql
 
 from .fixtures import assert_sql_contains, assert_valid_sql, transpile
 
@@ -212,39 +212,6 @@ class TestListComprehensionEdgeCases:
         parsed = sqlglot.parse_one(sql)
         array_expr = parsed.find(exp.Array)
         assert array_expr is not None, "ARRAY expression not found"
-
-
-def compile_one(query: str, write: str = "duckdb", **settings: t.Any) -> str:
-    (sql,) = asql.transpile(query, write=write, **settings)
-    return sql
-
-
-def same_sql(actual: str, expected: str, dialect: str = "duckdb") -> bool:
-    return sqlglot.parse_one(actual, dialect=dialect) == sqlglot.parse_one(
-        expected, dialect=dialect
-    )
-
-
-@pytest.fixture
-def db() -> t.Iterator[t.Any]:
-    duckdb = pytest.importorskip("duckdb")
-    con = duckdb.connect()
-    con.execute(
-        """
-        create table users(id int, name text, region text, signup_date date);
-        create table orders(
-            id int, user_id int, amount int, status text, created_at timestamp
-        );
-        insert into users values
-            (1, 'a', 'east', '2024-01-05'), (2, 'b', 'west', '2024-03-10'),
-            (3, 'c', 'north', '2024-03-11');
-        insert into orders values
-            (1, 1, 10, 'paid', '2024-01-10'), (2, 1, 20, 'paid', '2024-03-02'),
-            (3, 2, 5, 'open', '2024-03-20'), (4, 2, 7, 'paid', '2024-05-01');
-        """
-    )
-    yield con
-    con.close()
 
 
 COMPREHENSION = "from data select [x * 2 for x in numbers if x > 0] as doubled"

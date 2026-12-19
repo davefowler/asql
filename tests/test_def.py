@@ -17,11 +17,7 @@ from asql.core.provenance import origin_of
 from asql.dialect import ASQL
 from asql.errors import ASQLCompilationError
 from asql.json_schema import json_to_asql
-
-
-def compile_one(query: str, write: str = "duckdb") -> str:
-    (sql,) = asql.transpile(query, write=write)
-    return sql
+from tests.conftest import compile_, compile_one, rows, same_sql
 
 
 def same(sql: str, expected: str, dialect: str = "duckdb") -> bool:
@@ -537,22 +533,6 @@ class TestExpansionIsBounded:
         (text,) = sqlglot.transpile(query, read="asql", write="visual_asql")
         back = json_to_asql(json.loads(text))
         assert "select same(days_since(same(month(d)))) as y" in back
-
-
-def compile_(query: str, write: str = "duckdb", **settings: object) -> str:
-    return asql.transpile(query, write=write, **settings)[0]
-
-
-def rows(query: str, setup: str, **settings: object) -> list[tuple]:
-    con = duckdb.connect()
-    con.execute(setup)
-    return con.execute(compile_(query, **settings)).fetchall()
-
-
-def same_sql(left: str, right: str) -> bool:
-    return sqlglot.parse_one(left, read="duckdb") == sqlglot.parse_one(
-        right, read="duckdb"
-    )
 
 
 ORDERS = """

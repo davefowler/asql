@@ -14,7 +14,6 @@ and the error handler are the real ones.
 
 from __future__ import annotations
 
-import asyncio
 import inspect
 import json
 import time
@@ -30,6 +29,7 @@ from asql.dialect import ASQL
 from asql.errors import ASQLCompilationError
 from asql.playground import app as _app_object
 from asql.playground.schema import playground_schema
+from tests.conftest import call, get, post
 
 app = _app_object
 STATIC = Path(asql.__file__).parent / "playground" / "static"
@@ -37,56 +37,6 @@ TEMPLATES = Path(asql.__file__).parent / "playground" / "templates"
 
 TWO = "from users\nselect id;\nfrom orders\nselect id"
 BROKEN = "from users where ((("
-
-
-def call(method: str, path: str, body: t.Any = None) -> tuple[int, t.Any]:
-    """One request through the ASGI app: (status, decoded JSON body)."""
-    payload = b"" if body is None else json.dumps(body).encode()
-    sent: list[dict[str, t.Any]] = []
-    scope = {
-        "type": "http",
-        "asgi": {"version": "3.0"},
-        "http_version": "1.1",
-        "method": method,
-        "scheme": "http",
-        "path": path,
-        "raw_path": path.encode(),
-        "root_path": "",
-        "query_string": b"",
-        "headers": [(b"content-type", b"application/json")],
-        "client": ("test", 1),
-        "server": ("test", 80),
-    }
-
-    async def receive() -> dict[str, t.Any]:
-        return {"type": "http.request", "body": payload, "more_body": False}
-
-    async def send(message: dict[str, t.Any]) -> None:
-        sent.append(message)
-
-    try:
-        asyncio.run(app(scope, receive, send))
-    except Exception:
-        # Starlette answers 500 and then re-raises for the server's log.
-        if not sent:
-            raise
-    status = next(m["status"] for m in sent if m["type"] == "http.response.start")
-    raw = b"".join(
-        m.get("body", b"") for m in sent if m["type"] == "http.response.body"
-    )
-    return status, json.loads(raw)
-
-
-def post(path: str, body: t.Any) -> t.Any:
-    status, data = call("POST", path, body)
-    assert status == 200, data
-    return data
-
-
-def get(path: str) -> t.Any:
-    status, data = call("GET", path)
-    assert status == 200, data
-    return data
 
 
 def paths() -> set[str]:

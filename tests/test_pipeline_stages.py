@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import duckdb
 import pytest
 import sqlglot
 from sqlglot import exp
 
-import asql
 from asql.errors import ASQLCompilationError
+from tests.conftest import compile_, rows, same_sql
 
 from .fixtures import transpile
 
@@ -129,22 +128,6 @@ def test_select_after_except_reads_the_excluded_projection() -> None:
     assert sql == (
         "WITH __tmp1 AS (SELECT * EXCLUDE (email) FROM users) "
         "SELECT *, UPPER(name) AS n FROM __tmp1"
-    )
-
-
-def compile_(query: str, write: str = "duckdb", **settings: object) -> str:
-    return asql.transpile(query, write=write, **settings)[0]
-
-
-def rows(query: str, setup: str, **settings: object) -> list[tuple]:
-    con = duckdb.connect()
-    con.execute(setup)
-    return con.execute(compile_(query, **settings)).fetchall()
-
-
-def same_sql(left: str, right: str) -> bool:
-    return sqlglot.parse_one(left, read="duckdb") == sqlglot.parse_one(
-        right, read="duckdb"
     )
 
 

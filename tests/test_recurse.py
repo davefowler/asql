@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import duckdb
 import pytest
 
 import asql
 from asql.errors import ASQLCompilationError, ASQLError
+from tests.conftest import compile_, rows
 
 from .fixtures import transpile
 
@@ -220,16 +220,6 @@ def test_a_whole_depth_still_compiles():
     assert "_level < 5" in transpile(
         "from employees where id = 1 recurse(manager_id, 5)"
     )
-
-
-def compile_(query: str, write: str = "duckdb", **settings: object) -> str:
-    return asql.transpile(query, write=write, **settings)[0]
-
-
-def rows(query: str, setup: str, **settings: object) -> list[tuple]:
-    con = duckdb.connect()
-    con.execute(setup)
-    return con.execute(compile_(query, **settings)).fetchall()
 
 
 EMPLOYEES = """

@@ -159,3 +159,27 @@ def get(path: str) -> t.Any:
     status, data = call("GET", path)
     assert status == 200, data
     return data
+
+
+# A module that skips itself --------------------------------------------------
+
+_SKIPPED_MODULES: list[str] = []
+
+
+def pytest_collectreport(report: pytest.CollectReport) -> None:
+    if report.skipped and report.nodeid.endswith(".py"):
+        reason = report.longrepr[2] if isinstance(report.longrepr, tuple) else ""
+        _SKIPPED_MODULES.append(f"{report.nodeid}: {reason}")
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    """A module-level skip (`pytest.skip(allow_module_level=True)`,
+    `pytest.importorskip`) is a failure: everything a test module imports is
+    in the dev extra, so a module that skips whole is one that never runs."""
+    if _SKIPPED_MODULES:
+        skipped = "\n  ".join(_SKIPPED_MODULES)
+        _SKIPPED_MODULES.clear()
+        raise pytest.UsageError(
+            f"test modules skipped themselves, so none of their tests ran:\n  {skipped}\n"
+            "Install what they import (`just install`) or remove the skip."
+        )

@@ -22,7 +22,7 @@ from asql.dialect import ASQL
 from asql.errors import ASQLCompilationError
 from asql.json_schema import json_to_asql
 
-from .test_playground_api import call
+from .conftest import call, compile_, same_sql
 
 SAYS = "nested too deeply"
 
@@ -122,14 +122,68 @@ def test_playground_endpoints_answer_with_the_error(path: str, body: t.Any) -> N
     assert SAYS in answer["error"]
 
 
-def compile_(query: str, write: str = "duckdb", **settings: object) -> str:
-    return asql.transpile(query, write=write, **settings)[0]
+# How deep a query may nest today, as numbers --------------------------------
+#
+# The deepest of each shape that compiles with Python's default recursion
+# limit (1000), measured from an empty stack; the same on Python 3.11 to 3.14.
+# They are low (plain sqlglot reads 41 parentheses and 39 calls), and each
+# parser layer added to an expression level lowers them: a change that does
+# fails here. One that raises a limit should raise its number.
+DEEPEST: dict[str, tuple[int, t.Callable[[int], str]]] = {
+    "parentheses": (27, lambda n: "from t select " + "(" * n + "a" + ")" * n + " as y"),
+    "calls": (25, lambda n: "from t select " + "upper(" * n + "a" + ")" * n + " as y"),
+    "where steps": (163, lambda n: "from t" + " where a > 1" * n),
+    "subqueries": (88, lambda n: "from (" * n + "from t" + ")" * n),
+    "and terms": (978, lambda n: "from t where " + " and ".join(["a > 1"] * n)),
+    "nested when": (
+        14,
+        lambda n: "from t select " + "when a then (" * n + "1" + ")" * n + " as y",
+    ),
+}
 
 
-def same_sql(left: str, right: str) -> bool:
-    return sqlglot.parse_one(left, read="duckdb") == sqlglot.parse_one(
-        right, read="duckdb"
+def _from_an_empty_stack(query: str) -> str | ASQLCompilationError:
+    """Compile on a thread of its own: the depth left does not depend on how
+    deep the test runner happens to be."""
+    import sys
+    import threading
+
+    outcome: list[str | ASQLCompilationError] = []
+
+    def body() -> None:
+        try:
+            outcome.append(asql.transpile(query)[0])
+        except ASQLCompilationError as refused:
+            outcome.append(refused)
+
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(1000)
+    # Room for 1000 frames of any size: the limit, not the C stack, ends it.
+    threading.stack_size(256 * 1024 * 1024)
+    try:
+        thread = threading.Thread(target=body)
+        thread.start()
+        thread.join()
+    finally:
+        threading.stack_size(0)
+        sys.setrecursionlimit(limit)
+    return outcome[0]
+
+
+@pytest.mark.parametrize("shape", DEEPEST)
+def test_the_depth_that_compiles_today(shape: str) -> None:
+    depth, query = DEEPEST[shape]
+    assert isinstance(_from_an_empty_stack(query(depth)), str), (
+        f"{depth} {shape} compiled before; fewer do now"
     )
+
+
+@pytest.mark.parametrize("shape", DEEPEST)
+def test_past_the_depth_is_the_coded_refusal(shape: str) -> None:
+    depth, query = DEEPEST[shape]
+    refused = _from_an_empty_stack(query(depth * 4))
+    assert isinstance(refused, ASQLCompilationError)
+    assert refused.code == "ERR-NESTED-TOO-DEEPLY"
 
 
 class TestANestedCallIsParsedOnce:
