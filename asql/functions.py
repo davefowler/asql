@@ -20,7 +20,7 @@ import typing as t
 from sqlglot import exp
 from sqlglot.helper import seq_get
 
-from asql import date_differences
+from asql import date_differences, units
 from asql.core.diagnostics import ARGUMENT_COUNT, DiagnosticDef
 from asql.errors import ASQLCompilationError
 
@@ -71,6 +71,64 @@ def build_date_diff(unit: str, from_col: bool = True) -> t.Callable[..., t.Any]:
 
 
 DATE_DIFF_UNITS = date_differences.DATE_DIFF_UNITS
+
+
+def build_between(unit: units.Unit) -> t.Callable[[list[t.Any]], exp.Expr]:
+    """`days_between(end, start)`: `datediff(end, start, day)`. The later
+    date first, as in `datediff`, `days(end - start)` and SQL's
+    MONTHS_BETWEEN."""
+
+    def builder(args: list[t.Any]) -> exp.Expr:
+        if len(args) != 2:
+            raise ASQLCompilationError.from_code(
+                ARGUMENT_COUNT,
+                name=f"{unit.plural}_between",
+                wanted="2 arguments",
+                parameters="end, start",
+                count=len(args),
+            )
+        return _difference(args[0], args[1], unit.key)
+
+    return builder
+
+
+def build_unit_of_difference(unit: units.Unit) -> t.Callable[[list[t.Any]], exp.Expr]:
+    """`days(end - start)`: `datediff(end, start, day)`."""
+
+    def builder(args: list[t.Any]) -> exp.Expr:
+        from asql.stdlib.diagnostics.functions import UNIT_OF_DIFFERENCE
+
+        difference = args[0].unnest() if len(args) == 1 else None
+        # One subtraction of two values: `e - s - 1` is `(e - s) - 1`, and
+        # `e - 3 days` is a date, neither of which is two dates apart.
+        if not isinstance(difference, exp.Sub) or any(
+            isinstance(side.unnest(), (exp.Sub, exp.Add, exp.Interval, exp.Neg))
+            for side in (difference.this, difference.expression)
+        ):
+            raise ASQLCompilationError.from_code(
+                UNIT_OF_DIFFERENCE,
+                node=seq_get(args, 0),
+                name=unit.plural,
+                unit=unit.name,
+                arguments=", ".join(f"`{arg.sql(dialect='asql')}`" for arg in args)
+                or "nothing",
+            )
+        return _difference(difference.this, difference.expression, unit.key)
+
+    return builder
+
+
+def build_extreme(
+    aggregate: type[exp.Func], of_values: type[exp.Func]
+) -> t.Callable[[list[t.Any]], exp.Expr]:
+    """`max(x)` is the aggregate; `max(a, b)` the largest of its values."""
+
+    def builder(args: list[t.Any]) -> exp.Expr:
+        if len(args) > 1:
+            return of_values(this=args[0], expressions=args[1:])
+        return aggregate(this=seq_get(args, 0))
+
+    return builder
 
 
 def _unit_argument(arg: t.Any) -> tuple[str | None, bool]:
@@ -238,11 +296,8 @@ def _bucket_usage(problem: str, node: exp.Expr | None = None) -> ASQLCompilation
 
 _TOO_FEW_BOUNDARIES = "fewer than two numeric boundaries were given ({count})"
 
-_TRUNC_UNITS = ("year", "quarter", "month", "day", "hour", "minute", "second")
-_TIMESTAMP_ONLY_UNITS = frozenset({"hour", "minute", "second"})
 
-
-def _build_date_trunc(unit: str) -> t.Callable[..., t.Any]:
+def _build_date_trunc(unit: units.Unit) -> t.Callable[..., t.Any]:
     """Build `unit(col)`: truncate to the start of the unit (month → 2025-01-01).
 
     Sub-day units use TimestampTrunc so BigQuery emits TIMESTAMP_TRUNC, since its
@@ -250,13 +305,13 @@ def _build_date_trunc(unit: str) -> t.Callable[..., t.Any]:
     """
 
     def builder(args: list[t.Any]) -> exp.Expr:
-        unit_sql = exp.Literal.string(unit.upper())
+        unit_sql = exp.Literal.string(unit.key)
         node: exp.Expr
-        if unit in _TIMESTAMP_ONLY_UNITS:
+        if unit.clock:
             node = exp.TimestampTrunc(this=seq_get(args, 0), unit=unit_sql)
         else:
             node = exp.DateTrunc(this=seq_get(args, 0), unit=unit_sql)
-        node.meta[ALIAS_FUNC_META] = unit
+        node.meta[ALIAS_FUNC_META] = unit.name
         return node
 
     return builder
@@ -304,7 +359,12 @@ def _build_week(start: str | None) -> t.Callable[..., t.Any]:
 
 
 DATE_TRUNC_FUNCS: dict[str, t.Callable[..., t.Any]] = {
-    **{unit.upper(): _build_date_trunc(unit) for unit in _TRUNC_UNITS},
+    # A week has a day it starts on, and builders of its own below.
+    **{
+        unit.key: _build_date_trunc(unit)
+        for unit in units.UNITS
+        if unit is not units.WEEK
+    },
     "WEEK": _build_week(None),
     "WEEK_MONDAY": _build_week("monday"),
     "WEEK_SUNDAY": _build_week("sunday"),

@@ -477,6 +477,16 @@ class TestAMappingSetting:
             error.value
         )
 
+    def test_a_def_for_an_entry_of_a_mapping_is_refused_with_a_code(self):
+        from asql.errors import ASQLSyntaxError
+
+        with pytest.raises(ASQLSyntaxError, match="ERR-SETTING-VALUE") as error:
+            asql.transpile(f"SET alias_prefixes.count = def f(x) = x;\n{QUERY}")
+        assert "alias_prefixes.count" in str(error.value)
+        assert (
+            error.value.diagnostic.span.column == len("SET alias_prefixes.count = ") + 1
+        )
+
     def test_an_entry_of_a_setting_that_is_no_mapping_is_refused(self):
         from asql.errors import ASQLSyntaxError
 

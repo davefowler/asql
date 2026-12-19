@@ -34,6 +34,9 @@ CASES: dict[str, dict[str, object]] = {
         "sql": "from orders where created_at >= 7 days ago",
         "write": "bigquery",
     },
+    "ERR-QUARTERS-NOT-WHOLE-MONTHS": {
+        "sql": "from orders where created_at >= 1.5 quarters ago",
+    },
     "WARN-FANOUT-COUNT-STAR": {
         "sql": _JOIN
         + "group by orders.customer_id (sum(orders.shipping_cost) as s, # as n)",

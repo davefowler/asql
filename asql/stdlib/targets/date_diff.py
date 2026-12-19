@@ -1,4 +1,4 @@
-"""Date differences: whole elapsed units on the targets in `WHOLE_UNIT_TARGETS`.
+"""Date differences: whole elapsed units on the targets in `WHOLE_UNITS`.
 
 `days_since(x)`, `months_until(x)` and `datediff(end, start, unit)` count the
 whole units elapsed from start to end, truncated toward zero: 36 hours is 1
@@ -24,23 +24,15 @@ import typing as t
 
 from sqlglot import exp
 
-from asql import date_differences
+from asql import date_differences, units
+from asql.core.targets import TargetTable
 from asql.errors import ASQLDialectError
-from asql.stdlib.diagnostics.targets import (
-    TARGET_DATEDIFF_REPEATS_OPERAND,
-    TARGET_DATEDIFF_TOO_DEEP,
-)
+from asql.stdlib.diagnostics.targets import TARGET_NESTED_DIFFERENCES
+from asql.stdlib.targets import written
 
-ELAPSED_SECONDS = {
-    "SECOND": 1,
-    "MINUTE": 60,
-    "HOUR": 3600,
-    "DAY": 86400,
-    "WEEK": 604800,
-}
-CALENDAR_MONTHS = {"MONTH": 1, "YEAR": 12}
+ELAPSED_SECONDS = {unit.key: unit.seconds for unit in units.UNITS if unit.seconds}
+CALENDAR_MONTHS = {unit.key: unit.months for unit in units.UNITS if unit.months}
 UNITS = date_differences.DATE_DIFF_UNITS
-assert frozenset(ELAPSED_SECONDS) | frozenset(CALENDAR_MONTHS) == UNITS
 
 Binary = t.Callable[[exp.Expr, exp.Expr], exp.Expr]
 Unary = t.Callable[[exp.Expr], exp.Expr]
@@ -127,7 +119,11 @@ class _Target:
     def whole_units(self, unit: str, end: exp.Expr, start: exp.Expr) -> exp.Expr:
         if unit in CALENDAR_MONTHS:
             months = self.whole_months(end, start)
-            return months if unit == "MONTH" else self.divide(months, 12)
+            return (
+                months
+                if unit == "MONTH"
+                else self.divide(months, CALENDAR_MONTHS[unit])
+            )
         if self.native is not None:
             return self.native(unit, end, start)
         assert self.seconds is not None
@@ -272,15 +268,6 @@ _SQLITE = _Target(
     instant=lambda x: exp.func("JULIANDAY", x.copy()),
 )
 
-_TARGETS = {
-    "duckdb": _DUCKDB,
-    "snowflake": _SNOWFLAKE,
-    "redshift": _REDSHIFT,
-    "bigquery": _BIGQUERY,
-    "sqlite": _SQLITE,
-}
-WHOLE_UNIT_TARGETS = (*_TARGETS, "mysql", "postgres")
-
 
 def _mysql(unit: str, end: exp.Expr, start: exp.Expr) -> exp.Expr:
     """TIMESTAMPDIFF(unit, start, end) is the whole units elapsed: MySQL
@@ -303,6 +290,9 @@ def _postgres(unit: str, end: exp.Expr, start: exp.Expr) -> exp.Expr | None:
     Jan 31 to Feb 29 is 29 days), so they are left to it.
     """
     seconds = ELAPSED_SECONDS.get(unit)
+    if unit == "QUARTER":
+        # sqlglot's `years * 4 + months / 3` is rounded by the cast.
+        return _bigint_truncated(_var_diff("MONTH")(end, start), 3)
     if seconds is None:
         return None
     elapsed: exp.Expr = exp.Extract(
@@ -314,59 +304,187 @@ def _postgres(unit: str, end: exp.Expr, start: exp.Expr) -> exp.Expr | None:
     return exp.cast(exp.func("TRUNC", elapsed), exp.DataType.Type.BIGINT)
 
 
-# Calls that give a new value each time they are evaluated, by any target's
-# name for them. `now()` and CURRENT_TIMESTAMP are one value per statement
-# everywhere; PostgreSQL's clock_timestamp() and timeofday(), MySQL's
-# SYSDATE() and SQL Server's SYSDATETIME() family read the clock at each call.
-_VOLATILE_CALLS = frozenset(
-    {
-        "RANDOM",
-        "RAND",
-        "RANDN",
-        "RANDOMBLOB",
-        "SETSEED",
-        "UUID",
-        "UUIDV4",
-        "UUIDV7",
-        "UUID_STRING",
-        "GEN_RANDOM_UUID",
-        "GENERATE_UUID",
-        "UUID_GENERATE_V4",
-        "NEWID",
-        "CLOCK_TIMESTAMP",
-        "TIMEOFDAY",
-        "SYSDATE",
-        "SYSDATETIME",
-        "SYSTIMESTAMP",
-        "NEXTVAL",
-    }
+def _call(name: str, *args: exp.Expr | str) -> exp.Expr:
+    return exp.Anonymous(
+        this=name,
+        expressions=[
+            exp.Literal.string(arg) if isinstance(arg, str) else arg for arg in args
+        ],
+    )
+
+
+def _month_number(year: Unary, month: Unary) -> Binary:
+    """`(year(end) * 12 + month(end)) - (year(start) * 12 + month(start))`:
+    the month boundaries crossed, where no function of the target counts
+    them."""
+
+    def number(x: exp.Expr) -> exp.Expr:
+        return exp.paren(
+            exp.Add(
+                this=exp.Mul(this=year(x), expression=_number(12)),
+                expression=month(x),
+            )
+        )
+
+    return lambda end, start: exp.paren(
+        exp.Sub(this=number(end), expression=number(start))
+    )
+
+
+def _typed_division(dividend: exp.Expr, divisor: int) -> exp.Expr:
+    return exp.Div(this=dividend, expression=_number(divisor), typed=True)
+
+
+# Trino (and Presto, Athena): date_diff(unit, a, b) is in whole units, but
+# by adding months to the start with the day clamped, so Jan 31 to Feb 29 is
+# a month there; the months are counted here from the year and month
+# numbers. A DATE takes no 'second', so both sides are TIMESTAMPs; `/`
+# between BIGINTs is integer division, truncating toward zero (Trino
+# documentation, "Date and time functions" and "Mathematical operators").
+_TRINO = _Target(
+    seconds=lambda end, start: _native(
+        exp.DateDiff(
+            this=_timestamp(end), expression=_timestamp(start), unit=exp.var("SECOND")
+        )
+    ),
+    divide=_typed_division,
+    months=_month_number(
+        lambda x: exp.Year(this=x.copy()), lambda x: exp.Month(this=x.copy())
+    ),
+    in_month=lambda x: _native(
+        exp.DateDiff(
+            this=_timestamp(x),
+            expression=_date_trunc(
+                this=_timestamp(x), unit=exp.Literal.string("MONTH")
+            ),
+            unit=exp.var("MILLISECOND"),
+        )
+    ),
+    instant=_timestamp,
+)
+
+# SQL Server: DATEDIFF counts the datepart boundaries crossed (Transact-SQL
+# reference, DATEDIFF: "the count of the specified datepart boundaries
+# crossed"). In seconds that is the elapsed time; DATEDIFF_BIG, since an INT
+# of seconds overflows after 68 years. `/` between integers truncates toward
+# zero. The start of a month is DATEADD(MONTH, DATEDIFF(MONTH, 0, x), 0),
+# which every version has (DATETRUNC is 2022's).
+_TSQL = _Target(
+    seconds=lambda end, start: _call(
+        "DATEDIFF_BIG", exp.var("SECOND"), start.copy(), end.copy()
+    ),
+    divide=_typed_division,
+    months=_var_diff("MONTH"),
+    in_month=lambda x: _call(
+        "DATEDIFF_BIG",
+        exp.var("MILLISECOND"),
+        _call(
+            "DATEADD",
+            exp.var("MONTH"),
+            _call("DATEDIFF", exp.var("MONTH"), _number(0), x.copy()),
+            _number(0),
+        ),
+        x.copy(),
+    ),
+)
+
+# ClickHouse: dateDiff counts the unit boundaries crossed ("the count of the
+# specified unit boundaries crossed between the startdate and the enddate",
+# ClickHouse reference, dateDiff), which in seconds is the elapsed time;
+# intDiv truncates toward zero. How far a value is into its month is its day
+# and time as text that orders (formatDateTime: `%d %H:%i:%S`), the wall
+# clock, as the month number is: seconds elapsed since the month's start
+# would be an hour off across a daylight-saving change.
+_CLICKHOUSE = _Target(
+    seconds=_var_diff("SECOND"),
+    divide=lambda dividend, divisor: _call("intDiv", dividend, _number(divisor)),
+    months=_var_diff("MONTH"),
+    in_month=lambda x: _call("formatDateTime", x.copy(), "%d %H:%i:%S"),
 )
 
 
-def _why_not_repeatable(operand: exp.Expr) -> str | None:
-    """Why an operand cannot be written more than once, or None if it can.
+def _oracle_date(x: exp.Expr) -> exp.Expr:
+    return exp.cast(x.copy(), exp.DataType.Type.DATE)
 
-    A column, a literal, `now()` (one value per statement on every target)
-    and any expression of them give the same value each time they are
-    evaluated; repeating one costs time, not meaning.
-    """
-    for node in operand.walk():
-        if isinstance(node, (exp.Subquery, exp.Select)):
-            return "a subquery, which would run each time"
-        if isinstance(node, (exp.Rand, exp.Randn, exp.Uuid)) or (
-            isinstance(node, exp.Func)
-            and (
-                node.name if isinstance(node, exp.Anonymous) else node.sql_name()
-            ).upper()
-            in _VOLATILE_CALLS
-        ):
-            return "a different value each time it is evaluated"
-    return None
+
+# Oracle has no date difference. A DATE there has a time of day, and one
+# DATE less another is the days between them as a NUMBER (Oracle Database
+# SQL Language Reference, "Datetime/Interval Arithmetic"): times 86400 and
+# rounded, the elapsed seconds. TRUNC(n) truncates toward zero, and
+# TRUNC(d, 'MM') is the start of the month.
+_ORACLE = _Target(
+    seconds=lambda end, start: exp.func(
+        "ROUND",
+        exp.Mul(
+            this=exp.paren(
+                exp.Sub(this=_oracle_date(end), expression=_oracle_date(start))
+            ),
+            expression=_number(86400),
+        ),
+    ),
+    divide=_truncated,
+    months=_month_number(
+        lambda x: exp.Extract(this=exp.var("YEAR"), expression=_oracle_date(x)),
+        lambda x: exp.Extract(this=exp.var("MONTH"), expression=_oracle_date(x)),
+    ),
+    in_month=lambda x: exp.paren(
+        exp.Sub(this=_oracle_date(x), expression=_call("TRUNC", _oracle_date(x), "MM"))
+    ),
+    instant=_oracle_date,
+)
+
+
+def _unix_timestamp(x: exp.Expr) -> exp.Expr:
+    return _call("UNIX_TIMESTAMP", x.copy())
+
+
+# Spark and Databricks: unix_timestamp(x) is x in whole seconds since 1970
+# for a date, a timestamp or text; `div` is integral division, truncating
+# toward zero (Spark SQL built-in functions: unix_timestamp, div). How far
+# a value is into its month is its day and time as text that orders
+# (date_format, `dd HH:mm:ss`): the wall clock, as year() and month() are.
+# Their DATEDIFF with a unit is not relied on: months_between and datediff
+# differ between them.
+_SPARK = _Target(
+    seconds=lambda end, start: exp.paren(
+        exp.Sub(this=_unix_timestamp(end), expression=_unix_timestamp(start))
+    ),
+    divide=_integer_division,
+    months=_month_number(
+        lambda x: exp.Year(this=x.copy()), lambda x: exp.Month(this=x.copy())
+    ),
+    in_month=lambda x: _call("DATE_FORMAT", x.copy(), "dd HH:mm:ss"),
+    instant=_timestamp,
+)
+
+# (unit, end, start) → the whole units elapsed, or None where the target's
+# own difference, as sqlglot prints it, is that already. A target that is
+# not here is refused: its DATEDIFF may count the boundaries crossed, and
+# the SQL standard has no date difference to fall back on.
+WHOLE_UNITS: TargetTable[t.Callable[[str, exp.Expr, exp.Expr], exp.Expr | None]] = (
+    TargetTable(
+        "A date difference in whole units",
+        {
+            "duckdb": _DUCKDB.whole_units,
+            "snowflake": _SNOWFLAKE.whole_units,
+            "redshift": _REDSHIFT.whole_units,
+            "bigquery": _BIGQUERY.whole_units,
+            "sqlite": _SQLITE.whole_units,
+            "mysql": _mysql,
+            "postgres": _postgres,
+            ("trino", "presto", "athena"): _TRINO.whole_units,
+            ("tsql", "fabric"): _TSQL.whole_units,
+            "clickhouse": _CLICKHOUSE.whole_units,
+            "oracle": _ORACLE.whole_units,
+            ("spark", "databricks"): _SPARK.whole_units,
+        },
+    )
+)
 
 
 def _repeats(unit: str, target: str) -> bool:
     """Months and years are spelled with each operand several times over
-    (twice on PostgreSQL, six or seven times elsewhere; once on MySQL)."""
+    (twice on PostgreSQL, six to eight times elsewhere; once on MySQL)."""
     if unit not in CALENDAR_MONTHS or target == "mysql":
         return False
     return not (target == "postgres" and unit == "YEAR")
@@ -378,29 +496,21 @@ _DEPTH_META = "asql_repeated_depth"
 _MAX_DEPTH = 2
 
 
-def _check_repeatable(unit: str, target: str, *operands: exp.Expr) -> int:
-    """Refuse an operand that cannot be written more than once, or that
-    would multiply: each level of a month difference inside another's operand
-    is some seven times the SQL. Returns the depth reached."""
-    depth = 1
-    for operand in operands:
-        reason = _why_not_repeatable(operand)
-        written = operand.sql(dialect="asql")
-        if reason is not None:
-            raise ASQLDialectError.from_code(
-                TARGET_DATEDIFF_REPEATS_OPERAND,
-                unit=unit.lower(),
-                target=target,
-                written=written,
-                reason=reason,
-            )
-        inner = max(
-            (node.meta.get(_DEPTH_META, 0) for node in operand.walk()), default=0
-        )
-        depth = max(depth, inner + 1)
+def _depth(target: str, *operands: exp.Expr) -> int:
+    """How deep the differences that repeat their operands stand in one
+    another, this one included. Refused past `_MAX_DEPTH`: each level of a
+    month difference inside another's operand is some seven times the SQL."""
+    depth = 1 + max(
+        (
+            node.meta.get(_DEPTH_META, 0)
+            for operand in operands
+            for node in operand.walk()
+        ),
+        default=0,
+    )
     if depth > _MAX_DEPTH:
         raise ASQLDialectError.from_code(
-            TARGET_DATEDIFF_TOO_DEEP, depth=depth, target=target
+            TARGET_NESTED_DIFFERENCES, depth=depth, target=target
         )
     return depth
 
@@ -413,37 +523,34 @@ def transform_whole_unit_differences(ast: exp.Expr, target: str) -> exp.Expr:
     Innermost first: a difference inside another's operand is rewritten
     before the outer one copies that operand into its own SQL.
     """
-    for node in reversed(list(ast.find_all(exp.DateDiff))):
+
+    def step(ast: exp.Expr, node: exp.Expr) -> exp.Expr:
+        assert isinstance(node, exp.DateDiff)
         unit = unit_of(node)
         end, start = node.this, node.expression
         spelled: exp.Expr | None
         depth = 0
         if unit not in UNITS:
             if target != "mysql" or node.args.get("unit") is None:
-                continue
+                return ast
             # sqlglot's MySQL DATEDIFF(a, b) is days whatever the unit;
             # TIMESTAMPDIFF takes one.
             spelled = _mysql(unit, end, start)
         elif is_native(node):
-            continue
+            return ast
         else:
+            whole_units = WHOLE_UNITS.of(target, node)
             if _repeats(unit, target):
-                depth = _check_repeatable(unit, target, end, start)
-            if target == "mysql":
-                spelled = _mysql(unit, end, start)
-            elif target == "postgres":
-                spelled = _postgres(unit, end, start)
-            else:
-                spelled = _TARGETS[target].whole_units(unit, end, start)
+                depth = _depth(target, end, start)
+            spelled = whole_units(unit, end, start)
+        what = f"A difference in {unit.lower()}s"
         if spelled is None:
-            # The target's own function is the whole-unit count already.
+            # The target's own function is the whole-unit count already,
+            # however sqlglot spells it.
             _native(node)
             node.meta[_DEPTH_META] = depth
-            continue
-        spelled.comments = node.comments
+            return written.put(ast, node, node, what, target)
         spelled.meta[_DEPTH_META] = depth
-        if node is ast:
-            ast = spelled
-        else:
-            node.replace(spelled)
-    return ast
+        return written.put(ast, node, spelled, what, target)
+
+    return written.each(ast, (exp.DateDiff,), step)

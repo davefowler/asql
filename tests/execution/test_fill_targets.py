@@ -196,8 +196,8 @@ def test_the_data_tells_a_count_that_forgets_the_nulls_ordering(
     (_, steps) = _documented()[1]
     assert " nulls first" in steps
 
-    def rows(query: str) -> list[tuple[t.Any, ...]]:
+    def rows(query: str) -> list[str]:
         (sql,) = asql.transpile(query, write="duckdb")
-        return sorted(map(str, daily.execute(sql).fetchall()))  # type: ignore[arg-type]
+        return sorted(map(str, daily.execute(sql).fetchall()))
 
     assert rows(steps) != rows(steps.replace(" nulls first", " nulls last"))

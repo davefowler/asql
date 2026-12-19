@@ -103,8 +103,21 @@ CASES: list[tuple[str, str]] = [
     ("contains", "from users where name contains 'x'"),
     ("icontains", "from users where name icontains 'x'"),
     ("starts_with", "from users where name starts with 'J'"),
+    ("starts_with_column", "from users where name starts with prefix"),
+    ("not_ends_with_column", "from users where not email ends with domain"),
+    ("contains_percent", "from users where name contains '50%'"),
+    ("contains_underscore_and_escape", "from users where name contains 'a_b!'"),
+    ("icontains_column", "from users where name icontains lower(nick)"),
     ("ends_with", "from users where name ends with 'son'"),
     ("matches", "from users where name matches '^J.*'"),
+    # SQL's own functions stay the database's through the JSON.
+    ("regexp_like_function", "from users where regexp_like(name, '^J')"),
+    ("greatest_and_max", "from t select greatest(a, b) as g, max(a, b) as m"),
+    (
+        "week_numbers",
+        "from t select extract(week from d) as w, week_of_year(d + 1) as w2, "
+        "week of year d as w3",
+    ),
     ("parens_or_and", "from t where (a = 1 or b = 2) and c = 3"),
     ("parens_and_or", "from t where a = 1 or (b = 2 and c = 3)"),
     ("parens_arith", "from t where (a + b) * 2 > c - 1"),

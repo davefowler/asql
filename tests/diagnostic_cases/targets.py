@@ -3,16 +3,26 @@
 from __future__ import annotations
 
 CASES: dict[str, dict[str, object]] = {
-    "ERR-TARGET-DATEDIFF-REPEATS-OPERAND": {
-        "sql": "from t select datediff(e + random(), s, month) as n",
-        "write": "duckdb",
+    # A dialect no table of ASQL's says how to write the construct for.
+    "ERR-TARGET-NOT-COVERED": {
+        "sql": "from orders select week of year created_at as w",
+        "write": "teradata",
     },
-    "ERR-TARGET-DATEDIFF-TOO-DEEP": {
+    # `max` on MySQL names each argument twice, so that a NULL is ignored.
+    "ERR-TARGET-EVALUATES-TWICE": {
+        "sql": "from orders select max(random(), discount) as d",
+        "write": "mysql",
+    },
+    "ERR-TARGET-NESTED-DIFFERENCES": {
         "sql": (
-            "from t select datediff(e, datediff(e, datediff(e, s, year) > 1 "
-            "? s : f, month) > 1 ? s : f, month) as n"
+            "from orders select datediff(datediff(datediff(a, b, month), c, "
+            "month), d, month) as m"
         ),
-        "write": "duckdb",
+        "write": "sqlite",
+    },
+    "ERR-TARGET-NO-TIME-ZONES": {
+        "sql": "from orders select created_at::UTC as utc",
+        "write": "sqlite",
     },
     # sqlglot's generator, not an ASQL pass, refuses this one.
     "ERR-TARGET-UNSUPPORTED": {

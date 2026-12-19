@@ -499,6 +499,12 @@ class ASQLParser(Parser):
                     # also 'true' and '5'; or a bare word), a number, true,
                     # false or null. The mapping's declaration says which
                     # of those it takes. Anything else is not a value.
+                    if value_at is not None:
+                        raise SettingError(
+                            f"Invalid value for {name}.{entry}: a `def` - "
+                            "write one value: text in quotes, a number, true, "
+                            "false or null"
+                        )
                     if isinstance(value_expr, exp.Null):
                         value = None
                     elif isinstance(value_expr, exp.Literal) or value_expr.is_number:

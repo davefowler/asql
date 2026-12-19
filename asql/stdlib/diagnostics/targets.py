@@ -310,45 +310,68 @@ TARGET_NO_TRY_CAST = plugin.diagnostic(
     ),
 )
 
-TARGET_DATEDIFF_REPEATS_OPERAND = plugin.diagnostic(
-    "ERR-TARGET-DATEDIFF-REPEATS-OPERAND",
-    title="A month or year difference of a value that cannot be written twice",
+TARGET_NO_TIME_ZONES = plugin.diagnostic(
+    "ERR-TARGET-NO-TIME-ZONES",
+    title="The target dialect has no time zones",
     message=(
-        "A difference in {unit}s on {target} evaluates each value more than "
-        "once, and `{written}` is {reason}"
+        "{target} has no time zones: a value cannot be moved to one (`created_at::UTC`)"
     ),
     fix=(
-        "Compute it in an earlier step (`select ..., {written} as x`) and "
-        "take the difference of that column."
+        "Where the offset is fixed, shift the value by it: "
+        "`created_at::timestamp - 8 hours`. A zone with daylight saving has "
+        "no fixed offset: convert the values before loading them."
     ),
     doc=(
-        "The whole months or years between two values are, on most targets, "
-        "SQL that names each value several times. A subquery would run each "
-        "time, and a volatile call (`random()`, `uuid()`) would give a "
-        "different value each time, so the difference would be of values "
-        "that never existed together. A column computed in an earlier step "
-        "is one value."
+        "`created_at::PST` reads a timestamp in a time zone, with the zone's "
+        "daylight-saving rules. SQLite stores dates as text and knows two "
+        "zones only, UTC and the one of the machine it runs on, so the same "
+        "query would return other hours on another machine."
     ),
 )
 
-TARGET_DATEDIFF_TOO_DEEP = plugin.diagnostic(
-    "ERR-TARGET-DATEDIFF-TOO-DEEP",
-    title="Month or year differences nested more than two deep",
+TARGET_EVALUATES_TWICE = plugin.diagnostic(
+    "ERR-TARGET-EVALUATES-TWICE",
+    title="The target's SQL would evaluate a value more than once",
+    message=(
+        "{what} on {target} evaluates each value more than once, and "
+        "`{value}` is {reason}"
+    ),
+    fix=(
+        "Compute it in a step before, under a name, and use the name: "
+        "`select *, {value} as once`, then `once` where `{value}` stood."
+    ),
+    doc=(
+        "Some databases have no function for what ASQL means, and the SQL "
+        "that gives the same answer names a value several times: `max(a, b)` "
+        "on MySQL is `GREATEST(COALESCE(a, b), COALESCE(b, a))`, so that a "
+        "NULL is ignored, and a difference in months compares its two dates "
+        "part by part. A column or `now()` is the same each time. "
+        "`random()`, `uuid()` and a subquery are not: two calls of "
+        "`random()` are two numbers, and the larger of two draws is not "
+        "the draw. ASQL counts the value in the SQL the target is given and "
+        "stops when it stands there more often than in the query. A column "
+        "computed in an earlier step is evaluated once per row."
+    ),
+)
+
+TARGET_NESTED_DIFFERENCES = plugin.diagnostic(
+    "ERR-TARGET-NESTED-DIFFERENCES",
+    title="Date differences inside one another, on a target that spells them out",
     message=(
         "Differences in months or years inside one another, {depth} deep: "
         "on {target} each one writes its values several times, so the SQL "
         "multiplies at every level"
     ),
     fix=(
-        "Compute the inner difference in an earlier step (`select ..., "
-        "datediff(end, start, month) as x`) and use that column."
+        "Compute the inner difference in a step before, under a name: "
+        "`select *, datediff(end_date, start_date, month) as x`, then use `x`."
     ),
     doc=(
-        "A month or year difference names each operand several times in the "
-        "SQL of most targets. One inside the operand of another is written "
-        "that many times over, and a third level again: the query grows "
-        "some sevenfold per level. Two levels compile; past that the inner "
-        "one has to be a column of an earlier step."
+        "Where the database has no function that counts whole months, ASQL "
+        "writes the count out from the parts of both dates, naming each "
+        "date some seven times. A month difference whose own argument is a "
+        "month difference is that many times the SQL again; past two "
+        "levels ASQL stops and asks for the inner one as a column."
     ),
 )
 
@@ -364,8 +387,10 @@ TARGET_NO_FILL = plugin.diagnostic(
         "fill's own window (its `partition by` and its `order by`). Then, in "
         "the next step, take the `max` of the value over the fill's "
         "partition and that count. For a fill backward the count runs over "
-        "the ordering reversed (`desc` for each key, and `nulls first` where "
-        "the fill has `nulls last`). The functions reference shows both "
+        "the ordering reversed: each key's direction turned round (`desc` "
+        "for `asc`, `asc` for `desc`) and its NULLs at the other end (`nulls "
+        "first` for `nulls last`, `nulls last` for `nulls first`). The "
+        "functions reference shows both "
         'under "Gap-Filling Functions": '
         "https://analyticsql.com/reference/functions.html#gap-filling-functions"
     ),

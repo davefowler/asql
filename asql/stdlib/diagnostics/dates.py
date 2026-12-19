@@ -51,7 +51,7 @@ DATEDIFF_NO_UNIT = plugin.diagnostic(
     fix=(
         "Write the unit last (`datediff(end, start, day)`) or first "
         "(`datediff('day', start, end)`): second, minute, hour, day, week, "
-        "month or year for the whole units elapsed; quarter, decade, century, "
+        "month, quarter or year for the whole units elapsed; decade, century, "
         "millennium, millisecond, microsecond and nanosecond are left to the "
         "database."
     ),
@@ -64,5 +64,24 @@ DATEDIFF_NO_UNIT = plugin.diagnostic(
         "called `c` and `d`. A string is a unit in any spelling the databases "
         "use (`'d'`, `'dd'`, `'days'`). `datediff(end, start)` with no unit "
         "is days."
+    ),
+)
+
+QUARTERS_NOT_WHOLE_MONTHS = plugin.diagnostic(
+    "ERR-QUARTERS-NOT-WHOLE-MONTHS",
+    title="A number of quarters that is not a whole number of months",
+    message=(
+        "{number} quarters is {months} months, and a part of a month is not "
+        "the same length of time on every database"
+    ),
+    fix=(
+        "Write a number of quarters that comes to whole months (`2 quarters "
+        "ago`), or the days you mean (`135 days ago`)."
+    ),
+    doc=(
+        "`2 quarters ago` is written as an interval of 6 months, which every "
+        "database has. `1.5 quarters` would be 4.5 months: PostgreSQL reads "
+        "the half as 15 days, DuckDB drops it, and Trino and Oracle reject "
+        "the interval. A whole number of months is the same date everywhere."
     ),
 )

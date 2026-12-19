@@ -136,8 +136,8 @@ weeks(end_date - start_date)     -- Integer weeks
 Alternative function syntax:
 
 ```asql
-days_between(start_date, end_date)
-months_between(start_date, end_date)
+days_between(end_date, start_date)      -- the later date first
+months_between(end_date, start_date)
 ```
 
 Example:

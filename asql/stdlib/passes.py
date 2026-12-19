@@ -16,6 +16,7 @@ import typing as t
 from sqlglot import exp
 
 from asql.core import Context, Plugin, macros
+from asql.core.passes import NO_TARGET
 from asql.core.targets import expand_for_target
 from asql.stdlib.rewrites import (
     carried_order,
@@ -54,6 +55,8 @@ from asql.stdlib.targets import (
     qualify,
     regexp_flags,
     row_number_helper,
+    scalars,
+    text_match,
     unnest,
 )
 from asql.stdlib.targets.arg_max import transform_arg_max_min
@@ -70,6 +73,17 @@ def _parse(name: str, fn: Pass, **order: t.Any) -> None:
 
 def _compile(name: str, fn: Pass, **order: t.Any) -> None:
     plugin.rewrite(name, stage="compile", **order)(fn)
+
+
+def _write(name: str, fn: Pass, **order: t.Any) -> None:
+    """A compile pass that writes one of ASQL's forms as the target's SQL.
+    ASQL written out has no target: the form stays, and nothing is refused
+    for one."""
+    _compile(
+        name,
+        lambda ast, ctx: None if ctx.state.get(NO_TARGET) else fn(ast, ctx),
+        **order,
+    )
 
 
 # =============================================================================
@@ -154,6 +168,34 @@ _compile(
     "semantic_references",
     lambda ast, ctx: resolve_semantic_references(ast, ctx.compile),
 )
+# What ASQL spells itself, in the target's SQL: `contains`, `starts with`
+# and `ends with`, `max(a, b)`, `matches`, slices. After the metrics are in
+# the query, so that one written in a metric is written the same way.
+_write(
+    "text_matches",
+    lambda ast, ctx: text_match.write_text_matches(ast, ctx.target or "", ctx.schema),
+    after=["semantic_references"],
+)
+_write(
+    "extremes",
+    lambda ast, ctx: scalars.write_extremes(ast, ctx.target or ""),
+    after=["semantic_references"],
+)
+_compile(
+    "round_decimals",
+    lambda ast, ctx: scalars.write_round_decimals(ast),
+    targets=["tsql", "fabric"],
+)
+_write(
+    "left_and_right",
+    lambda ast, ctx: scalars.write_first_and_last_characters(ast, ctx.target or ""),
+    after=["extremes"],
+)
+_write(
+    "regular_expression_search",
+    lambda ast, ctx: scalars.search_with_regular_expressions(ast, ctx.target or ""),
+    after=["semantic_references"],
+)
 _compile(
     "fanout",
     lambda ast, ctx: protect_fanout_aggregates(ast, ctx.compile, ctx),
@@ -176,14 +218,15 @@ _compile(
     lambda ast, ctx: group_aliases.strip_group_by_aliases(ast),
 )
 _compile(
-    "day_of_year",
-    lambda ast, ctx: date_parts.transform_day_of_year(ast),
-    targets=["bigquery"],
-)
-_compile(
     "unnest_column_alias",
     lambda ast, ctx: unnest.transform_unnest_column_alias(ast),
     targets=["bigquery"],
+)
+# Date parts, truncations and time zones, as each target writes them.
+_write(
+    "date_parts",
+    lambda ast, ctx: date_parts.write_date_parts(ast, ctx.target or ""),
+    after=["semantic_references"],
 )
 _compile(
     "timezone_source",
@@ -194,18 +237,6 @@ _compile(
     "timestamp_literals",
     lambda ast, ctx: date_parts.transform_timestamp_literals(ast),
     targets=["postgres", "redshift"],
-)
-# `day of week` is 0 (Sunday) to 6 on every target; SQLite has no function for it.
-_compile(
-    "sqlite_day_of_week",
-    lambda ast, ctx: date_parts.transform_sqlite_day_of_week(ast),
-    targets=["sqlite"],
-)
-# Snowflake's DAYOFWEEK depends on the session's WEEK_START.
-_compile(
-    "snowflake_day_of_week",
-    lambda ast, ctx: date_parts.transform_snowflake_day_of_week(ast),
-    targets=["snowflake"],
 )
 # Relative dates move to CURRENT_DATE first, so their intervals type as DATE.
 _compile(
@@ -223,10 +254,10 @@ _compile(
 )
 # `days_since`, `months_until`, `datediff(end, start, unit)`: the whole units
 # elapsed, in each target's own SQL (see the module).
-_compile(
+_write(
     "whole_unit_differences",
     lambda ast, ctx: date_diff.transform_whole_unit_differences(ast, ctx.target or ""),
-    targets=list(date_diff.WHOLE_UNIT_TARGETS),
+    after=["semantic_references"],
 )
 # Snowflake's TRY_CAST takes text only; sqlglot would print a plain CAST.
 _compile(

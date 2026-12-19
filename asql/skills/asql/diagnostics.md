@@ -130,7 +130,7 @@ A date truncation compared with a number. In ASQL `month(created_at)` is the fir
 A three-argument date difference that names no unit. A `datediff` with three arguments has two values and a unit. A bare word is the unit by its full name or plural (`day`, `months`); any other bare word is a column, also one that abbreviates a unit: `datediff(a, b, c)` is not a difference in centuries and `datediff(x, y, d)` not one in days, because tables do have columns called `c` and `d`. A string is a unit in any spelling the databases use (`'d'`, `'dd'`, `'days'`). `datediff(end, start)` with no unit is days.
 
 - Message: `{written}` names no unit{abbreviation}
-- Fix: Write the unit last (`datediff(end, start, day)`) or first (`datediff('day', start, end)`): second, minute, hour, day, week, month or year for the whole units elapsed; quarter, decade, century, millennium, millisecond, microsecond and nanosecond are left to the database.
+- Fix: Write the unit last (`datediff(end, start, day)`) or first (`datediff('day', start, end)`): second, minute, hour, day, week, month, quarter or year for the whole units elapsed; decade, century, millennium, millisecond, microsecond and nanosecond are left to the database.
 
 ### ERR-DATEDIFF-TWO-UNITS
 
@@ -505,6 +505,13 @@ A plugin's hook that returned the wrong kind of thing. What a plugin's hook retu
 - Message: The {hook} of the plugin `{plugin}` returned {returned}, not {wanted}
 - Fix: This is a mistake in the plugin `{plugin}`, not in the query: have the {hook} return {wanted}.
 
+### ERR-QUARTERS-NOT-WHOLE-MONTHS
+
+A number of quarters that is not a whole number of months. `2 quarters ago` is written as an interval of 6 months, which every database has. `1.5 quarters` would be 4.5 months: PostgreSQL reads the half as 15 days, DuckDB drops it, and Trino and Oracle reject the interval. A whole number of months is the same date everywhere.
+
+- Message: {number} quarters is {months} months, and a part of a month is not the same length of time on every database
+- Fix: Write a number of quarters that comes to whole months (`2 quarters ago`), or the days you mean (`135 days ago`).
+
 ### ERR-RECURSE-AFTER-STEP
 
 `recurse` follows a step it cannot carry into the recursion. `recurse` compiles to a recursive CTE: the rows the `where` picks, then the table read again for each level below them. A join, a `group by`, a `select` or an `order by` written before it applies to the starting rows only and has no place in the levels that follow, so ASQL refuses it instead of dropping it.
@@ -715,20 +722,6 @@ Month or year arithmetic on a value of unknown type on BigQuery. BigQuery adds a
 - Message: Can't compile month/year arithmetic on BigQuery for `{operand}`: its type is unknown, and BigQuery handles TIMESTAMP and DATE differently
 - Fix: Declare the column's type in the schema, or cast it (`{operand}::DATE`, `{operand}::TIMESTAMP`).
 
-### ERR-TARGET-DATEDIFF-REPEATS-OPERAND
-
-A month or year difference of a value that cannot be written twice. The whole months or years between two values are, on most targets, SQL that names each value several times. A subquery would run each time, and a volatile call (`random()`, `uuid()`) would give a different value each time, so the difference would be of values that never existed together. A column computed in an earlier step is one value.
-
-- Message: A difference in {unit}s on {target} evaluates each value more than once, and `{written}` is {reason}
-- Fix: Compute it in an earlier step (`select ..., {written} as x`) and take the difference of that column.
-
-### ERR-TARGET-DATEDIFF-TOO-DEEP
-
-Month or year differences nested more than two deep. A month or year difference names each operand several times in the SQL of most targets. One inside the operand of another is written that many times over, and a third level again: the query grows some sevenfold per level. Two levels compile; past that the inner one has to be a column of an earlier step.
-
-- Message: Differences in months or years inside one another, {depth} deep: on {target} each one writes its values several times, so the SQL multiplies at every level
-- Fix: Compute the inner difference in an earlier step (`select ..., datediff(end, start, month) as x`) and use that column.
-
 ### ERR-TARGET-DISTINCT-ON-ORDER
 
 A `distinct on` sorted by a key PostgreSQL cannot sort by again. PostgreSQL wants the `DISTINCT ON` expressions to lead the `ORDER BY`: `order by x distinct on (g)` is sorted by `g, x` there, which keeps the same row for each `g`, and a `SELECT` around it sorts the rows by `x`. That `SELECT` reads `x` from the rows by its name. Under a `*` whose columns are not known, a name that a named column of the rows has too (an alias that shadows the key), or a column of one table of a join, could be another column, and ASQL stops.
@@ -736,12 +729,26 @@ A `distinct on` sorted by a key PostgreSQL cannot sort by again. PostgreSQL want
 - Message: The rows of `distinct on` are sorted by `{key}`, and PostgreSQL sorts them by the `on` keys first: the rows are sorted again after, by `{key}` read from the rows, where its name could be another column of theirs
 - Fix: Select the key under a name of its own and sort by that (`select ..., t.id as tid order by tid desc distinct on (g)`), or pass `schema=`.
 
+### ERR-TARGET-EVALUATES-TWICE
+
+The target's SQL would evaluate a value more than once. Some databases have no function for what ASQL means, and the SQL that gives the same answer names a value several times: `max(a, b)` on MySQL is `GREATEST(COALESCE(a, b), COALESCE(b, a))`, so that a NULL is ignored, and a difference in months compares its two dates part by part. A column or `now()` is the same each time. `random()`, `uuid()` and a subquery are not: two calls of `random()` are two numbers, and the larger of two draws is not the draw. ASQL counts the value in the SQL the target is given and stops when it stands there more often than in the query. A column computed in an earlier step is evaluated once per row.
+
+- Message: {what} on {target} evaluates each value more than once, and `{value}` is {reason}
+- Fix: Compute it in a step before, under a name, and use the name: `select *, {value} as once`, then `once` where `{value}` stood.
+
 ### ERR-TARGET-INTERVAL-NEEDS-TYPE
 
 An interval added to a value SQLite cannot tell is a date or a timestamp. SQLite has no interval type. `d + 7 days` compiles to `DATE(d, '7 DAY')` when `d` is a date and to `DATETIME(d, '7 DAY')` when it is a timestamp; the first returns a date, so on a timestamp it would drop the time, and the second would add a time to a date. A column says neither, so the cast has to. An interval subtracted from `now()`, as in `created_at >= 7 days ago`, needs none.
 
 - Message: {target} adds an interval with DATE() or DATETIME(), and the type of the value it is added to or subtracted from is not written: DATE() would drop the time of a timestamp
 - Fix: Cast the value: `order_date::date + 7 days` for a date, `created_at::timestamp + 7 days` for a timestamp.
+
+### ERR-TARGET-NESTED-DIFFERENCES
+
+Date differences inside one another, on a target that spells them out. Where the database has no function that counts whole months, ASQL writes the count out from the parts of both dates, naming each date some seven times. A month difference whose own argument is a month difference is that many times the SQL again; past two levels ASQL stops and asks for the inner one as a column.
+
+- Message: Differences in months or years inside one another, {depth} deep: on {target} each one writes its values several times, so the SQL multiplies at every level
+- Fix: Compute the inner difference in a step before, under a name: `select *, datediff(end_date, start_date, month) as x`, then use `x`.
 
 ### ERR-TARGET-NO-ARG-MAX
 
@@ -776,7 +783,7 @@ The target dialect has no arrays to turn into rows. `explode tags as tag` gives 
 The target dialect cannot skip NULLs in a window. `fill_forward(x)` is the last value of `x` that is not NULL, up to the current row: `LAST_VALUE(x IGNORE NULLS)` over the rows so far, and `fill_backward` is `FIRST_VALUE` over the rows that follow. PostgreSQL, MySQL and SQLite have no IGNORE NULLS, and without it the function returns the current row's own value, NULLs included. The same result takes two steps there: a running `count(x)` goes up by one at each value that is not NULL, so it numbers the runs a value fills, and the one value of a run is its `max`. Partition both windows alike to fill within groups, and write the fill's own `nulls first` / `nulls last` in the count's ordering.
 
 - Message: {target} has no IGNORE NULLS in a window function, needed by {written}{others}
-- Fix: Write each fill as two steps. First number the runs of rows one value fills: an `extend` with a `count` of the value over the fill's own window (its `partition by` and its `order by`). Then, in the next step, take the `max` of the value over the fill's partition and that count. For a fill backward the count runs over the ordering reversed (`desc` for each key, and `nulls first` where the fill has `nulls last`). The functions reference shows both under "Gap-Filling Functions": https://analyticsql.com/reference/functions.html#gap-filling-functions
+- Fix: Write each fill as two steps. First number the runs of rows one value fills: an `extend` with a `count` of the value over the fill's own window (its `partition by` and its `order by`). Then, in the next step, take the `max` of the value over the fill's partition and that count. For a fill backward the count runs over the ordering reversed: each key's direction turned round (`desc` for `asc`, `asc` for `desc`) and its NULLs at the other end (`nulls first` for `nulls last`, `nulls last` for `nulls first`). The functions reference shows both under "Gap-Filling Functions": https://analyticsql.com/reference/functions.html#gap-filling-functions
 
 ### ERR-TARGET-NO-PIVOT
 
@@ -785,12 +792,26 @@ The target dialect has no PIVOT. `pivot sum(amount) by region values ('east', 'w
 - Message: {target} has no PIVOT: `pivot` cannot be compiled for it
 - Fix: Write one aggregate per value in a `group by` block, each over the rows of its value: `group by day (sum(case when region = 'east' then amount end) as east, sum(case when region = 'west' then amount end) as west)`.
 
+### ERR-TARGET-NO-TIME-ZONES
+
+The target dialect has no time zones. `created_at::PST` reads a timestamp in a time zone, with the zone's daylight-saving rules. SQLite stores dates as text and knows two zones only, UTC and the one of the machine it runs on, so the same query would return other hours on another machine.
+
+- Message: {target} has no time zones: a value cannot be moved to one (`created_at::UTC`)
+- Fix: Where the offset is fixed, shift the value by it: `created_at::timestamp - 8 hours`. A zone with daylight saving has no fixed offset: convert the values before loading them.
+
 ### ERR-TARGET-NO-TRY-CAST
 
 The target dialect has no cast that returns NULL on failure. `try_cast(x as type)` is NULL for a value that does not convert. DuckDB, BigQuery (`SAFE_CAST`), Snowflake and Redshift have such a cast; PostgreSQL, MySQL and SQLite do not. A plain `CAST` fails on the rows `try_cast` is there for (on SQLite it returns 0, or the number the text starts with), so the compiler does not pick it.
 
 - Message: {target} has no try_cast{why}
 - Fix: Write a plain cast (`{cast}`) where the input is clean, or test the value first (`{test} ? {cast} : null`{kept}).
+
+### ERR-TARGET-NOT-COVERED
+
+ASQL does not know how the target dialect does this. What a query means is the same on every database, and the SQL that gives that meaning is not: one database's `LIKE` ignores case, another's date difference counts the boundaries crossed, a third's week number starts on Sunday. For each such construct ASQL holds a table of how each target dialect does it. A dialect with no entry gets the form the SQL standard defines, where there is one (`LIKE ... ESCAPE`, `EXTRACT(MONTH FROM d)`). Where there is none (a week number, a date difference, a regular expression) it is refused: the SQL another database gets could run there and return different rows.
+
+- Message: {what} cannot be compiled for {target}: ASQL has an entry for how {known} do it, and none for {target}
+- Fix: Compile for one of {known}, or write that part in {target}'s own SQL.
 
 ### ERR-TARGET-ORDER-KEY-NEEDS-SCHEMA
 
@@ -861,6 +882,13 @@ A token that does not belong where it is. A step's expressions were read and som
 
 - Message: Unexpected {found}: expected {expected}
 - Fix: Remove {found}, or write {expected} before it.
+
+### ERR-UNIT-OF-DIFFERENCE
+
+`days(...)` of something that is not a difference of two dates. `days(shipped_at - ordered_at)` is the whole days elapsed from `ordered_at` to `shipped_at`: the same count as `datediff(shipped_at, ordered_at, day)`, on every database. Databases disagree on what a subtraction of two dates is (a number of days, an interval, an error), so ASQL reads the two dates out of the subtraction and never asks the database for the difference itself. For that it has to see them: the argument is one subtraction, not a column that holds an interval.
+
+- Message: {name}() counts the whole {unit}s between two dates, written as their difference, and was given {arguments}
+- Fix: Write `{name}(end - start)`, or the same as `datediff(end, start, {unit})` or `{name}_between(end, start)`. To truncate a date to its {unit}, the function is `{unit}(d)`.
 
 ### ERR-UNKNOWN-SETTING
 

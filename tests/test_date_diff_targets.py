@@ -22,8 +22,8 @@ from asql import date_differences
 from asql.errors import ASQLCompilationError, ASQLDialectError
 from asql.stdlib.targets import date_diff
 
-TARGETS = ("duckdb", "postgres", "redshift", "snowflake", "bigquery", "mysql", "sqlite")
-UNITS = ("second", "minute", "hour", "day", "week", "month", "year")
+TARGETS = tuple(sorted(date_diff.WHOLE_UNITS))
+UNITS = ("second", "minute", "hour", "day", "week", "month", "quarter", "year")
 DIRECTIONS = ("since", "until")
 SECONDS = {"minute": 60, "hour": 3600, "day": 86400, "week": 604800}
 
@@ -135,8 +135,8 @@ class TestWrittenForms:
 
     def test_a_unit_asql_does_not_define_is_the_targets_own(self) -> None:
         _same(
-            _compile("date_diff('quarter', s, e)", "snowflake"),
-            "DATEDIFF(QUARTER, s, e)",
+            _compile("date_diff('decade', s, e)", "snowflake"),
+            "DATEDIFF(DECADE, s, e)",
             "snowflake",
         )
 
@@ -430,7 +430,17 @@ class TestRepeatedOperands:
         sql = _compile("datediff(coalesce(e, f), s + 1, month)", write)
         tree = sqlglot.parse_one(sql, read=write)
         coalesces = len(list(tree.find_all(exp.Coalesce)))
-        assert coalesces == {"mysql": 1, "postgres": 2, "sqlite": 6}.get(write, 7)
+        # Twice more where the months come from the year and month numbers.
+        numbered = ("athena", "presto", "trino", "oracle")
+        expected = {
+            "mysql": 1,
+            "postgres": 2,
+            # The place in the month is one call of each, as text.
+            "clickhouse": 5,
+            **dict.fromkeys(("sqlite", "spark", "databricks"), 6),
+            **dict.fromkeys(numbered, 8),
+        }
+        assert coalesces == expected.get(write, 7)
 
     @pytest.mark.parametrize("write", [*REPEATING, "postgres"])
     @pytest.mark.parametrize(
@@ -446,11 +456,10 @@ class TestRepeatedOperands:
     ) -> None:
         with pytest.raises(ASQLDialectError) as raised:
             _compile(f"datediff({operand}, s, month)", write)
-        assert raised.value.code == "ERR-TARGET-DATEDIFF-REPEATS-OPERAND"
         message = str(raised.value)
         assert f"A difference in months on {write}" in message
         assert reason in message
-        assert "in an earlier step" in message
+        assert raised.value.code == "ERR-TARGET-EVALUATES-TWICE"
 
     @pytest.mark.parametrize("write", REPEATING)
     def test_years_too(self, write: str) -> None:
@@ -660,7 +669,7 @@ class TestWhichArgumentIsTheUnit:
         if hinted:
             assert f"a bare `{hinted}` is a column" in message
 
-    @pytest.mark.parametrize("unit", ["quarter", "decade", "millisecond"])
+    @pytest.mark.parametrize("unit", ["decade", "millisecond"])
     def test_a_unit_asql_does_not_define_is_the_targets_own(self, unit: str) -> None:
         assert _expression(f"datediff(e, s, {unit})", "duckdb") == (
             f"DATE_DIFF('{unit.upper()}', s, e)"
@@ -670,8 +679,8 @@ class TestWhichArgumentIsTheUnit:
         )
 
     def test_qualifying_the_column_settles_it(self) -> None:
-        assert _expression("datediff(t.day, a, quarter)", "duckdb") == (
-            "DATE_DIFF('QUARTER', a, t.day)"
+        assert _expression("datediff(t.day, a, decade)", "duckdb") == (
+            "DATE_DIFF('DECADE', a, t.day)"
         )
         assert _expression("datediff(day, a, t.quarter)", "duckdb") == (
             "DATE_SUB('DAY', a, t.quarter)"
@@ -822,10 +831,9 @@ class TestNestingIsBounded:
 
     @pytest.mark.parametrize("write", REPEATING)
     def test_three_deep_is_refused(self, write: str) -> None:
-        with pytest.raises(ASQLDialectError, match="in an earlier step") as raised:
+        with pytest.raises(ASQLDialectError, match="inside one another") as raised:
             _compile(self.THREE, write)
-        assert raised.value.code == "ERR-TARGET-DATEDIFF-TOO-DEEP"
-        assert "inside one another" in str(raised.value)
+        assert raised.value.code == "ERR-TARGET-NESTED-DIFFERENCES"
 
     def test_mysql_writes_each_once_at_any_depth(self) -> None:
         assert len(_compile(self.THREE, "mysql")) < 300
