@@ -47,6 +47,7 @@ from asql.dialect.staging import (
     output_reading,
 )
 from asql.errors import ASQLDialectError
+from asql.relations import sources
 from asql.stdlib.diagnostics.targets import TARGET_DISTINCT_ON_ORDER
 
 _WRAPPER = "_distinct_on"
@@ -198,16 +199,12 @@ def _one_relation_has(select: exp.Select, name: str, schema: t.Any) -> bool:
     column `name` (False when a table is not known)."""
     if schema is None:
         return False
-    sources = [select.args.get("from_"), *(select.args.get("joins") or [])]
     having = 0
-    for source in sources:
-        table = source.this if source is not None else None
-        if not isinstance(table, exp.Table):
-            return False
-        known = schema.get_table(table.name)
+    for source in sources(select):
+        known = schema.table_of(source) if isinstance(source, exp.Table) else None
         if known is None:
             return False
-        having += name in {each.lower() for each in known.columns}
+        having += known.has_column(name)
     return having == 1
 
 

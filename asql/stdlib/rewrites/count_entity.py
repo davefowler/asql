@@ -22,6 +22,7 @@ from sqlglot import exp
 from asql.core.settings import CompileSettings
 from asql.errors import ASQLResolutionError
 from asql.inflection import singular_forms
+from asql.relations import sources
 from asql.schema import Schema, Table
 from asql.stdlib.diagnostics.steps import (
     COUNT_ENTITY_AMBIGUOUS,
@@ -42,14 +43,14 @@ def resolve_count_entities(stmt: exp.Expr, settings: CompileSettings) -> exp.Exp
         if select is None:
             continue
         name = count.this.name
-        sources = _query_sources(select)
+        read = sources(select)
         known = [
-            (alias, tbl)
-            for alias, table_name in sources
-            if table_name is not None
-            and (tbl := schema.get_table(table_name)) is not None
+            (each.alias_or_name, tbl)
+            for each in read
+            if isinstance(each, exp.Table)
+            and (tbl := schema.table_of(each)) is not None
         ]
-        has_unknown = len(known) < len(sources)
+        has_unknown = len(known) < len(read)
 
         if any(tbl.has_column(name) for _, tbl in known):
             continue
@@ -67,20 +68,9 @@ def resolve_count_entities(stmt: exp.Expr, settings: CompileSettings) -> exp.Exp
         if resolved is None:
             continue
         alias, key = resolved
-        qualifier = alias if len(sources) > 1 else None
+        qualifier = alias if len(read) > 1 else None
         count.set("this", exp.Distinct(expressions=[exp.column(key, table=qualifier)]))
     return stmt
-
-
-def _query_sources(select: exp.Select) -> list[tuple[str, str | None]]:
-    """(alias-or-name, table name or None for non-table sources) per FROM/JOIN."""
-    from_clause = select.args.get("from_")
-    nodes = [from_clause.this] if from_clause is not None else []
-    nodes += [j.this for j in select.args.get("joins") or []]
-    return [
-        (n.alias or n.name, n.name) if isinstance(n, exp.Table) else (n.alias, None)
-        for n in nodes
-    ]
 
 
 def _entity_key(

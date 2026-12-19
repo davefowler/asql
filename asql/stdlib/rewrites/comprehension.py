@@ -19,6 +19,7 @@ from sqlglot import exp
 from asql.core.targets import has
 from asql.errors import ASQLDialectError
 from asql.functions import COMPREHENSION_META
+from asql.relations import innermost_first
 from asql.stdlib.diagnostics.targets import TARGET_NO_COMPREHENSION
 
 _OFFSET = "__asql_offset"
@@ -58,7 +59,7 @@ def compile_comprehensions(ast: exp.Expr, target: str) -> exp.Expr:
     whatever earlier passes rewrote inside it is kept.
     """
     # Innermost first: an outer comprehension is rebuilt around its inner ones.
-    for node in reversed(list(ast.find_all(exp.Array))):
+    for node in list(innermost_first(ast, exp.Array)):
         written = node.meta.get(COMPREHENSION_META)
         if written is None:
             continue

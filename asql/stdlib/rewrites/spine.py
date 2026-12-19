@@ -17,7 +17,7 @@ from asql.core.settings import CompileSettings
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 from asql.functions import week_trunc
-from asql.relations import fresh_name
+from asql.relations import fresh_name, innermost_first
 from asql.stdlib.diagnostics.grouping import (
     SPINE_NO_SOURCE,
     SPINE_OUTSIDE_GROUP_BY,
@@ -127,7 +127,7 @@ def transform_spine_expressions(
     # Spine can sit in a nested SELECT rather than the root.
     # Innermost first: the spine of an outer SELECT is built around a copy
     # of the query it reads (`from (from t spine by ...) spine by ...`).
-    for select in reversed(list(stmt.find_all(exp.Select))):
+    for select in list(innermost_first(stmt, exp.Select)):
         group = select.args.get("group")
         if group is None or not any(_spine_of(g) for g in group.expressions):
             continue

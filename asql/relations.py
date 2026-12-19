@@ -86,6 +86,15 @@ def sources(select: exp.Expr) -> list[exp.Expr]:
     return found + [join.this for join in select.args.get("joins") or []]
 
 
+def innermost_first(tree: exp.Expr, kind: type[exp.Expr]) -> t.Iterator[t.Any]:
+    """Every `kind` node of `tree` in source order, a nested one before the
+    node that holds it: what a pass that rewrites each one walks."""
+    for child in tree.iter_expressions():
+        yield from innermost_first(child, kind)
+    if isinstance(tree, kind):
+        yield tree
+
+
 def star_of(projection: exp.Expr) -> exp.Star | None:
     """The `*` of a projection written `*` or `t.*`."""
     if isinstance(projection, exp.Star):
