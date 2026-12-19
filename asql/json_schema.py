@@ -295,12 +295,25 @@ def _alias_sql(name: Any) -> str:
     """One identifier (an alias, a column node's name): quoted unless plain.
 
     The generator backtick-quotes a name that was written quoted although it
-    is plain (`Total`, case-sensitive on some engines); that is kept as is.
+    is plain (`Total`, case-sensitive on some engines): text with a backtick
+    is one quoted identifier and nothing else, or it is refused.
     """
-    name = text_of(name, "a name")
-    if len(name) > 2 and name.startswith("`") and name.endswith("`"):
-        return name
-    return quote_identifier(name)
+    text = text_of(name, "a name")
+    if "`" not in text:
+        return quote_identifier(text)
+    try:
+        tokens = ASQLTokenizer().tokenize(text)
+    except SqlglotError:
+        tokens = []
+    if (
+        len(tokens) != 1
+        or tokens[0].token_type is not TokenType.IDENTIFIER
+        or tokens[0].comments
+    ):
+        raise WrongValue(
+            name, "one name", problem=f"text that is not one name: {text!r}"
+        )
+    return text
 
 
 def _comments(comments: Any) -> list[str]:
@@ -561,6 +574,8 @@ class _Reader:
             for found in getattr(error, "errors", None) or ():
                 where = f" (line {found.get('line')}, col {found.get('col')} of it)"
                 break
+        if any(token.token_type is TokenType.SEMICOLON for token in tokens):
+            tree = None
         if any(token.comments for token in tokens):
             raise WrongValue(
                 value,

@@ -489,6 +489,13 @@ as the text it was read from, and is a `{"type": "raw", "asql": "..."}`
 transform in the JSON. A step that takes no operands needs neither: it is
 its keyword.
 
+So a step is one of four kinds: `shape=`; `parse=` with `print=`; `parse=`
+alone; the keyword alone. Any other combination is refused when the step is
+registered, with what to add: `print=` without `parse=`, `shape=` with
+either, `json=` or `recognise=` on a step with `parse=` and no `print=`
+(there are no operands to write), `recognise=` without `slot=` or the
+other way round.
+
 **SQL read as ASQL** (`read="duckdb", write=ASQL.with_plugins([mine])`) has
 no pipeline, and neither has a tree you changed after it was parsed. There
 a step is found only where it says so: `slot` names the part of a `SELECT`

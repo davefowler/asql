@@ -514,3 +514,30 @@ class TestPipesNodeInteraction:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+_HOSTILE = "<img class=planted src=x>"
+_HOSTILE_TRANSFORMS = [
+    {"type": "join", "join_type": _HOSTILE, "table": "u", "on": "a = b"},
+    {"type": "order_by", "expressions": [{"expression": "a", "direction": _HOSTILE}]},
+    {"type": "replace", "columns": [{"column": _HOSTILE, "expression": _HOSTILE}]},
+    {"type": _HOSTILE, "anything": [_HOSTILE], _HOSTILE: 1},
+    {"type": "sample", "size": {"nested": _HOSTILE}},
+]
+
+
+def test_what_a_transform_holds_is_shown_as_text(playground_page):
+    """The read-only views put a transform into the page as HTML: nothing
+    it holds (from the server, or from a share link) is markup there."""
+    planted = playground_page.evaluate(
+        """transforms => {
+            const holder = document.createElement('div');
+            for (const transform of transforms) {
+                holder.innerHTML += renderPipeStepContent(transform);
+                holder.innerHTML += renderOutputBlockBody(transform);
+            }
+            return holder.querySelectorAll('.planted').length;
+        }""",
+        _HOSTILE_TRANSFORMS,
+    )
+    assert planted == 0

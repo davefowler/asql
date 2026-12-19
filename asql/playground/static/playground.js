@@ -2111,7 +2111,7 @@ function renderOutputVisual(query) {
         if (nameLabel) {
             const nameDiv = document.createElement('div');
             nameDiv.className = 'pipeline-name';
-            nameDiv.innerHTML = `<span class="value-operator">●</span> <span class="value-column">${escapeHtmlText(nameLabel)}</span>`;
+            nameDiv.innerHTML = `<span class="value-operator">●</span> <span class="value-column">${escapeHtml(nameLabel)}</span>`;
             pipelineDiv.appendChild(nameDiv);
         }
 
@@ -2120,7 +2120,7 @@ function renderOutputVisual(query) {
         if (tableName) {
             const fromDiv = document.createElement('div');
             fromDiv.className = 'block from-block';
-            fromDiv.innerHTML = `<div class="block-body"><span class="value-operator">from</span> <span class="value-column">${escapeHtmlText(tableName)}</span></div>`;
+            fromDiv.innerHTML = `<div class="block-body"><span class="value-operator">from</span> <span class="value-column">${escapeHtml(tableName)}</span></div>`;
 
             // Add output columns for FROM if present
             if (pipeline.from?.output_columns && pipeline.from.output_columns.length > 0) {
@@ -2148,7 +2148,7 @@ function renderOutputVisual(query) {
             const opText = pipeline.set_operation.all
                 ? `${pipeline.set_operation.type.toUpperCase()} ALL`
                 : pipeline.set_operation.type.toUpperCase();
-            setOpDiv.innerHTML = `<span class="value-operator">${opText}</span>`;
+            setOpDiv.innerHTML = `<span class="value-operator">${escapeHtml(opText)}</span>`;
             pipelineDiv.appendChild(setOpDiv);
         }
 
@@ -2193,7 +2193,7 @@ function renderPipesView(query) {
             const opText = pipeline.set_operation.all
                 ? `${pipeline.set_operation.type.toUpperCase()} ALL`
                 : pipeline.set_operation.type.toUpperCase();
-            setOpDiv.innerHTML = `<span class="pipe-set-op-badge">${opText}</span>`;
+            setOpDiv.innerHTML = `<span class="pipe-set-op-badge">${escapeHtml(opText)}</span>`;
             pipesContainer.appendChild(setOpDiv);
         }
     });
@@ -2243,7 +2243,7 @@ function renderAccordionView(query) {
             const opText = pipeline.set_operation.all
                 ? `${pipeline.set_operation.type.toUpperCase()} ALL`
                 : pipeline.set_operation.type.toUpperCase();
-            setOpDiv.innerHTML = `<span class="accordion-set-op-badge">${opText}</span>`;
+            setOpDiv.innerHTML = `<span class="accordion-set-op-badge">${escapeHtml(opText)}</span>`;
             accordionContainer.appendChild(setOpDiv);
         }
     });
@@ -2261,7 +2261,7 @@ function createAccordionPipeline(pipeline, pipelineIdx) {
     if (pipeline.name) {
         const header = document.createElement('div');
         header.className = 'accordion-pipeline-header';
-        header.innerHTML = `<span class="accordion-cte-badge">CTE</span> <span class="accordion-cte-name">${escapeHtmlText(pipeline.name)}</span>`;
+        header.innerHTML = `<span class="accordion-cte-badge">CTE</span> <span class="accordion-cte-name">${escapeHtml(pipeline.name)}</span>`;
         pipelineDiv.appendChild(header);
     }
 
@@ -2462,7 +2462,7 @@ function createPipeNode(pipeline, idx, totalPipelines, cteNames) {
                 <span class="pipe-step-type select">FROM</span>
             </div>
             <div class="pipe-step-content">
-                <span class="value-column">${escapeHtmlText(tableName)}</span>
+                <span class="value-column">${escapeHtml(tableName)}</span>
             </div>
         `;
         body.appendChild(fromStep);
@@ -2543,7 +2543,7 @@ function createPipeStep(transform) {
 
 // Render the content of a pipe step based on transform type
 function renderPipeStepContent(transform) {
-    const escape = escapeHtmlText;
+    const escape = escapeHtml;
 
     switch (transform.type) {
         case 'where':
@@ -2559,7 +2559,7 @@ function renderPipeStepContent(transform) {
             const joinType = (transform.join_type || 'inner').toUpperCase();
             const joinTable = transform.table || '';
             const joinCond = expressionText(transform.on);
-            return `<span class="value-operator">${joinType}</span> <span class="value-column">${escape(joinTable)}</span>${joinCond ? ` <span class="value-operator">on</span> ${escape(joinCond)}` : ''}`;
+            return `<span class="value-operator">${escape(joinType)}</span> <span class="value-column">${escape(joinTable)}</span>${joinCond ? ` <span class="value-operator">on</span> ${escape(joinCond)}` : ''}`;
 
         case 'group_by':
             let groupContent = '';
@@ -2579,7 +2579,7 @@ function renderPipeStepContent(transform) {
                 return transform.expressions.map(e => {
                     const col = expressionText(e);
                     const dir = ((e && e.direction) || 'asc').toUpperCase();
-                    return `<span class="value-column">${escape(col)}</span> <span class="value-operator">${dir}</span>`;
+                    return `<span class="value-column">${escape(col)}</span> <span class="value-operator">${escape(dir)}</span>`;
                 }).join(', ');
             }
             return '';
@@ -2604,12 +2604,13 @@ function renderPipeStepContent(transform) {
             if (transform.columns) {
                 return transform.columns.map(c => escape(typeof c === 'string' ? c : JSON.stringify(c))).join(', ');
             }
-            return JSON.stringify(transform);
+            return escape(JSON.stringify(transform));
     }
 }
 
-// Helper to escape HTML in text
-function escapeHtmlText(text) {
+// Text as HTML that shows it. Everything a page's innerHTML takes from the
+// server or from a share link goes through it.
+function escapeHtml(text) {
     const div = document.createElement('div');
     div.textContent = text;
     return div.innerHTML;
@@ -2654,8 +2655,8 @@ function renderOutputColumnsTable(columns) {
     }
 
     const headers = columns.map(col => {
-        const name = escapeHtmlText(typeof col === 'string' ? col : col.name || '');
-        const type = typeof col === 'object' && col.type ? `<span class="col-type">${escapeHtmlText(col.type)}</span>` : '';
+        const name = escapeHtml(typeof col === 'string' ? col : col.name || '');
+        const type = typeof col === 'object' && col.type ? `<span class="col-type">${escapeHtml(col.type)}</span>` : '';
         return `<th>${name}${type}</th>`;
     }).join('');
 
@@ -2664,14 +2665,8 @@ function renderOutputColumnsTable(columns) {
 
 // Render the body of an output block - code-like inline format
 function renderOutputBlockBody(transform) {
-    const escapeHtml = (text) => {
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
-    };
-
     // Format as: keyword content
-    const keyword = (kw) => `<span class="value-operator">${kw}</span>`;
+    const keyword = (kw) => `<span class="value-operator">${escapeHtml(kw)}</span>`;
     const column = (col) => `<span class="value-column">${escapeHtml(col)}</span>`;
     const str = (s) => `<span class="value-string">'${escapeHtml(s)}'</span>`;
     const num = (n) => `<span class="value-number">${escapeHtml(String(n))}</span>`;
@@ -2728,7 +2723,7 @@ function renderOutputBlockBody(transform) {
             // Fallback - show type and key info
             const entries = Object.entries(transform)
                 .filter(([k]) => k !== 'id' && k !== 'type' && k !== 'output_columns')
-                .map(([k, v]) => `${k}: ${typeof v === 'string' ? str(v) : JSON.stringify(v)}`)
+                .map(([k, v]) => `${escapeHtml(k)}: ${typeof v === 'string' ? str(v) : escapeHtml(JSON.stringify(v))}`)
                 .join(', ');
             return `${keyword(transform.type)} ${entries}`;
     }
@@ -2751,9 +2746,7 @@ function dimensionText(d) {
 
 // A condition, highlighted as one expression.
 function formatConditionStyled(cond) {
-    const div = document.createElement('div');
-    div.textContent = expressionText(cond);
-    return `<span class="value-column">${div.innerHTML}</span>`;
+    return `<span class="value-column">${escapeHtml(expressionText(cond))}</span>`;
 }
 
 // Handle visual editor changes - triggers translation when visual editor content changes

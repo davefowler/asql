@@ -82,18 +82,80 @@ def test_a_form_has_the_steps_operands(kind: str) -> None:
     assert fields == _operands(_STEPS[kind])
 
 
-@pytest.mark.parametrize("kind", sorted(_STEPS))
-def test_what_a_filled_form_sends_is_read(kind: str) -> None:
+# The query each form writes: with every field filled (a switch off), and
+# with each switch on beside the fields the step cannot do without.
+_WRITTEN: dict[str, str] = {
+    "deduplicate": "from t\n  deduplicate by a, b order by -a",
+    "dense": "from t\n  dense rank by -a as n",
+    "distinct": "from t\n  distinct on (a, b)",
+    "except": "from t\n  except a, b",
+    "explode": "from t\n  explode a as n",
+    "extend": "from t\n  extend a + 1 AS b, c",
+    "group_by": "from t\n  group by a + 1 AS b, c (\n    a + 1 AS b,\n    c\n  )",
+    "having": "from t\n  having a > 1",
+    "join": "from t\n  & u on a > 1",
+    "limit": "from t\n  limit 3, 3",
+    "limit:percent": "from t\n  limit 3 percent",
+    "limit:ties": "from t\n  limit 3 with ties",
+    "number": "from t\n  number by -a as n",
+    "offset": "from t\n  offset 3",
+    "order_by": "from t\n  order by -a",
+    "per": "from t\n  per a, b first by -a as n",
+    "pivot": "from t\n  pivot a > 1 by a values (a, b + 1)",
+    "qualify": "from t\n  qualify a > 1",
+    "rank": "from t\n  rank by -a as n",
+    "recurse": "from t\n  recurse(a, 3)",
+    "rename": "from t\n  rename a as b",
+    "replace": "from t\n  replace a with a + 1",
+    "sample": "from t\n  sample 3 per a",
+    "sample:percent": "from t\n  sample 3%",
+    "select": "from t\n  select distinct on (a, b) a + 1 AS b, c",
+    "select:distinct": "from t\n  select distinct a + 1 AS b, c",
+    "spine": "from t\n  spine by a + 1 AS b, c (\n    a + 1 AS b,\n    c\n  )",
+    "stash": "from t\n  stash as n",
+    "unpivot": "from t\n  unpivot a, b into n, n",
+    "where": "from t\n  where a > 1",
+}
+
+
+def _filled(kind: str, switch: str | None) -> dict[str, t.Any]:
     transform: dict[str, t.Any] = {"type": kind}
     for param in _FORMS[kind].get("parameters", []):
         if param["type"] == "enum":
             transform[param["name"]] = param["options"][0]["value"]
         elif param["type"] == "boolean":
-            continue  # a switch, off: sent as nothing
-        else:
+            if param["name"] == switch:
+                transform[param["name"]] = True
+        elif switch is None or param.get("required"):
             transform[param["name"]] = _SAMPLES[param["type"]]
+    return transform
+
+
+def _forms() -> list[str]:
+    return [
+        name
+        for kind in sorted(_STEPS)
+        for name in (
+            kind,
+            *(
+                f"{kind}:{param['name']}"
+                for param in _FORMS[kind].get("parameters", [])
+                if param["type"] == "boolean"
+            ),
+        )
+    ]
+
+
+def test_every_form_and_every_switch_has_its_query() -> None:
+    assert _forms() == list(_WRITTEN)
+
+
+@pytest.mark.parametrize("form", _forms())
+def test_what_a_filled_form_sends_is_the_query(form: str) -> None:
+    kind, _, switch = form.partition(":")
+    transform = _filled(kind, switch or None)
     text = json_to_asql([{"from": {"table": "t"}, "transforms": [transform]}])
-    assert text.startswith("from t")
+    assert text == _WRITTEN[form]
 
 
 @pytest.mark.parametrize("kind", sorted(_STEPS))

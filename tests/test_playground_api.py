@@ -342,6 +342,53 @@ class TestVisualEndpointsUseSchemaAndSettings:
             {"name": "x", "type": "INT", "table": "things"}
         ]
 
+    def test_each_step_has_the_columns_of_the_rows_it_gives(self) -> None:
+        """`output_columns` on the source and on every transform: what the
+        editor offers in the dropdowns of the step after it."""
+        schema = {
+            "orders": {"id": "INT", "user_id": "INT", "amount": "DOUBLE"},
+            "users": {"id": "INT", "country": "TEXT"},
+        }
+        query = [
+            {
+                "from": {"table": "orders"},
+                "transforms": [
+                    {"type": "where", "condition": "amount > 10"},
+                    {
+                        "type": "join",
+                        "join_type": "inner",
+                        "table": "users",
+                        "on": "orders.user_id = users.id",
+                    },
+                    {
+                        "type": "group_by",
+                        "dimensions": ["users.country"],
+                        "aggregates": [{"expression": "sum(amount)", "name": "total"}],
+                    },
+                    {"type": "select", "columns": ["total"]},
+                    {"type": "limit", "count": "5"},
+                ],
+            }
+        ]
+        data = post("/api/visual/transpile", {"query": query, "schema": schema})
+        assert data["success"] is True, data
+        (pipeline,) = data["enriched_query"]
+
+        def names(holder: dict[str, t.Any]) -> list[str]:
+            return [column["name"] for column in holder["output_columns"]]
+
+        orders = ["id", "user_id", "amount"]
+        assert names(pipeline["from"]) == orders
+        assert [names(step) for step in pipeline["transforms"]] == [
+            orders,
+            [*orders, "id", "country"],
+            ["country", "total"],
+            ["total"],
+            ["total"],
+        ]
+        # The query that was sent is not changed by it.
+        assert "output_columns" not in query[0]["from"]
+
     def test_parse_sql_types_columns_from_the_playground_schema(self) -> None:
         data = post(
             "/api/visual/parse-sql",

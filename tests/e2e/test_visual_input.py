@@ -131,3 +131,22 @@ def test_each_widget_keeps_and_changes_what_it_shows(playground_page: Page) -> N
     assert "explode tags as label" in text
     assert "order by created_at" in text and "-created_at" not in text
     assert text.endswith("limit 10")
+
+
+def test_a_size_keeps_its_fraction(playground_page: Page) -> None:
+    page = playground_page
+    errors = _open(page, "from orders sample 10%")
+    assert "(10)" in _sql(page)
+    _block(page, "sample").locator("input[type=number]").first.fill("2.5")
+    _no_error(page, errors)
+    assert "(2.5)" in _sql(page)
+
+
+def test_a_pipeline_just_added_is_not_sent(playground_page: Page) -> None:
+    """A pipeline with no table yet is the editor's until it has one."""
+    page = playground_page
+    errors = _open(page, "from orders where amount > 10")
+    before = _sql(page).split()
+    page.locator(f"{EDITOR} .add-pipeline-btn").click()
+    _no_error(page, errors)
+    assert _sql(page).split() == before

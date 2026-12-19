@@ -118,9 +118,6 @@ class Stage:
         self.source: exp.Expr | None = _source(select)
         self._nodes = slot_nodes(select)
         self._taken: set[int] = set()
-        # What the hooks running now took: the nodes a writer's comments
-        # are collected from.
-        self.touched: list[exp.Expr] = []
 
     def pieces(self) -> list[tuple[str, exp.Expr]]:
         """Every filled slot with its node, in the order they are written."""
@@ -156,9 +153,6 @@ class Stage:
 
     def take_node(self, node: exp.Expr) -> None:
         self._taken.add(id(node))
-        self.touched.extend(
-            node.expressions if isinstance(node, exp.Select) else [node]
-        )
 
     def release(self, node: exp.Expr) -> None:
         """Undo `take_node`: no step writes `node` after all."""

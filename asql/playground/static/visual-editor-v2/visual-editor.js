@@ -1233,7 +1233,8 @@ class VisualEditorV2 {
     input.addEventListener('input', (e) => {
       const val = e.target.value.trim();
       // Use undefined for empty values so optional fields can be cleared
-      transform[param.name] = val === '' ? undefined : (parseInt(val, 10) || 0);
+      const number = Number(val);
+      transform[param.name] = val === '' || !Number.isFinite(number) ? undefined : number;
       this.notifyChange();
     });
     return input;
@@ -1994,7 +1995,10 @@ class VisualEditorV2 {
    * Get current query data
    */
   getQuery() {
-    return this.pipelines.map(pipeline => ({
+    // (A pipeline with no source yet is the editor's until it has one.)
+    const sourced = (pipeline) => pipeline.raw || pipeline.from?.raw ||
+      String(pipeline.from?.table ?? '').trim();
+    return this.pipelines.filter(sourced).map(pipeline => ({
       ...pipeline,
       transforms: (pipeline.transforms || [])
         .map(transform => this.filled(transform))

@@ -25,15 +25,31 @@ from asql.errors import ASQLError
 
 from .test_visual_json_wrong_values import TRANSFORMS, _read
 
-ENDINGS = {
+ENDINGS: dict[str, str | tuple[str, str]] = {
     "line_comment": " -- x",
+    "empty_line_comment": " -- ",
     "step_on_a_new_line": "\nlimit 1",
     "step_on_the_line": " limit 1",
     "another_item": ", zz",
     "closed_parenthesis": ") select (1",
+    "closed_parenthesis_and_comment": ") --",
     "closed_comment": " */\nlimit 1",
+    "semicolon": ";",
     "statement": "; from u",
+    "closed_quote": "` , x as `y",
+    "closed_quote_and_step": "` where 1 = 0 -- `",
+    # (The text in backticks, as a name may be given, and more after it.)
+    "quoted_and_another_item": ("`", "`, x as `y`"),
+    "quoted_and_a_step": ("`", "` where 1 = 0 -- `"),
+    "quoted_and_a_semicolon": ("`", "`;"),
 }
+
+
+def _with(text: str, ending: str | tuple[str, str]) -> str:
+    before, after = ("", ending) if isinstance(ending, str) else ending
+    return f"{before}{text}{after}"
+
+
 # Words of the JSON, not text of the query.
 _WORDS = frozenset({"type", "id", "join_type", "direction", "nulls", "output_columns"})
 
@@ -60,11 +76,12 @@ def _outline(text: str) -> t.Any:
 
     def sizes(value: t.Any) -> t.Any:
         if isinstance(value, dict):
-            return {
+            found = {
                 key: sizes(item)
                 for key, item in value.items()
                 if isinstance(item, (dict, list)) and key != "comments"
             }
+            return found or None  # (an item with a name is one item)
         if isinstance(value, list):
             return [sizes(item) for item in value]
         return None
@@ -97,7 +114,7 @@ _PIPELINE: dict[str, t.Any] = {
 
 @pytest.mark.parametrize(("name", "path", "ending"), _CASES)
 def test_text_stays_in_its_operand(
-    name: str, path: tuple[t.Any, ...], ending: str
+    name: str, path: tuple[t.Any, ...], ending: str | tuple[str, str]
 ) -> None:
     transform = copy.deepcopy(TRANSFORMS[name])
     try:
@@ -107,7 +124,7 @@ def test_text_stays_in_its_operand(
     holder: t.Any = transform
     for key in path[:-1]:
         holder = holder[key]
-    holder[path[-1]] += ending
+    holder[path[-1]] = _with(holder[path[-1]], ending)
     read = _read(_document(transform))
     if read is None:
         return  # refused, with a code
@@ -120,14 +137,14 @@ def test_text_stays_in_its_operand(
     "path", list(_texts(_PIPELINE)), ids=lambda path: ".".join(map(str, path))
 )
 def test_text_of_a_pipeline_stays_where_it_is(
-    path: tuple[t.Any, ...], ending: str
+    path: tuple[t.Any, ...], ending: str | tuple[str, str]
 ) -> None:
     outline = _outline(t.cast(str, _read([_PIPELINE])))
     pipeline = copy.deepcopy(_PIPELINE)
     holder: t.Any = pipeline
     for key in path[:-1]:
         holder = holder[key]
-    holder[path[-1]] += ending
+    holder[path[-1]] = _with(holder[path[-1]], ending)
     read = _read([pipeline])
     if read is None:
         return
