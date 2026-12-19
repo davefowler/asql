@@ -735,7 +735,6 @@ class TestRegistryIsTheSourceOfTruth:
         from asql import functions
         from asql.dialect import generator
         from asql.stdlib import REGISTRY
-        from asql.stdlib.rewrites import spine_helpers
 
         registered = {name.lower() for name in REGISTRY.function_builders()}
         truncations = {name.lower() for name in functions.DATE_TRUNC_FUNCS}
@@ -743,11 +742,6 @@ class TestRegistryIsTheSourceOfTruth:
         assert {
             name for name in truncations if not name.startswith("week_")
         } == generator._TRUNC_UNIT_FUNCTIONS
-        # `date_trunc` is SQL's; the rest are the units a date spine can step by.
-        assert spine_helpers.DATE_TRUNC_FUNCTIONS - {"date_trunc"} <= truncations
-        assert spine_helpers.DATE_TRUNC_FUNCTIONS - {"date_trunc"} == set(
-            spine_helpers.TRUNC_TO_INTERVAL
-        )
 
     def test_grammar_phrases_are_in_the_vocabulary(self):
         from asql.editor import GRAMMAR_PHRASES, vocabulary

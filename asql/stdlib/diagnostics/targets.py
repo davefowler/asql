@@ -193,36 +193,6 @@ TARGET_STAR_DUPLICATE_COLUMN = plugin.diagnostic(
     ),
 )
 
-TARGET_STAR_COLUMN_CASE = plugin.diagnostic(
-    "ERR-TARGET-STAR-COLUMN-CASE",
-    title="A quoted name differs by case from a column a `*` is listed as",
-    message=(
-        "The rows of {step} are chosen by a row-number column on {target}, so "
-        "their `*` is written as its columns, one of them {listed}; the query "
-        "also names {written}, which is another column on {target}"
-    ),
-    fix=(
-        "If {written} is a column of that step's rows, name the columns in "
-        "the step instead of `*`, {written} among them, or spell the column "
-        "in the schema in the case the database has it. If it is another "
-        "table's column or an alias, name the step's columns instead of `*` "
-        "all the same: the list is then yours, and nothing is compared."
-    ),
-    doc=(
-        "A dialect that reads an unquoted name in upper case (Oracle) has "
-        '`"date"` and `"DATE"` as two columns. Where ASQL writes a `*` '
-        "as its columns there, a column the step itself does not name is "
-        "listed from the schema, and a schema's lower-case `date` cannot "
-        "say which of the two the table has: it is taken as what an unquoted "
-        'name reads, `"DATE"`. A quoted name elsewhere in the query that '
-        "differs from it by case alone (a later step's `` `date` ``) would "
-        "then name a column the list does not return, so the query is "
-        "refused instead. ASQL does not work out whether that name refers to "
-        "this column: the same name quoted for another table's column is "
-        "refused too, and naming the columns in the step always compiles."
-    ),
-)
-
 TARGET_ORDER_KEY_NEEDS_SCHEMA = plugin.diagnostic(
     "ERR-TARGET-ORDER-KEY-NEEDS-SCHEMA",
     title="An ordering carried through a stage on a dialect without `* EXCLUDE`",

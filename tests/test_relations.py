@@ -13,6 +13,8 @@ import typing as t
 
 import duckdb
 import pytest
+import sqlglot
+from sqlglot import exp
 
 import asql
 
@@ -82,18 +84,24 @@ def test_a_table_under_a_schema_name_is_the_table_the_schema_has() -> None:
     assert rows == [(2, 2, dt.date(2024, 1, 2)), (7, 1, dt.date(2024, 1, 3))]
 
 
-@pytest.mark.parametrize("target", ["duckdb", "postgres"])
-def test_a_spine_over_a_table_named_like_its_helper(target: str) -> None:
+SPINE = "from bounds group by spine(month(created_at)) (count(*) as n)"
+
+
+def test_a_spine_over_a_table_named_like_its_helper() -> None:
     """A name the compiler makes up is no name of the query's."""
-    names, rows = run(
-        compiled(
-            "from bounds group by spine(month(created_at)) (count(*) as n)",
-            write=target,
-        ),
+    _, rows = run(
+        compiled(SPINE, write="duckdb"),
         "CREATE TABLE bounds AS SELECT * FROM orders UNION ALL "
         "SELECT 1, 1, DATE '2024-03-05'",
     )
     assert [row[-1] for row in rows] == [3, 0, 1]
+
+
+@pytest.mark.parametrize("target", ["duckdb", "postgres", "redshift"])
+def test_no_stage_the_compiler_names_is_a_table_it_reads(target: str) -> None:
+    tree = sqlglot.parse_one(compiled(SPINE, write=target), read=target)
+    stages = {cte.alias for cte in tree.find_all(exp.CTE)}
+    assert "bounds" not in stages and len(stages) == 2
 
 
 @pytest.mark.parametrize("unit", ["hour", "minute", "second"])
@@ -108,3 +116,20 @@ def test_a_spine_of_a_unit_finer_than_a_day_fills_its_gaps(unit: str) -> None:
     query = f"from ticks group by spine({unit}(ts)) (count(*) as n)"
     _, rows = run(compiled(query, write="duckdb"), setup)
     assert [row[-1] for row in rows] == [2, 0, 0, 1]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "from orders as o (a, u, d) per u first by -a",
+        "from (from orders) as o (a, u, d) per u first by -a",
+        "from orders as o (a, u, d) stash as s\nfrom s per u first by -a",
+    ],
+)
+def test_a_star_returns_the_column_names_an_alias_gives(query: str) -> None:
+    """`orders as o (a, u, d)`: the columns are `a`, `u` and `d`, and a `*`
+    written as its columns (PostgreSQL filters on a row number beside
+    them) names them so."""
+    names, rows = run(compiled(query, SCHEMA))
+    assert names == ["a", "u", "d"]
+    assert [row[:2] for row in rows] == [(2, 2), (7, 1)]

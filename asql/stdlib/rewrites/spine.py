@@ -17,6 +17,7 @@ from asql.core.settings import CompileSettings
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 from asql.functions import week_trunc
+from asql.relations import fresh_name
 from asql.stdlib.diagnostics.grouping import (
     SPINE_NO_SOURCE,
     SPINE_OUTSIDE_GROUP_BY,
@@ -24,8 +25,6 @@ from asql.stdlib.diagnostics.grouping import (
     SPINE_WITH_ROLLUP,
 )
 from asql.stdlib.rewrites.spine_helpers import (
-    DATE_TRUNC_FUNCTIONS,
-    TRUNC_TO_INTERVAL,
     _get_source_column_from_trunc,
     build_date_spine,
     build_date_spine_from_data,
@@ -35,20 +34,16 @@ from asql.stdlib.rewrites.spine_helpers import (
     spine_scope,
 )
 from asql.stdlib.targets.date_parts import week_start_of
+from asql.units import BY_KEY, UNITS, WEEK
 
-_ROW_MARKER = "__asql_row"
 
-# Which coarser units a finer unit's periods nest in exactly. Weeks straddle
-# months, so a week spine cannot derive a month key (nor the reverse).
-_NESTS_IN: dict[str, frozenset[str]] = {
-    "hour": frozenset({"day", "week", "month", "quarter", "year"}),
-    "day": frozenset({"week", "month", "quarter", "year"}),
-    "week": frozenset(),
-    "month": frozenset({"quarter", "year"}),
-    "quarter": frozenset({"year"}),
-    "year": frozenset(),
-}
-_UNIT_RANK = {u: i for i, u in enumerate(_NESTS_IN)}
+def _nests_in(fine: str, coarse: str) -> bool:
+    """Whether each period of `coarse` is a whole number of `fine` ones.
+    Weeks straddle months, so a week spine cannot derive a month key."""
+    finer, coarser = BY_KEY[fine.upper()], BY_KEY[coarse.upper()]
+    return UNITS.index(finer) < UNITS.index(coarser) and not (
+        finer is WEEK and coarser.months
+    )
 
 
 class _SpineKey:
@@ -82,19 +77,22 @@ def _derived_date_keys(
     by_source: dict[str, list[int]] = {}
     for index, (_, inner, unit, is_date) in enumerate(spine_columns):
         source = _get_source_column_from_trunc(inner) if is_date and unit else None
-        if source is not None and unit in _UNIT_RANK:
+        if source is not None and unit is not None:
             by_source.setdefault(source.sql(), []).append(index)
     derived: dict[int, int] = {}
     for indexes in by_source.values():
         if len(indexes) < 2:
             continue
-        finest = min(indexes, key=lambda i: _UNIT_RANK[spine_columns[i][2] or ""])
+        finest = min(
+            indexes,
+            key=lambda i: UNITS.index(BY_KEY[(spine_columns[i][2] or "").upper()]),
+        )
         fine_unit = spine_columns[finest][2] or ""
         for index in indexes:
             if index == finest:
                 continue
             unit = spine_columns[index][2] or ""
-            if unit not in _NESTS_IN[fine_unit]:
+            if not _nests_in(fine_unit, unit):
                 raise ASQLCompilationError.from_code(
                     SPINE_UNITS_DO_NOT_NEST,
                     node=spine_columns[index][1],
@@ -205,39 +203,17 @@ def _get_trunc_unit(expr: exp.Expr) -> str | None:
     if isinstance(expr, exp.Paren) and week_start_of(expr):
         return "week"
 
-    # Hour gets a date spine; minute/second have no spine interval, so they fall
-    # through to a categorical spine
-    if isinstance(expr, exp.TimestampTrunc):
-        ts_unit = expr.args.get("unit")
-        if (
-            isinstance(ts_unit, (exp.Literal, exp.Var))
-            and ts_unit.this.lower() in TRUNC_TO_INTERVAL
-        ):
-            return ts_unit.this.lower()
-        return None
-
-    # Check for Anonymous function calls
-    if isinstance(expr, exp.Anonymous):
-        func_name = expr.name.lower() if expr.name else ""
-        if func_name in DATE_TRUNC_FUNCTIONS:
-            if func_name == "date_trunc":
-                # DATE_TRUNC('month', col) - get unit from first arg
-                if expr.expressions:
-                    first_arg = expr.expressions[0]
-                    if isinstance(first_arg, exp.Literal):
-                        return first_arg.this.lower()
-            else:
-                return func_name
-
-    # Check for DateTrunc expression
-    if isinstance(expr, exp.DateTrunc):
-        dt_unit = expr.args.get("unit")
-        if isinstance(dt_unit, exp.WeekStart):
+    unit: exp.Expr | str | None = None
+    if isinstance(expr, (exp.TimestampTrunc, exp.DateTrunc)):
+        unit = expr.args.get("unit")
+        if isinstance(unit, exp.WeekStart):
             return "week"
-        if isinstance(dt_unit, (exp.Literal, exp.Var)):
-            return dt_unit.this.lower()
-
-    return None
+    elif isinstance(expr, exp.Anonymous) and expr.name.lower() == "date_trunc":
+        unit = expr.expressions[0] if expr.expressions else None
+    elif isinstance(expr, exp.Anonymous):
+        unit = expr.name
+    name = unit.name if isinstance(unit, (exp.Literal, exp.Var)) else unit
+    return name.lower() if isinstance(name, str) and name.upper() in BY_KEY else None
 
 
 def _apply_spine_transform(
@@ -269,18 +245,21 @@ def _apply_spine_transform(
     if scope is None:
         raise ASQLCompilationError.from_code(SPINE_NO_SOURCE, node=stmt)
 
-    def add_spine(alias: str, select: exp.Expr, comment: dict[str, object]) -> None:
+    names: dict[int, str] = {}
+
+    def add_spine(name: str, select: exp.Expr, comment: dict[str, object]) -> None:
         if settings.include_transpilation_comments:
             select.add_comments([generate_spine_comment(comment)])
         spine_ctes.append(
             exp.CTE(
                 this=select,
-                alias=exp.TableAlias(this=exp.to_identifier(f"{alias}_spine")),
+                alias=exp.TableAlias(this=exp.to_identifier(name)),
             )
         )
 
     for index, (alias, inner_expr, trunc_unit, is_date) in enumerate(spine_columns):
-        spine_alias = f"{alias}_spine"
+        # A name no table, stage or column of the statement has.
+        spine_alias = names[index] = fresh_name(stmt, f"{alias}_spine")
         # Distinct from any source column so the join/ON conditions stay unambiguous.
         spine_col = f"{alias}_key"
         key_expr = inner_expr
@@ -344,7 +323,7 @@ def _apply_spine_transform(
                     week_start=week_start,
                 )
             add_spine(
-                alias,
+                spine_alias,
                 spine_select,
                 {
                     "alias": alias,
@@ -358,7 +337,7 @@ def _apply_spine_transform(
         else:
             # Every distinct value of the key in the source.
             add_spine(
-                alias,
+                spine_alias,
                 build_distinct_values_spine(spine_col, inner_expr, scope),
                 {
                     "alias": alias,
@@ -378,7 +357,7 @@ def _apply_spine_transform(
 
     built = {key.cte: key for key in spine_keys}
     for finest_index, unit, inner_expr, key_expr in derived_pending:
-        finest = built[f"{spine_columns[finest_index][0]}_spine"]
+        finest = built[names[finest_index]]
         week_start = week_start_of(inner_expr)
         ref = (
             week_trunc(finest.ref.copy(), week_start)
@@ -463,19 +442,20 @@ def _rewire_to_spines(stmt: exp.Select, spine_keys: list[_SpineKey]) -> None:
         if isinstance(count.this, exp.Star) and count.find_ancestor(exp.Select) is stmt
     ]
     qualifier = source.alias_or_name if not joins else ""
+    row_marker = fresh_name(stmt, "__asql_row")
     if counts and qualifier:
         # COUNT(*) would count the NULL-extended row of an empty period, and
         # COUNT(<key>) misses a NULL categorical key; count a marker column
         # that is never NULL on the source side instead.
         marked = exp.select(
-            exp.Star(), exp.alias_(exp.Literal.number(1), _ROW_MARKER)
+            exp.Star(), exp.alias_(exp.Literal.number(1), row_marker)
         ).from_(source.copy())
         source = exp.Subquery(
             this=marked,
             alias=exp.TableAlias(this=exp.to_identifier(qualifier)),
         )
         for count in counts:
-            count.set("this", exp.column(_ROW_MARKER, table=qualifier))
+            count.set("this", exp.column(row_marker, table=qualifier))
     elif counts:
         # Joined or unnamed sources: the first key is NULL only on the
         # NULL-extended rows (and for a NULL categorical key).

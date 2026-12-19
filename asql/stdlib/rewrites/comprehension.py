@@ -16,17 +16,11 @@ from __future__ import annotations
 
 from sqlglot import exp
 
+from asql.core.targets import has
 from asql.errors import ASQLDialectError
 from asql.functions import COMPREHENSION_META
 from asql.stdlib.diagnostics.targets import TARGET_NO_COMPREHENSION
 
-# Targets with array functions that take a lambda.
-_LAMBDA_TARGETS = frozenset(
-    {"snowflake", "spark", "databricks", "trino", "presto", "athena", "clickhouse"}
-)
-# Targets where ARRAY(SELECT ... FROM UNNEST(arr) AS x) is valid as expanded
-# (`dialect` is sqlglot's generic SQL).
-_SUBQUERY_TARGETS = frozenset({"postgres", "dialect", ""})
 _OFFSET = "__asql_offset"
 
 
@@ -88,7 +82,7 @@ def compile_comprehensions(ast: exp.Expr, target: str) -> exp.Expr:
                     )
                 ],
             )
-        elif target in _LAMBDA_TARGETS:
+        elif has(target, "lambda"):
             node.replace(_with_lambdas(element, variable, iterator, condition))
         elif target == "bigquery":
             # BigQuery names the element with a column alias, and promises the
@@ -96,7 +90,7 @@ def compile_comprehensions(ast: exp.Expr, target: str) -> exp.Expr:
             unnest.set("alias", exp.TableAlias(columns=[variable]))
             unnest.set("offset", exp.to_identifier(_OFFSET))
             select.set("order", exp.Order(expressions=[exp.column(_OFFSET)]))
-        elif target not in _SUBQUERY_TARGETS:
+        elif target not in ("", "dialect") and not has(target, "array_subquery"):
             raise ASQLDialectError.from_code(
                 TARGET_NO_COMPREHENSION,
                 node=written,

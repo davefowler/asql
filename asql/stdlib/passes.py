@@ -17,7 +17,7 @@ from sqlglot import exp
 
 from asql.core import Context, Plugin, macros
 from asql.core.passes import NO_TARGET
-from asql.core.targets import expand_for_target
+from asql.core.targets import expand_for_target, targets_with
 from asql.stdlib.rewrites import (
     carried_order,
     comprehension,
@@ -269,13 +269,13 @@ _compile("arg_max", lambda ast, ctx: transform_arg_max_min(ast, ctx.target or ""
 _compile(
     "try_cast",
     lambda ast, ctx: casts.reject_try_cast(ast, ctx.target or ""),
-    targets=list(casts.NO_TRY_CAST),
+    targets=targets_with("no_try_cast"),
 )
 # Flags as REGEXP_REPLACE's fourth argument are DuckDB's and PostgreSQL's.
 _compile(
     "regexp_flags",
     lambda ast, ctx: regexp_flags.reject_regexp_flags(ast, ctx.target or ""),
-    skip_targets=list(regexp_flags.TAKE_FLAGS),
+    skip_targets=targets_with("regexp_flags"),
 )
 # After spine, whose COUNT rewrite must not look like an alias reference.
 _compile(
@@ -331,6 +331,16 @@ _compile(
         ast, ctx.target or "", ctx.schema
     ),
     after=["alias_reuse", "column_operators", "arg_max", "spine"],
+)
+
+
+# For a target with `* EXCLUDE` and without QUALIFY or DISTINCT ON: the
+# subquery its generator would write next, with the row number left out of
+# the `*` around it.
+_compile(
+    "row_number_exclude",
+    lambda ast, ctx: qualify.exclude_row_numbers(ast, ctx.target or ""),
+    after=["qualify_paging", "column_operators", "carried_order_helpers"],
 )
 
 

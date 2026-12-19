@@ -92,23 +92,6 @@ def _spellings(sql: str, target: str) -> collections.Counter[tuple[str, bool]]:
     )
 
 
-CASE = "ERR-TARGET-STAR-COLUMN-CASE"
-
-
-def _is_the_case_refusal(sql: str, target: str, written: str) -> bool:
-    """Whether `sql` is the refusal of a quoted name outside the listed
-    SELECT that differs from a listed column by case alone, where it is
-    one: on a target that raises unquoted names (Oracle, where the list has
-    `"CreatedAt"` and `"DATE"`), for such a name."""
-    if sql != f"refused: {CASE}":
-        return False
-    name = written.strip("`")
-    assert target == "oracle", (target, sql)
-    assert written.startswith("`"), written
-    assert name.lower() in SHARED and name not in ("CreatedAt", "DATE"), written
-    return True
-
-
 def _compiled(case: Case, other: str | None = None) -> str | None:
     try:
         (sql,) = asql.transpile(case.asql(other), write=case.target, schema=SCHEMA)
@@ -127,8 +110,6 @@ def test_a_column_of_another_relation_does_not_spell_this_one_s(case: Case) -> N
     assert sql is not None and reference is not None
     if reference.startswith("refused"):
         assert sql == reference
-        return
-    if _is_the_case_refusal(sql, case.target, case.other):
         return
     assert not sql.startswith("refused"), sql
     # The SQL differs from the reference by the reference to `other`'s
@@ -264,17 +245,10 @@ def test_a_reader_s_name_does_not_spell_a_listed_column(
     if reference.startswith("refused"):
         assert sql == reference
         return
-    if _is_the_case_refusal(sql, target, alias):
-        return
     assert not sql.startswith("refused"), sql
     written, plain = _spellings(sql, target), _spellings(reference, target)
     assert not plain - written, sql
     assert set(written - plain) <= {(alias.strip("`"), alias.startswith("`"))}, sql
-    if target == "oracle":
-        # One identifier for a column across the statement, all scopes: a
-        # quoted name is `ev`'s column exactly, or the query was refused.
-        for text, quoted in written:
-            assert not quoted or text in ("CreatedAt", "DATE"), sql
 
 
 class TestTreesASQLDoesNotWriteItself:
@@ -305,7 +279,7 @@ class TestTreesASQLDoesNotWriteItself:
             'SELECT *, "DATE" AS z FROM (SELECT * FROM ev QUALIFY ROW_NUMBER() OVER '
             '(PARTITION BY user_id ORDER BY id) = 1) AS e("DATE", b, c, d)'
         )
-        assert 'ev."date"' in sql, sql
+        assert 'SELECT id, user_id, "CreatedAt", "date" FROM (' in sql, sql
 
     def test_a_table_under_a_nearer_stage_of_the_same_name_is_no_reader(self) -> None:
         sql = self._listed(
@@ -314,15 +288,7 @@ class TestTreesASQLDoesNotWriteItself:
             "SELECT * FROM s WHERE id IN "
             '(WITH s AS (SELECT * FROM other) SELECT "DATE" FROM s)'
         )
-        assert 'ev."date"' in sql, sql
-
-    def test_a_stage_with_column_names_of_its_own_is_not_its_select_s(self) -> None:
-        with pytest.raises(ASQLDialectError) as refused:
-            self._listed(
-                "WITH s (a, b, c, d) AS (SELECT * FROM ev) SELECT * FROM s "
-                "QUALIFY ROW_NUMBER() OVER (PARTITION BY a ORDER BY b) = 1"
-            )
-        assert refused.value.code == "ERR-TARGET-STAR-NEEDS-SCHEMA"
+        assert 'SELECT id, user_id, "CreatedAt", "date" FROM (' in sql, sql
 
     def test_a_stage_is_read_by_the_tables_that_resolve_to_it(self) -> None:
         """A table of the stage's name under a nearer stage of that name
@@ -341,15 +307,6 @@ class TestTreesASQLDoesNotWriteItself:
             row_number_helper.list_columns_beside_row_number(tree, "sqlite").sql()
             == before
         )
-
-    def test_a_renamed_stage_inside_a_subquery_is_found_from_there(self) -> None:
-        with pytest.raises(ASQLDialectError) as refused:
-            self._listed(
-                "SELECT * FROM (WITH s2 (a, b, c, d) AS (SELECT * FROM ev) "
-                "SELECT * FROM s2) AS q "
-                "QUALIFY ROW_NUMBER() OVER (PARTITION BY a ORDER BY b) = 1"
-            )
-        assert refused.value.code == "ERR-TARGET-STAR-NEEDS-SCHEMA"
 
     @pytest.mark.parametrize(
         ("sql", "read"),

@@ -21,7 +21,6 @@ PACKAGE = ROOT / "asql"
 LAYERS = {
     "base": (
         "date_differences",
-        "dialect_features",
         "expressions",
         "inflection",
         "units",
@@ -35,6 +34,7 @@ LAYERS = {
         "schema",
         "semantic",
         "column_tracking",
+        "relations",
     ),
     # The dialect that knows no language, and the builders its parser calls.
     "skeleton": ("dialect", "functions"),
