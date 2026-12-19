@@ -348,9 +348,28 @@ def test_a_warning_said_twice_about_one_node_is_reported_once() -> None:
     # Two tables: a warning each, in the order they were first met.
     joined = asql.compile("from a join b on a.id = b.id", plugins=[plugin])
     assert [w.message for w in joined.warnings] == ["a is wide", "b is wide"]
-    # Two statements that each earn it report it twice.
+
+
+def test_a_warning_is_reported_once_a_statement_not_once_a_compile() -> None:
+    plugin = Plugin("acme")
+    # No node and no field: the two statements' warnings are equal in every
+    # way, so only the statement they are about keeps them apart.
+    slow = plugin.diagnostic(
+        "WARN-ACME-SLOW",
+        title="Slow",
+        message="This will be slow",
+        fix="Add a limit.",
+        doc="Shows that what one statement reported does not silence the next.",
+    )
+
+    @plugin.check()
+    def twice(ast: exp.Expr, ctx: asql.Context) -> None:
+        ctx.warn(slow)
+        ctx.warn(slow)
+
+    assert _codes(asql.compile("from a", plugins=[plugin])) == ["WARN-ACME-SLOW"]
     both = asql.compile("from a; from a", plugins=[plugin])
-    assert _codes(both) == ["WARN-ACME-WIDE", "WARN-ACME-WIDE"]
+    assert _codes(both) == ["WARN-ACME-SLOW", "WARN-ACME-SLOW"]
 
 
 def test_a_defined_step_used_twice_warns_once_about_its_one_position() -> None:

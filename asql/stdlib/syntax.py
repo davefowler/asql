@@ -413,124 +413,34 @@ def _count_shorthand(p: ASQLParser) -> exp.Expr:
 def _when(p: ASQLParser) -> exp.Expr:
     """Parse ASQL `when` conditional expression into SQL CASE.
 
-    Syntax (comma-separated branches):
-        when <base_expr>
-          is <value> then <result>,
-          is <value2> then <result2>,
-          otherwise <default>
+    Branches are separated by commas, each `<condition> then <result>`:
 
-        when <condition> then <result>, <condition2> then <result2>, otherwise <default>
-
-    Examples:
-        when status is "active" then 1, otherwise 0
-        when age < 18 then "Minor", otherwise "Adult"
         when status is "active" then 1, is "pending" then 0, otherwise -1
+        when age < 18 then "Minor", otherwise "Adult"
+
+    The left side of the first branch (`status`, `age`) is the base a later
+    branch may leave out: `is "pending"`, `< 65`, `in (1, 2)`, or a value
+    alone (`"pending" then 0`), which is compared with it for equality.
     """
     ifs: list[exp.If] = []
-    default: exp.Expr | None = None
-    base_expr: exp.Expr | None = None
-
-    # Parse first branch to detect simple vs searched case
-    # Simple case pattern: `when <column> is/</>/in <value> then <result>`
-    # Searched case pattern: `when <full_condition> then <result>`
-
-    # We need to parse carefully to distinguish:
-    # - `when status is "active" then 1` (simple case, base_expr = status)
-    # - `when age < 18 then "Minor"` (could be simple OR searched)
-    # - `when age < 18 and x then "y"` (searched case)
-
-    # Strategy: Parse a column/id, then check what follows
-    condition: exp.Expr | None = None
-    start = p._index
-    maybe_base = p._parse_unary()
-    if maybe_base is not None:
-        if p._match(TokenType.IS):
-            # `is` or `is not` pattern - definitely simple case
-            base_expr = maybe_base
-            condition = _when_is_condition(p, base_expr, negate=p._match(TokenType.NOT))
+    base: exp.Expr | None = None
+    while True:
+        condition, left = _when_condition(p, base)
+        if not ifs:
+            if condition is None:
+                p.raise_coded(dx.MISSING_EXPRESSION, what="a condition", after="when")
+            base = left
+        if condition is not None:
             p._match(TokenType.THEN)
             result = _when_result(p)
+            if result is None:
+                p.raise_coded(dx.MISSING_EXPRESSION, what="a result", after="then")
             ifs.append(exp.If(this=condition, true=result))
-        elif p._match(TokenType.IN):
-            # `in (values)` pattern - simple case
-            base_expr = maybe_base
-            values = p._parse_wrapped_csv(p._parse_unary)
-            condition = exp.In(this=base_expr.copy(), expressions=values)
-            p._match(TokenType.THEN)
-            result = _when_result(p)
-            ifs.append(exp.If(this=condition, true=result))
-        elif p._match_set(
-            {
-                TokenType.LT,
-                TokenType.GT,
-                TokenType.LTE,
-                TokenType.GTE,
-                TokenType.EQ,
-                TokenType.NEQ,
-            }
-        ):
-            # Comparison operator - could be simple case OR searched case with AND/OR
-            assert p._prev is not None  # _match_set advanced past the matched token
-            op_token = p._prev.token_type
-            value = p._parse_unary()
-            condition = _build_comparison(p, maybe_base.copy(), op_token, value)
-
-            # AND/OR after it: a searched case, and the whole condition is
-            # read again so `and` binds tighter than `or` across all of it.
-            if p._curr and p._curr.token_type in (TokenType.AND, TokenType.OR):
-                p._retreat(start)
-                condition = p._parse_disjunction()
-                base_expr = None
-            else:
-                # Simple case with comparison
-                base_expr = maybe_base
-
-            p._match(TokenType.THEN)
-            result = _when_result(p)
-            ifs.append(exp.If(this=condition, true=result))
-        elif p._match(TokenType.THEN):
-            # Just `<column> then <result>` - column itself is the condition (truthy check)
-            condition = maybe_base
-            result = _when_result(p)
-            ifs.append(exp.If(this=condition, true=result))
-            base_expr = None  # Searched case
-        else:
-            # More complex: retreat and parse full condition
-            p._retreat(start)
-            condition = p._parse_disjunction()
-            p._match(TokenType.THEN)
-            result = _when_result(p)
-            ifs.append(exp.If(this=condition, true=result))
-            base_expr = None  # Searched case
-    else:
-        # Not an identifier - parse as full condition (searched case)
-        condition = p._parse_disjunction()
-        p._match(TokenType.THEN)
-        result = _when_result(p)
-        ifs.append(exp.If(this=condition, true=result))
-        base_expr = None
-
-    # Parse remaining branches (comma-separated)
-    while p._match(TokenType.COMMA):
-        # Check for otherwise/else (ELSE token - tokenizer maps otherwise→ELSE)
-        if p._match(TokenType.ELSE):
-            default = _otherwise(p)
+        # `otherwise` follows the last branch, with or without a comma: after
+        # one it is read as a branch with no condition, which adds nothing.
+        if not p._match(TokenType.COMMA):
             break
-
-        # Parse next branch
-        branch_if = _when_branch(p, base_expr)
-        if branch_if:
-            ifs.append(branch_if)
-
-    # Check for otherwise/else without preceding comma (optional trailing comma)
-    if default is None and p._match(TokenType.ELSE):
-        default = _otherwise(p)
-
-    for branch in ifs:
-        if branch.this is None:
-            p.raise_coded(dx.MISSING_EXPRESSION, what="a condition", after="when")
-        if branch.args.get("true") is None:
-            p.raise_coded(dx.MISSING_EXPRESSION, what="a result", after="then")
+    default = _otherwise(p) if p._match(TokenType.ELSE) else None
     return exp.Case(ifs=ifs, default=default)
 
 
@@ -559,70 +469,92 @@ def _when_result(p: ASQLParser) -> exp.Expr | None:
     return p._parse_assignment()
 
 
-def _when_branch(p: ASQLParser, base_expr: exp.Expr | None) -> exp.If | None:
-    """Parse a single when branch: <condition> then <result>."""
-    condition: exp.Expr | None = None
-
-    if base_expr is not None:
-        # Simple case: branch starts with operator or value
-        if p._match(TokenType.IS):
-            condition = _when_is_condition(p, base_expr, negate=p._match(TokenType.NOT))
-        elif p._match(TokenType.IN):
-            values = p._parse_wrapped_csv(p._parse_unary)
-            condition = exp.In(this=base_expr.copy(), expressions=values)
-        elif p._match_set(
-            {
-                TokenType.LT,
-                TokenType.GT,
-                TokenType.LTE,
-                TokenType.GTE,
-                TokenType.EQ,
-                TokenType.NEQ,
-            }
-        ):
-            assert p._prev is not None  # _match_set advanced past the matched token
-            op_token = p._prev.token_type
-            value = p._parse_unary()
-            condition = _build_comparison(p, base_expr.copy(), op_token, value)
-        else:
-            # Implied equality (`"pending" then …`), or a condition of its
-            # own (`when n < 10 then a, n < 100 then b`): a predicate
-            # stands alone, anything else compares against the base.
-            value = p._parse_disjunction()
-            if isinstance(value, (exp.Predicate, exp.Connector, exp.Not)):
-                condition = value
-            elif value:
-                condition = exp.EQ(this=base_expr.copy(), expression=value)
-    else:
-        # Searched case: full condition
-        condition = p._parse_disjunction()
-
-    if condition is None:
-        return None
-
-    p._match(TokenType.THEN)
-    result = _when_result(p)
-    return exp.If(this=condition, true=result)
-
-
-# Comparison operator token -> expression class mapping
-COMPARISON_OPS = {
+WHEN_COMPARISONS: dict[TokenType, type[exp.Binary]] = {
     TokenType.GT: exp.GT,
     TokenType.GTE: exp.GTE,
     TokenType.LT: exp.LT,
     TokenType.LTE: exp.LTE,
     TokenType.EQ: exp.EQ,
     TokenType.NEQ: exp.NEQ,
-    TokenType.NULLSAFE_EQ: exp.NullSafeEQ,
 }
 
 
-def _build_comparison(
-    p: ASQLParser, left: exp.Expr, op_token: TokenType, right: exp.Expr | None
-) -> exp.Expr:
-    """Build a comparison expression from operator token."""
-    expr_class = COMPARISON_OPS.get(op_token, exp.EQ)
-    return expr_class(this=left, expression=right)
+def _when_condition(
+    p: ASQLParser, base: exp.Expr | None
+) -> tuple[exp.Expr | None, exp.Expr | None]:
+    """The condition of one `when` branch, and the left side of its short form.
+
+    The short form is `<left> <operator> <value>` with `is`, `in` or a
+    comparison; `<left>` may be left out when an earlier branch gave `base`.
+    Anything else is read whole as a boolean expression. With a base, one
+    value alone is compared with it. In `and` / `or` / `not` every operand is
+    a test: a comparison, or a column or call read as a boolean. A number or
+    string there is refused, because `2 or 3` is always true.
+    """
+    start = p._index
+    implied = base is not None and bool(
+        p._curr
+        and p._curr.token_type in (TokenType.IS, TokenType.IN, *WHEN_COMPARISONS)
+    )
+    left = base if implied else p._parse_unary()
+    short: exp.Expr | None = None
+    if left is None:
+        pass
+    elif p._match(TokenType.IS):
+        short = _when_is_condition(p, left, negate=p._match(TokenType.NOT))
+    elif p._match(TokenType.IN):
+        values = p._parse_wrapped_csv(p._parse_unary)
+        short = exp.In(this=left.copy(), expressions=values)
+    elif p._match_set(WHEN_COMPARISONS):
+        compare = WHEN_COMPARISONS[t.cast(Token, p._prev).token_type]
+        short = compare(this=left.copy(), expression=p._parse_unary())
+        # AND/OR after a full comparison: the whole condition is read again
+        # so `and` binds tighter than `or` across all of it.
+        if not implied and p._match_set((TokenType.AND, TokenType.OR), advance=False):
+            short = None
+    if short is not None:
+        return short, left
+
+    p._retreat(start)
+    whole = p._parse_disjunction()
+    if whole is None:
+        return None, None
+    if isinstance(whole.unnest(), (exp.Connector, exp.Not)):
+        fixed = whole.copy()
+        operands = list(_when_operands(fixed))
+        bare = [each for each in operands if _is_constant(each)]
+        if bare:
+            tested = (each.this for each in operands if type(each) in COMPARED)
+            subject = base or next(tested, exp.column("x"))
+            value = bare[0].sql(dialect="asql")
+            for each in bare:
+                each.replace(exp.EQ(this=subject.copy(), expression=each.copy()))
+            p.raise_coded(
+                dx.WHEN_BARE_VALUE,
+                found=whole.sql(dialect="asql"),
+                value=value,
+                instead=fixed.sql(dialect="asql"),
+            )
+    elif base is not None and not isinstance(whole, exp.Predicate):
+        whole = exp.EQ(this=base.copy(), expression=whole)
+    return whole, None
+
+
+COMPARED = frozenset(WHEN_COMPARISONS.values())
+
+
+def _when_operands(node: exp.Expr) -> t.Iterator[exp.Expr]:
+    """What `and`, `or` and `not` join in a condition, through parentheses."""
+    inner = node.unnest()
+    if isinstance(inner, (exp.Connector, exp.Not)):
+        for operand in inner.iter_expressions():
+            yield from _when_operands(operand)
+    else:
+        yield inner
+
+
+def _is_constant(node: exp.Expr) -> bool:
+    return node.is_number or node.is_string
 
 
 def brackets(

@@ -134,7 +134,7 @@ DEEPEST: dict[str, tuple[int, t.Callable[[int], str]]] = {
     "calls": (25, lambda n: "from t select " + "upper(" * n + "a" + ")" * n + " as y"),
     "where steps": (163, lambda n: "from t" + " where a > 1" * n),
     "subqueries": (88, lambda n: "from (" * n + "from t" + ")" * n),
-    "and terms": (978, lambda n: "from t where " + " and ".join(["a > 1"] * n)),
+    "and terms": (979, lambda n: "from t where " + " and ".join(["a > 1"] * n)),
     "nested when": (
         14,
         lambda n: "from t select " + "when a then (" * n + "1" + ")" * n + " as y",
@@ -179,11 +179,14 @@ def test_the_depth_that_compiles_today(shape: str) -> None:
 
 
 @pytest.mark.parametrize("shape", DEEPEST)
-def test_past_the_depth_is_the_coded_refusal(shape: str) -> None:
+def test_one_deeper_is_the_coded_refusal(shape: str) -> None:
+    # The number is exact, and the same on Python 3.11 to 3.14: a change that
+    # makes room for a deeper query fails here until the number is raised.
     depth, query = DEEPEST[shape]
-    refused = _from_an_empty_stack(query(depth * 4))
-    assert isinstance(refused, ASQLCompilationError)
-    assert refused.code == "ERR-NESTED-TOO-DEEPLY"
+    for deeper in (depth + 1, depth * 4):
+        refused = _from_an_empty_stack(query(deeper))
+        assert isinstance(refused, ASQLCompilationError), f"{deeper} {shape}"
+        assert refused.code == "ERR-NESTED-TOO-DEEPLY"
 
 
 class TestANestedCallIsParsedOnce:

@@ -57,24 +57,28 @@ DIALECTS = [
 
 # Known dialect-specific limitations
 DIALECT_LIMITATIONS = {
-    # The target has no PIVOT / TABLESAMPLE; the query is refused
+    # The target has no PIVOT / UNPIVOT
     **{
-        (dialect, example): f"{dialect} has no PIVOT"
+        (dialect, example): code
         for dialect in ("mysql", "postgres", "sqlite", "trino")
-        for example in ("Pivot Rows to Columns", "Unpivot Columns to Rows")
+        for example, code in (
+            ("Pivot Rows to Columns", "ERR-TARGET-NO-PIVOT"),
+            ("Unpivot Columns to Rows", "ERR-TARGET-UNSUPPORTED"),
+        )
     },
+    # The target has no TABLESAMPLE
     **{
-        (dialect, "Percentage Sample"): f"{dialect} has no TABLESAMPLE"
+        (dialect, "Percentage Sample"): "ERR-TARGET-UNSUPPORTED"
         for dialect in ("mysql", "redshift", "sqlite")
     },
     # SQLite has no UNNEST
     **{
-        ("sqlite", example): "sqlite has no UNNEST"
+        ("sqlite", example): "ERR-TARGET-NO-EXPLODE"
         for example in ("Explode Array", "Explode and Aggregate")
     },
     # A date spine needs a series generator
     **{
-        (dialect, example): f"{dialect} has no date series generator"
+        (dialect, example): "ERR-TARGET-NO-DATE-SPINE"
         for dialect in ("mysql", "sqlite")
         for example in (
             "Date Spine",
@@ -166,7 +170,7 @@ class TestPlaygroundExamplesAllDialects:
     ) -> None:
         with pytest.raises(ASQLError) as refused:
             transpile(query, dialect=dialect, schema=playground_schema())
-        assert refused.value.code, refused.value
+        assert refused.value.code == DIALECT_LIMITATIONS[dialect, title]
 
     def test_every_listed_limitation_names_an_example(self) -> None:
         titles = {title for _, title, _ in cached_examples()}

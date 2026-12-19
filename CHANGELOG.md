@@ -179,6 +179,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - `when`: `and` binds tighter than `or` across the whole of a condition. `when a > 1 and b = 2 or c then …` and `when a > 1 or b = 0 then x, a = 0 or c then y` were refused with "Required keyword: 'this' missing for Or"; a condition after a bare column or a call (`when flag or n = 40 then …`) the same
 - `when then 1` (no condition) is `ERR-MISSING-EXPRESSION`; it compiled to `CASE WHEN  THEN 1 END`
+- `when`: a number or a string joined by `and`, `or` or `not` is refused with the new `ERR-WHEN-BARE-VALUE`, whose fix is the condition with each of them compared. `when n = 1 or 2 then …` compiled to `n = 1 OR 2`, true for every row, and `when status is 'a' then 1, 'b' and 'c' then 2` to `WHEN 'b' AND 'c'`; write `n = 1 or n = 2`, or `in (2, 3)`. A column there is still the boolean it holds (`not is_won and is_closed then …`)
+- `when`: a later branch that names a column of its own with `is` compares it (`when n < 10 then 'low', status is 'vip' then …` is `status = 'vip'`; it compiled to `status IS 'vip'`, which no database takes). The first branch and the later ones are read by one function
 - `from t number x`, `from t rank x`: `ERR-MISSING-KEYWORD` (`by`). A `TypeError` left `asql.transpile`
 - `SET auto_spine = def f(x) = x + 1` is `ERR-SETTING-VALUE` at the `def`, with the values the setting takes; a bare `ValueError` left `asql.transpile`
 - `ERR-TARGET-NO-FILL` and `ERR-TARGET-NO-EXPLODE` are judged from the node the target refused, so a hand-written `last_value(x ignore nulls) over (... rows between unbounded preceding and current row)` is a fill, and a fill beside another `IGNORE NULLS` window is named with it

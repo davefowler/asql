@@ -14,7 +14,7 @@ import typing as t
 import pytest
 
 from asql.errors import ASQLSyntaxError
-from tests.conftest import compile_, rows
+from tests.conftest import compile_, rows, same_sql
 
 #  id  a     b  status     flag   n
 SETUP = """create table t as select * from (values
@@ -339,6 +339,226 @@ def test_several_in_one_select() -> None:
 def test_a_branch_with_a_part_missing_is_refused(expression: str, says: str) -> None:
     with pytest.raises(ASQLSyntaxError, match=says):
         compile_(f"from t select id, {expression} as r")
+
+
+# What `and`, `or` and `not` may join ---------------------------------------------
+#
+# The rule: a branch is one value, compared with the base an earlier branch
+# gave, or a condition. In a condition every operand of `and`, `or` and `not`
+# is a test: a comparison, or a column read as a boolean (the reference's
+# `not is_won and is_closed then "Lost"`). A number or a string there is
+# compared with nothing (`2 or 3` is true for every row), so it is refused,
+# and the refusal's fix is the condition with each of them compared.
+#
+# The grid below is {operands bare, compared, one of each} x {first branch,
+# later branch} x {or, and, not, nested} x {number, string, column, test}.
+# What a cell must give is worked out here in three-valued logic from the
+# truth of each operand on each row, not by a database.
+
+#  id  n     s     p      q      k
+GRID_SETUP = """create table g as select * from (values
+    (1, 10,   'a',  true,  false, 2),
+    (2, 15,   'b',  false, true,  0),
+    (3, 3,    'c',  true,  true,  5),
+    (4, NULL, NULL, NULL,  false, 1),
+    (5, 40,   'a',  false, NULL,  9)) v(id, n, s, p, q, k)"""
+
+Truth = list[bool | None]
+T, F, N = True, False, None
+
+
+class Operand(t.NamedTuple):
+    bare: str  # as written with nothing to compare it with
+    compared: str  # the test it stands for
+    truth: Truth  # of that test, on rows 1 to 5
+
+
+# kind -> (the base a later branch implies, never-true first branch, two operands)
+OPERANDS: dict[str, tuple[str, tuple[Operand, Operand]]] = {
+    "number": (
+        "n",
+        (
+            Operand("10", "n = 10", [T, F, F, N, F]),
+            Operand("15", "n = 15", [F, T, F, N, F]),
+        ),
+    ),
+    "string": (
+        "s",
+        (
+            Operand("'a'", "s = 'a'", [T, F, F, N, T]),
+            Operand("'b'", "s = 'b'", [F, T, F, N, F]),
+        ),
+    ),
+    # A bare column is legal: it is the boolean it holds.
+    "column": (
+        "n",
+        (
+            Operand("p", "p = true", [T, F, T, N, F]),
+            Operand("q", "q = true", [F, T, T, F, N]),
+        ),
+    ),
+    "test": (
+        "n",
+        (
+            Operand("k > 1", "k > 1", [T, F, T, F, T]),
+            Operand("n < 20", "n < 20", [T, T, T, N, F]),
+        ),
+    ),
+}
+REFUSED_BARE = {"number", "string"}
+
+
+def _not(a: bool | None) -> bool | None:
+    return None if a is None else not a
+
+
+def _and(a: bool | None, b: bool | None) -> bool | None:
+    if a is False or b is False:
+        return False
+    return None if a is None or b is None else True
+
+
+def _or(a: bool | None, b: bool | None) -> bool | None:
+    return _not(_and(_not(a), _not(b)))
+
+
+# shape -> (how it is written, what it is)
+SHAPES: dict[str, tuple[str, t.Callable[[bool | None, bool | None], bool | None]]] = {
+    "or": ("{0} or {1}", _or),
+    "and": ("{0} and {1}", _and),
+    "not": ("not {0}", lambda a, b: _not(a)),
+    "nested": (
+        "not ({0} and {1}) and ({0} or {1})",
+        lambda a, b: _and(_not(_and(a, b)), _or(a, b)),
+    ),
+}
+WRITTEN = {
+    "bare": lambda a, b: (a.bare, b.bare),
+    "compared": lambda a, b: (a.compared, b.compared),
+    # `when n = 10 or 15 then`: the first is a test, the second is not.
+    "one of each": lambda a, b: (a.compared, b.bare),
+}
+GRID = [
+    pytest.param(written, first, shape, kind, id=f"{written}-{position}-{shape}-{kind}")
+    for written in WRITTEN
+    for position, first in (("first", True), ("later", False))
+    for shape in SHAPES
+    for kind in OPERANDS
+    # `not` takes one operand, so "one of each" is "compared" there.
+    if not (written == "one of each" and shape == "not")
+]
+
+
+def _grid_rows(condition: str, base: str, first: bool) -> list[t.Any]:
+    lead = (
+        "" if first else f"{base} is {'-1' if base == 'n' else repr('zz')} then 'z', "
+    )
+    query = f"from g select id, when {lead}{condition} then 'x', otherwise 'y' as r"
+    return [value for (_, value) in rows(f"{query} order by id", GRID_SETUP)]
+
+
+@pytest.mark.parametrize(("written", "first", "shape", "kind"), GRID)
+def test_what_and_or_and_not_join_is_tested_or_refused(
+    written: str, first: bool, shape: str, kind: str
+) -> None:
+    base, (one, two) = OPERANDS[kind]
+    template, meaning = SHAPES[shape]
+    condition = template.format(*WRITTEN[written](one, two))
+    expected = [
+        "x" if meaning(a, b) else "y" for a, b in zip(one.truth, two.truth, strict=True)
+    ]
+    if written == "compared" or kind not in REFUSED_BARE:
+        assert _grid_rows(condition, base, first) == expected
+        return
+
+    with pytest.raises(ASQLSyntaxError) as refused:
+        _grid_rows(condition, base, first)
+    assert refused.value.code == "ERR-WHEN-BARE-VALUE"
+    instead = refused.value.diagnostic.fields["instead"]
+    assert instead in refused.value.diagnostic.fix
+    if first and written == "bare":
+        # Nothing in `when 10 or 15 then` says what the values are of: the
+        # fix compares them with a column called `x`, to be renamed.
+        assert same_sql(
+            compile_(f"from g select when {instead} then 'x' as r"),
+            compile_(
+                "from g select when "
+                + template.format(
+                    one.compared.replace(f"{base} =", "x ="),
+                    two.compared.replace(f"{base} =", "x ="),
+                )
+                + " then 'x' as r"
+            ),
+        )
+    else:
+        assert _grid_rows(instead, base, first) == expected
+
+
+def test_the_refusal_s_other_fix_one_of_several_values() -> None:
+    with pytest.raises(ASQLSyntaxError) as refused:
+        compile_("from g select when n is 3 then 'c', 10 or 15 then 'x' as r")
+    assert "`in (2, 3) then`" in refused.value.diagnostic.fix
+    assert [
+        value
+        for (_, value) in rows(
+            "from g select id, when n is 3 then 'c', in (10, 15) then 'x', "
+            "otherwise 'y' as r order by id",
+            GRID_SETUP,
+        )
+    ] == [*"xxcyy"]
+
+
+def test_null_beside_a_refused_value_is_left_as_written() -> None:
+    with pytest.raises(ASQLSyntaxError) as refused:
+        compile_("from g select when n is 3 then 'c', null or 10 then 'x' as r")
+    assert refused.value.code == "ERR-WHEN-BARE-VALUE"
+    assert _grid_rows(refused.value.diagnostic.fields["instead"], "n", False) == [
+        *"xyyyy"
+    ]
+
+
+def test_parentheses_around_the_whole_condition_do_not_hide_it() -> None:
+    with pytest.raises(ASQLSyntaxError) as refused:
+        compile_("from g select when n is 3 then 'c', (10 or 15) then 'x' as r")
+    assert refused.value.code == "ERR-WHEN-BARE-VALUE"
+    assert _grid_rows(refused.value.diagnostic.fields["instead"], "n", False) == [
+        *"xxyyy"
+    ]
+
+
+def test_a_test_that_is_not_a_comparison_stands_alone_after_a_base() -> None:
+    assert [
+        value
+        for (_, value) in rows(
+            "from g select id, when n < 10 then 'low', n between 10 and 20 "
+            "then 'mid', s like 'a%' then 'a', otherwise 'y' as r order by id",
+            GRID_SETUP,
+        )
+    ] == ["mid", "mid", "low", "y", "a"]
+
+
+def test_one_column_alone_is_a_value_when_a_base_is_implied() -> None:
+    # Alone after a base, `k` is what `n` is compared with; with no base
+    # (and inside `and` / `or` / `not`) a column is a boolean.
+    assert same_sql(
+        compile_("from g select when n is 3 then 'c', k then 'k' as r"),
+        "SELECT CASE WHEN n = 3 THEN 'c' WHEN n = k THEN 'k' END AS r FROM g",
+    )
+    assert same_sql(
+        compile_("from g select when p then 'p', q then 'q' as r"),
+        "SELECT CASE WHEN p THEN 'p' WHEN q THEN 'q' END AS r FROM g",
+    )
+
+
+def test_a_later_branch_naming_its_own_column_with_is_compares_it() -> None:
+    assert [
+        value
+        for (_, value) in rows(
+            "from g select id, when n < 10 then 'low', s is 'a' then 'a', "
+            "< 20 then 'mid', otherwise 'high' as r order by id",
+            GRID_SETUP,
+        )
+    ] == ["a", "mid", "low", "high", "a"]
 
 
 # Known gaps -------------------------------------------------------------------

@@ -186,10 +186,27 @@ def pytest_sessionstart(session: pytest.Session) -> None:
         ) from error
 
 
+def _skips_by_mark(module: pytest.Module) -> str | None:
+    """Why `pytestmark` skips all of `module` in this run, if it does."""
+    for mark in module.own_markers:
+        if mark.name == "skip" or (
+            mark.name == "skipif"
+            and any(not isinstance(arg, str) and arg for arg in mark.args)
+        ):
+            return str(mark.kwargs.get("reason", mark.name))
+    return None
+
+
 def pytest_collection_finish(session: pytest.Session) -> None:
-    """A module-level skip (`pytest.skip(allow_module_level=True)`,
-    `pytest.importorskip`) is a failure: everything a test module imports is
-    in the dev extra, so a module that skips whole is one that never runs."""
+    """A module that skips whole (`pytest.skip(allow_module_level=True)`,
+    `pytest.importorskip`, `pytestmark = pytest.mark.skip` or a `skipif` that
+    holds) is a failure: everything a test module imports is in the dev
+    extra, so a module that skips whole is one that never runs."""
+    modules = {item.getparent(pytest.Module) for item in session.items}
+    for module in sorted(filter(None, modules), key=lambda each: each.nodeid):
+        reason = _skips_by_mark(module)
+        if reason and module.nodeid not in _MAY_SKIP:
+            _SKIPPED_MODULES.append(f"{module.nodeid}: {reason}")
     if _SKIPPED_MODULES:
         skipped = "\n  ".join(_SKIPPED_MODULES)
         _SKIPPED_MODULES.clear()

@@ -41,3 +41,13 @@ def test_settings_and_schema_reach_the_compiler() -> None:
 def test_an_empty_query_is_refused_by_the_compiler_not_counted() -> None:
     with pytest.raises(ASQLSyntaxError, match="ERR-EMPTY-QUERY"):
         asql.transpile_one("")
+
+
+def test_pretty_reaches_the_writer() -> None:
+    query = "from a where x > 1 select x, y"
+    flat = asql.transpile_one(query)
+    pretty = asql.transpile_one(query, pretty=True)
+    assert "\n" not in flat
+    assert pretty == asql.transpile(query, pretty=True)[0]
+    assert pretty.count("\n") >= 3
+    assert same_sql(flat, pretty)

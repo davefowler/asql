@@ -25,6 +25,9 @@ CASES: dict[str, dict[str, object]] = {
         "limit 5 where status = 'paid'"
     },
     "ERR-STEP-WORD-OR-COLUMN": {"sql": "from orders select max stash as top"},
+    "ERR-WHEN-BARE-VALUE": {
+        "sql": "from orders select when status is 'paid' then 1, 'sent' or 'held' then 2"
+    },
     "ERR-UNCLOSED-QUOTE": {"sql": "from orders where status = 'paid"},
     "ERR-UNCLOSED": {"sql": "from orders select first(a order by b"},
     "ERR-UNEXPECTED-TOKEN": {"sql": "from orders where x = 1 foo bar"},
