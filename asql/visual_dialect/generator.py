@@ -42,12 +42,12 @@ from sqlglot.generator import Generator
 from asql.core import Registry
 from asql.core.checked import Signal, is_hook_failure
 from asql.core.macros import nested_too_deeply
-from asql.core.pipeline import PIPELINE_META, Pipeline, Step
+from asql.core.pipeline import PIPELINE_META, Pipeline, Step, comments_in
 from asql.core.provenance import DEFINITIONS_META, SETTINGS_META, written
 from asql.core.shapes import record
 from asql.core.steps import RAW_TRANSFORM
 from asql.dialect import ASQL
-from asql.dialect.generator import ASQLGenerator, comments_in
+from asql.dialect.generator import ASQLGenerator
 from asql.dialect.staging import PipelineStage
 from asql.errors import ASQLError
 from asql.expressions import Definition
@@ -301,6 +301,9 @@ class VisualASQLGenerator(Generator):
                     )
             elif step.keyword == "STASH":
                 pipeline["name"] = self.text(step.operands.name)
+                # Its comments: a `stash as` is the pipeline's name here.
+                if said := step.said():
+                    pipeline["name_comments"] = said
                 pipelines.append(pipeline)
                 # The steps after it go on from the pipeline it named.
                 pipeline = {
@@ -364,7 +367,7 @@ class VisualASQLGenerator(Generator):
                     .wrong(step.operands, wanted)
                 )
             found = {"type": definition.json, **self.fields(step.operands)}
-        return self.commented(found, step.nodes(), step.comments)
+        return self.commented(found, (), step.said())
 
     @staticmethod
     def commented(

@@ -46,7 +46,13 @@ from sqlglot.tokens import TokenType
 from asql.core.checked import Signal
 from asql.core.macros import nested_too_deeply
 from asql.core.steps import RAW_TRANSFORM
-from asql.dialect.generator import comment_text, ordered_text, printed, set_off
+from asql.dialect.generator import (
+    comment_lines,
+    ordered_text,
+    printed,
+    set_off,
+    with_comments,
+)
 from asql.dialect.tokenizer import ASQLTokenizer
 from asql.errors import ASQLCompilationError
 from asql.stdlib.diagnostics import visual as dx
@@ -296,15 +302,13 @@ def _alias_sql(name: Any) -> str:
     return quote_identifier(name)
 
 
-def _comment_sql(comments: Any, inline: bool) -> str:
-    """Comments as ASQL: `-- text`, or `/* text */` where a line comment
-    cannot stand (several on one line, or text with a line break)."""
-    texts = [
+def _comments(comments: Any) -> list[str]:
+    """The texts of a `comments` field."""
+    return [
         text
         for comment in items_of(comments, "a list of comments")
         if (text := text_of(comment, "the text of a comment").strip())
     ]
-    return comment_text(texts, inline)
 
 
 def _table_sql(table: Any, alias: Any = None) -> str:
@@ -427,7 +431,7 @@ def _json_to_asql(pipelines: list[dict[str, Any]], registry: "Registry") -> str:
         if is_continuation:
             # Continue the pipeline - just add transforms (no FROM)
             if pipeline.get("comments"):
-                result_lines.append(_comment_sql(pipeline["comments"], inline=False))
+                result_lines += comment_lines(_comments(pipeline["comments"]))
             transforms_lines = _transforms_to_asql_lines(
                 pipeline.get("transforms", []), registry
             )
@@ -454,7 +458,9 @@ def _json_to_asql(pipelines: list[dict[str, Any]], registry: "Registry") -> str:
 
         # Add stash for named pipelines (CTEs)
         if name:
-            result_lines.append(_named(name, registry))
+            result_lines += with_comments(
+                [_named(name, registry)], _comments(pipeline.get("name_comments") or [])
+            )
 
     return "\n".join(result_lines)
 
@@ -655,14 +661,9 @@ def _transforms_to_asql_lines(
 
 
 def _add_comments(lines: list[str], first_line: int, comments: list[Any]) -> None:
-    """Put a step's comments at the end of its last line, where the parser
-    keeps them with the step; a step that printed nothing leaves them on a
-    line of their own."""
-    if len(lines) > first_line:
-        if text := _comment_sql(comments, inline=True):
-            lines[-1] += f"  {text}"
-    elif text := _comment_sql(comments, inline=False):
-        lines.append(text)
+    """Put a step's comments with its lines (those from `first_line`), as
+    the ASQL writer does."""
+    lines[first_line:] = with_comments(lines[first_line:], _comments(comments))
 
 
 def _pipeline_to_asql(pipeline: dict[str, Any], registry: "Registry") -> str:
@@ -670,7 +671,7 @@ def _pipeline_to_asql(pipeline: dict[str, Any], registry: "Registry") -> str:
     lines: list[str] = []
     # Comments on the pipeline itself lead it, on lines of their own.
     if pipeline.get("comments"):
-        lines.append(_comment_sql(pipeline["comments"], inline=False))
+        lines += comment_lines(_comments(pipeline["comments"]))
 
     raw = pipeline.get("raw")
     if raw:

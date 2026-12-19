@@ -870,6 +870,9 @@ class ASQLParser(Parser):
         self._pipeline: Pipeline | None = None
         # The SET statements read so far: (definitions before it, its text).
         self._settings_written: list[tuple[int, str]] = []
+        # Each token's comments as the tokenizer left them (`_parse_step`),
+        # by the token's id, with the token so that the id stays its own.
+        self._comments_read: dict[int, tuple[t.Any, tuple[str, ...]]] = {}
         self._chunk_has_definition = False
         self._expansions: list[list[t.Any]] = []
 
@@ -1528,6 +1531,12 @@ class ASQLParser(Parser):
         in the tokens by its body: the steps of the body follow."""
         definition = self.STEPS[keyword]
         at = self._index - 1
+        # The comments as the tokenizer left them: sqlglot's parser moves
+        # and repeats them as it reads.
+        seen = self._comments_read
+        for token in self._tokens[at:]:
+            if id(token) not in seen:
+                seen[id(token)] = (token, tuple(token.comments or ()))
         # The call of a step `def` whose body this step is in, if any.
         called = next((e for e in self._expansions if e[1] <= at < e[2]), None)
         spliced = self._expansions
@@ -1553,6 +1562,13 @@ class ASQLParser(Parser):
             at=self._tokens[at],
             after=self._curr,
             call=called[3] if called is not None else None,
+            # Every comment among its tokens: on a line before it (the
+            # tokenizer gives those to its first word), after a `(`.
+            comments=tuple(
+                comment
+                for token in self._tokens[at : self._index]
+                for comment in seen.get(id(token), (token, ()))[1]
+            ),
         )
 
     def sources(self) -> set[str]:

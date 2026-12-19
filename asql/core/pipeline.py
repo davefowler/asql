@@ -64,12 +64,36 @@ class Step:
     def keyword(self) -> str:
         return self.definition.keyword
 
+    def said(self) -> list[str]:
+        """The comments written on the step, in the order written. A step
+        the parser read has them from its tokens, wherever in it they were
+        (after a `(` or a `,`, which no node stands for); one found in a
+        query has those on its nodes, after those of its clause."""
+        if self.at is not None:
+            return [text for c in self.comments if (text := c.strip())]
+        return comments_in(self.nodes(), self.comments)
+
     def nodes(self) -> t.Iterator[exp.Expr]:
         """Every expression among the operands."""
         yield from _nodes(self.operands)
 
     def __deepcopy__(self, memo: dict[int, t.Any]) -> Step:
         return self
+
+
+def comments_in(nodes: t.Iterable[exp.Expr], own: t.Iterable[str] = ()) -> list[str]:
+    """The comments written on `nodes` and anywhere inside them, after
+    those in `own`, in the order written: a comment follows what it is on."""
+    found = [text for c in own if (text := c.strip())]
+
+    def collect(node: exp.Expr) -> None:
+        for inner in node.iter_expressions():
+            collect(inner)
+        found.extend(text for c in node.comments or () if (text := c.strip()))
+
+    for node in nodes:
+        collect(node)
+    return found
 
 
 def _nodes(value: t.Any) -> t.Iterator[exp.Expr]:

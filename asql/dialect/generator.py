@@ -15,7 +15,7 @@ from sqlglot.transforms import eliminate_window_clause
 from asql import date_differences
 from asql.core.diagnostics import DiagnosticDef
 from asql.core.macros import nested_too_deeply
-from asql.core.pipeline import PIPELINE_META, Pipeline, Step
+from asql.core.pipeline import PIPELINE_META, Pipeline, Step, comments_in
 from asql.core.provenance import (
     DEFINITIONS_META,
     SETTINGS_META,
@@ -321,28 +321,31 @@ def printed(
     return found
 
 
-def comments_in(nodes: t.Iterable[exp.Expr], own: t.Iterable[str] = ()) -> list[str]:
-    """The comments written on `nodes` and anywhere inside them, after
-    those in `own`, in the order written: a comment follows what it is on."""
-    found = [text for c in own if (text := c.strip())]
-
-    def collect(node: exp.Expr) -> None:
-        for inner in node.iter_expressions():
-            collect(inner)
-        found.extend(text for c in node.comments or () if (text := c.strip()))
-
-    for node in nodes:
-        collect(node)
+def comment_lines(texts: t.Iterable[str]) -> list[str]:
+    """Comments on lines of their own, each as it was: `-- text`, or
+    `/* text */` for text of several lines."""
+    found: list[str] = []
+    for text in texts:
+        if "\n" in text and "*/" not in text:
+            found.append(f"/* {text} */")
+        else:
+            found += [f"-- {line.strip()}" for line in text.split("\n")]
     return found
 
 
-def comment_text(texts: t.Sequence[str], inline: bool) -> str:
-    """Comments as ASQL: `-- text`, or `/* text */` where a line comment
-    cannot stand (several on one line, or text with a line break)."""
-    if all("\n" not in text for text in texts) and (len(texts) == 1 or not inline):
-        return "\n".join(f"-- {text}" for text in texts)
-    blocks = [f"/* {text.replace('*/', '* /')} */" for text in texts]
-    return (" " if inline else "\n").join(blocks)
+def with_comments(lines: list[str], comments: t.Sequence[str]) -> list[str]:
+    """The lines of a step (or of a source) with its comments: after the
+    last line, where the parser keeps a comment with the step on that
+    line, each as `/* text */` (never `-- text`: what follows on the line,
+    a `union`, would be in it). Text a block comment cannot hold (`*/`)
+    goes on a line of its own before the step, and the others with it, so
+    that they stay in the order written."""
+    if not comments:
+        return lines
+    if not lines or any("*/" in text for text in comments):
+        return [*comment_lines(comments), *lines]
+    blocks = "".join(f" /* {text} */" for text in comments)
+    return [*lines[:-1], lines[-1] + blocks]
 
 
 # The words a `*` takes as its own when they follow it.
@@ -357,13 +360,15 @@ def set_off(before: str, step: list[str]) -> list[str]:
     that follows one of its own kind is given "" for `before`: `& a on x`
     reads up to the `& b` after it.)"""
     step = [line for line in step if line]
-    if not step or not before.strip():
+    # (Comments of the step may be on lines before it.)
+    at = next((i for i, line in enumerate(step) if not line.startswith("--")), None)
+    if at is None or not before.strip():
         return step
-    first = step[0]
+    first = step[at]
     if not (first[0].isalpha() or first[0] == "_") or (
         before.rstrip().endswith("*") and first.split()[0] in _STAR_MODIFIERS
     ):
-        return [f"| {first}", *step[1:]]
+        return [*step[:at], f"| {first}", *step[at + 1 :]]
     return step
 
 
@@ -550,9 +555,18 @@ class ASQLGenerator(Generator):
         if not comments or isinstance(expression, self.EXCLUDE_COMMENTS):
             return sql
 
-        comments_sql = " ".join(
-            f"/*{self.sanitize_comment(comment)}*/" for comment in comments if comment
-        )
+        if sql:
+            comments_sql = "\n".join(
+                comment_lines(text for c in comments if (text := c.strip()))
+            )
+        else:
+            # A statement that is only comments (after a `;`): a line
+            # comment alone is read as no statement at all.
+            comments_sql = " ".join(
+                f"/*{self.sanitize_comment(comment)}*/"
+                for comment in comments
+                if comment
+            )
 
         if not comments_sql:
             return sql
@@ -1079,7 +1093,8 @@ class ASQLGenerator(Generator):
 
         record = expression.meta.get(PIPELINE_META)
         if self._recorded and isinstance(record, Pipeline):
-            return "\n".join(self.pipeline_lines(record))
+            # (Its own comments are written before it: `maybe_comment`.)
+            return "\n".join(self.pipeline_lines(record, expression.comments))
 
         # The CTE this SELECT is the body of names the stage.
         cte = expression.parent
@@ -1190,12 +1205,12 @@ class ASQLGenerator(Generator):
         """One step, from its operands: as its registration prints them,
         or its text as it was read when the registration does not say."""
         return self.commented(
-            step.nodes(),
+            (),
             lambda: (
                 printed(self.REGISTRY, step.definition, step.operands, self)
                 or [step.text]
             ),
-            step.comments,
+            step.said(),
         )
 
     def commented(
@@ -1214,20 +1229,24 @@ class ASQLGenerator(Generator):
             lines = list(write())
         finally:
             self.comments = was
-        if comments and lines and isinstance(lines[-1], str):
-            # Never `-- text`: the lines may be joined into one (a subquery).
-            lines[-1] += "".join(
-                f" /* {text.replace('*/', '* /')} */" for text in comments
-            )
+        lines = with_comments(lines, comments)
         return lines
 
-    def pipeline_lines(self, record: Pipeline) -> list[str]:
+    def pipeline_lines(
+        self, record: Pipeline, said: t.Sequence[str] | None = None
+    ) -> list[str]:
         """A pipeline the parser read: what came before its `from` (the
         pipeline a `stash as` ended, a WITH clause), its source, and its
         steps."""
         found: list[str] = []
         if record.before is not None:
             found += [*self.pipeline_lines(record.before), ""]
+        # The comments that lead a pipeline are on its source, which the
+        # steps were not lowered onto when a `stash as` closed it.
+        if self.comments and record.source.comments and not said:
+            found += comment_lines(
+                text for c in record.source.comments if (text := c.strip())
+            )
         if record.with_ is not None:
             ctes = list(record.with_.expressions)
             found.append(self._with_clause_sql(record.with_, ctes))
@@ -1246,7 +1265,7 @@ class ASQLGenerator(Generator):
             and record.source is not expression
         ):
             # What a step made of the pipeline (a plugin's).
-            return "\n".join(self.pipeline_lines(record))
+            return "\n".join(self.pipeline_lines(record, expression.comments))
         return super().set_operations(expression)
 
     def query_modifiers(self, expression: exp.Expr, *sqls: str) -> str:

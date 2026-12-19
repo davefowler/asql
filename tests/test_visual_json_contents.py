@@ -217,7 +217,7 @@ def test_comments_of_a_sql_query_are_kept() -> None:
     (pipeline,) = _visual(query, read="duckdb")
     assert _json_comments([pipeline]) == [("join", ["tail"]), ("select", ["agg"])]
     back = json_to_asql([pipeline])
-    assert "-- tail" in back and "-- agg" in back
+    assert "/* tail */" in back and "/* agg */" in back
     assert _json_comments(_visual(back)) == _json_comments([pipeline])
 
 
@@ -234,11 +234,15 @@ def test_comment_text_cannot_break_out() -> None:
             }
         ]
     )
-    assert asql.transpile(text)[0].startswith("/* a\nb * / limit 1 */ SELECT * FROM t")
-    assert text.splitlines()[2:] == [
-        "from t  /* one */ /* two */",
-        "  where x  -- why",
+    # Text no block comment can hold is line comments, a line each.
+    assert text.splitlines() == [
+        "-- a",
+        "-- b */ limit 1",
+        "from t /* one */ /* two */",
+        "  where x /* why */",
     ]
+    (tree,) = sqlglot.parse(asql.transpile(text)[0], read="duckdb")
+    assert tree is not None and tree.args.get("limit") is None
 
 
 def test_set_operation_comments_reach_a_pipeline() -> None:
