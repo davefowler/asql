@@ -238,3 +238,7 @@ ASQL has a VS Code extension for syntax highlighting and snippets. See [`vscode-
 
 CI runs on GitHub Actions; the docs site is on Netlify and the hosted
 playground is on Railway. See [DEPLOY.md](DEPLOY.md).
+
+## License
+
+ASQL is licensed under the [Apache License 2.0](LICENSE).
