@@ -38,7 +38,7 @@ than it used to. Three other things matter more.
   would inflate a total. The AI writes against those, and the compiler
   [warns or refuses](concepts/fanout.md) when a query goes outside them.
 - **It makes a visual editor possible.** A pipeline of steps maps onto a UI of
-  steps; nested SQL does not. Visual ASQL in the [playground](playground.md)
+  steps; nested SQL does not. Visual ASQL in the [playground](https://play.analyticsql.com)
   is built on that: the same query as text or as blocks, converted both ways
   without loss.
 
@@ -428,7 +428,6 @@ Understanding ASQL's design:
 ### Development
 
 - [Extending ASQL](learn-more/plugins.md) — Plugins: functions, steps, operators, passes
-- [Testing](testing.md) — How ASQL is tested, database coverage
 - [Dialect Limitations](dialect-limitations.md) — Known dialect-specific limitations
 
 ---

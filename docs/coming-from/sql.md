@@ -432,6 +432,6 @@ ASQL generates meaningful column names automatically:
 | `avg(price)` | `avg_price` |
 | `count(*)` / `#` | `num` |
 | `month(created_at)` | `month_created_at` |
-| `count(distinct user_id)` | `num_distinct_user_id` |
+| `count(distinct user_id)` | `num_user_id` |
 
 See the [Auto-Aliasing Reference](../reference/auto-aliasing.md) for the complete mapping table and configuration options.
