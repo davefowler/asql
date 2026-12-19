@@ -127,24 +127,73 @@ def test_each_comment_is_written_once_on_its_step(
     assert _meaning(text) == _meaning(query) == _meaning(back)
 
 
-@pytest.mark.parametrize(
-    "comment", ["a */ b", "*/", "/* nested */", "ends with a star *", "a -- b"]
-)
+# Text a block comment cannot hold, and text that only looks like it.
+_TEXTS = [
+    "a */ b",
+    "*/",
+    "a /* b",
+    "/*",
+    "/* nested */",
+    "*/ closes then opens /*",
+    "/* opens then closes */ and more */",
+    "ends with a star *",
+    "a -- b",
+    "a ` b",
+    "one line\nand another",
+]
+
+
+def _lines(comments: list[str]) -> list[str]:
+    """Comment texts line by line: text of several lines may be written
+    as several comments."""
+    return [line.strip() for text in comments for line in text.split("\n")]
+
+
+def _commented(step: str, comment: str, position: str) -> list[str]:
+    source = f"/* {comment} */" if "\n" in comment else f"-- {comment}"
+    if position == "own line before the step":
+        return [source, step]
+    return [f"{step} {source}"]
+
+
+@pytest.mark.parametrize("comment", _TEXTS)
 @pytest.mark.parametrize("position", _POSITIONS)
 def test_a_comment_is_written_as_it_was(comment: str, position: str) -> None:
-    step = "where a = 1"
-    lines = (
-        [f"-- {comment}", step]
-        if position == "own line before the step"
-        else [f"{step} -- {comment}"]
-    )
+    lines = _commented("where a = 1", comment, position)
     query = "\n".join(["from t", *lines, "limit 3 -- last"])
+    want = _lines([comment, "last"])
     (text,) = asql.transpile(query, write="asql")
-    assert _comments_of(text) == [comment, "last"], text
+    assert _lines(_comments_of(text)) == want, text
     (js,) = asql.transpile(query, write="visual_asql")
-    assert _json_comments(json.loads(js)) == [comment, "last"]
-    assert _comments_of(json_to_asql(json.loads(js))) == [comment, "last"]
-    assert _meaning(text) == _meaning(query)
+    assert _lines(_json_comments(json.loads(js))) == want
+    back = json_to_asql(json.loads(js))
+    assert _lines(_comments_of(back)) == want, back
+    assert _meaning(text) == _meaning(query) == _meaning(back)
+
+
+@pytest.mark.parametrize("comment", _TEXTS)
+@pytest.mark.parametrize("position", _POSITIONS)
+def test_a_comment_of_sql_is_written_as_it_was(comment: str, position: str) -> None:
+    lines = _commented("WHERE a = 1", comment, position)
+    query = "\n".join(["SELECT a FROM t", *lines, "LIMIT 3 -- last"])
+    want = _lines([comment, "last"])
+    (text,) = asql.transpile(query, read="duckdb", write="asql")
+    assert _lines(_comments_of(text)) == want, text
+    assert _meaning(text) == _meaning("from t where a = 1 select a limit 3")
+
+
+@pytest.mark.parametrize("comment", _TEXTS)
+def test_a_comment_of_the_json_is_written_as_it_is(comment: str) -> None:
+    pipeline = {
+        "comments": [comment],
+        "from": {"table": "t", "comments": [comment]},
+        "transforms": [{"type": "limit", "count": "3", "comments": [comment]}],
+        "name": "s",
+        "name_comments": [comment],
+    }
+    text = json_to_asql([pipeline])
+    assert _lines(_comments_of(text)) == _lines([comment] * 4), text
+    assert _meaning(text) == _meaning("from t limit 3 stash as s")
 
 
 def test_several_comments_of_one_step_keep_their_order() -> None:

@@ -4528,7 +4528,7 @@
    "/* header */ SELECT region, SUM(amount) AS total FROM orders /* source */ INNER JOIN customers ON orders.cid = customers.id /* join */ WHERE amount > 10 /* filter */ AND status = 'x' /* two\nlines */ GROUP BY region HAVING SUM(amount) > 5 /* having */ ORDER BY total /* order */ DESC LIMIT 10 /* limit */"
   ],
   "asql<-duckdb": [
-   "-- header\nfrom orders /* source */\n& customers on orders.cid = customers.id /* join */\nwhere amount > 10 AND status = 'x' /* filter */ /* two\nlines */\ngroup by region\nhaving total > 5 /* having */\nselect region, SUM(amount) AS total\norder by -total /* order */\nlimit 10 /* limit */"
+   "-- header\nfrom orders /* source */\n& customers on orders.cid = customers.id /* join */\n-- filter\n-- two\n-- lines\nwhere amount > 10 AND status = 'x'\ngroup by region\nhaving total > 5 /* having */\nselect region, SUM(amount) AS total\norder by -total /* order */\nlimit 10 /* limit */"
   ]
  },
  "per_after_join": {
@@ -5127,6 +5127,566 @@
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from t\nselect * EXCEPT (a, c), c + 1 AS c"
+  ]
+ },
+ "own_DayOfMonth_on_column": {
+  "duckdb": [
+   "SELECT EXTRACT(DAY FROM a) AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT EXTRACT(DAY FROM a) AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT DATE_PART(DAY, a) AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT EXTRACT(DAY FROM a) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT EXTRACT(DAY FROM a) AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect EXTRACT(DAY FROM a) AS x"
+  ]
+ },
+ "own_DayOfMonth_on_expression": {
+  "duckdb": [
+   "SELECT EXTRACT(DAY FROM (a || b)) AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT EXTRACT(DAY FROM (a || b)) AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT DATE_PART(DAY, (a || b)) AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT EXTRACT(DAY FROM (a || b)) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT EXTRACT(DAY FROM (CONCAT(a, b))) AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect EXTRACT(DAY FROM (a || b)) AS x"
+  ]
+ },
+ "own_DayOfWeek_on_column": {
+  "duckdb": [
+   "SELECT DAYOFWEEK(a) AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT EXTRACT(DOW FROM a) AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT (DAYOFWEEKISO(a) % 7) AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT (EXTRACT(DAYOFWEEK FROM a) - 1) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT (DAYOFWEEK(a) - 1) AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect DAY_OF_WEEK(a) AS x"
+  ]
+ },
+ "own_DayOfWeek_on_expression": {
+  "duckdb": [
+   "SELECT DAYOFWEEK((a || b)) AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT EXTRACT(DOW FROM (a || b)) AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT (DAYOFWEEKISO((a || b)) % 7) AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT (EXTRACT(DAYOFWEEK FROM (a || b)) - 1) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT (DAYOFWEEK((CONCAT(a, b))) - 1) AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect DAY_OF_WEEK((a || b)) AS x"
+  ]
+ },
+ "own_DayOfYear_on_column": {
+  "duckdb": [
+   "SELECT EXTRACT(DAYOFYEAR FROM a) AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT EXTRACT(DOY FROM a) AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT DATE_PART(DAYOFYEAR, a) AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT EXTRACT(DAYOFYEAR FROM a) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT DAYOFYEAR(a) AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect EXTRACT(DAYOFYEAR FROM a) AS x"
+  ]
+ },
+ "own_DayOfYear_on_expression": {
+  "duckdb": [
+   "SELECT EXTRACT(DAYOFYEAR FROM (a || b)) AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT EXTRACT(DOY FROM (a || b)) AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT DATE_PART(DAYOFYEAR, (a || b)) AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT EXTRACT(DAYOFYEAR FROM (a || b)) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT DAYOFYEAR((CONCAT(a, b))) AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect EXTRACT(DAYOFYEAR FROM (a || b)) AS x"
+  ]
+ },
+ "own_FirstCharacters_on_column": {
+  "duckdb": [
+   "SELECT LEFT(a, 3) AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT LEFT(a, 3) AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT LEFT(a, 3) AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT LEFT(a, 3) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT LEFT(a, 3) AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect LEFT(a, 3) AS x"
+  ]
+ },
+ "own_FirstCharacters_on_expression": {
+  "duckdb": [
+   "SELECT LEFT((a || b), 3) AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT LEFT((a || b), 3) AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT LEFT((a || b), 3) AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT LEFT((a || b), 3) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT LEFT((CONCAT(a, b)), 3) AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect LEFT((a || b), 3) AS x"
+  ]
+ },
+ "own_Largest_on_column": {
+  "duckdb": [
+   "SELECT GREATEST(a, 3) AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT GREATEST(a, 3) AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT GREATEST_IGNORE_NULLS(a, 3) AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT GREATEST(COALESCE(a, 3), COALESCE(3, a)) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT GREATEST(COALESCE(a, 3), COALESCE(3, a)) AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect GREATEST(a, 3) AS x"
+  ]
+ },
+ "own_Largest_on_expression": {
+  "duckdb": [
+   "SELECT GREATEST((a || b), 3) AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT GREATEST((a || b), 3) AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT GREATEST_IGNORE_NULLS((a || b), 3) AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT GREATEST(COALESCE((a || b), 3), COALESCE(3, (a || b))) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT GREATEST(COALESCE((CONCAT(a, b)), 3), COALESCE(3, (CONCAT(a, b)))) AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect GREATEST((a || b), 3) AS x"
+  ]
+ },
+ "own_LastCharacters_on_column": {
+  "duckdb": [
+   "SELECT RIGHT(a, 3) AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT RIGHT(a, 3) AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT RIGHT(a, 3) AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT RIGHT(a, 3) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT RIGHT(a, 3) AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect RIGHT(a, 3) AS x"
+  ]
+ },
+ "own_LastCharacters_on_expression": {
+  "duckdb": [
+   "SELECT RIGHT((a || b), 3) AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT RIGHT((a || b), 3) AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT RIGHT((a || b), 3) AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT RIGHT((a || b), 3) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT RIGHT((CONCAT(a, b)), 3) AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect RIGHT((a || b), 3) AS x"
+  ]
+ },
+ "own_Matches_on_column": {
+  "duckdb": [
+   "SELECT REGEXP_MATCHES(a, 3) AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT a ~ 3 AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT REGEXP_INSTR(a, 3) > 0 AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT REGEXP_CONTAINS(a, 3) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT REGEXP_LIKE(a, 3, 'c') AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect REGEXP_LIKE(a, 3) AS x"
+  ]
+ },
+ "own_Matches_on_expression": {
+  "duckdb": [
+   "SELECT REGEXP_MATCHES((a || b), 3) AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT (a || b) ~ 3 AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT REGEXP_INSTR((a || b), 3) > 0 AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT REGEXP_CONTAINS((a || b), 3) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT REGEXP_LIKE((CONCAT(a, b)), 3, 'c') AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect REGEXP_LIKE((a || b), 3) AS x"
+  ]
+ },
+ "own_MonthOfYear_on_column": {
+  "duckdb": [
+   "SELECT EXTRACT(MONTH FROM a) AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT EXTRACT(MONTH FROM a) AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT DATE_PART(MONTH, a) AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT EXTRACT(MONTH FROM a) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT EXTRACT(MONTH FROM a) AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect EXTRACT(MONTH FROM a) AS x"
+  ]
+ },
+ "own_MonthOfYear_on_expression": {
+  "duckdb": [
+   "SELECT EXTRACT(MONTH FROM (a || b)) AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT EXTRACT(MONTH FROM (a || b)) AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT DATE_PART(MONTH, (a || b)) AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT EXTRACT(MONTH FROM (a || b)) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT EXTRACT(MONTH FROM (CONCAT(a, b))) AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect EXTRACT(MONTH FROM (a || b)) AS x"
+  ]
+ },
+ "own_QuarterOfYear_on_column": {
+  "duckdb": [
+   "SELECT EXTRACT(QUARTER FROM a) AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT EXTRACT(QUARTER FROM a) AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT DATE_PART(QUARTER, a) AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT EXTRACT(QUARTER FROM a) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT EXTRACT(QUARTER FROM a) AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect EXTRACT(QUARTER FROM a) AS x"
+  ]
+ },
+ "own_QuarterOfYear_on_expression": {
+  "duckdb": [
+   "SELECT EXTRACT(QUARTER FROM (a || b)) AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT EXTRACT(QUARTER FROM (a || b)) AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT DATE_PART(QUARTER, (a || b)) AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT EXTRACT(QUARTER FROM (a || b)) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT EXTRACT(QUARTER FROM (CONCAT(a, b))) AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect EXTRACT(QUARTER FROM (a || b)) AS x"
+  ]
+ },
+ "own_Smallest_on_column": {
+  "duckdb": [
+   "SELECT LEAST(a, 3) AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT LEAST(a, 3) AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT LEAST_IGNORE_NULLS(a, 3) AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT LEAST(COALESCE(a, 3), COALESCE(3, a)) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT LEAST(COALESCE(a, 3), COALESCE(3, a)) AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect LEAST(a, 3) AS x"
+  ]
+ },
+ "own_Smallest_on_expression": {
+  "duckdb": [
+   "SELECT LEAST((a || b), 3) AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT LEAST((a || b), 3) AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT LEAST_IGNORE_NULLS((a || b), 3) AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT LEAST(COALESCE((a || b), 3), COALESCE(3, (a || b))) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT LEAST(COALESCE((CONCAT(a, b)), 3), COALESCE(3, (CONCAT(a, b)))) AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect LEAST((a || b), 3) AS x"
+  ]
+ },
+ "own_TextContains_on_column": {
+  "duckdb": [
+   "SELECT STRPOS(a, CAST(3 AS TEXT)) > 0 AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT POSITION(CAST(3 AS TEXT) IN a) > 0 AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT a LIKE '%' || REPLACE(REPLACE(REPLACE(CAST(3 AS VARCHAR), '!', '!!'), '%', '!%'), '_', '!_') || '%' ESCAPE '!' AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT STRPOS(a, CAST(3 AS STRING)) > 0 AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT LOCATE(CAST(CAST(3 AS CHAR) AS BINARY), a) > 0 AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect STR_POSITION(a, 3::TEXT) > 0 AS x"
+  ]
+ },
+ "own_TextContains_on_expression": {
+  "duckdb": [
+   "SELECT STRPOS((a || b), CAST(3 AS TEXT)) > 0 AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT POSITION(CAST(3 AS TEXT) IN (a || b)) > 0 AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT (a || b) LIKE '%' || REPLACE(REPLACE(REPLACE(CAST(3 AS VARCHAR), '!', '!!'), '%', '!%'), '_', '!_') || '%' ESCAPE '!' AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT STRPOS((a || b), CAST(3 AS STRING)) > 0 AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT LOCATE(CAST(CAST(3 AS CHAR) AS BINARY), (CONCAT(a, b))) > 0 AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect STR_POSITION((a || b), 3::TEXT) > 0 AS x"
+  ]
+ },
+ "own_TextEndsWith_on_column": {
+  "duckdb": [
+   "SELECT STRPOS(SUBSTRING(a, LENGTH(a) - LENGTH(CAST(3 AS TEXT)) + 1, LENGTH(CAST(3 AS TEXT))), CAST(3 AS TEXT)) = 1 AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT POSITION(CAST(3 AS TEXT) IN SUBSTRING(a FROM LENGTH(a) - LENGTH(CAST(3 AS TEXT)) + 1 FOR LENGTH(CAST(3 AS TEXT)))) = 1 AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT a LIKE '%' || REPLACE(REPLACE(REPLACE(CAST(3 AS VARCHAR), '!', '!!'), '%', '!%'), '_', '!_') ESCAPE '!' AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT ENDS_WITH(a, CAST(3 AS STRING)) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT LOCATE(CAST(CAST(3 AS CHAR) AS BINARY), SUBSTRING(a, CHAR_LENGTH(a) - CHAR_LENGTH(CAST(3 AS CHAR)) + 1, CHAR_LENGTH(CAST(3 AS CHAR)))) = 1 AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect STR_POSITION(SUBSTRING(a, LENGTH(a) - LENGTH(3::TEXT) + 1, LENGTH(3::TEXT)), 3::TEXT) = 1 AS x"
+  ]
+ },
+ "own_TextEndsWith_on_expression": {
+  "duckdb": [
+   "SELECT STRPOS(SUBSTRING((a || b), LENGTH((a || b)) - LENGTH(CAST(3 AS TEXT)) + 1, LENGTH(CAST(3 AS TEXT))), CAST(3 AS TEXT)) = 1 AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT POSITION(CAST(3 AS TEXT) IN SUBSTRING((a || b) FROM LENGTH((a || b)) - LENGTH(CAST(3 AS TEXT)) + 1 FOR LENGTH(CAST(3 AS TEXT)))) = 1 AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT (a || b) LIKE '%' || REPLACE(REPLACE(REPLACE(CAST(3 AS VARCHAR), '!', '!!'), '%', '!%'), '_', '!_') ESCAPE '!' AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT ENDS_WITH((a || b), CAST(3 AS STRING)) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT LOCATE(CAST(CAST(3 AS CHAR) AS BINARY), SUBSTRING((CONCAT(a, b)), CHAR_LENGTH((CONCAT(a, b))) - CHAR_LENGTH(CAST(3 AS CHAR)) + 1, CHAR_LENGTH(CAST(3 AS CHAR)))) = 1 AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect STR_POSITION(SUBSTRING((a || b), LENGTH((a || b)) - LENGTH(3::TEXT) + 1, LENGTH(3::TEXT)), 3::TEXT) = 1 AS x"
+  ]
+ },
+ "own_TextStartsWith_on_column": {
+  "duckdb": [
+   "SELECT STRPOS(a, CAST(3 AS TEXT)) = 1 AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT POSITION(CAST(3 AS TEXT) IN a) = 1 AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT a LIKE REPLACE(REPLACE(REPLACE(CAST(3 AS VARCHAR), '!', '!!'), '%', '!%'), '_', '!_') || '%' ESCAPE '!' AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT STARTS_WITH(a, CAST(3 AS STRING)) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT LOCATE(CAST(CAST(3 AS CHAR) AS BINARY), a) = 1 AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect STR_POSITION(a, 3::TEXT) = 1 AS x"
+  ]
+ },
+ "own_TextStartsWith_on_expression": {
+  "duckdb": [
+   "SELECT STRPOS((a || b), CAST(3 AS TEXT)) = 1 AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT POSITION(CAST(3 AS TEXT) IN (a || b)) = 1 AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT (a || b) LIKE REPLACE(REPLACE(REPLACE(CAST(3 AS VARCHAR), '!', '!!'), '%', '!%'), '_', '!_') || '%' ESCAPE '!' AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT STARTS_WITH((a || b), CAST(3 AS STRING)) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT LOCATE(CAST(CAST(3 AS CHAR) AS BINARY), (CONCAT(a, b))) = 1 AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect STR_POSITION((a || b), 3::TEXT) = 1 AS x"
+  ]
+ },
+ "own_WeekOfYear_on_column": {
+  "duckdb": [
+   "SELECT EXTRACT(WEEK FROM a) AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT EXTRACT(WEEK FROM a) AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT DATE_PART(WEEKISO, a) AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT EXTRACT(ISOWEEK FROM a) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT WEEKOFYEAR(a) AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect EXTRACT(WEEK FROM a) AS x"
+  ]
+ },
+ "own_WeekOfYear_on_expression": {
+  "duckdb": [
+   "SELECT EXTRACT(WEEK FROM (a || b)) AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT EXTRACT(WEEK FROM (a || b)) AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT DATE_PART(WEEKISO, (a || b)) AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT EXTRACT(ISOWEEK FROM (a || b)) AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT WEEKOFYEAR((CONCAT(a, b))) AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect EXTRACT(WEEK FROM (a || b)) AS x"
   ]
  },
  "day_of_week_call": {
@@ -10120,7 +10680,7 @@
    "/* This is a single-line comment */ SELECT * FROM users WHERE is_active /* inline comment */ /* This is a\n   multi-line comment */"
   ],
   "asql<-duckdb": [
-   "-- This is a single-line comment\nfrom users\nwhere is_active /* inline comment */ /* This is a\n   multi-line comment */"
+   "-- This is a single-line comment\nfrom users\n-- inline comment\n-- This is a\n-- multi-line comment\nwhere is_active"
   ]
  },
  "docs:syntax/joins.md#1": {

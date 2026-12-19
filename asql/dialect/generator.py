@@ -322,27 +322,24 @@ def printed(
 
 
 def comment_lines(texts: t.Iterable[str]) -> list[str]:
-    """Comments on lines of their own, each as it was: `-- text`, or
-    `/* text */` for text of several lines."""
-    found: list[str] = []
-    for text in texts:
-        if "\n" in text and "*/" not in text:
-            found.append(f"/* {text} */")
-        else:
-            found += [f"-- {line.strip()}" for line in text.split("\n")]
-    return found
+    """Comments on lines of their own, as `-- text`: any text is one, line
+    by line."""
+    return [f"-- {line.strip()}" for text in texts for line in text.split("\n")]
 
 
 def with_comments(lines: list[str], comments: t.Sequence[str]) -> list[str]:
     """The lines of a step (or of a source) with its comments: after the
     last line, where the parser keeps a comment with the step on that
     line, each as `/* text */` (never `-- text`: what follows on the line,
-    a `union`, would be in it). Text a block comment cannot hold (`*/`)
-    goes on a line of its own before the step, and the others with it, so
-    that they stay in the order written."""
+    a `union`, would be in it). One rule says which text a block comment
+    holds: text with no `/*`, no `*/` and no newline. When a comment of
+    the step is any other text, they all go on lines of their own before
+    the step, so that they stay in the order written."""
     if not comments:
         return lines
-    if not lines or any("*/" in text for text in comments):
+    if not lines or any(
+        mark in text for text in comments for mark in ("/*", "*/", "\n")
+    ):
         return [*comment_lines(comments), *lines]
     blocks = "".join(f" /* {text} */" for text in comments)
     return [*lines[:-1], lines[-1] + blocks]
