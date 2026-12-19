@@ -414,33 +414,14 @@ def define_env(env):
     Define the mkdocs-macros environment.
     This is called by mkdocs-macros-plugin on startup.
     """
-    # Get config for split pane toggle (check env var first, then config)
-    # Env var takes precedence: ASQL_SHOW_SPLIT_PANE=true enables it
-    # Default is False (split pane disabled by default)
-    env_var = os.environ.get("ASQL_SHOW_SPLIT_PANE", "").lower()
-    if env_var in ("true", "1", "yes", "on"):
-        show_split_pane = True
-    elif env_var in ("false", "0", "no", "off"):
-        show_split_pane = False
-    else:
-        # Check mkdocs config if env var not set
-        # plugins is a list, need to find the macros plugin config
-        plugins = env.conf.get("plugins", [])
-        macros_config = None
-        for plugin in plugins:
-            if isinstance(plugin, dict) and "macros" in plugin:
-                macros_config = plugin["macros"]
-                break
-            elif plugin == "macros":
-                # If macros is just a string, it has no config
-                macros_config = {}
-                break
-
-        if macros_config is not None:
-            show_split_pane = macros_config.get("show_split_pane", False)
-        else:
-            # Default to False if not configured
-            show_split_pane = False
+    # The compiled SQL pane is off unless ASQL_SHOW_SPLIT_PANE says otherwise:
+    # it compiles every block for every dialect at build time.
+    show_split_pane = os.environ.get("ASQL_SHOW_SPLIT_PANE", "").lower() in (
+        "true",
+        "1",
+        "yes",
+        "on",
+    )
 
     # Store in env for use in hooks
     env.variables["asql_show_split_pane"] = show_split_pane

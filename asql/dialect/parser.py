@@ -15,7 +15,7 @@ What this class keeps for itself is the pipeline skeleton:
 Everything with a name comes from the registry (`asql/stdlib/`): functions,
 steps (the SQL clauses included: `asql/stdlib/pipeline.py`, `grouping.py`,
 `joins.py`), word operators. Token-shaped expression syntax is layered onto this
-class from `asql/stdlib/syntax.py`. `_bind`, at the bottom, is where the
+class from `asql/stdlib/syntax.py`. `bind`, at the bottom, is where the
 registry is read.
 """
 
@@ -854,7 +854,7 @@ class ASQLParser(Parser):
     }
 
     # ------------------------------------------------------------------
-    # Tables read from the registry (filled in by `_bind`, below the class)
+    # Tables read from the registry (filled in by `bind`, below the class)
     # ------------------------------------------------------------------
 
     # Pipeline steps: the SQL clauses from asql/stdlib/pipeline.py, the sugar

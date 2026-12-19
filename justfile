@@ -84,7 +84,7 @@ skills:
 
 # Build the docs site into ./site
 docs-build:
-    uv run --all-extras --locked mkdocs build -d site
+    uv run --all-extras --locked mkdocs build --strict -d site
 
 # Build the playground container image
 docker-build tag="asql-playground:local":
