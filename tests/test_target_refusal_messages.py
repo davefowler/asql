@@ -127,3 +127,112 @@ class TestSeveralRefusalsInOneQuery:
             "sqlite",
         )
         assert "case when" in diagnostic.message
+
+
+def test_explode_on_sqlite_names_the_step_and_what_to_write() -> None:
+    diagnostic = _refused("from posts explode tags as tag", "sqlite")
+    assert diagnostic.code == "ERR-TARGET-NO-EXPLODE"
+    assert "`explode`" in diagnostic.message
+    assert "Named columns" not in diagnostic.message
+    assert diagnostic.fix is not None
+    assert "`from posts & post_tags on post_tags.post_id = posts.id`" in diagnostic.fix
+
+
+def test_the_join_the_explode_message_shows_compiles() -> None:
+    (sql,) = asql.transpile(
+        "from posts & post_tags on post_tags.post_id = posts.id", write="sqlite"
+    )
+    assert "JOIN post_tags ON post_tags.post_id = posts.id" in sql
+
+
+@pytest.mark.parametrize(
+    ("query", "target"),
+    [
+        ("from prices order by day select fill_forward(price) as p", "postgres"),
+        ("from posts explode tags as tag", "sqlite"),
+    ],
+)
+def test_no_step_of_the_language_gets_the_generic_refusal(
+    query: str, target: str
+) -> None:
+    """Each compiles, or is refused under a code that names it."""
+    code, said = None, ""
+    try:
+        asql.transpile(query, write=target)
+    except ASQLDialectError as refused:
+        code, said = refused.code, str(refused)
+    assert code != "ERR-TARGET-UNSUPPORTED"
+    assert "Rewrite that part" not in said
+
+
+def test_two_refusals_are_both_said_as_asql_describes_them() -> None:
+    diagnostic = _refused(
+        "from sales pivot sum(amount) by region values ('east', 'west') "
+        "order by day select fill_forward(east) as e",
+        "postgres",
+    )
+    assert diagnostic.code == "ERR-TARGET-UNSUPPORTED"
+    assert "`pivot`" in diagnostic.message
+    assert "needed by fill_forward(east)" in diagnostic.message
+    assert "PIVOT unsupported" not in diagnostic.message
+
+
+# --- the node that was refused -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("query", "written"),
+    [
+        # A fill the user wrote out, in the case they wrote it in.
+        (
+            "from p select last_value(price ignore nulls) over (partition by sym "
+            "order by day rows between unbounded preceding and current row) as f",
+            "last_value(price ignore nulls)",
+        ),
+        # Beside an IGNORE NULLS window that is no fill, in either order.
+        (
+            "from p select first_value(price ignore nulls) over (order by day) as a, "
+            "fill_forward(price) over (order by day) as f",
+            "fill_forward(price)",
+        ),
+        (
+            "from p select fill_backward(price) over (order by day) as f, "
+            "first_value(price ignore nulls) over (order by day) as a",
+            "fill_backward(price)",
+        ),
+    ],
+)
+def test_a_fill_is_found_among_the_windows_the_target_refused(
+    query: str, written: str
+) -> None:
+    diagnostic = _refused(query, "postgres")
+    assert diagnostic.code == "ERR-TARGET-NO-FILL"
+    assert f"needed by {written}" in diagnostic.message
+
+
+def test_an_ignore_nulls_that_is_no_fill_keeps_the_general_code() -> None:
+    diagnostic = _refused(
+        "from p select first_value(price ignore nulls) over (order by day) as a",
+        "postgres",
+    )
+    assert diagnostic.code == "ERR-TARGET-UNSUPPORTED"
+
+
+def test_only_the_nodes_the_target_refuses_are_judged() -> None:
+    """A named-column alias that is not an `explode` gets no advice about
+    `explode`, whatever else the query holds."""
+    import sqlglot
+
+    from asql.stdlib.targets.unsupported import REFUSALS, refused
+
+    says = "Named columns are not supported in table alias"
+    tree = sqlglot.parse_one(
+        "SELECT * FROM (SELECT 1) AS t(a) CROSS JOIN UNNEST(xs) AS x", read="duckdb"
+    )
+    nodes = refused(tree, "sqlite", sqlglot.exp.TableAlias, says)
+    assert [node.sql() for node in nodes] == ["t(a)"]
+    (entry,) = (each for each in REFUSALS if each.says == says)
+    assert entry.fields(nodes) is None
+    exploded = sqlglot.parse_one("SELECT * FROM t CROSS JOIN UNNEST(xs) AS x(x)")
+    assert entry.fields(refused(exploded, "sqlite", sqlglot.exp.TableAlias, says)) == {}
+    assert refused(exploded, "duckdb", sqlglot.exp.TableAlias, says) == []

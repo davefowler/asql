@@ -80,8 +80,8 @@ Window functions that follow the query's `order by`; put that step first.
 | `rolling_max` | `rolling_maximum` | Moving maximum over the current row and the N - 1 rows before it, in `order by` order: `rolling_max(col, N)`. | `from orders order by created_at select created_at, rolling_max(amount, 7) as last_7` |
 | `prior` |  | The value on the previous row, or N rows back with `prior(col, N)`, in `order by` order (SQL `LAG`). | `from orders order by created_at select amount, prior(amount) as previous` |
 | `next` |  | The value on the next row, or N rows ahead with `next(col, N)`, in `order by` order (SQL `LEAD`). | `from orders order by created_at select amount, next(amount) as following` |
-| `fill_forward` |  | Replace a null with the last non-null value before it, in `order by` order. (postgres: `ERR-TARGET-UNSUPPORTED`) | `from products order by updated_at select name, fill_forward(price) as price` |
-| `fill_backward` |  | Replace a null with the next non-null value after it, in `order by` order. (postgres: `ERR-TARGET-UNSUPPORTED`) | `from products order by updated_at select name, fill_backward(price) as price` |
+| `fill_forward` |  | Replace a null with the last non-null value before it, in `order by` order. (postgres: `ERR-TARGET-NO-FILL`) | `from products order by updated_at select name, fill_forward(price) as price` |
+| `fill_backward` |  | Replace a null with the next non-null value after it, in `order by` order. (postgres: `ERR-TARGET-NO-FILL`) | `from products order by updated_at select name, fill_backward(price) as price` |
 
 ## Other
 

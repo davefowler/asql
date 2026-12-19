@@ -15,6 +15,7 @@ from sqlglot.dialects.dialect import Dialect
 
 from asql.core import Plugin
 from asql.dialect import ASQL, ASQLParser, ASQLTokenizer
+from asql.dialect.dialect import RecentClasses
 from asql.json_schema import json_to_asql
 from asql.visual_dialect.generator import VisualASQLGenerator
 
@@ -55,7 +56,7 @@ class VisualASQL(Dialect):
     # They are kept as given and handed to the ASQL dialect, which checks
     # them, when something is read.
     SUPPORTED_SETTINGS = ASQL.SUPPORTED_SETTINGS
-    _extended: t.ClassVar[dict[tuple[t.Any, ...], type[VisualASQL]]] = {}
+    _extended: t.ClassVar[RecentClasses[type[VisualASQL]]] = RecentClasses()
 
     @classmethod
     def with_plugins(cls, plugins: t.Sequence[Plugin]) -> type[VisualASQL]:
@@ -66,9 +67,10 @@ class VisualASQL(Dialect):
             return cls
         # One ASQL class per plugin set (it holds the plugins), so it is the key.
         key = (id(cls), id(asql_dialect))
-        if key not in cls._extended:
+        found = cls._extended.get(key)
+        if found is None:
             name = f"{cls.__name__}Extended"
-            cls._extended[key] = type(
+            found = type(
                 name,
                 (cls,),
                 {
@@ -82,7 +84,8 @@ class VisualASQL(Dialect):
                 },
             )
             Dialect._classes.pop(name.lower(), None)
-        return cls._extended[key]
+            cls._extended.put(key, found)
+        return found
 
     def __init__(self, **kwargs: t.Any) -> None:
         """The settings, kept as given for the ASQL dialect this one reads
