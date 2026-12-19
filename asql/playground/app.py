@@ -305,8 +305,9 @@ def error_response(
     if diagnostic is None and isinstance(error, sqlglot.errors.ParseError):
         with_code = coded(error)
         if not isinstance(with_code, sqlglot.errors.ParseError):
-            # Not a mistake in the syntax (a query nested too deeply).
-            return error_response(with_code, **also)
+            # Not a mistake in the syntax (a query nested too deeply): its
+            # own words, under the endpoint's label.
+            error = with_code
         diagnostic = with_code.diagnostic
     text = (
         f"{label}: {error_text(error, limit=limit)}" if label else labelled_error(error)
