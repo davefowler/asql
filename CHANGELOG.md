@@ -21,7 +21,7 @@ Python API:
 - **Breaking:** `StyleConfig.limit_keyword` and `StyleConfig.week_start` are gone; `style.week_start` and `style.limit_keyword` in `asql.config.yaml` are errors (the week start is `compile.week_start`). Both were accepted and ignored
 - **Breaking:** `asql.config.KNOWN_COMPILE_SETTINGS`, `asql.errors.ASQLDialectWarning`, `Setting.inline` and `plugin.setting(..., inline=)` are gone. A warning is a `Diagnostic` of `asql.compile(...).diagnostics`
 - **Breaking:** an error's message starts with its code (`error[ERR-SYNTAX]: ...`) and carries a fix and a position, so code that matched the old message text no longer does. Match `error.diagnostic.code`. The classes are compatible: a syntax error is `ASQLSyntaxError`, still a sqlglot `ParseError`
-- **Breaking:** sqlglot 30.38.0 or later is required (was 30.24.0)
+- **Breaking:** sqlglot 30.41.0 or later is required (was 30.24.0)
 - **Breaking:** the playground's `/api/debug/examples-path` and `/api/detect-dialect` endpoints are gone
 
 Queries that return other rows or numbers (one meaning per spelling, on every target):
@@ -33,6 +33,7 @@ Queries that return other rows or numbers (one meaning per spelling, on every ta
 - **Breaking:** `week of year` is the ISO 8601 week on every target (it was `EXTRACT(WEEK ...)`, each database's own numbering), and `day of week` is 0 on Sunday everywhere (it was 1 on MySQL)
 - **Breaking:** a second `limit` reads the rows the first kept: `limit 2 limit 10` returns two rows, where the later limit replaced the earlier one
 - **Breaking:** a query that reads a sorted stage returns its rows in that order (`order by x limit 3 where y > 1` gets the `ORDER BY` again); the order was whatever the database gave
+- BigQuery: an integer subscript is printed as a position, `a[OFFSET(0)]` where it was `a[0]`. It is the same element
 
 Queries that compiled and are now refused:
 
@@ -53,6 +54,7 @@ SQL and ASQL that are written differently (the same rows):
 - **Breaking:** the text matching operators, date differences, `week of year`, `max` / `min` and slices compile to other SQL than before on most targets (`name LIKE '%a!_b%' ESCAPE '!'`, `INSTR(name, 'a') > 0` on SQLite, `EXTRACT(ISOWEEK FROM d)` on BigQuery); a stored copy of the SQL changes
 
 ### Added
+- `LICENSE`: ASQL is licensed under the Apache License 2.0 (`license = "Apache-2.0"` in the package metadata; the text ships in the wheel)
 - `ERR-TARGET-NO-FILL` (`fill_forward` / `fill_backward` on PostgreSQL, MySQL, SQLite) and `ERR-TARGET-NO-EXPLODE` (`explode` on SQLite) in place of `ERR-TARGET-UNSUPPORTED` with sqlglot's words. What sqlglot refuses is matched to a code in one table (`asql/stdlib/targets/unsupported.py`). The fill message names every fill as it was written (`fill_forward(price)`, or a `last_value(... ignore nulls)` of the user's own), in the order written, and any other window refused with them. Its fix describes the two steps that give the same rows (a running count over the fill's own window, then the `max` over its partition and that count) in words and points at the two examples in the functions reference, which the tests run against DuckDB's own fill
 - `ERR-UNKNOWN-STEP`: a misspelt step word (`wher`, `gruop by`, `selct`, `oder by`, `limt`, `form users`) is named, at its own position, with the step it is nearest to. The candidates are the registry's step words, a plugin's included. A word is named only when the step written in its place is read as the step: a name that only looks like one (`count(*) numbers 5`, `name as selct age`) is not blamed, and `order bye x` offers `order by` for both words, with the caret under `bye`. A statement that is only a name near `from` (`prom`) is the name it was.
 - A syntax error prints the line of the query with the offending token marked under it, in `str(error)` and from the `asql` command
@@ -111,6 +113,8 @@ SQL and ASQL that are written differently (the same rows):
 - `just ui-metadata` writes `asql/ui-metadata.json` from the registry and `asql/ui-overlay.json`; `just generate` regenerates every committed file that follows the registry (the editor vocabulary, the UI metadata, the skill pages). `asql.ui_schema.build_schema(registry)` is the schema for any registry
 
 ### Changed
+- sqlglot 30.41.0 is the locked version and the floor of the pin (`>=30.41.0,<31`). `just smoke` checks what a few queries mean on the sqlglot the wheel resolves (the first element of an array, a date difference, a text match, a query nested too deeply), and the weekly `sqlglot latest` job runs `just slow` and `just smoke` besides `just test`
+- Version 0.3.0. The package metadata has authors, keywords, classifiers and project URLs
 - `docs/spec.md` describes what the compiler does. Every `asql` example of it is checked by `tests/test_spec_examples.py` (285 examples: compiled and run on DuckDB against the playground tables, or marked as a deliberate error or as a planned feature whose behaviour today is asserted; the three SQL outputs it shows are compared with what compiles). The draft banner is gone and the version line is the package's, held by a test. What the page promised and the compiler does not do (dot notation for foreign keys, case-safe names, `if`, `&` as `and`, `project`, `rollup`/`cube`, `guarantee`, `SET dialect`, a stash read after a `;`, and the rest) is under a "Planned / not implemented" heading at the end of its section and in one table, section 23, with what a query that uses it gets today. Corrected: double quotes make a string and backticks an identifier; `??` binds tighter than a comparison; `include_transpilation_comments` is on by default; steps are folded into one `SELECT` and only a step that cannot join it closes a CTE; `unpivot` and `pivot` are refused on targets without them; the settings `SET` takes; the auto-alias names
 - `just docs-build` runs `mkdocs build --strict`, and `mkdocs.yml` makes a page outside the nav and a link to a page or heading that does not exist warnings, so each fails the build. The unread `show_split_pane` option of the macros plugin is gone from `mkdocs.yml` (the `ASQL_SHOW_SPLIT_PANE` environment variable is what turns the compiled-SQL pane on)
 - `docs/reference/auto-aliasing.md` is in the nav and lists the names the compiler gives (`count(distinct x)` is `num_x`, `prior(x)` is `lag_x`, the running and rolling functions get none); `docs/syntax/sampling.md` says which targets have no `TABLESAMPLE` (Redshift, MySQL, SQLite); `docs/syntax/dates.md` has `quarter` as a whole unit of a date difference
@@ -224,6 +228,10 @@ SQL and ASQL that are written differently (the same rows):
 - **Breaking:** `asql.errors.ASQLDialectWarning`: defined, never raised and in no documented API. A warning is a `Diagnostic` of the compile (`asql.compile(...).diagnostics`, declared with `plugin.diagnostic` and reported with `ctx.warn`); nothing in ASQL goes through the `warnings` module
 
 ### Fixed
+- `first(x order by y)` and `last(...)` in an aggregate block on PostgreSQL (and `arg_max` / `arg_min`): the subscript of the ordered `ARRAY_AGG` is the target's own first index by construction. It was written as 0 for sqlglot to move, and sqlglot 30.41 no longer moved it: `[0]` is NULL on PostgreSQL
+- `a[0]` is the first element on every target again. sqlglot 30.41 moves a subscript between array bases only under an operand it knows to be an array, so `a[0]` on a column reached DuckDB, PostgreSQL, Trino and ClickHouse as `a[0]` while `[10, 20][0]` was moved. An integer subscript written in ASQL is a position from zero (BigQuery gets `a[OFFSET(0)]`), at every level of `a[0][1]`; SQL read from a database that counts from one (`a[1]`) prints as `a[0]`. A negative or computed subscript is passed as written, as before
+- `ERR-NESTED-TOO-DEEPLY` on sqlglot 30.39 and later, which reports its parser running out of stack as a parse error: the query was answered `ERR-SYNTAX` with "Maximum recursion depth exceeded while parsing". SQL read with another dialect (`asql.transpile(sql, read="duckdb")`), which raised a bare `RecursionError`, is reported the same way
+- `max(a, b)` and `min(a, b)` on Trino, Presto and Athena stay `GREATEST(COALESCE(a, b), COALESCE(b, a))`: sqlglot 30.41 wrapped the already NULL-safe form in its new `ARRAY_MAX(ARRAY_EXCEPT(ARRAY[...], ARRAY[NULL]))`
 - `integrations/dbt-asql` compiles again: it called `asql.compile(code, dialect=...)`, which is `Unknown setting 'dialect'`; it calls `asql.transpile(code, write=...)` (8 of its 51 tests failed)
 - `from t number x`, `from t rank x`: `ERR-MISSING-KEYWORD` (`by`). A `TypeError` left `asql.transpile`
 - `SET auto_spine = def f(x) = x + 1` is `ERR-SETTING-VALUE` at the `def`, with the values the setting takes; a bare `ValueError` left `asql.transpile`

@@ -633,6 +633,39 @@ CASES += [
     ),
 ]
 
+# An integer subscript is a position from zero on every target; sqlglot moves
+# it only when it is said to be one (30.41), so the JSON has to keep that.
+CASES += [
+    ("subscript_first_element", "from t select a[0] as x"),
+    ("subscript_nested", "from t select a[0][1] as x where a[2] > 1"),
+    ("subscript_of_an_array", "from t select [10, 20, 30][1] as x"),
+    ("subscript_key_and_slice", "from t select m['k'] as v, name[1:3] as n"),
+    ("subscript_computed_and_negative", "from t select a[i] as x, a[-1] as y"),
+]
+
+
+@pytest.mark.parametrize("read", ["postgres", "duckdb", "bigquery"])
+def test_a_subscript_read_from_sql_is_the_same_element_after_the_json(
+    read: str,
+) -> None:
+    """`a[1]` of a database that counts from one is ASQL's `a[0]`, in the
+    JSON and in the text read back from it."""
+    sql = "SELECT a[1] AS x FROM t"
+    (text,) = sqlglot.transpile(sql, read=read, write="visual_asql")
+    back = json_to_asql(json.loads(text))
+    assert ("a[0]" if read != "bigquery" else "a[1]") in back, back
+    assert _normalize(asql.transpile(back, write=read)[0], read) == _normalize(
+        asql.transpile(asql.transpile(sql, read=read, write="asql")[0], write=read)[0],
+        read,
+    )
+    (bracket,) = sqlglot.parse_one(
+        asql.transpile(back, write=read)[0], read=read
+    ).find_all(exp.Bracket)
+    assert bracket.expressions[0].to_py() - bracket.index_offset == (
+        0 if read != "bigquery" else 1
+    )
+
+
 # Queries ASQL refuses, with a code: written as JSON and read back, they
 # are refused the same way, never read as a query that compiles.
 _REFUSED_AFTER_THE_JSON = [

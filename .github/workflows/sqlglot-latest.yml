@@ -1,8 +1,9 @@
 name: sqlglot latest
 
 # asql subclasses sqlglot's parser and generator, private methods included, so
-# any sqlglot release can break it. Once a week this runs the test suite on
-# the newest sqlglot release, whether or not the pin in pyproject.toml allows
+# any sqlglot release can break it. Once a week this runs the test suite (the
+# slow matrix and the wheel's meaning checks included) on the newest sqlglot
+# release, whether or not the pin in pyproject.toml allows
 # it yet, and opens an issue (or adds to the open one) when the suite fails.
 # The break is then seen the week it lands, not at the next manual upgrade.
 #
@@ -60,10 +61,19 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "sqlglot $locked (locked) -> $version (latest)" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # The whole suite (`just test` and the `slow` matrix it samples), then
+      # the wheel in a clean venv with its meaning checks.
       - name: Test on the newest sqlglot
         id: test
         shell: bash  # with pipefail, so a failing suite fails through tee
-        run: just test 2>&1 | tee test-output.txt
+        run: |
+          {
+            status=0
+            just test || status=1
+            just slow || status=1
+            just smoke || status=1
+            exit "$status"
+          } 2>&1 | tee test-output.txt
 
       - name: Open or update the issue
         if: failure() && steps.test.outcome == 'failure'
@@ -82,7 +92,7 @@ jobs:
             summary=$(tail -n 80 test-output.txt)
           fi
           {
-            echo "\`just test\` fails on sqlglot $VERSION (the lock has $LOCKED)."
+            echo "\`just test\`, \`just slow\` or \`just smoke\` fails on sqlglot $VERSION (the lock has $LOCKED)."
             echo
             echo "Run: $RUN_URL"
             echo
@@ -94,7 +104,7 @@ jobs:
             echo
             echo "Opened by \`.github/workflows/sqlglot-latest.yml\`. To reproduce:"
             echo "drop the upper bound on sqlglot in \`pyproject.toml\`,"
-            echo "\`uv lock --upgrade-package sqlglot\`, \`just test\`."
+            echo "\`uv lock --upgrade-package sqlglot\`, \`just test\`, \`just slow\`, \`just smoke\`."
           } > issue-body.md
           number=$(gh issue list --state open --limit 500 --json number,title \
             | jq -r --arg title "$title" 'map(select(.title == $title)) | .[0].number // empty')
