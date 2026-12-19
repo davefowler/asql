@@ -46,6 +46,13 @@ NOT_FUNCTIONS = {
     "guarantee": "planned, and marked so in its section",
     "strpos": "the SQL a text match compiles to, in the same table",
     "units": "a placeholder: `units(end - start)` stands for `days(...)`, ...",
+    "rollup": "planned, and marked so in its section",
+    "cube": "planned, and marked so in its section",
+    "date_spine": "planned, in the table of what is not implemented",
+    "series": "planned, in the same table",
+    "union": "planned, in the same table",
+    "safe_divide": "a `def` of the example that shows definitions",
+    "tenure_years": "a `def` of an example",
 }
 
 _UNITS = ("second", "minute", "hour", "day", "week", "month", "quarter", "year")
@@ -58,6 +65,10 @@ CALLS: dict[str, str] = {
     "ceil": "from t select ceil(a / 3.0)::INT as v",
     "avg": "from t group by g (avg(a) as v)",
     "coalesce": "from t select coalesce(b, a) as v",
+    "first_value": (
+        "from t select first_value(a) over (partition by g order by id) as v"
+    ),
+    "nullif": "from t select nullif(a, 5) as v",
     "concat": "from t select concat(s, '-', g) as v",
     "count": "from t group by g (count(b) as v, count(distinct a) as u)",
     "day_of_month": "from t select day_of_month(d) as v",

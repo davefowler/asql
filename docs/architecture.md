@@ -41,13 +41,13 @@ Every module directly under `asql/` is in a layer too, the lowest first:
 
 | Layer | Modules |
 |---|---|
-| base | `expressions`, `inflection`, `date_differences`, `units` |
+| base | `expressions`, `inflection`, `units`, `date_differences` |
 | framework | `core/`, `_settings_fields`, `errors`, `plugins`, `schema`, `semantic`, `column_tracking`, `relations` |
 | skeleton | `dialect/`, `functions` |
 | language | `stdlib/` |
 | visual | `json_schema`, `visual_dialect/` |
 | api | `config`, `transpile`, `asql/__init__.py` |
-| tools | `cli`, `editor`, `ui_schema`, `settings_fields`, `skills/`, `playground/`, `testing/` |
+| tools | `cli`, `__main__`, `editor`, `ui_schema`, `settings_fields`, `skills/`, `playground/`, `testing/` |
 
 `tests/test_layering.py` reads every import (at the top of a module, inside
 a function or under `TYPE_CHECKING`) and fails on one that points up a
@@ -137,7 +137,7 @@ operators. A step is a function of `(parser, query)`; the sugar steps live in
 `asql/stdlib/steps.py` as such functions. Expression syntax shaped by tokens
 (`#`, `@2024-01-15`, `a ? b : c`, `== null`, `7 days ago`, `x + 7 days`,
 slices, `when`) is layered onto the parser's methods from
-`asql/stdlib/syntax.py`. `_bind`, at the bottom of `parser.py`, is the one
+`asql/stdlib/syntax.py`. `bind`, at the bottom of `parser.py`, is the one
 place the registry is read into the parser.
 
 `def` statements and `SET` statements are consumed by the parser as they are
@@ -209,41 +209,50 @@ A step is written as itself only where its text builds the same SELECT
 again: `extend` not beside an ORDER BY or LIMIT (it closes its stage),
 `per ... first by` not beside a projection, `except` / `rename` / `replace`
 only for a projection that is one of them. Everything else is the clause it
-is. Those checks are what a hook can see; the guarantee is that a writer
-reads what it wrote (`asql/dialect/reads_back.py`). A statement where a step
-is written by anything but the clause that owns its part of the SELECT (a
-sugar step, a join by its word or operator), or that a plugin's step ran for
-(the parser notes those on the statement), is parsed again. A text that
-reads as the tree being written is right: equal as parsed, or printing the
-same, or compiling to the same SQL (a `*` over a join counts as the
-`t.*, u.*` ASQL compiles it to, an unnamed column as the name ASQL gives
-it). Otherwise a spelling is held to what it owes, the plain clauses of the
-same tree: the text with the spelling has to compile to the same SQL as the
-text with every step written as the clause that owns its part. A spelling
-never changes what the plain form would have meant; it does not promise
-the plain form is the query. What the plain clauses themselves get wrong
-(`= NULL`, a `??` under an operator) is the plain writer's, the same with
-and without the spelling, and neither refuses the query nor changes the
-text. A spelling of the language that compiles to something else, or does
-not parse, is written as its clauses, with no error; where those do not
-compile either they are written all the same and fail when read, as they
-would with no spellings. A plugin's step that compiles to something else is
-refused (`ERR-STEP-NOT-WRITTEN` without a `print` hook,
-`ERR-STEP-PRINT-HOOK` with one); a step that ran and is nowhere in the text
-is refused whenever the text is not the tree. Where the step's text cannot
-be held to anything (its plain clauses do not compile, or read as another
-query too), the error is `ERR-STEP-NOT-VERIFIED`, which does not call the
-hook wrong. Where a writer has no text at all for something (Q or B
-cannot be written), its own error leaves as it is. The module docstring
-has these rules as a table, and
-`tests/test_reads_back_decisions.py` a test per row. Only a text
-that does not parse or compile counts as a mismatch; any other exception
-raised while reading back is a defect and leaves as itself.
-A statement of plain clauses is not read again. `tests/test_asql_output_keeps_meaning.py` holds every
-writer to the same on every query the repo has, and
-`tests/test_plugin_steps_written_back.py` on steps that make each small
-change there is to a SELECT. `recurse` is the one step with no hook: it builds a recursive CTE,
-which is printed as the query it is.
+is.
+
+Those checks are what a hook can see; the guarantee is that a writer reads
+what it wrote (`asql/dialect/reads_back.py`):
+
+- **What is read again.** A statement where a step is written by anything
+  but the clause that owns its part of the SELECT (a sugar step, a join by
+  its word or operator), or that a plugin's step ran for (the parser notes
+  those on the statement), is parsed again. A statement of plain clauses is
+  not.
+- **What is right.** A text that reads as the tree being written: equal as
+  parsed, or printing the same, or compiling to the same SQL (a `*` over a
+  join counts as the `t.*, u.*` ASQL compiles it to, an unnamed column as
+  the name ASQL gives it).
+- **What a spelling owes otherwise.** The plain clauses of the same tree:
+  the text with the spelling has to compile to the same SQL as the text with
+  every step written as the clause that owns its part. A spelling never
+  changes what the plain form would have meant; it does not promise the
+  plain form is the query. What the plain clauses themselves get wrong
+  (`= NULL`, a `??` under an operator) is the plain writer's, the same with
+  and without the spelling, and neither refuses the query nor changes the
+  text.
+- **A spelling of the language that fails** (it compiles to something else,
+  or does not parse) is written as its clauses, with no error; where those
+  do not compile either they are written all the same and fail when read, as
+  they would with no spellings.
+- **A plugin's step that fails** (it compiles to something else) is refused:
+  `ERR-STEP-NOT-WRITTEN` without a `print` hook, `ERR-STEP-PRINT-HOOK` with
+  one. A step that ran and is nowhere in the text is refused whenever the
+  text is not the tree. Where the step's text cannot be held to anything
+  (its plain clauses do not compile, or read as another query too), the
+  error is `ERR-STEP-NOT-VERIFIED`, which does not call the hook wrong.
+- **Other errors.** Where a writer has no text at all for something, its
+  own error leaves as it is. Only a text that does not parse or compile
+  counts as a mismatch; any other exception raised while reading back is a
+  defect and leaves as itself.
+
+The module docstring has these rules as a table, and
+`tests/test_reads_back_decisions.py` a test per row.
+`tests/test_asql_output_keeps_meaning.py` holds every writer to the same on
+every query the repo has, and `tests/test_plugin_steps_written_back.py` on
+steps that make each small change there is to a SELECT. `recurse` is the one
+step with no hook: it builds a recursive CTE, which is printed as the query
+it is.
 
 Sugar inside an expression is parsed straight to its expansion, so the
 written form is recorded on the expansion as an `Origin`

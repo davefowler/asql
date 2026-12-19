@@ -101,6 +101,17 @@ markdown_extensions:
       permalink: true
       toc_depth: 2  # Only show H1 and H2 headings in TOC
 
+# What `mkdocs build --strict` (the `just docs-build` recipe) fails on: a page
+# left out of the nav, and a link to a page or a heading that does not exist.
+validation:
+  nav:
+    omitted_files: warn
+    not_found: warn
+  links:
+    not_found: warn
+    anchors: warn
+    unrecognized_links: warn
+
 # Publishes the pages as Markdown for AI agents: a .md twin beside every page
 # and llms-full.txt (docs/llms.txt is the hand-written index).
 hooks:
@@ -112,7 +123,9 @@ plugins:
   - macros:
       module_name: docs/macros
       render_by_default: false  # Don't process {{ }} as Jinja2 - only use hooks
-      show_split_pane: false  # Set to true to enable compiled SQL pane (default: false, saves build time)
+      # ASQL_SHOW_SPLIT_PANE=true in the environment adds the compiled SQL pane
+      # to every asql-play block (off by default: it compiles each block for
+      # every dialect at build time).
   # - minify:
   #     minify_html: true
 
@@ -153,6 +166,7 @@ nav:
     - Reference: reference/index.md
     - Cheat Sheet: reference/cheatsheet.md
     - Functions: reference/functions.md
+    - Auto-Aliasing: reference/auto-aliasing.md
     - Operators: reference/operators.md
     - Keywords: reference/keywords.md
     - Errors: reference/errors.md
