@@ -16,6 +16,7 @@ fails.
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 from pathlib import Path
@@ -25,6 +26,7 @@ import sqlglot
 from sqlglot import exp
 
 import asql
+from asql import expressions as own
 from asql.dialect import ASQL
 from asql.dialect.generator import using_to_on
 from asql.errors import ASQLDialectError, ASQLError, ASQLResolutionError
@@ -654,6 +656,67 @@ _REFUSED_AFTER_THE_JSON = [
     ),
     ("exclude_over_left_join", "SELECT * EXCLUDE (a) FROM t LEFT JOIN u ON u.id = t.a"),
 ]
+
+
+# ASQL's own nodes (`asql/expressions.py`): every class there, built on a
+# column and on a parenthesised expression and printed by its spelling. A
+# class added to that module is a case here without being named.
+_NOT_AN_EXPRESSION = {
+    own.Definition: "a statement of `def` lines, not a part of a query",
+    own.Spine: "a `group by` key only; `spine_*` cases above",
+}
+
+
+def _own_nodes() -> list[tuple[str, exp.Expr]]:
+    classes = [
+        node
+        for _, node in inspect.getmembers(own, inspect.isclass)
+        if node.__module__ == own.__name__
+        and issubclass(node, exp.Expression)
+        and node not in _NOT_AN_EXPRESSION
+        and not any(sub.__module__ == own.__name__ for sub in node.__subclasses__())
+    ]
+    texts = {
+        name: sqlglot.parse_one(text, read=ASQL)
+        for name, text in (("column", "a"), ("expression", "(a || b)"))
+    }
+    return [
+        (
+            f"own_{node.__name__}_on_{name}",
+            node(
+                **{
+                    arg: text.copy()
+                    if arg == "this"
+                    else [exp.Literal.number(3)]
+                    if arg == "expressions"
+                    else exp.Literal.number(3)
+                    for arg in node.arg_types
+                }
+            ),
+        )
+        for node in classes
+        for name, text in texts.items()
+    ]
+
+
+_OWN_NODES = _own_nodes()
+CASES += [
+    (name, f"from t select {node.sql(dialect=ASQL)} as x") for name, node in _OWN_NODES
+]
+
+
+@pytest.mark.parametrize(("name", "node"), _OWN_NODES, ids=[n for n, _ in _OWN_NODES])
+def test_an_asql_node_is_read_back_as_itself(name: str, node: exp.Expr) -> None:
+    """The spelling of each of ASQL's nodes is read as that node again: from
+    the text, from the text ASQL writes, and from the text the JSON gives."""
+    query = f"from t select {node.sql(dialect=ASQL)} as x"
+    (written,) = asql.transpile(query, write="asql")
+    (visual,) = sqlglot.transpile(query, read="asql", write="visual_asql")
+    assert "raw" not in visual, visual
+    for text in (query, written, json_to_asql(json.loads(visual))):
+        (tree,) = sqlglot.parse(text, read=ASQL)
+        assert tree is not None
+        assert node in list(tree.find_all(type(node))), text
 
 
 def _through_the_json(query: str, read: str) -> list[str]:
