@@ -22,6 +22,8 @@ import typing as t
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
 
+from asql import units
+
 COUNTS_META = "asql_counts"
 WHOLE = "whole"  # whole units elapsed, truncated toward zero
 BOUNDARIES = "boundaries"  # unit boundaries crossed
@@ -36,13 +38,10 @@ WEEK_META = "asql_week_from"
 EITHER_FORM_META = "asql_either_form"
 
 # The units ASQL defines a date difference in.
-DATE_DIFF_UNITS = frozenset(
-    {"SECOND", "MINUTE", "HOUR", "DAY", "WEEK", "MONTH", "YEAR"}
-)
+DATE_DIFF_UNITS = frozenset(units.BY_KEY)
 # Units read as units, whose count is the target database's own.
 OTHER_UNITS = frozenset(
     {
-        "QUARTER",
         "DECADE",
         "CENTURY",
         "MILLENNIUM",
@@ -199,7 +198,7 @@ _WITH_UNIT = (exp.DateDiff, exp.DatetimeDiff, exp.TsOrDsDiff)
 DIFFERENCES = (*_WITH_UNIT, exp.TimestampDiff)
 
 
-def _dialect_name(read: t.Any) -> str:
+def dialect_name(read: t.Any) -> str:
     if isinstance(read, str):
         return read.split(",")[0].strip().lower()
     cls = read if isinstance(read, type) else type(read)
@@ -228,7 +227,7 @@ def mark_source_differences(tree: exp.Expr, read: t.Any) -> exp.Expr:
     """Mark each date difference in SQL read from `read` with what it counts
     there, and name its unit in full. One the table does not cover is marked
     as not stated."""
-    name = _dialect_name(read)
+    name = dialect_name(read)
     source = SOURCES.get(name)
     mapping = Dialect.classes[name].DATE_PART_MAPPING if name in Dialect.classes else {}
     for node in tree.find_all(*DIFFERENCES):

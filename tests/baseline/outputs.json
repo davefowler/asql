@@ -813,7 +813,7 @@
    "SELECT * FROM users WHERE name LIKE '%x%'"
   ],
   "mysql": [
-   "SELECT * FROM users WHERE name LIKE '%x%'"
+   "SELECT * FROM users WHERE name LIKE CAST('%x%' AS BINARY)"
   ],
   "asql<-duckdb": [
    "from users\nwhere name LIKE '%x%'"
@@ -821,22 +821,22 @@
  },
  "icontains": {
   "duckdb": [
-   "SELECT * FROM users WHERE name ILIKE '%x%'"
+   "SELECT * FROM users WHERE LOWER(name) LIKE LOWER('%x%')"
   ],
   "postgres": [
-   "SELECT * FROM users WHERE name ILIKE '%x%'"
+   "SELECT * FROM users WHERE LOWER(name) LIKE LOWER('%x%')"
   ],
   "snowflake": [
-   "SELECT * FROM users WHERE name ILIKE '%x%'"
+   "SELECT * FROM users WHERE LOWER(name) LIKE LOWER('%x%')"
   ],
   "bigquery": [
    "SELECT * FROM users WHERE LOWER(name) LIKE LOWER('%x%')"
   ],
   "mysql": [
-   "SELECT * FROM users WHERE LOWER(name) LIKE LOWER('%x%')"
+   "SELECT * FROM users WHERE LOWER(name) LIKE CAST(LOWER('%x%') AS BINARY)"
   ],
   "asql<-duckdb": [
-   "from users\nwhere name ILIKE '%x%'"
+   "from users\nwhere LOWER(name) LIKE LOWER('%x%')"
   ]
  },
  "starts_with": {
@@ -853,10 +853,110 @@
    "SELECT * FROM users WHERE name LIKE 'J%'"
   ],
   "mysql": [
-   "SELECT * FROM users WHERE name LIKE 'J%'"
+   "SELECT * FROM users WHERE name LIKE CAST('J%' AS BINARY)"
   ],
   "asql<-duckdb": [
    "from users\nwhere name LIKE 'J%'"
+  ]
+ },
+ "starts_with_column": {
+  "duckdb": [
+   "SELECT * FROM users WHERE STRPOS(name, prefix) = 1"
+  ],
+  "postgres": [
+   "SELECT * FROM users WHERE POSITION(prefix IN name) = 1"
+  ],
+  "snowflake": [
+   "SELECT * FROM users WHERE name LIKE REPLACE(REPLACE(REPLACE(prefix, '!', '!!'), '%', '!%'), '_', '!_') || '%' ESCAPE '!'"
+  ],
+  "bigquery": [
+   "SELECT * FROM users WHERE STARTS_WITH(name, prefix)"
+  ],
+  "mysql": [
+   "SELECT * FROM users WHERE LOCATE(CAST(prefix AS BINARY), name) = 1"
+  ],
+  "asql<-duckdb": [
+   "from users\nwhere STR_POSITION(name, prefix) = 1"
+  ]
+ },
+ "not_ends_with_column": {
+  "duckdb": [
+   "SELECT * FROM users WHERE NOT STRPOS(SUBSTRING(email, LENGTH(email) - LENGTH(domain) + 1, LENGTH(domain)), domain) = 1"
+  ],
+  "postgres": [
+   "SELECT * FROM users WHERE NOT POSITION(domain IN SUBSTRING(email FROM LENGTH(email) - LENGTH(domain) + 1 FOR LENGTH(domain))) = 1"
+  ],
+  "snowflake": [
+   "SELECT * FROM users WHERE NOT email LIKE '%' || REPLACE(REPLACE(REPLACE(domain, '!', '!!'), '%', '!%'), '_', '!_') ESCAPE '!'"
+  ],
+  "bigquery": [
+   "SELECT * FROM users WHERE NOT ENDS_WITH(email, domain)"
+  ],
+  "mysql": [
+   "SELECT * FROM users WHERE NOT LOCATE(CAST(domain AS BINARY), SUBSTRING(email, CHAR_LENGTH(email) - CHAR_LENGTH(domain) + 1, CHAR_LENGTH(domain))) = 1"
+  ],
+  "asql<-duckdb": [
+   "from users\nwhere NOT STR_POSITION(SUBSTRING(email, LENGTH(email) - LENGTH(domain) + 1, LENGTH(domain)), domain) = 1"
+  ]
+ },
+ "contains_percent": {
+  "duckdb": [
+   "SELECT * FROM users WHERE name LIKE '%50!%%' ESCAPE '!'"
+  ],
+  "postgres": [
+   "SELECT * FROM users WHERE name LIKE '%50!%%' ESCAPE '!'"
+  ],
+  "snowflake": [
+   "SELECT * FROM users WHERE name LIKE '%50!%%' ESCAPE '!'"
+  ],
+  "bigquery": [
+   "SELECT * FROM users WHERE STRPOS(name, '50%') > 0"
+  ],
+  "mysql": [
+   "SELECT * FROM users WHERE name LIKE CAST('%50!%%' AS BINARY) ESCAPE '!'"
+  ],
+  "asql<-duckdb": [
+   "from users\nwhere name LIKE '%50!%%' ESCAPE '!'"
+  ]
+ },
+ "contains_underscore_and_escape": {
+  "duckdb": [
+   "SELECT * FROM users WHERE name LIKE '%a!_b!!%' ESCAPE '!'"
+  ],
+  "postgres": [
+   "SELECT * FROM users WHERE name LIKE '%a!_b!!%' ESCAPE '!'"
+  ],
+  "snowflake": [
+   "SELECT * FROM users WHERE name LIKE '%a!_b!!%' ESCAPE '!'"
+  ],
+  "bigquery": [
+   "SELECT * FROM users WHERE STRPOS(name, 'a_b!') > 0"
+  ],
+  "mysql": [
+   "SELECT * FROM users WHERE name LIKE CAST('%a!_b!!%' AS BINARY) ESCAPE '!'"
+  ],
+  "asql<-duckdb": [
+   "from users\nwhere name LIKE '%a!_b!!%' ESCAPE '!'"
+  ]
+ },
+ "icontains_column": {
+  "duckdb": [
+   "SELECT * FROM users WHERE STRPOS(LOWER(name), LOWER(LOWER(nick))) > 0"
+  ],
+  "postgres": [
+   "SELECT * FROM users WHERE POSITION(LOWER(LOWER(nick)) IN LOWER(name)) > 0"
+  ],
+  "snowflake": [
+   "SELECT * FROM users WHERE LOWER(name) LIKE '%' || REPLACE(REPLACE(REPLACE(LOWER(LOWER(nick)), '!', '!!'), '%', '!%'), '_', '!_') || '%' ESCAPE '!'"
+  ],
+  "bigquery": [
+   "SELECT * FROM users WHERE STRPOS(LOWER(name), LOWER(LOWER(nick))) > 0"
+  ],
+  "mysql": [
+   "SELECT * FROM users WHERE LOCATE(CAST(LOWER(LOWER(nick)) AS BINARY), LOWER(name)) > 0"
+  ],
+  "asql<-duckdb": [
+   "from users\nwhere STR_POSITION(LOWER(name), LOWER(LOWER(nick))) > 0"
   ]
  },
  "ends_with": {
@@ -873,7 +973,7 @@
    "SELECT * FROM users WHERE name LIKE '%son'"
   ],
   "mysql": [
-   "SELECT * FROM users WHERE name LIKE '%son'"
+   "SELECT * FROM users WHERE name LIKE CAST('%son' AS BINARY)"
   ],
   "asql<-duckdb": [
    "from users\nwhere name LIKE '%son'"
@@ -887,16 +987,76 @@
    "SELECT * FROM users WHERE name ~ '^J.*'"
   ],
   "snowflake": [
-   "SELECT * FROM users WHERE REGEXP_LIKE(name, '^J.*')"
+   "SELECT * FROM users WHERE REGEXP_INSTR(name, '^J.*') > 0"
   ],
   "bigquery": [
    "SELECT * FROM users WHERE REGEXP_CONTAINS(name, '^J.*')"
   ],
   "mysql": [
-   "SELECT * FROM users WHERE REGEXP_LIKE(name, '^J.*')"
+   "SELECT * FROM users WHERE REGEXP_LIKE(name, '^J.*', 'c')"
   ],
   "asql<-duckdb": [
    "from users\nwhere REGEXP_LIKE(name, '^J.*')"
+  ]
+ },
+ "regexp_like_function": {
+  "duckdb": [
+   "SELECT * FROM users WHERE REGEXP_MATCHES(name, '^J')"
+  ],
+  "postgres": [
+   "SELECT * FROM users WHERE name ~ '^J'"
+  ],
+  "snowflake": [
+   "SELECT * FROM users WHERE REGEXP_LIKE(name, '^J')"
+  ],
+  "bigquery": [
+   "SELECT * FROM users WHERE REGEXP_CONTAINS(name, '^J')"
+  ],
+  "mysql": [
+   "SELECT * FROM users WHERE REGEXP_LIKE(name, '^J')"
+  ],
+  "asql<-duckdb": [
+   "from users\nwhere REGEXP_LIKE(name, '^J')"
+  ]
+ },
+ "greatest_and_max": {
+  "duckdb": [
+   "SELECT GREATEST(a, b) AS g, GREATEST(a, b) AS m FROM t"
+  ],
+  "postgres": [
+   "SELECT GREATEST(a, b) AS g, GREATEST(a, b) AS m FROM t"
+  ],
+  "snowflake": [
+   "SELECT GREATEST_IGNORE_NULLS(a, b) AS g, GREATEST_IGNORE_NULLS(a, b) AS m FROM t"
+  ],
+  "bigquery": [
+   "SELECT GREATEST(a, b) AS g, GREATEST(COALESCE(a, b), COALESCE(b, a)) AS m FROM t"
+  ],
+  "mysql": [
+   "SELECT GREATEST(a, b) AS g, GREATEST(COALESCE(a, b), COALESCE(b, a)) AS m FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect GREATEST(a, b) AS g, GREATEST(a, b) AS m"
+  ]
+ },
+ "week_numbers": {
+  "duckdb": [
+   "SELECT EXTRACT(WEEK FROM d) AS w, EXTRACT(WEEK FROM d + 1) AS w2, EXTRACT(WEEK FROM d) AS w3 FROM t"
+  ],
+  "postgres": [
+   "SELECT EXTRACT(WEEK FROM d) AS w, EXTRACT(WEEK FROM d + 1) AS w2, EXTRACT(WEEK FROM d) AS w3 FROM t"
+  ],
+  "snowflake": [
+   "SELECT DATE_PART(WEEK, d) AS w, DATE_PART(WEEKISO, d + 1) AS w2, DATE_PART(WEEKISO, d) AS w3 FROM t"
+  ],
+  "bigquery": [
+   "SELECT EXTRACT(WEEK FROM d) AS w, EXTRACT(ISOWEEK FROM d + 1) AS w2, EXTRACT(ISOWEEK FROM d) AS w3 FROM t"
+  ],
+  "mysql": [
+   "SELECT EXTRACT(WEEK FROM d) AS w, WEEKOFYEAR(d + 1) AS w2, WEEKOFYEAR(d) AS w3 FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect EXTRACT(WEEK FROM d) AS w, EXTRACT(WEEK FROM d + 1) AS w2, EXTRACT(WEEK FROM d) AS w3"
   ]
  },
  "parens_or_and": {
@@ -3493,7 +3653,7 @@
    "SELECT id FROM t WHERE TRIM(REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-'), '-') LIKE '%1%'"
   ],
   "mysql": [
-   "SELECT id FROM t WHERE TRIM(BOTH '-' FROM REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-')) LIKE '%1%'"
+   "SELECT id FROM t WHERE TRIM(BOTH '-' FROM REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-')) LIKE CAST('%1%' AS BINARY)"
   ],
   "asql<-duckdb": [
    "from t\nwhere TRIM(REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-', 'g'), '-') LIKE '%1%'\nselect id"
@@ -3513,7 +3673,7 @@
    "SELECT id FROM t WHERE TRIM(REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-'), '-') LIKE 'a%'"
   ],
   "mysql": [
-   "SELECT id FROM t WHERE TRIM(BOTH '-' FROM REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-')) LIKE 'a%'"
+   "SELECT id FROM t WHERE TRIM(BOTH '-' FROM REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-')) LIKE CAST('a%' AS BINARY)"
   ],
   "asql<-duckdb": [
    "from t\nwhere TRIM(REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-', 'g'), '-') LIKE 'a%'\nselect id"
@@ -3533,7 +3693,7 @@
    "SELECT * FROM t WHERE UPPER(TRIM(REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-'), '-')) LIKE '%Z'"
   ],
   "mysql": [
-   "SELECT * FROM t WHERE UPPER(TRIM(BOTH '-' FROM REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-'))) LIKE '%Z'"
+   "SELECT * FROM t WHERE UPPER(TRIM(BOTH '-' FROM REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-'))) LIKE CAST('%Z' AS BINARY)"
   ],
   "asql<-duckdb": [
    "from t\nwhere UPPER(TRIM(REGEXP_REPLACE(LOWER(name), '[^a-z0-9]+', '-', 'g'), '-')) LIKE '%Z'"
@@ -3541,22 +3701,22 @@
  },
  "days_since_under_contains": {
   "duckdb": [
-   "SELECT * FROM t WHERE DATE_SUB('DAY', d, CURRENT_TIMESTAMP) LIKE '%1%'"
+   "SELECT * FROM t WHERE CAST(DATE_SUB('DAY', d, CURRENT_TIMESTAMP) AS TEXT) LIKE '%1%'"
   ],
   "postgres": [
-   "SELECT * FROM t WHERE CAST(TRUNC(CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(d AS TIMESTAMP)) AS DOUBLE PRECISION) / 86400) AS BIGINT) LIKE '%1%'"
+   "SELECT * FROM t WHERE CAST(CAST(TRUNC(CAST(EXTRACT(epoch FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP) - CAST(d AS TIMESTAMP)) AS DOUBLE PRECISION) / 86400) AS BIGINT) AS TEXT) LIKE '%1%'"
   ],
   "snowflake": [
-   "SELECT * FROM t WHERE TRUNC(DATEDIFF(SECOND, d, CURRENT_TIMESTAMP()) / 86400) LIKE '%1%'"
+   "SELECT * FROM t WHERE CAST(TRUNC(DATEDIFF(SECOND, d, CURRENT_TIMESTAMP()) / 86400) AS VARCHAR) LIKE '%1%'"
   ],
   "bigquery": [
-   "SELECT * FROM t WHERE DIV(TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), CAST(d AS TIMESTAMP), SECOND), 86400) LIKE '%1%'"
+   "SELECT * FROM t WHERE CAST(DIV(TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), CAST(d AS TIMESTAMP), SECOND), 86400) AS STRING) LIKE '%1%'"
   ],
   "mysql": [
-   "SELECT * FROM t WHERE TIMESTAMPDIFF(DAY, d, CURRENT_TIMESTAMP()) LIKE '%1%'"
+   "SELECT * FROM t WHERE CAST(TIMESTAMPDIFF(DAY, d, CURRENT_TIMESTAMP()) AS CHAR) LIKE CAST('%1%' AS BINARY)"
   ],
   "asql<-duckdb": [
-   "from t\nwhere DATE_SUB('DAY', d, CURRENT_TIMESTAMP()) LIKE '%1%'"
+   "from t\nwhere DATE_SUB('DAY', d, CURRENT_TIMESTAMP())::TEXT LIKE '%1%'"
   ]
  },
  "def_call_under_contains": {
@@ -3573,7 +3733,7 @@
    "SELECT id FROM t WHERE (a * 2) LIKE '%1%'"
   ],
   "mysql": [
-   "SELECT id FROM t WHERE (a * 2) LIKE '%1%'"
+   "SELECT id FROM t WHERE (a * 2) LIKE CAST('%1%' AS BINARY)"
   ],
   "asql<-duckdb": [
    "from t\nwhere (a * 2) LIKE '%1%'\nselect id"
@@ -3593,7 +3753,7 @@
    "SELECT * FROM t WHERE (a * 2) LIKE '1%' AND (b * 2) LIKE '%0'"
   ],
   "mysql": [
-   "SELECT * FROM t WHERE (a * 2) LIKE '1%' AND (b * 2) LIKE '%0'"
+   "SELECT * FROM t WHERE (a * 2) LIKE CAST('1%' AS BINARY) AND (b * 2) LIKE CAST('%0' AS BINARY)"
   ],
   "asql<-duckdb": [
    "from t\nwhere (a * 2) LIKE '1%' AND (b * 2) LIKE '%0'"
@@ -4368,7 +4528,7 @@
    "/* header */ SELECT region, SUM(amount) AS total FROM orders /* source */ INNER JOIN customers ON orders.cid = customers.id /* join */ WHERE amount > 10 /* filter */ AND status = 'x' /* two\nlines */ GROUP BY region HAVING SUM(amount) > 5 /* having */ ORDER BY total /* order */ DESC LIMIT 10 /* limit */"
   ],
   "asql<-duckdb": [
-   "-- header\nfrom orders /* source */\n& customers on orders.cid = customers.id /* join */\nwhere amount > 10 AND status = 'x' /* filter */ /* two\nlines */\ngroup by region\nhaving total > 5 /* having */\nselect region, SUM(amount) AS total\norder by -total /* order */\nlimit 10 /* limit */"
+   "/* header */\nfrom orders /* source */\n& customers on orders.cid = customers.id /* join */\nwhere amount > 10 AND status = 'x' /* filter */ /* two\nlines */\ngroup by region\nhaving total > 5 /* having */\nselect region, SUM(amount) AS total\norder by -total /* order */\nlimit 10 /* limit */"
   ]
  },
  "per_after_join": {
@@ -5522,7 +5682,7 @@
    "/* ASQL queries read top-to-bottom like a pipeline */ /* Each line transforms the data from the previous step */ SELECT region, SUM(amount) AS sum_amount, COUNT(*) AS order_count, AVG(amount) AS avg_amount FROM orders /* Start with a table (not SELECT) */ WHERE status = 'completed' AND amount > 100 /* AND combines conditions */ AND NOT customer_id IS NULL /* NULL checking */ AND created_at >= /* @ prefix for date literals */ DATE('2024-01-01') AND created_at < /* Natural relative dates */ CURRENT_TIMESTAMP() - INTERVAL '30' DAY GROUP BY region ORDER BY sum_amount /* - prefix for descending */ DESC LIMIT 10 /* Top 10 regions */"
   ],
   "asql<-duckdb": [
-   "-- ASQL queries read top-to-bottom like a pipeline\n-- Each line transforms the data from the previous step\nfrom orders /* Start with a table (not SELECT) */\nwhere status = 'completed' AND amount > 100 AND NOT customer_id IS NULL AND created_at >= '2024-01-01'::DATE AND created_at < CURRENT_TIMESTAMP() - INTERVAL '30' DAY /* AND combines conditions */ /* NULL checking */ /* @ prefix for date literals */ /* Natural relative dates */\ngroup by region\nselect region,\n    SUM(amount) AS sum_amount,\n    # AS order_count,\n    AVG(amount) AS avg_amount\norder by -sum_amount /* - prefix for descending */\nlimit 10 /* Top 10 regions */"
+   "/* ASQL queries read top-to-bottom like a pipeline */ /* Each line transforms the data from the previous step */\nfrom orders /* Start with a table (not SELECT) */\nwhere status = 'completed' AND amount > 100 AND NOT customer_id IS NULL AND created_at >= '2024-01-01'::DATE AND created_at < CURRENT_TIMESTAMP() - INTERVAL '30' DAY /* AND combines conditions */ /* NULL checking */ /* @ prefix for date literals */ /* Natural relative dates */\ngroup by region\nselect region,\n    SUM(amount) AS sum_amount,\n    # AS order_count,\n    AVG(amount) AS avg_amount\norder by -sum_amount /* - prefix for descending */\nlimit 10 /* Top 10 regions */"
   ]
  },
  "playground:pipe:Join with Aggregation": {
@@ -5542,7 +5702,7 @@
    "/* Join customers with their orders */ /* Use & for INNER JOIN (both sides must match) */ SELECT customers.id, customers.country, SUM(orders.total) AS lifetime_value, COUNT(*) AS total_orders, MAX(orders.created_at) AS last_order_date FROM customers INNER JOIN orders ON customers.id = orders.customer_id WHERE customers.signup_date >= DATE('2023-01-01') AND customers.is_active = TRUE GROUP BY customers.id, customers.country ORDER BY lifetime_value DESC LIMIT 50"
   ],
   "asql<-duckdb": [
-   "-- Join customers with their orders\n-- Use & for INNER JOIN (both sides must match)\nfrom customers\n& orders on customers.id = orders.customer_id\nwhere customers.signup_date >= '2023-01-01'::DATE AND customers.is_active = TRUE\ngroup by customers.id, customers.country\nselect customers.id,\n    customers.country,\n    SUM(orders.total) AS lifetime_value,\n    # AS total_orders,\n    MAX(orders.created_at) AS last_order_date\norder by -lifetime_value\nlimit 50"
+   "/* Join customers with their orders */ /* Use & for INNER JOIN (both sides must match) */\nfrom customers\n& orders on customers.id = orders.customer_id\nwhere customers.signup_date >= '2023-01-01'::DATE AND customers.is_active = TRUE\ngroup by customers.id, customers.country\nselect customers.id,\n    customers.country,\n    SUM(orders.total) AS lifetime_value,\n    # AS total_orders,\n    MAX(orders.created_at) AS last_order_date\norder by -lifetime_value\nlimit 50"
   ]
  },
  "playground:pipe:Left Join Query": {
@@ -5562,7 +5722,7 @@
    "/* &? for LEFT JOIN (right side may be NULL) */ /* The ? marks the optional/nullable side */ SELECT leads.source, SUM(deals.amount) AS revenue, COUNT(*) AS total_leads FROM leads LEFT JOIN opportunities ON leads.id = opportunities.lead_id LEFT JOIN deals ON opportunities.id = deals.opportunity_id WHERE leads.source = 'website' AND leads.created_at >= DATE('2024-01-01') GROUP BY leads.source ORDER BY revenue DESC"
   ],
   "asql<-duckdb": [
-   "-- &? for LEFT JOIN (right side may be NULL)\n-- The ? marks the optional/nullable side\nfrom leads\n&? opportunities on leads.id = opportunities.lead_id\n&? deals on opportunities.id = deals.opportunity_id\nwhere leads.source = 'website' AND leads.created_at >= '2024-01-01'::DATE\ngroup by leads.source\nselect leads.source, SUM(deals.amount) AS revenue, # AS total_leads\norder by -revenue"
+   "/* &? for LEFT JOIN (right side may be NULL) */ /* The ? marks the optional/nullable side */\nfrom leads\n&? opportunities on leads.id = opportunities.lead_id\n&? deals on opportunities.id = deals.opportunity_id\nwhere leads.source = 'website' AND leads.created_at >= '2024-01-01'::DATE\ngroup by leads.source\nselect leads.source, SUM(deals.amount) AS revenue, # AS total_leads\norder by -revenue"
   ]
  },
  "playground:pipe:String & Date Filtering": {
@@ -5579,10 +5739,10 @@
    "/* Filtering patterns beyond basic comparisons */ SELECT * FROM users WHERE status = 'active' OR status = 'pending' /* OR for alternatives */ AND email LIKE '%@gmail.com%' AND name LIKE 'J%' AND age BETWEEN 18 AND 65 /* BETWEEN for ranges */ AND country IN ('US', 'UK', 'CA') /* IN for multiple values */ AND created_at >= /* @ prefix for dates */ DATE('2023-01-01') AND last_login >= /* Natural language dates */ CURRENT_TIMESTAMP() - INTERVAL '7' DAY ORDER BY created_at LIMIT 100"
   ],
   "mysql": [
-   "/* Filtering patterns beyond basic comparisons */ SELECT * FROM users WHERE status = 'active' OR status = 'pending' /* OR for alternatives */ AND email LIKE '%@gmail.com%' AND name LIKE 'J%' AND age BETWEEN 18 AND 65 /* BETWEEN for ranges */ AND country IN ('US', 'UK', 'CA') /* IN for multiple values */ AND created_at >= /* @ prefix for dates */ DATE('2023-01-01') AND last_login >= /* Natural language dates */ CURRENT_TIMESTAMP() - INTERVAL '7' DAY ORDER BY created_at LIMIT 100"
+   "/* Filtering patterns beyond basic comparisons */ SELECT * FROM users WHERE status = 'active' OR status = 'pending' /* OR for alternatives */ AND email LIKE CAST('%@gmail.com%' AS BINARY) AND name LIKE CAST('J%' AS BINARY) AND age BETWEEN 18 AND 65 /* BETWEEN for ranges */ AND country IN ('US', 'UK', 'CA') /* IN for multiple values */ AND created_at >= /* @ prefix for dates */ DATE('2023-01-01') AND last_login >= /* Natural language dates */ CURRENT_TIMESTAMP() - INTERVAL '7' DAY ORDER BY created_at LIMIT 100"
   ],
   "asql<-duckdb": [
-   "-- Filtering patterns beyond basic comparisons\nfrom users\nwhere status = 'active' OR status = 'pending' AND email LIKE '%@gmail.com%' AND name LIKE 'J%' AND age BETWEEN 18 AND 65 AND country IN ('US', 'UK', 'CA') AND created_at >= '2023-01-01'::DATE AND last_login >= CURRENT_TIMESTAMP() - INTERVAL '7' DAY /* OR for alternatives */ /* BETWEEN for ranges */ /* IN for multiple values */ /* @ prefix for dates */ /* Natural language dates */\norder by created_at\nlimit 100"
+   "/* Filtering patterns beyond basic comparisons */\nfrom users\nwhere status = 'active' OR status = 'pending' AND email LIKE '%@gmail.com%' AND name LIKE 'J%' AND age BETWEEN 18 AND 65 AND country IN ('US', 'UK', 'CA') AND created_at >= '2023-01-01'::DATE AND last_login >= CURRENT_TIMESTAMP() - INTERVAL '7' DAY /* OR for alternatives */ /* BETWEEN for ranges */ /* IN for multiple values */ /* @ prefix for dates */ /* Natural language dates */\norder by created_at\nlimit 100"
   ]
  },
  "playground:pipe:Date Grouping": {
@@ -5602,7 +5762,7 @@
    "/* Group by time periods for time-series analysis */ /* month() truncates to month start */ SELECT STR_TO_DATE(CONCAT(YEAR(transaction_date), ' ', MONTH(transaction_date), ' 1'), '%Y %c %e') AS month_transaction_date, region, SUM(amount) AS sum_amount, COUNT(*) AS transaction_count, AVG(amount) AS avg_amount FROM transactions WHERE status = 'completed' AND transaction_date >= DATE('2024-01-01') GROUP BY STR_TO_DATE(CONCAT(YEAR(transaction_date), ' ', MONTH(transaction_date), ' 1'), '%Y %c %e'), region ORDER BY month_transaction_date, sum_amount DESC"
   ],
   "asql<-duckdb": [
-   "-- Group by time periods for time-series analysis\n-- month() truncates to month start\nfrom transactions\nwhere status = 'completed' AND transaction_date >= '2024-01-01'::DATE\ngroup by month(transaction_date), region\nselect month(transaction_date) AS month_transaction_date,\n    region,\n    SUM(amount) AS sum_amount,\n    # AS transaction_count,\n    AVG(amount) AS avg_amount\norder by month_transaction_date, -sum_amount"
+   "/* Group by time periods for time-series analysis */ /* month() truncates to month start */\nfrom transactions\nwhere status = 'completed' AND transaction_date >= '2024-01-01'::DATE\ngroup by month(transaction_date), region\nselect month(transaction_date) AS month_transaction_date,\n    region,\n    SUM(amount) AS sum_amount,\n    # AS transaction_count,\n    AVG(amount) AS avg_amount\norder by month_transaction_date, -sum_amount"
   ]
  },
  "playground:pipe:CTEs with stash as": {
@@ -5642,7 +5802,7 @@
    "/* Chain multiple joins together */ /* Each join builds on the previous result */ SELECT customers.id, customers.name, SUM(order_items.quantity * order_items.price) AS total_spent, COUNT(products) AS products_purchased FROM customers INNER JOIN orders ON customers.id = orders.customer_id INNER JOIN order_items ON orders.id = order_items.order_id INNER JOIN products ON order_items.product_id = products.id WHERE orders.status = 'completed' AND orders.created_at >= DATE('2024-01-01') GROUP BY customers.id, customers.name ORDER BY total_spent DESC LIMIT 25"
   ],
   "asql<-duckdb": [
-   "-- Chain multiple joins together\n-- Each join builds on the previous result\nfrom customers\n& orders on customers.id = orders.customer_id\n& order_items on orders.id = order_items.order_id\n& products on order_items.product_id = products.id\nwhere orders.status = 'completed' AND orders.created_at >= '2024-01-01'::DATE\ngroup by customers.id, customers.name\nselect customers.id,\n    customers.name,\n    SUM(order_items.quantity * order_items.price) AS total_spent,\n    COUNT(products) AS products_purchased\norder by -total_spent\nlimit 25"
+   "/* Chain multiple joins together */ /* Each join builds on the previous result */\nfrom customers\n& orders on customers.id = orders.customer_id\n& order_items on orders.id = order_items.order_id\n& products on order_items.product_id = products.id\nwhere orders.status = 'completed' AND orders.created_at >= '2024-01-01'::DATE\ngroup by customers.id, customers.name\nselect customers.id,\n    customers.name,\n    SUM(order_items.quantity * order_items.price) AS total_spent,\n    COUNT(products) AS products_purchased\norder by -total_spent\nlimit 25"
   ]
  },
  "playground:pipe:Coalesce for NULLs": {
@@ -5662,87 +5822,87 @@
    "/* ?? is the null coalesce operator (preferred over COALESCE()) */ /* Returns first non-null value */ SELECT COALESCE(name, 'Unknown') AS display_name, COALESCE(email, 'no-email@example.com') AS email, COALESCE(phone, 'N/A') AS phone FROM users"
   ],
   "asql<-duckdb": [
-   "-- ?? is the null coalesce operator (preferred over COALESCE())\n-- Returns first non-null value\nfrom users\nselect name ?? 'Unknown' AS display_name, email ?? 'no-email@example.com' AS email, phone ?? 'N/A' AS phone"
+   "/* ?? is the null coalesce operator (preferred over COALESCE()) */ /* Returns first non-null value */\nfrom users\nselect name ?? 'Unknown' AS display_name, email ?? 'no-email@example.com' AS email, phone ?? 'N/A' AS phone"
   ]
  },
  "playground:cohort:User Retention Cohort": {
   "duckdb": [
-   "/* Cohort analysis: track users over time since they signed up */ /* Alias reuse lets you reference 'cohort' in the same GROUP BY */ SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, DATE_DIFF('MONTH', CAST(users.signup_date AS DATE), CAST(events.event_date AS DATE)) + CASE WHEN DAY(CAST(events.event_date AS DATE)) = DAY(LAST_DAY(CAST(events.event_date AS DATE))) AND DAY(CAST(users.signup_date AS DATE)) = DAY(LAST_DAY(CAST(users.signup_date AS DATE))) THEN 0 ELSE (DAY(CAST(events.event_date AS DATE)) - DAY(CAST(users.signup_date AS DATE))) / 31.0 END AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id /* Join to get signup_date */ GROUP BY cohort, period ORDER BY cohort NULLS FIRST, period NULLS FIRST"
+   "/* Cohort analysis: track users over time since they signed up */ /* Alias reuse lets you reference 'cohort' in the same GROUP BY */ SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, (DATE_DIFF('MONTH', users.signup_date, events.event_date) - CASE WHEN events.event_date > users.signup_date AND DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(events.event_date AS TIMESTAMP)), CAST(events.event_date AS TIMESTAMP)) < DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(users.signup_date AS TIMESTAMP)), CAST(users.signup_date AS TIMESTAMP)) THEN 1 WHEN events.event_date < users.signup_date AND DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(events.event_date AS TIMESTAMP)), CAST(events.event_date AS TIMESTAMP)) > DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(users.signup_date AS TIMESTAMP)), CAST(users.signup_date AS TIMESTAMP)) THEN -1 ELSE 0 END) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id /* Join to get signup_date */ GROUP BY cohort, period ORDER BY cohort NULLS FIRST, period NULLS FIRST"
   ],
   "postgres": [
-   "/* Cohort analysis: track users over time since they signed up */ /* Alias reuse lets you reference 'cohort' in the same GROUP BY */ SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id /* Join to get signup_date */ GROUP BY cohort, period ORDER BY cohort NULLS FIRST, period NULLS FIRST"
+   "/* Cohort analysis: track users over time since they signed up */ /* Alias reuse lets you reference 'cohort' in the same GROUP BY */ SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, CAST(EXTRACT(year FROM AGE(CAST(events.event_date AS TIMESTAMP), CAST(users.signup_date AS TIMESTAMP))) * 12 + EXTRACT(month FROM AGE(CAST(events.event_date AS TIMESTAMP), CAST(users.signup_date AS TIMESTAMP))) AS BIGINT) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id /* Join to get signup_date */ GROUP BY cohort, period ORDER BY cohort NULLS FIRST, period NULLS FIRST"
   ],
   "snowflake": [
-   "/* Cohort analysis: track users over time since they signed up */ /* Alias reuse lets you reference 'cohort' in the same GROUP BY */ SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id /* Join to get signup_date */ GROUP BY cohort, period ORDER BY cohort NULLS FIRST, period NULLS FIRST"
+   "/* Cohort analysis: track users over time since they signed up */ /* Alias reuse lets you reference 'cohort' in the same GROUP BY */ SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, (DATEDIFF(MONTH, users.signup_date, events.event_date) - CASE WHEN events.event_date > users.signup_date AND DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', events.event_date), events.event_date) < DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', users.signup_date), users.signup_date) THEN 1 WHEN events.event_date < users.signup_date AND DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', events.event_date), events.event_date) > DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', users.signup_date), users.signup_date) THEN -1 ELSE 0 END) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id /* Join to get signup_date */ GROUP BY cohort, period ORDER BY cohort NULLS FIRST, period NULLS FIRST"
   ],
   "bigquery": [
-   "/* Cohort analysis: track users over time since they signed up */ /* Alias reuse lets you reference 'cohort' in the same GROUP BY */ SELECT DATE_TRUNC(users.signup_date, MONTH) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id /* Join to get signup_date */ GROUP BY cohort, period ORDER BY cohort, period"
+   "/* Cohort analysis: track users over time since they signed up */ /* Alias reuse lets you reference 'cohort' in the same GROUP BY */ SELECT DATE_TRUNC(users.signup_date, MONTH) AS cohort, (DATETIME_DIFF(CAST(events.event_date AS DATETIME), CAST(users.signup_date AS DATETIME), MONTH) - CASE WHEN CAST(events.event_date AS DATETIME) > CAST(users.signup_date AS DATETIME) AND DATETIME_DIFF(CAST(events.event_date AS DATETIME), DATETIME_TRUNC(CAST(events.event_date AS DATETIME), MONTH), MICROSECOND) < DATETIME_DIFF(CAST(users.signup_date AS DATETIME), DATETIME_TRUNC(CAST(users.signup_date AS DATETIME), MONTH), MICROSECOND) THEN 1 WHEN CAST(events.event_date AS DATETIME) < CAST(users.signup_date AS DATETIME) AND DATETIME_DIFF(CAST(events.event_date AS DATETIME), DATETIME_TRUNC(CAST(events.event_date AS DATETIME), MONTH), MICROSECOND) > DATETIME_DIFF(CAST(users.signup_date AS DATETIME), DATETIME_TRUNC(CAST(users.signup_date AS DATETIME), MONTH), MICROSECOND) THEN -1 ELSE 0 END) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id /* Join to get signup_date */ GROUP BY cohort, period ORDER BY cohort, period"
   ],
   "mysql": [
-   "/* Cohort analysis: track users over time since they signed up */ /* Alias reuse lets you reference 'cohort' in the same GROUP BY */ SELECT STR_TO_DATE(CONCAT(YEAR(users.signup_date), ' ', MONTH(users.signup_date), ' 1'), '%Y %c %e') AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id /* Join to get signup_date */ GROUP BY cohort, period ORDER BY cohort, period"
+   "/* Cohort analysis: track users over time since they signed up */ /* Alias reuse lets you reference 'cohort' in the same GROUP BY */ SELECT STR_TO_DATE(CONCAT(YEAR(users.signup_date), ' ', MONTH(users.signup_date), ' 1'), '%Y %c %e') AS cohort, TIMESTAMPDIFF(MONTH, users.signup_date, events.event_date) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id /* Join to get signup_date */ GROUP BY cohort, period ORDER BY cohort, period"
   ],
   "asql<-duckdb": [
-   "-- Cohort analysis: track users over time since they signed up\n-- Alias reuse lets you reference 'cohort' in the same GROUP BY\nfrom events\n& users on events.user_id = users.id /* Join to get signup_date */\ngroup by cohort, period\nselect month(users.signup_date) AS cohort, DATEDIFF(month(events.event_date::DATE), month(users.signup_date::DATE), MONTH) + CASE WHEN EXTRACT(DAY FROM events.event_date::DATE) = EXTRACT(DAY FROM LAST_DAY(events.event_date::DATE)) AND EXTRACT(DAY FROM users.signup_date::DATE) = EXTRACT(DAY FROM LAST_DAY(users.signup_date::DATE)) THEN 0 ELSE (EXTRACT(DAY FROM events.event_date::DATE) - EXTRACT(DAY FROM users.signup_date::DATE)) / 31.0 END AS period, COUNT(DISTINCT user_id) AS active\norder by cohort, period"
+   "/* Cohort analysis: track users over time since they signed up */ /* Alias reuse lets you reference 'cohort' in the same GROUP BY */\nfrom events\n& users on events.user_id = users.id /* Join to get signup_date */\ngroup by cohort, period\nselect month(users.signup_date) AS cohort, (DATEDIFF(month(events.event_date), month(users.signup_date), MONTH) - CASE WHEN events.event_date > users.signup_date AND DATEDIFF(events.event_date::TIMESTAMPNTZ, month(events.event_date::TIMESTAMPNTZ), MICROSECOND) < DATEDIFF(users.signup_date::TIMESTAMPNTZ, month(users.signup_date::TIMESTAMPNTZ), MICROSECOND) THEN 1 WHEN events.event_date < users.signup_date AND DATEDIFF(events.event_date::TIMESTAMPNTZ, month(events.event_date::TIMESTAMPNTZ), MICROSECOND) > DATEDIFF(users.signup_date::TIMESTAMPNTZ, month(users.signup_date::TIMESTAMPNTZ), MICROSECOND) THEN -1 ELSE 0 END) AS period, COUNT(DISTINCT user_id) AS active\norder by cohort, period"
   ]
  },
  "playground:cohort:Revenue Cohort with Running Total": {
   "duckdb": [
-   "WITH __tmp1 AS (/* Revenue cohort with cumulative calculation */ SELECT DATE_TRUNC('MONTH', customers.first_order_date) AS cohort, DATE_DIFF('MONTH', CAST(customers.first_order_date AS DATE), CAST(orders.order_date AS DATE)) + CASE WHEN DAY(CAST(orders.order_date AS DATE)) = DAY(LAST_DAY(CAST(orders.order_date AS DATE))) AND DAY(CAST(customers.first_order_date AS DATE)) = DAY(LAST_DAY(CAST(customers.first_order_date AS DATE))) THEN 0 ELSE (DAY(CAST(orders.order_date AS DATE)) - DAY(CAST(customers.first_order_date AS DATE))) / 31.0 END AS period, SUM(total) AS revenue, COUNT(DISTINCT customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period) SELECT *, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_rev FROM __tmp1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
+   "WITH __tmp1 AS (/* Revenue cohort with cumulative calculation */ SELECT DATE_TRUNC('MONTH', customers.first_order_date) AS cohort, (DATE_DIFF('MONTH', customers.first_order_date, orders.order_date) - CASE WHEN orders.order_date > customers.first_order_date AND DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(orders.order_date AS TIMESTAMP)), CAST(orders.order_date AS TIMESTAMP)) < DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(customers.first_order_date AS TIMESTAMP)), CAST(customers.first_order_date AS TIMESTAMP)) THEN 1 WHEN orders.order_date < customers.first_order_date AND DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(orders.order_date AS TIMESTAMP)), CAST(orders.order_date AS TIMESTAMP)) > DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(customers.first_order_date AS TIMESTAMP)), CAST(customers.first_order_date AS TIMESTAMP)) THEN -1 ELSE 0 END) AS period, SUM(total) AS revenue, COUNT(DISTINCT customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period) SELECT *, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_rev FROM __tmp1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
   ],
   "postgres": [
-   "WITH __tmp1 AS (/* Revenue cohort with cumulative calculation */ SELECT DATE_TRUNC('MONTH', customers.first_order_date) AS cohort, MONTHS_BETWEEN(orders.order_date, customers.first_order_date) AS period, SUM(total) AS revenue, COUNT(DISTINCT customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period) SELECT *, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_rev FROM __tmp1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
+   "WITH __tmp1 AS (/* Revenue cohort with cumulative calculation */ SELECT DATE_TRUNC('MONTH', customers.first_order_date) AS cohort, CAST(EXTRACT(year FROM AGE(CAST(orders.order_date AS TIMESTAMP), CAST(customers.first_order_date AS TIMESTAMP))) * 12 + EXTRACT(month FROM AGE(CAST(orders.order_date AS TIMESTAMP), CAST(customers.first_order_date AS TIMESTAMP))) AS BIGINT) AS period, SUM(total) AS revenue, COUNT(DISTINCT customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period) SELECT *, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_rev FROM __tmp1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
   ],
   "snowflake": [
-   "WITH __tmp1 AS (/* Revenue cohort with cumulative calculation */ SELECT DATE_TRUNC('MONTH', customers.first_order_date) AS cohort, MONTHS_BETWEEN(orders.order_date, customers.first_order_date) AS period, SUM(total) AS revenue, COUNT(DISTINCT customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period) SELECT *, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_rev FROM __tmp1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
+   "WITH __tmp1 AS (/* Revenue cohort with cumulative calculation */ SELECT DATE_TRUNC('MONTH', customers.first_order_date) AS cohort, (DATEDIFF(MONTH, customers.first_order_date, orders.order_date) - CASE WHEN orders.order_date > customers.first_order_date AND DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', orders.order_date), orders.order_date) < DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', customers.first_order_date), customers.first_order_date) THEN 1 WHEN orders.order_date < customers.first_order_date AND DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', orders.order_date), orders.order_date) > DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', customers.first_order_date), customers.first_order_date) THEN -1 ELSE 0 END) AS period, SUM(total) AS revenue, COUNT(DISTINCT customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period) SELECT *, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_rev FROM __tmp1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (/* Revenue cohort with cumulative calculation */ SELECT DATE_TRUNC(customers.first_order_date, MONTH) AS cohort, MONTHS_BETWEEN(orders.order_date, customers.first_order_date) AS period, SUM(total) AS revenue, COUNT(DISTINCT customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period) SELECT *, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY period ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_rev FROM __tmp1 ORDER BY cohort, period"
+   "WITH __tmp1 AS (/* Revenue cohort with cumulative calculation */ SELECT DATE_TRUNC(customers.first_order_date, MONTH) AS cohort, (DATETIME_DIFF(CAST(orders.order_date AS DATETIME), CAST(customers.first_order_date AS DATETIME), MONTH) - CASE WHEN CAST(orders.order_date AS DATETIME) > CAST(customers.first_order_date AS DATETIME) AND DATETIME_DIFF(CAST(orders.order_date AS DATETIME), DATETIME_TRUNC(CAST(orders.order_date AS DATETIME), MONTH), MICROSECOND) < DATETIME_DIFF(CAST(customers.first_order_date AS DATETIME), DATETIME_TRUNC(CAST(customers.first_order_date AS DATETIME), MONTH), MICROSECOND) THEN 1 WHEN CAST(orders.order_date AS DATETIME) < CAST(customers.first_order_date AS DATETIME) AND DATETIME_DIFF(CAST(orders.order_date AS DATETIME), DATETIME_TRUNC(CAST(orders.order_date AS DATETIME), MONTH), MICROSECOND) > DATETIME_DIFF(CAST(customers.first_order_date AS DATETIME), DATETIME_TRUNC(CAST(customers.first_order_date AS DATETIME), MONTH), MICROSECOND) THEN -1 ELSE 0 END) AS period, SUM(total) AS revenue, COUNT(DISTINCT customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period) SELECT *, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY period ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_rev FROM __tmp1 ORDER BY cohort, period"
   ],
   "mysql": [
-   "WITH __tmp1 AS (/* Revenue cohort with cumulative calculation */ SELECT STR_TO_DATE(CONCAT(YEAR(customers.first_order_date), ' ', MONTH(customers.first_order_date), ' 1'), '%Y %c %e') AS cohort, MONTHS_BETWEEN(orders.order_date, customers.first_order_date) AS period, SUM(total) AS revenue, COUNT(DISTINCT customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period) SELECT *, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY period ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_rev FROM __tmp1 ORDER BY cohort, period"
+   "WITH __tmp1 AS (/* Revenue cohort with cumulative calculation */ SELECT STR_TO_DATE(CONCAT(YEAR(customers.first_order_date), ' ', MONTH(customers.first_order_date), ' 1'), '%Y %c %e') AS cohort, TIMESTAMPDIFF(MONTH, customers.first_order_date, orders.order_date) AS period, SUM(total) AS revenue, COUNT(DISTINCT customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period) SELECT *, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY period ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_rev FROM __tmp1 ORDER BY cohort, period"
   ],
   "asql<-duckdb": [
-   "from orders\n& customers on orders.customer_id = customers.id\ngroup by cohort, period\nselect month(customers.first_order_date) AS cohort,\n    DATEDIFF(month(orders.order_date::DATE), month(customers.first_order_date::DATE), MONTH) + CASE WHEN EXTRACT(DAY FROM orders.order_date::DATE) = EXTRACT(DAY FROM LAST_DAY(orders.order_date::DATE)) AND EXTRACT(DAY FROM customers.first_order_date::DATE) = EXTRACT(DAY FROM LAST_DAY(customers.first_order_date::DATE)) THEN 0 ELSE (EXTRACT(DAY FROM orders.order_date::DATE) - EXTRACT(DAY FROM customers.first_order_date::DATE)) / 31.0 END AS period,\n    SUM(total) AS revenue,\n    COUNT(DISTINCT customer_id) AS customers stash as __tmp1\n\nfrom __tmp1\nselect *, SUM(revenue) OVER (PARTITION BY cohort ORDER BY period ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) ?? 0 AS cumulative_rev\norder by cohort, period"
+   "from orders\n& customers on orders.customer_id = customers.id\ngroup by cohort, period\nselect month(customers.first_order_date) AS cohort,\n    (DATEDIFF(month(orders.order_date), month(customers.first_order_date), MONTH) - CASE WHEN orders.order_date > customers.first_order_date AND DATEDIFF(orders.order_date::TIMESTAMPNTZ, month(orders.order_date::TIMESTAMPNTZ), MICROSECOND) < DATEDIFF(customers.first_order_date::TIMESTAMPNTZ, month(customers.first_order_date::TIMESTAMPNTZ), MICROSECOND) THEN 1 WHEN orders.order_date < customers.first_order_date AND DATEDIFF(orders.order_date::TIMESTAMPNTZ, month(orders.order_date::TIMESTAMPNTZ), MICROSECOND) > DATEDIFF(customers.first_order_date::TIMESTAMPNTZ, month(customers.first_order_date::TIMESTAMPNTZ), MICROSECOND) THEN -1 ELSE 0 END) AS period,\n    SUM(total) AS revenue,\n    COUNT(DISTINCT customer_id) AS customers stash as __tmp1\n\nfrom __tmp1\nselect *, SUM(revenue) OVER (PARTITION BY cohort ORDER BY period ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) ?? 0 AS cumulative_rev\norder by cohort, period"
   ]
  },
  "playground:cohort:Retention with Period Filter": {
   "duckdb": [
-   "WITH __tmp1 AS (/* Retention analysis filtered to first year */ SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, DATE_DIFF('MONTH', CAST(users.signup_date AS DATE), CAST(events.event_date AS DATE)) + CASE WHEN DAY(CAST(events.event_date AS DATE)) = DAY(LAST_DAY(CAST(events.event_date AS DATE))) AND DAY(CAST(users.signup_date AS DATE)) = DAY(LAST_DAY(CAST(users.signup_date AS DATE))) THEN 0 ELSE (DAY(CAST(events.event_date AS DATE)) - DAY(CAST(users.signup_date AS DATE))) / 31.0 END AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period) SELECT * FROM __tmp1 WHERE period BETWEEN 0 AND 12 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
+   "WITH __tmp1 AS (/* Retention analysis filtered to first year */ SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, (DATE_DIFF('MONTH', users.signup_date, events.event_date) - CASE WHEN events.event_date > users.signup_date AND DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(events.event_date AS TIMESTAMP)), CAST(events.event_date AS TIMESTAMP)) < DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(users.signup_date AS TIMESTAMP)), CAST(users.signup_date AS TIMESTAMP)) THEN 1 WHEN events.event_date < users.signup_date AND DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(events.event_date AS TIMESTAMP)), CAST(events.event_date AS TIMESTAMP)) > DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(users.signup_date AS TIMESTAMP)), CAST(users.signup_date AS TIMESTAMP)) THEN -1 ELSE 0 END) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period) SELECT * FROM __tmp1 WHERE period BETWEEN 0 AND 12 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
   ],
   "postgres": [
-   "WITH __tmp1 AS (/* Retention analysis filtered to first year */ SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period) SELECT * FROM __tmp1 WHERE period BETWEEN 0 AND 12 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
+   "WITH __tmp1 AS (/* Retention analysis filtered to first year */ SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, CAST(EXTRACT(year FROM AGE(CAST(events.event_date AS TIMESTAMP), CAST(users.signup_date AS TIMESTAMP))) * 12 + EXTRACT(month FROM AGE(CAST(events.event_date AS TIMESTAMP), CAST(users.signup_date AS TIMESTAMP))) AS BIGINT) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period) SELECT * FROM __tmp1 WHERE period BETWEEN 0 AND 12 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
   ],
   "snowflake": [
-   "WITH __tmp1 AS (/* Retention analysis filtered to first year */ SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period) SELECT * FROM __tmp1 WHERE period BETWEEN 0 AND 12 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
+   "WITH __tmp1 AS (/* Retention analysis filtered to first year */ SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, (DATEDIFF(MONTH, users.signup_date, events.event_date) - CASE WHEN events.event_date > users.signup_date AND DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', events.event_date), events.event_date) < DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', users.signup_date), users.signup_date) THEN 1 WHEN events.event_date < users.signup_date AND DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', events.event_date), events.event_date) > DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', users.signup_date), users.signup_date) THEN -1 ELSE 0 END) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period) SELECT * FROM __tmp1 WHERE period BETWEEN 0 AND 12 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (/* Retention analysis filtered to first year */ SELECT DATE_TRUNC(users.signup_date, MONTH) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period) SELECT * FROM __tmp1 WHERE period BETWEEN 0 AND 12 ORDER BY cohort, period"
+   "WITH __tmp1 AS (/* Retention analysis filtered to first year */ SELECT DATE_TRUNC(users.signup_date, MONTH) AS cohort, (DATETIME_DIFF(CAST(events.event_date AS DATETIME), CAST(users.signup_date AS DATETIME), MONTH) - CASE WHEN CAST(events.event_date AS DATETIME) > CAST(users.signup_date AS DATETIME) AND DATETIME_DIFF(CAST(events.event_date AS DATETIME), DATETIME_TRUNC(CAST(events.event_date AS DATETIME), MONTH), MICROSECOND) < DATETIME_DIFF(CAST(users.signup_date AS DATETIME), DATETIME_TRUNC(CAST(users.signup_date AS DATETIME), MONTH), MICROSECOND) THEN 1 WHEN CAST(events.event_date AS DATETIME) < CAST(users.signup_date AS DATETIME) AND DATETIME_DIFF(CAST(events.event_date AS DATETIME), DATETIME_TRUNC(CAST(events.event_date AS DATETIME), MONTH), MICROSECOND) > DATETIME_DIFF(CAST(users.signup_date AS DATETIME), DATETIME_TRUNC(CAST(users.signup_date AS DATETIME), MONTH), MICROSECOND) THEN -1 ELSE 0 END) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period) SELECT * FROM __tmp1 WHERE period BETWEEN 0 AND 12 ORDER BY cohort, period"
   ],
   "mysql": [
-   "WITH __tmp1 AS (/* Retention analysis filtered to first year */ SELECT STR_TO_DATE(CONCAT(YEAR(users.signup_date), ' ', MONTH(users.signup_date), ' 1'), '%Y %c %e') AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period) SELECT * FROM __tmp1 WHERE period BETWEEN 0 AND 12 ORDER BY cohort, period"
+   "WITH __tmp1 AS (/* Retention analysis filtered to first year */ SELECT STR_TO_DATE(CONCAT(YEAR(users.signup_date), ' ', MONTH(users.signup_date), ' 1'), '%Y %c %e') AS cohort, TIMESTAMPDIFF(MONTH, users.signup_date, events.event_date) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period) SELECT * FROM __tmp1 WHERE period BETWEEN 0 AND 12 ORDER BY cohort, period"
   ],
   "asql<-duckdb": [
-   "from events\n& users on events.user_id = users.id\ngroup by cohort, period\nselect month(users.signup_date) AS cohort, DATEDIFF(month(events.event_date::DATE), month(users.signup_date::DATE), MONTH) + CASE WHEN EXTRACT(DAY FROM events.event_date::DATE) = EXTRACT(DAY FROM LAST_DAY(events.event_date::DATE)) AND EXTRACT(DAY FROM users.signup_date::DATE) = EXTRACT(DAY FROM LAST_DAY(users.signup_date::DATE)) THEN 0 ELSE (EXTRACT(DAY FROM events.event_date::DATE) - EXTRACT(DAY FROM users.signup_date::DATE)) / 31.0 END AS period, COUNT(DISTINCT user_id) AS active stash as __tmp1\n\nfrom __tmp1\nwhere period BETWEEN 0 AND 12\norder by cohort, period"
+   "from events\n& users on events.user_id = users.id\ngroup by cohort, period\nselect month(users.signup_date) AS cohort, (DATEDIFF(month(events.event_date), month(users.signup_date), MONTH) - CASE WHEN events.event_date > users.signup_date AND DATEDIFF(events.event_date::TIMESTAMPNTZ, month(events.event_date::TIMESTAMPNTZ), MICROSECOND) < DATEDIFF(users.signup_date::TIMESTAMPNTZ, month(users.signup_date::TIMESTAMPNTZ), MICROSECOND) THEN 1 WHEN events.event_date < users.signup_date AND DATEDIFF(events.event_date::TIMESTAMPNTZ, month(events.event_date::TIMESTAMPNTZ), MICROSECOND) > DATEDIFF(users.signup_date::TIMESTAMPNTZ, month(users.signup_date::TIMESTAMPNTZ), MICROSECOND) THEN -1 ELSE 0 END) AS period, COUNT(DISTINCT user_id) AS active stash as __tmp1\n\nfrom __tmp1\nwhere period BETWEEN 0 AND 12\norder by cohort, period"
   ]
  },
  "playground:cohort:Segmented Cohorts": {
   "duckdb": [
-   "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */ SELECT users.channel /* Segment dimension */, DATE_TRUNC('MONTH', users.signup_date) AS cohort, DATE_DIFF('MONTH', CAST(users.signup_date AS DATE), CAST(events.event_date AS DATE)) + CASE WHEN DAY(CAST(events.event_date AS DATE)) = DAY(LAST_DAY(CAST(events.event_date AS DATE))) AND DAY(CAST(users.signup_date AS DATE)) = DAY(LAST_DAY(CAST(users.signup_date AS DATE))) THEN 0 ELSE (DAY(CAST(events.event_date AS DATE)) - DAY(CAST(users.signup_date AS DATE))) / 31.0 END AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel /* Segment dimension */, cohort, period ORDER BY channel NULLS FIRST, cohort NULLS FIRST, period NULLS FIRST"
+   "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */ SELECT users.channel /* Segment dimension */, DATE_TRUNC('MONTH', users.signup_date) AS cohort, (DATE_DIFF('MONTH', users.signup_date, events.event_date) - CASE WHEN events.event_date > users.signup_date AND DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(events.event_date AS TIMESTAMP)), CAST(events.event_date AS TIMESTAMP)) < DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(users.signup_date AS TIMESTAMP)), CAST(users.signup_date AS TIMESTAMP)) THEN 1 WHEN events.event_date < users.signup_date AND DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(events.event_date AS TIMESTAMP)), CAST(events.event_date AS TIMESTAMP)) > DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(users.signup_date AS TIMESTAMP)), CAST(users.signup_date AS TIMESTAMP)) THEN -1 ELSE 0 END) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel /* Segment dimension */, cohort, period ORDER BY channel NULLS FIRST, cohort NULLS FIRST, period NULLS FIRST"
   ],
   "postgres": [
-   "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */ SELECT users.channel /* Segment dimension */, DATE_TRUNC('MONTH', users.signup_date) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel /* Segment dimension */, cohort, period ORDER BY channel NULLS FIRST, cohort NULLS FIRST, period NULLS FIRST"
+   "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */ SELECT users.channel /* Segment dimension */, DATE_TRUNC('MONTH', users.signup_date) AS cohort, CAST(EXTRACT(year FROM AGE(CAST(events.event_date AS TIMESTAMP), CAST(users.signup_date AS TIMESTAMP))) * 12 + EXTRACT(month FROM AGE(CAST(events.event_date AS TIMESTAMP), CAST(users.signup_date AS TIMESTAMP))) AS BIGINT) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel /* Segment dimension */, cohort, period ORDER BY channel NULLS FIRST, cohort NULLS FIRST, period NULLS FIRST"
   ],
   "snowflake": [
-   "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */ SELECT users.channel /* Segment dimension */, DATE_TRUNC('MONTH', users.signup_date) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel /* Segment dimension */, cohort, period ORDER BY channel NULLS FIRST, cohort NULLS FIRST, period NULLS FIRST"
+   "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */ SELECT users.channel /* Segment dimension */, DATE_TRUNC('MONTH', users.signup_date) AS cohort, (DATEDIFF(MONTH, users.signup_date, events.event_date) - CASE WHEN events.event_date > users.signup_date AND DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', events.event_date), events.event_date) < DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', users.signup_date), users.signup_date) THEN 1 WHEN events.event_date < users.signup_date AND DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', events.event_date), events.event_date) > DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', users.signup_date), users.signup_date) THEN -1 ELSE 0 END) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel /* Segment dimension */, cohort, period ORDER BY channel NULLS FIRST, cohort NULLS FIRST, period NULLS FIRST"
   ],
   "bigquery": [
-   "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */ SELECT users.channel /* Segment dimension */, DATE_TRUNC(users.signup_date, MONTH) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel /* Segment dimension */, cohort, period ORDER BY channel, cohort, period"
+   "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */ SELECT users.channel /* Segment dimension */, DATE_TRUNC(users.signup_date, MONTH) AS cohort, (DATETIME_DIFF(CAST(events.event_date AS DATETIME), CAST(users.signup_date AS DATETIME), MONTH) - CASE WHEN CAST(events.event_date AS DATETIME) > CAST(users.signup_date AS DATETIME) AND DATETIME_DIFF(CAST(events.event_date AS DATETIME), DATETIME_TRUNC(CAST(events.event_date AS DATETIME), MONTH), MICROSECOND) < DATETIME_DIFF(CAST(users.signup_date AS DATETIME), DATETIME_TRUNC(CAST(users.signup_date AS DATETIME), MONTH), MICROSECOND) THEN 1 WHEN CAST(events.event_date AS DATETIME) < CAST(users.signup_date AS DATETIME) AND DATETIME_DIFF(CAST(events.event_date AS DATETIME), DATETIME_TRUNC(CAST(events.event_date AS DATETIME), MONTH), MICROSECOND) > DATETIME_DIFF(CAST(users.signup_date AS DATETIME), DATETIME_TRUNC(CAST(users.signup_date AS DATETIME), MONTH), MICROSECOND) THEN -1 ELSE 0 END) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel /* Segment dimension */, cohort, period ORDER BY channel, cohort, period"
   ],
   "mysql": [
-   "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */ SELECT users.channel /* Segment dimension */, STR_TO_DATE(CONCAT(YEAR(users.signup_date), ' ', MONTH(users.signup_date), ' 1'), '%Y %c %e') AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel /* Segment dimension */, cohort, period ORDER BY channel, cohort, period"
+   "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */ SELECT users.channel /* Segment dimension */, STR_TO_DATE(CONCAT(YEAR(users.signup_date), ' ', MONTH(users.signup_date), ' 1'), '%Y %c %e') AS cohort, TIMESTAMPDIFF(MONTH, users.signup_date, events.event_date) AS period, COUNT(DISTINCT user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel /* Segment dimension */, cohort, period ORDER BY channel, cohort, period"
   ],
   "asql<-duckdb": [
-   "-- Cohort analysis segmented by acquisition channel\n-- Compare how different channels retain users\nfrom events\n& users on events.user_id = users.id\ngroup by users.channel, cohort, period /* Segment dimension */\nselect users.channel,\n    month(users.signup_date) AS cohort,\n    DATEDIFF(month(events.event_date::DATE), month(users.signup_date::DATE), MONTH) + CASE WHEN EXTRACT(DAY FROM events.event_date::DATE) = EXTRACT(DAY FROM LAST_DAY(events.event_date::DATE)) AND EXTRACT(DAY FROM users.signup_date::DATE) = EXTRACT(DAY FROM LAST_DAY(users.signup_date::DATE)) THEN 0 ELSE (EXTRACT(DAY FROM events.event_date::DATE) - EXTRACT(DAY FROM users.signup_date::DATE)) / 31.0 END AS period,\n    COUNT(DISTINCT user_id) AS active /* Segment dimension */\norder by channel, cohort, period"
+   "/* Cohort analysis segmented by acquisition channel */ /* Compare how different channels retain users */\nfrom events\n& users on events.user_id = users.id\ngroup by users.channel, cohort, period /* Segment dimension */\nselect users.channel,\n    month(users.signup_date) AS cohort,\n    (DATEDIFF(month(events.event_date), month(users.signup_date), MONTH) - CASE WHEN events.event_date > users.signup_date AND DATEDIFF(events.event_date::TIMESTAMPNTZ, month(events.event_date::TIMESTAMPNTZ), MICROSECOND) < DATEDIFF(users.signup_date::TIMESTAMPNTZ, month(users.signup_date::TIMESTAMPNTZ), MICROSECOND) THEN 1 WHEN events.event_date < users.signup_date AND DATEDIFF(events.event_date::TIMESTAMPNTZ, month(events.event_date::TIMESTAMPNTZ), MICROSECOND) > DATEDIFF(users.signup_date::TIMESTAMPNTZ, month(users.signup_date::TIMESTAMPNTZ), MICROSECOND) THEN -1 ELSE 0 END) AS period,\n    COUNT(DISTINCT user_id) AS active /* Segment dimension */\norder by channel, cohort, period"
   ]
  },
  "playground:sampling:Random Sample": {
@@ -5780,7 +5940,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "-- sample N% returns roughly N percent of rows\n-- The exact count varies (it's probabilistic)\nfrom orders\nsample 10%"
+   "/* sample N% returns roughly N percent of rows */ /* The exact count varies (it's probabilistic) */\nfrom orders\nsample 10%"
   ]
  },
  "playground:sampling:Stratified Sample": {
@@ -5832,7 +5992,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "-- pivot transforms row values into columns\n-- Syntax: pivot aggregate by column values (list of values)\nfrom (from orders\nselect customer_id, amount, status) PIVOT(SUM(amount) AS sum_amount FOR status IN ('pending', 'shipped', 'delivered'))"
+   "/* pivot transforms row values into columns */ /* Syntax: pivot aggregate by column values (list of values) */\nfrom (from orders\nselect customer_id, amount, status) PIVOT(SUM(amount) AS sum_amount FOR status IN ('pending', 'shipped', 'delivered'))"
   ]
  },
  "playground:reshaping:Unpivot Columns to Rows": {
@@ -5848,7 +6008,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "-- unpivot turns columns into rows\n-- Useful for normalizing wide tables\nfrom quarterly_metrics\nunpivot q1, q2, q3, q4 into quarter, value"
+   "/* unpivot turns columns into rows */ /* Useful for normalizing wide tables */\nfrom quarterly_metrics\nunpivot q1, q2, q3, q4 into quarter, value"
   ]
  },
  "playground:reshaping:Explode Array": {
@@ -5868,7 +6028,7 @@
    "/* explode expands array elements into rows */ /* Each array element becomes a separate row */ SELECT post_id, title, tag FROM posts CROSS JOIN UNNEST(tags) AS tag(tag)"
   ],
   "asql<-duckdb": [
-   "-- explode expands array elements into rows\n-- Each array element becomes a separate row\nfrom posts\nexplode tags as tag\nselect post_id, title, tag"
+   "/* explode expands array elements into rows */ /* Each array element becomes a separate row */\nfrom posts\nexplode tags as tag\nselect post_id, title, tag"
   ]
  },
  "playground:reshaping:Explode and Aggregate": {
@@ -5888,7 +6048,7 @@
    "/* Common pattern: explode then aggregate */ /* Find most used tags across all posts */ SELECT tag, COUNT(*) AS post_count FROM posts CROSS JOIN UNNEST(tags) AS tag(tag) GROUP BY tag ORDER BY post_count DESC"
   ],
   "asql<-duckdb": [
-   "-- Common pattern: explode then aggregate\n-- Find most used tags across all posts\nfrom posts\nexplode tags as tag\ngroup by tag\nselect tag, # AS post_count\norder by -post_count"
+   "/* Common pattern: explode then aggregate */ /* Find most used tags across all posts */\nfrom posts\nexplode tags as tag\ngroup by tag\nselect tag, # AS post_count\norder by -post_count"
   ]
  },
  "playground:column_operators:Exclude Columns": {
@@ -5904,7 +6064,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "-- except removes columns from SELECT *\n-- Useful for hiding sensitive data\nfrom users\nexcept internal_notes, password_hash"
+   "/* except removes columns from SELECT * */ /* Useful for hiding sensitive data */\nfrom users\nexcept internal_notes, password_hash"
   ]
  },
  "playground:column_operators:Rename Columns": {
@@ -5920,7 +6080,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "-- rename changes column names\n-- Can rename multiple columns at once\nfrom users\nrename id as user_id, name as full_name"
+   "/* rename changes column names */ /* Can rename multiple columns at once */\nfrom users\nrename id as user_id, name as full_name"
   ]
  },
  "playground:column_operators:Replace Column Values": {
@@ -5936,7 +6096,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "-- replace transforms column values\n-- The column keeps its name but gets new values\nfrom users\nreplace name with UPPER(name), email with LOWER(email)"
+   "/* replace transforms column values */ /* The column keeps its name but gets new values */\nfrom users\nreplace name with UPPER(name), email with LOWER(email)"
   ]
  },
  "playground:column_operators:Combined Column Ops": {
@@ -5972,7 +6132,7 @@
    "/* # by itself means COUNT(*) - counts all rows */ SELECT status, COUNT(*) AS order_count FROM orders GROUP BY status"
   ],
   "asql<-duckdb": [
-   "-- # by itself means COUNT(*) - counts all rows\nfrom orders\ngroup by status\nselect status, # AS order_count"
+   "/* # by itself means COUNT(*) - counts all rows */\nfrom orders\ngroup by status\nselect status, # AS order_count"
   ]
  },
  "playground:count_inference:Count Distinct": {
@@ -5992,7 +6152,7 @@
    "/* # followed by table name = COUNT(DISTINCT primary_key) */ /* ASQL infers the primary key from table name */ SELECT status, COUNT(*) AS total_orders, COUNT(users) AS unique_customers FROM orders GROUP BY status"
   ],
   "asql<-duckdb": [
-   "-- # followed by table name = COUNT(DISTINCT primary_key)\n-- ASQL infers the primary key from table name\nfrom orders\ngroup by status\nselect status, # AS total_orders, COUNT(users) AS unique_customers"
+   "/* # followed by table name = COUNT(DISTINCT primary_key) */ /* ASQL infers the primary key from table name */\nfrom orders\ngroup by status\nselect status, # AS total_orders, COUNT(users) AS unique_customers"
   ]
  },
  "playground:count_inference:Multiple Entity Counts": {
@@ -6012,7 +6172,7 @@
    "/* Count multiple distinct entities */ SELECT category, COUNT(*) AS line_items, COUNT(orders) AS unique_orders, COUNT(products) AS unique_products FROM order_items GROUP BY category"
   ],
   "asql<-duckdb": [
-   "-- Count multiple distinct entities\nfrom order_items\ngroup by category\nselect category,\n    # AS line_items,\n    COUNT(orders) AS unique_orders,\n    COUNT(products) AS unique_products"
+   "/* Count multiple distinct entities */\nfrom order_items\ngroup by category\nselect category,\n    # AS line_items,\n    COUNT(orders) AS unique_orders,\n    COUNT(products) AS unique_products"
   ]
  },
  "playground:count_inference:Explicit Distinct Count": {
@@ -6032,7 +6192,7 @@
    "/* For explicit control, use #(distinct column) */ SELECT region, COUNT(*) AS total_rows, COUNT(users) AS unique_users, COUNT(DISTINCT product_id) AS unique_products_explicit FROM orders GROUP BY region"
   ],
   "asql<-duckdb": [
-   "-- For explicit control, use #(distinct column)\nfrom orders\ngroup by region\nselect region,\n    # AS total_rows,\n    COUNT(users) AS unique_users,\n    COUNT(DISTINCT product_id) AS unique_products_explicit"
+   "/* For explicit control, use #(distinct column) */\nfrom orders\ngroup by region\nselect region,\n    # AS total_rows,\n    COUNT(users) AS unique_users,\n    COUNT(DISTINCT product_id) AS unique_products_explicit"
   ]
  },
  "playground:spine:Date Spine": {
@@ -6134,16 +6294,16 @@
    "/* Style 3: Parens form - required for complex expressions */ SELECT region, SUM(amount * quantity) AS revenue, AVG(price / 100) AS avg_cents FROM sales GROUP BY region"
   ],
   "asql<-duckdb": [
-   "-- ASQL supports three equivalent aggregate syntaxes:\n-- 1. Underscore shorthand: sum_amount (declarative, matches output column)\n-- 2. Space shorthand: sum amount (natural language feel)\n-- 3. Parens form: sum(amount) (explicit, required for complex expressions)\n-- Each example below shows a different style:\n-- Style 1: Underscore shorthand - what you write = output column name\nfrom sales\ngroup by region\nselect region, SUM(amount) AS sum_amount, AVG(price) AS avg_price\norder by -sum_amount",
-   "-- Style 2: Space shorthand - natural language style\nfrom sales\ngroup by region\nselect region, SUM(amount) AS sum_amount, AVG(price) AS avg_price",
-   "-- Style 3: Parens form - required for complex expressions\nfrom sales\ngroup by region\nselect region, SUM(amount * quantity) AS revenue, AVG(price / 100) AS avg_cents"
+   "/* ASQL supports three equivalent aggregate syntaxes: */ /* 1. Underscore shorthand: sum_amount (declarative, matches output column) */ /* 2. Space shorthand: sum amount (natural language feel) */ /* 3. Parens form: sum(amount) (explicit, required for complex expressions) */ /* Each example below shows a different style: */ /* Style 1: Underscore shorthand - what you write = output column name */\nfrom sales\ngroup by region\nselect region, SUM(amount) AS sum_amount, AVG(price) AS avg_price\norder by -sum_amount",
+   "/* Style 2: Space shorthand - natural language style */\nfrom sales\ngroup by region\nselect region, SUM(amount) AS sum_amount, AVG(price) AS avg_price",
+   "/* Style 3: Parens form - required for complex expressions */\nfrom sales\ngroup by region\nselect region, SUM(amount * quantity) AS revenue, AVG(price / 100) AS avg_cents"
   ]
  },
  "playground:syntax_styles:When to Use Each Style": {
   "duckdb": [
    "/* UNDERSCORE: when not aliasing, want declarative continuity */ /* What you write (sum_amount) = what the output column is named */ SELECT region, SUM(amount) AS sum_amount FROM sales GROUP BY region ORDER BY sum_amount DESC",
    "/* SPACE or PARENS: when using 'as' alias */ SELECT region, SUM(amount) AS revenue, AVG(price) AS avg_price FROM sales GROUP BY region",
-   "/* PARENS: required for multiple arguments or complex expressions */ SELECT MAX(price, cost) AS highest, SUM(amount * quantity) AS total FROM sales"
+   "/* PARENS: required for multiple arguments or complex expressions */ SELECT GREATEST(price, cost) AS highest, SUM(amount * quantity) AS total FROM sales"
   ],
   "postgres": [
    "/* UNDERSCORE: when not aliasing, want declarative continuity */ /* What you write (sum_amount) = what the output column is named */ SELECT region, SUM(amount) AS sum_amount FROM sales GROUP BY region ORDER BY sum_amount DESC NULLS LAST",
@@ -6153,22 +6313,22 @@
   "snowflake": [
    "/* UNDERSCORE: when not aliasing, want declarative continuity */ /* What you write (sum_amount) = what the output column is named */ SELECT region, SUM(amount) AS sum_amount FROM sales GROUP BY region ORDER BY sum_amount DESC NULLS LAST",
    "/* SPACE or PARENS: when using 'as' alias */ SELECT region, SUM(amount) AS revenue, AVG(price) AS avg_price FROM sales GROUP BY region",
-   "/* PARENS: required for multiple arguments or complex expressions */ SELECT GREATEST(price, cost) AS highest, SUM(amount * quantity) AS total FROM sales"
+   "/* PARENS: required for multiple arguments or complex expressions */ SELECT GREATEST_IGNORE_NULLS(price, cost) AS highest, SUM(amount * quantity) AS total FROM sales"
   ],
   "bigquery": [
    "/* UNDERSCORE: when not aliasing, want declarative continuity */ /* What you write (sum_amount) = what the output column is named */ SELECT region, SUM(amount) AS sum_amount FROM sales GROUP BY region ORDER BY sum_amount DESC",
    "/* SPACE or PARENS: when using 'as' alias */ SELECT region, SUM(amount) AS revenue, AVG(price) AS avg_price FROM sales GROUP BY region",
-   "/* PARENS: required for multiple arguments or complex expressions */ SELECT GREATEST(price, cost) AS highest, SUM(amount * quantity) AS total FROM sales"
+   "/* PARENS: required for multiple arguments or complex expressions */ SELECT GREATEST(COALESCE(price, cost), COALESCE(cost, price)) AS highest, SUM(amount * quantity) AS total FROM sales"
   ],
   "mysql": [
    "/* UNDERSCORE: when not aliasing, want declarative continuity */ /* What you write (sum_amount) = what the output column is named */ SELECT region, SUM(amount) AS sum_amount FROM sales GROUP BY region ORDER BY sum_amount DESC",
    "/* SPACE or PARENS: when using 'as' alias */ SELECT region, SUM(amount) AS revenue, AVG(price) AS avg_price FROM sales GROUP BY region",
-   "/* PARENS: required for multiple arguments or complex expressions */ SELECT GREATEST(price, cost) AS highest, SUM(amount * quantity) AS total FROM sales"
+   "/* PARENS: required for multiple arguments or complex expressions */ SELECT GREATEST(COALESCE(price, cost), COALESCE(cost, price)) AS highest, SUM(amount * quantity) AS total FROM sales"
   ],
   "asql<-duckdb": [
-   "-- UNDERSCORE: when not aliasing, want declarative continuity\n-- What you write (sum_amount) = what the output column is named\nfrom sales\ngroup by region\nselect region, SUM(amount) AS sum_amount\norder by -sum_amount",
-   "-- SPACE or PARENS: when using 'as' alias\nfrom sales\ngroup by region\nselect region, SUM(amount) AS revenue, AVG(price) AS avg_price",
-   "-- PARENS: required for multiple arguments or complex expressions\nfrom sales\nselect MAX(price, cost) AS highest, SUM(amount * quantity) AS total"
+   "/* UNDERSCORE: when not aliasing, want declarative continuity */ /* What you write (sum_amount) = what the output column is named */\nfrom sales\ngroup by region\nselect region, SUM(amount) AS sum_amount\norder by -sum_amount",
+   "/* SPACE or PARENS: when using 'as' alias */\nfrom sales\ngroup by region\nselect region, SUM(amount) AS revenue, AVG(price) AS avg_price",
+   "/* PARENS: required for multiple arguments or complex expressions */\nfrom sales\nselect GREATEST(price, cost) AS highest, SUM(amount * quantity) AS total"
   ]
  },
  "playground:syntax_styles:Count Shorthand Styles": {
@@ -6198,9 +6358,9 @@
    "/* Explicit parens form for full control */ SELECT status, COUNT(DISTINCT product_id) AS unique_products FROM orders GROUP BY status"
   ],
   "asql<-duckdb": [
-   "-- # by itself = COUNT(*) row count\nfrom orders\ngroup by status\nselect status, # AS total",
-   "-- # with table name = COUNT(DISTINCT primary_key)\nfrom orders\ngroup by status\nselect status, COUNT(users) AS customers",
-   "-- Explicit parens form for full control\nfrom orders\ngroup by status\nselect status, COUNT(DISTINCT product_id) AS unique_products"
+   "/* # by itself = COUNT(*) row count */\nfrom orders\ngroup by status\nselect status, # AS total",
+   "/* # with table name = COUNT(DISTINCT primary_key) */\nfrom orders\ngroup by status\nselect status, COUNT(users) AS customers",
+   "/* Explicit parens form for full control */\nfrom orders\ngroup by status\nselect status, COUNT(DISTINCT product_id) AS unique_products"
   ]
  },
  "playground:syntax_styles:Equality Operators": {
@@ -6225,8 +6385,8 @@
    "/* Double == also works (familiar to programmers) */ SELECT * FROM users WHERE status = 'active' /* Both produce the same SQL output */"
   ],
   "asql<-duckdb": [
-   "-- Single = is the preferred style (SQL standard)\nfrom users\nwhere status = 'active'",
-   "-- Double == also works (familiar to programmers)\nfrom users\nwhere status = 'active' /* Both produce the same SQL output */"
+   "/* Single = is the preferred style (SQL standard) */\nfrom users\nwhere status = 'active'",
+   "/* Double == also works (familiar to programmers) */\nfrom users\nwhere status = 'active' /* Both produce the same SQL output */"
   ]
  },
  "playground:syntax_styles:Null Coalesce Styles": {
@@ -6256,9 +6416,9 @@
    "/* coalesce() function also works */ SELECT COALESCE(name, 'Unknown') AS display_name FROM users"
   ],
   "asql<-duckdb": [
-   "-- ?? operator - preferred style, more concise\nfrom users\nselect name ?? 'Unknown' AS display_name",
-   "-- Chains naturally for multiple fallbacks\nfrom products\nselect price ?? sale_price ?? 0 AS final_price",
-   "-- coalesce() function also works\nfrom users\nselect name ?? 'Unknown' AS display_name"
+   "/* ?? operator - preferred style, more concise */\nfrom users\nselect name ?? 'Unknown' AS display_name",
+   "/* Chains naturally for multiple fallbacks */\nfrom products\nselect price ?? sale_price ?? 0 AS final_price",
+   "/* coalesce() function also works */\nfrom users\nselect name ?? 'Unknown' AS display_name"
   ]
  },
  "playground:syntax_styles:Descending Order Styles": {
@@ -6288,9 +6448,9 @@
    "/* Mix in multi-column sorts */ SELECT * FROM users ORDER BY created_at DESC, name /* Newest first, then alphabetical */"
   ],
   "asql<-duckdb": [
-   "-- Minus prefix - preferred style, cleaner\nfrom users\ngroup by country\nselect country, # AS total\norder by -total",
-   "-- DESC suffix also works (SQL style)\nfrom users\ngroup by country\nselect country, # AS total\norder by -total",
-   "-- Mix in multi-column sorts\nfrom users\norder by -created_at, name /* Newest first, then alphabetical */"
+   "/* Minus prefix - preferred style, cleaner */\nfrom users\ngroup by country\nselect country, # AS total\norder by -total",
+   "/* DESC suffix also works (SQL style) */\nfrom users\ngroup by country\nselect country, # AS total\norder by -total",
+   "/* Mix in multi-column sorts */\nfrom users\norder by -created_at, name /* Newest first, then alphabetical */"
   ]
  },
  "playground:syntax_styles:Conditional Styles": {
@@ -6315,8 +6475,8 @@
    "/* when for multi-branch conditions (comma-separated branches) */ /* More readable than SQL CASE WHEN */ SELECT CASE WHEN status = 'active' THEN 'Active User' WHEN status = 'pending' THEN 'Pending' ELSE 'Unknown' END AS status_label FROM users"
   ],
   "asql<-duckdb": [
-   "-- Ternary for simple binary conditions (preferred)\n-- Syntax: condition ? true_value : false_value\nfrom orders\nselect CASE WHEN amount > 1000 THEN 'high' ELSE 'low' END AS tier",
-   "-- when for multi-branch conditions (comma-separated branches)\n-- More readable than SQL CASE WHEN\nfrom users\nselect CASE WHEN status = 'active' THEN 'Active User' WHEN status = 'pending' THEN 'Pending' ELSE 'Unknown' END AS status_label"
+   "/* Ternary for simple binary conditions (preferred) */ /* Syntax: condition ? true_value : false_value */\nfrom orders\nselect CASE WHEN amount > 1000 THEN 'high' ELSE 'low' END AS tier",
+   "/* when for multi-branch conditions (comma-separated branches) */ /* More readable than SQL CASE WHEN */\nfrom users\nselect CASE WHEN status = 'active' THEN 'Active User' WHEN status = 'pending' THEN 'Pending' ELSE 'Unknown' END AS status_label"
   ]
  },
  "playground:syntax_styles:Join Styles": {
@@ -6346,9 +6506,9 @@
    "/* SQL JOIN syntax also works */ SELECT orders.*, customers.* FROM orders LEFT JOIN customers ON orders.customer_id = customers.id"
   ],
   "asql<-duckdb": [
-   "-- Symbolic operators - preferred, more concise\n-- & = INNER JOIN, &? = LEFT JOIN, ?& = RIGHT JOIN\nfrom orders\n& customers on orders.customer_id = customers.id\nselect orders.*, customers.*",
-   "-- LEFT JOIN: &? (the ? marks the nullable side)\nfrom orders\n&? customers on orders.customer_id = customers.id\nselect orders.*, customers.*",
-   "-- SQL JOIN syntax also works\nfrom orders\n&? customers on orders.customer_id = customers.id\nselect orders.*, customers.*"
+   "/* Symbolic operators - preferred, more concise */ /* & = INNER JOIN, &? = LEFT JOIN, ?& = RIGHT JOIN */\nfrom orders\n& customers on orders.customer_id = customers.id\nselect orders.*, customers.*",
+   "/* LEFT JOIN: &? (the ? marks the nullable side) */\nfrom orders\n&? customers on orders.customer_id = customers.id\nselect orders.*, customers.*",
+   "/* SQL JOIN syntax also works */\nfrom orders\n&? customers on orders.customer_id = customers.id\nselect orders.*, customers.*"
   ]
  },
  "playground:syntax_styles:Pipeline Styles": {
@@ -6373,8 +6533,8 @@
    "/* Explicit pipe operator also works */ SELECT country, COUNT(*) AS total FROM users WHERE status = 'active' GROUP BY country ORDER BY total DESC"
   ],
   "asql<-duckdb": [
-   "-- Indentation-based pipeline - preferred, cleaner\nfrom users\nwhere status = 'active'\ngroup by country\nselect country, # AS total\norder by -total",
-   "-- Explicit pipe operator also works\nfrom users\nwhere status = 'active'\ngroup by country\nselect country, # AS total\norder by -total"
+   "/* Indentation-based pipeline - preferred, cleaner */\nfrom users\nwhere status = 'active'\ngroup by country\nselect country, # AS total\norder by -total",
+   "/* Explicit pipe operator also works */\nfrom users\nwhere status = 'active'\ngroup by country\nselect country, # AS total\norder by -total"
   ]
  },
  "playground:syntax_styles:CTE Styles": {
@@ -6406,7 +6566,7 @@
   "asql<-duckdb": [
    "from users /* ASQL style: stash as creates inline CTEs */\nwhere status = 'active'\ngroup by country\nselect country, # AS total stash as by_country\n\nfrom by_country\norder by -total",
    "",
-   "-- SQL style WITH ... AS also works\nfrom users\nwhere status = 'active' stash as active_users\n\nfrom active_users\ngroup by country\nselect country, # AS total"
+   "/* SQL style WITH ... AS also works */\nfrom users\nwhere status = 'active' stash as active_users\n\nfrom active_users\ngroup by country\nselect country, # AS total"
   ]
  },
  "playground:syntax_styles:Definitions": {
@@ -6618,7 +6778,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "-- Denormalize Jira/Salesforce custom fields\nfrom issue_custom_fields PIVOT(MAX(field_value) AS max_field_value FOR field_name IN ('priority', 'status', 'assignee'))"
+   "/* Denormalize Jira/Salesforce custom fields */\nfrom issue_custom_fields PIVOT(MAX(field_value) AS max_field_value FOR field_name IN ('priority', 'status', 'assignee'))"
   ]
  },
  "docs:coming-from/pandas.md#1": {
@@ -7022,7 +7182,7 @@
    "/* deals.owner_id \u2192 users.id (owner_id would otherwise look for an owners table) */ SELECT deals.*, users.* FROM deals LEFT JOIN users ON deals.owner_id = users.id"
   ],
   "asql<-duckdb": [
-   "-- deals.owner_id \u2192 users.id (owner_id would otherwise look for an owners table)\nfrom deals\n&? users on deals.owner_id = users.id\nselect deals.*, users.*"
+   "/* deals.owner_id \u2192 users.id (owner_id would otherwise look for an owners table) */\nfrom deals\n&? users on deals.owner_id = users.id\nselect deals.*, users.*"
   ]
  },
  "docs:concepts/guaranteed-groups.md#1": {
@@ -8137,82 +8297,82 @@
  },
  "docs:examples.md#36": {
   "duckdb": [
-   "SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, DATE_DIFF('MONTH', CAST(users.signup_date AS DATE), CAST(events.event_date AS DATE)) + CASE WHEN DAY(CAST(events.event_date AS DATE)) = DAY(LAST_DAY(CAST(events.event_date AS DATE))) AND DAY(CAST(users.signup_date AS DATE)) = DAY(LAST_DAY(CAST(users.signup_date AS DATE))) THEN 0 ELSE (DAY(CAST(events.event_date AS DATE)) - DAY(CAST(users.signup_date AS DATE))) / 31.0 END AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period ORDER BY cohort NULLS FIRST, period NULLS FIRST"
+   "SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, (DATE_DIFF('MONTH', users.signup_date, events.event_date) - CASE WHEN events.event_date > users.signup_date AND DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(events.event_date AS TIMESTAMP)), CAST(events.event_date AS TIMESTAMP)) < DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(users.signup_date AS TIMESTAMP)), CAST(users.signup_date AS TIMESTAMP)) THEN 1 WHEN events.event_date < users.signup_date AND DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(events.event_date AS TIMESTAMP)), CAST(events.event_date AS TIMESTAMP)) > DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(users.signup_date AS TIMESTAMP)), CAST(users.signup_date AS TIMESTAMP)) THEN -1 ELSE 0 END) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period ORDER BY cohort NULLS FIRST, period NULLS FIRST"
   ],
   "postgres": [
-   "SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period ORDER BY cohort NULLS FIRST, period NULLS FIRST"
+   "SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, CAST(EXTRACT(year FROM AGE(CAST(events.event_date AS TIMESTAMP), CAST(users.signup_date AS TIMESTAMP))) * 12 + EXTRACT(month FROM AGE(CAST(events.event_date AS TIMESTAMP), CAST(users.signup_date AS TIMESTAMP))) AS BIGINT) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period ORDER BY cohort NULLS FIRST, period NULLS FIRST"
   ],
   "snowflake": [
-   "SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period ORDER BY cohort NULLS FIRST, period NULLS FIRST"
+   "SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, (DATEDIFF(MONTH, users.signup_date, events.event_date) - CASE WHEN events.event_date > users.signup_date AND DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', events.event_date), events.event_date) < DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', users.signup_date), users.signup_date) THEN 1 WHEN events.event_date < users.signup_date AND DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', events.event_date), events.event_date) > DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', users.signup_date), users.signup_date) THEN -1 ELSE 0 END) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period ORDER BY cohort NULLS FIRST, period NULLS FIRST"
   ],
   "bigquery": [
-   "SELECT DATE_TRUNC(users.signup_date, MONTH) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period ORDER BY cohort, period"
+   "SELECT DATE_TRUNC(users.signup_date, MONTH) AS cohort, (DATETIME_DIFF(CAST(events.event_date AS DATETIME), CAST(users.signup_date AS DATETIME), MONTH) - CASE WHEN CAST(events.event_date AS DATETIME) > CAST(users.signup_date AS DATETIME) AND DATETIME_DIFF(CAST(events.event_date AS DATETIME), DATETIME_TRUNC(CAST(events.event_date AS DATETIME), MONTH), MICROSECOND) < DATETIME_DIFF(CAST(users.signup_date AS DATETIME), DATETIME_TRUNC(CAST(users.signup_date AS DATETIME), MONTH), MICROSECOND) THEN 1 WHEN CAST(events.event_date AS DATETIME) < CAST(users.signup_date AS DATETIME) AND DATETIME_DIFF(CAST(events.event_date AS DATETIME), DATETIME_TRUNC(CAST(events.event_date AS DATETIME), MONTH), MICROSECOND) > DATETIME_DIFF(CAST(users.signup_date AS DATETIME), DATETIME_TRUNC(CAST(users.signup_date AS DATETIME), MONTH), MICROSECOND) THEN -1 ELSE 0 END) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period ORDER BY cohort, period"
   ],
   "mysql": [
-   "SELECT STR_TO_DATE(CONCAT(YEAR(users.signup_date), ' ', MONTH(users.signup_date), ' 1'), '%Y %c %e') AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period ORDER BY cohort, period"
+   "SELECT STR_TO_DATE(CONCAT(YEAR(users.signup_date), ' ', MONTH(users.signup_date), ' 1'), '%Y %c %e') AS cohort, TIMESTAMPDIFF(MONTH, users.signup_date, events.event_date) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period ORDER BY cohort, period"
   ],
   "asql<-duckdb": [
-   "from events\n& users on events.user_id = users.id\ngroup by cohort, period\nselect month(users.signup_date) AS cohort, DATEDIFF(month(events.event_date::DATE), month(users.signup_date::DATE), MONTH) + CASE WHEN EXTRACT(DAY FROM events.event_date::DATE) = EXTRACT(DAY FROM LAST_DAY(events.event_date::DATE)) AND EXTRACT(DAY FROM users.signup_date::DATE) = EXTRACT(DAY FROM LAST_DAY(users.signup_date::DATE)) THEN 0 ELSE (EXTRACT(DAY FROM events.event_date::DATE) - EXTRACT(DAY FROM users.signup_date::DATE)) / 31.0 END AS period, COUNT(DISTINCT events.user_id) AS active\norder by cohort, period"
+   "from events\n& users on events.user_id = users.id\ngroup by cohort, period\nselect month(users.signup_date) AS cohort, (DATEDIFF(month(events.event_date), month(users.signup_date), MONTH) - CASE WHEN events.event_date > users.signup_date AND DATEDIFF(events.event_date::TIMESTAMPNTZ, month(events.event_date::TIMESTAMPNTZ), MICROSECOND) < DATEDIFF(users.signup_date::TIMESTAMPNTZ, month(users.signup_date::TIMESTAMPNTZ), MICROSECOND) THEN 1 WHEN events.event_date < users.signup_date AND DATEDIFF(events.event_date::TIMESTAMPNTZ, month(events.event_date::TIMESTAMPNTZ), MICROSECOND) > DATEDIFF(users.signup_date::TIMESTAMPNTZ, month(users.signup_date::TIMESTAMPNTZ), MICROSECOND) THEN -1 ELSE 0 END) AS period, COUNT(DISTINCT events.user_id) AS active\norder by cohort, period"
   ]
  },
  "docs:examples.md#37": {
   "duckdb": [
-   "WITH __tmp1 AS (SELECT DATE_TRUNC('MONTH', customers.first_order_date) AS cohort, DATE_DIFF('MONTH', CAST(customers.first_order_date AS DATE), CAST(orders.order_date AS DATE)) + CASE WHEN DAY(CAST(orders.order_date AS DATE)) = DAY(LAST_DAY(CAST(orders.order_date AS DATE))) AND DAY(CAST(customers.first_order_date AS DATE)) = DAY(LAST_DAY(CAST(customers.first_order_date AS DATE))) THEN 0 ELSE (DAY(CAST(orders.order_date AS DATE)) - DAY(CAST(customers.first_order_date AS DATE))) / 31.0 END AS period, SUM(total) AS revenue, COUNT(DISTINCT orders.customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period) SELECT *, FIRST_VALUE(customers) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST) AS cohort_size, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY cohort NULLS FIRST, period NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) / cohort_size AS ltv FROM __tmp1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
+   "WITH __tmp1 AS (SELECT DATE_TRUNC('MONTH', customers.first_order_date) AS cohort, (DATE_DIFF('MONTH', customers.first_order_date, orders.order_date) - CASE WHEN orders.order_date > customers.first_order_date AND DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(orders.order_date AS TIMESTAMP)), CAST(orders.order_date AS TIMESTAMP)) < DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(customers.first_order_date AS TIMESTAMP)), CAST(customers.first_order_date AS TIMESTAMP)) THEN 1 WHEN orders.order_date < customers.first_order_date AND DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(orders.order_date AS TIMESTAMP)), CAST(orders.order_date AS TIMESTAMP)) > DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(customers.first_order_date AS TIMESTAMP)), CAST(customers.first_order_date AS TIMESTAMP)) THEN -1 ELSE 0 END) AS period, SUM(total) AS revenue, COUNT(DISTINCT orders.customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period) SELECT *, FIRST_VALUE(customers) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST) AS cohort_size, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY cohort NULLS FIRST, period NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) / cohort_size AS ltv FROM __tmp1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
   ],
   "postgres": [
-   "WITH __tmp1 AS (SELECT DATE_TRUNC('MONTH', customers.first_order_date) AS cohort, MONTHS_BETWEEN(orders.order_date, customers.first_order_date) AS period, SUM(total) AS revenue, COUNT(DISTINCT orders.customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period), _alias0_0 AS (SELECT *, FIRST_VALUE(customers) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, CAST(COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY cohort NULLS FIRST, period NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS DOUBLE PRECISION) / cohort_size AS ltv FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
+   "WITH __tmp1 AS (SELECT DATE_TRUNC('MONTH', customers.first_order_date) AS cohort, CAST(EXTRACT(year FROM AGE(CAST(orders.order_date AS TIMESTAMP), CAST(customers.first_order_date AS TIMESTAMP))) * 12 + EXTRACT(month FROM AGE(CAST(orders.order_date AS TIMESTAMP), CAST(customers.first_order_date AS TIMESTAMP))) AS BIGINT) AS period, SUM(total) AS revenue, COUNT(DISTINCT orders.customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period), _alias0_0 AS (SELECT *, FIRST_VALUE(customers) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, CAST(COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY cohort NULLS FIRST, period NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS DOUBLE PRECISION) / cohort_size AS ltv FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
   ],
   "snowflake": [
-   "WITH __tmp1 AS (SELECT DATE_TRUNC('MONTH', customers.first_order_date) AS cohort, MONTHS_BETWEEN(orders.order_date, customers.first_order_date) AS period, SUM(total) AS revenue, COUNT(DISTINCT orders.customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period), _alias0_0 AS (SELECT *, FIRST_VALUE(customers) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY cohort NULLS FIRST, period NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) / cohort_size AS ltv FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
+   "WITH __tmp1 AS (SELECT DATE_TRUNC('MONTH', customers.first_order_date) AS cohort, (DATEDIFF(MONTH, customers.first_order_date, orders.order_date) - CASE WHEN orders.order_date > customers.first_order_date AND DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', orders.order_date), orders.order_date) < DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', customers.first_order_date), customers.first_order_date) THEN 1 WHEN orders.order_date < customers.first_order_date AND DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', orders.order_date), orders.order_date) > DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', customers.first_order_date), customers.first_order_date) THEN -1 ELSE 0 END) AS period, SUM(total) AS revenue, COUNT(DISTINCT orders.customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period), _alias0_0 AS (SELECT *, FIRST_VALUE(customers) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY cohort NULLS FIRST, period NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) / cohort_size AS ltv FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (SELECT DATE_TRUNC(customers.first_order_date, MONTH) AS cohort, MONTHS_BETWEEN(orders.order_date, customers.first_order_date) AS period, SUM(total) AS revenue, COUNT(DISTINCT orders.customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period), _alias0_0 AS (SELECT *, FIRST_VALUE(customers) OVER (PARTITION BY cohort ORDER BY period) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY cohort, period ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) / cohort_size AS ltv FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort, period"
+   "WITH __tmp1 AS (SELECT DATE_TRUNC(customers.first_order_date, MONTH) AS cohort, (DATETIME_DIFF(CAST(orders.order_date AS DATETIME), CAST(customers.first_order_date AS DATETIME), MONTH) - CASE WHEN CAST(orders.order_date AS DATETIME) > CAST(customers.first_order_date AS DATETIME) AND DATETIME_DIFF(CAST(orders.order_date AS DATETIME), DATETIME_TRUNC(CAST(orders.order_date AS DATETIME), MONTH), MICROSECOND) < DATETIME_DIFF(CAST(customers.first_order_date AS DATETIME), DATETIME_TRUNC(CAST(customers.first_order_date AS DATETIME), MONTH), MICROSECOND) THEN 1 WHEN CAST(orders.order_date AS DATETIME) < CAST(customers.first_order_date AS DATETIME) AND DATETIME_DIFF(CAST(orders.order_date AS DATETIME), DATETIME_TRUNC(CAST(orders.order_date AS DATETIME), MONTH), MICROSECOND) > DATETIME_DIFF(CAST(customers.first_order_date AS DATETIME), DATETIME_TRUNC(CAST(customers.first_order_date AS DATETIME), MONTH), MICROSECOND) THEN -1 ELSE 0 END) AS period, SUM(total) AS revenue, COUNT(DISTINCT orders.customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period), _alias0_0 AS (SELECT *, FIRST_VALUE(customers) OVER (PARTITION BY cohort ORDER BY period) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY cohort, period ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) / cohort_size AS ltv FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort, period"
   ],
   "mysql": [
-   "WITH __tmp1 AS (SELECT STR_TO_DATE(CONCAT(YEAR(customers.first_order_date), ' ', MONTH(customers.first_order_date), ' 1'), '%Y %c %e') AS cohort, MONTHS_BETWEEN(orders.order_date, customers.first_order_date) AS period, SUM(total) AS revenue, COUNT(DISTINCT orders.customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period), _alias0_0 AS (SELECT *, FIRST_VALUE(customers) OVER (PARTITION BY cohort ORDER BY period) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY cohort, period ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) / cohort_size AS ltv FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort, period"
+   "WITH __tmp1 AS (SELECT STR_TO_DATE(CONCAT(YEAR(customers.first_order_date), ' ', MONTH(customers.first_order_date), ' 1'), '%Y %c %e') AS cohort, TIMESTAMPDIFF(MONTH, customers.first_order_date, orders.order_date) AS period, SUM(total) AS revenue, COUNT(DISTINCT orders.customer_id) AS customers FROM orders INNER JOIN customers ON orders.customer_id = customers.id GROUP BY cohort, period), _alias0_0 AS (SELECT *, FIRST_VALUE(customers) OVER (PARTITION BY cohort ORDER BY period) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, COALESCE(SUM(revenue) OVER (PARTITION BY cohort ORDER BY cohort, period ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) / cohort_size AS ltv FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort, period"
   ],
   "asql<-duckdb": [
-   "from orders\n& customers on orders.customer_id = customers.id\ngroup by cohort, period\nselect month(customers.first_order_date) AS cohort,\n    DATEDIFF(month(orders.order_date::DATE), month(customers.first_order_date::DATE), MONTH) + CASE WHEN EXTRACT(DAY FROM orders.order_date::DATE) = EXTRACT(DAY FROM LAST_DAY(orders.order_date::DATE)) AND EXTRACT(DAY FROM customers.first_order_date::DATE) = EXTRACT(DAY FROM LAST_DAY(customers.first_order_date::DATE)) THEN 0 ELSE (EXTRACT(DAY FROM orders.order_date::DATE) - EXTRACT(DAY FROM customers.first_order_date::DATE)) / 31.0 END AS period,\n    SUM(total) AS revenue,\n    COUNT(DISTINCT orders.customer_id) AS customers stash as __tmp1\n\nfrom __tmp1\nselect *, FIRST_VALUE(customers) OVER (PARTITION BY cohort ORDER BY period) AS cohort_size, (SUM(revenue) OVER (PARTITION BY cohort ORDER BY cohort, period ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) ?? 0) / cohort_size AS ltv\norder by cohort, period"
+   "from orders\n& customers on orders.customer_id = customers.id\ngroup by cohort, period\nselect month(customers.first_order_date) AS cohort,\n    (DATEDIFF(month(orders.order_date), month(customers.first_order_date), MONTH) - CASE WHEN orders.order_date > customers.first_order_date AND DATEDIFF(orders.order_date::TIMESTAMPNTZ, month(orders.order_date::TIMESTAMPNTZ), MICROSECOND) < DATEDIFF(customers.first_order_date::TIMESTAMPNTZ, month(customers.first_order_date::TIMESTAMPNTZ), MICROSECOND) THEN 1 WHEN orders.order_date < customers.first_order_date AND DATEDIFF(orders.order_date::TIMESTAMPNTZ, month(orders.order_date::TIMESTAMPNTZ), MICROSECOND) > DATEDIFF(customers.first_order_date::TIMESTAMPNTZ, month(customers.first_order_date::TIMESTAMPNTZ), MICROSECOND) THEN -1 ELSE 0 END) AS period,\n    SUM(total) AS revenue,\n    COUNT(DISTINCT orders.customer_id) AS customers stash as __tmp1\n\nfrom __tmp1\nselect *, FIRST_VALUE(customers) OVER (PARTITION BY cohort ORDER BY period) AS cohort_size, (SUM(revenue) OVER (PARTITION BY cohort ORDER BY cohort, period ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) ?? 0) / cohort_size AS ltv\norder by cohort, period"
   ]
  },
  "docs:examples.md#38": {
   "duckdb": [
-   "WITH __tmp1 AS (SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, DATE_DIFF('MONTH', CAST(users.signup_date AS DATE), CAST(events.event_date AS DATE)) + CASE WHEN DAY(CAST(events.event_date AS DATE)) = DAY(LAST_DAY(CAST(events.event_date AS DATE))) AND DAY(CAST(users.signup_date AS DATE)) = DAY(LAST_DAY(CAST(users.signup_date AS DATE))) THEN 0 ELSE (DAY(CAST(events.event_date AS DATE)) - DAY(CAST(users.signup_date AS DATE))) / 31.0 END AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period) SELECT *, FIRST_VALUE(active) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST) AS cohort_size, ROUND(CAST(active AS DECIMAL) / cohort_size * 100, 1) AS retention_pct FROM __tmp1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
+   "WITH __tmp1 AS (SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, (DATE_DIFF('MONTH', users.signup_date, events.event_date) - CASE WHEN events.event_date > users.signup_date AND DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(events.event_date AS TIMESTAMP)), CAST(events.event_date AS TIMESTAMP)) < DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(users.signup_date AS TIMESTAMP)), CAST(users.signup_date AS TIMESTAMP)) THEN 1 WHEN events.event_date < users.signup_date AND DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(events.event_date AS TIMESTAMP)), CAST(events.event_date AS TIMESTAMP)) > DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(users.signup_date AS TIMESTAMP)), CAST(users.signup_date AS TIMESTAMP)) THEN -1 ELSE 0 END) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period) SELECT *, FIRST_VALUE(active) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST) AS cohort_size, ROUND(CAST(active AS DECIMAL) / cohort_size * 100, 1) AS retention_pct FROM __tmp1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
   ],
   "postgres": [
-   "WITH __tmp1 AS (SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period), _alias0_0 AS (SELECT *, FIRST_VALUE(active) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, ROUND(CAST(active AS DECIMAL) / cohort_size * 100, 1) AS retention_pct FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
+   "WITH __tmp1 AS (SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, CAST(EXTRACT(year FROM AGE(CAST(events.event_date AS TIMESTAMP), CAST(users.signup_date AS TIMESTAMP))) * 12 + EXTRACT(month FROM AGE(CAST(events.event_date AS TIMESTAMP), CAST(users.signup_date AS TIMESTAMP))) AS BIGINT) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period), _alias0_0 AS (SELECT *, FIRST_VALUE(active) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, ROUND(CAST(active AS DECIMAL) / cohort_size * 100, 1) AS retention_pct FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
   ],
   "snowflake": [
-   "WITH __tmp1 AS (SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period), _alias0_0 AS (SELECT *, FIRST_VALUE(active) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, ROUND(CAST(active AS DECIMAL) / cohort_size * 100, 1) AS retention_pct FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
+   "WITH __tmp1 AS (SELECT DATE_TRUNC('MONTH', users.signup_date) AS cohort, (DATEDIFF(MONTH, users.signup_date, events.event_date) - CASE WHEN events.event_date > users.signup_date AND DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', events.event_date), events.event_date) < DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', users.signup_date), users.signup_date) THEN 1 WHEN events.event_date < users.signup_date AND DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', events.event_date), events.event_date) > DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', users.signup_date), users.signup_date) THEN -1 ELSE 0 END) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period), _alias0_0 AS (SELECT *, FIRST_VALUE(active) OVER (PARTITION BY cohort ORDER BY period NULLS FIRST) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, ROUND(CAST(active AS DECIMAL) / cohort_size * 100, 1) AS retention_pct FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort NULLS FIRST, period NULLS FIRST"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (SELECT DATE_TRUNC(users.signup_date, MONTH) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period), _alias0_0 AS (SELECT *, FIRST_VALUE(active) OVER (PARTITION BY cohort ORDER BY period) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, ROUND(CAST(active AS NUMERIC) / cohort_size * 100, 1) AS retention_pct FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort, period"
+   "WITH __tmp1 AS (SELECT DATE_TRUNC(users.signup_date, MONTH) AS cohort, (DATETIME_DIFF(CAST(events.event_date AS DATETIME), CAST(users.signup_date AS DATETIME), MONTH) - CASE WHEN CAST(events.event_date AS DATETIME) > CAST(users.signup_date AS DATETIME) AND DATETIME_DIFF(CAST(events.event_date AS DATETIME), DATETIME_TRUNC(CAST(events.event_date AS DATETIME), MONTH), MICROSECOND) < DATETIME_DIFF(CAST(users.signup_date AS DATETIME), DATETIME_TRUNC(CAST(users.signup_date AS DATETIME), MONTH), MICROSECOND) THEN 1 WHEN CAST(events.event_date AS DATETIME) < CAST(users.signup_date AS DATETIME) AND DATETIME_DIFF(CAST(events.event_date AS DATETIME), DATETIME_TRUNC(CAST(events.event_date AS DATETIME), MONTH), MICROSECOND) > DATETIME_DIFF(CAST(users.signup_date AS DATETIME), DATETIME_TRUNC(CAST(users.signup_date AS DATETIME), MONTH), MICROSECOND) THEN -1 ELSE 0 END) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period), _alias0_0 AS (SELECT *, FIRST_VALUE(active) OVER (PARTITION BY cohort ORDER BY period) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, ROUND(CAST(active AS NUMERIC) / cohort_size * 100, 1) AS retention_pct FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort, period"
   ],
   "mysql": [
-   "WITH __tmp1 AS (SELECT STR_TO_DATE(CONCAT(YEAR(users.signup_date), ' ', MONTH(users.signup_date), ' 1'), '%Y %c %e') AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period), _alias0_0 AS (SELECT *, FIRST_VALUE(active) OVER (PARTITION BY cohort ORDER BY period) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, ROUND(CAST(active AS DECIMAL) / cohort_size * 100, 1) AS retention_pct FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort, period"
+   "WITH __tmp1 AS (SELECT STR_TO_DATE(CONCAT(YEAR(users.signup_date), ' ', MONTH(users.signup_date), ' 1'), '%Y %c %e') AS cohort, TIMESTAMPDIFF(MONTH, users.signup_date, events.event_date) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY cohort, period), _alias0_0 AS (SELECT *, FIRST_VALUE(active) OVER (PARTITION BY cohort ORDER BY period) AS cohort_size FROM __tmp1), _alias0_1 AS (SELECT *, ROUND(CAST(active AS DECIMAL) / cohort_size * 100, 1) AS retention_pct FROM _alias0_0) SELECT * FROM _alias0_1 ORDER BY cohort, period"
   ],
   "asql<-duckdb": [
-   "from events\n& users on events.user_id = users.id\ngroup by cohort, period\nselect month(users.signup_date) AS cohort, DATEDIFF(month(events.event_date::DATE), month(users.signup_date::DATE), MONTH) + CASE WHEN EXTRACT(DAY FROM events.event_date::DATE) = EXTRACT(DAY FROM LAST_DAY(events.event_date::DATE)) AND EXTRACT(DAY FROM users.signup_date::DATE) = EXTRACT(DAY FROM LAST_DAY(users.signup_date::DATE)) THEN 0 ELSE (EXTRACT(DAY FROM events.event_date::DATE) - EXTRACT(DAY FROM users.signup_date::DATE)) / 31.0 END AS period, COUNT(DISTINCT events.user_id) AS active stash as __tmp1\n\nfrom __tmp1\nselect *, FIRST_VALUE(active) OVER (PARTITION BY cohort ORDER BY period) AS cohort_size, ROUND(active::DECIMAL(18, 3) / cohort_size * 100, 1) AS retention_pct\norder by cohort, period"
+   "from events\n& users on events.user_id = users.id\ngroup by cohort, period\nselect month(users.signup_date) AS cohort, (DATEDIFF(month(events.event_date), month(users.signup_date), MONTH) - CASE WHEN events.event_date > users.signup_date AND DATEDIFF(events.event_date::TIMESTAMPNTZ, month(events.event_date::TIMESTAMPNTZ), MICROSECOND) < DATEDIFF(users.signup_date::TIMESTAMPNTZ, month(users.signup_date::TIMESTAMPNTZ), MICROSECOND) THEN 1 WHEN events.event_date < users.signup_date AND DATEDIFF(events.event_date::TIMESTAMPNTZ, month(events.event_date::TIMESTAMPNTZ), MICROSECOND) > DATEDIFF(users.signup_date::TIMESTAMPNTZ, month(users.signup_date::TIMESTAMPNTZ), MICROSECOND) THEN -1 ELSE 0 END) AS period, COUNT(DISTINCT events.user_id) AS active stash as __tmp1\n\nfrom __tmp1\nselect *, FIRST_VALUE(active) OVER (PARTITION BY cohort ORDER BY period) AS cohort_size, ROUND(active::DECIMAL(18, 3) / cohort_size * 100, 1) AS retention_pct\norder by cohort, period"
   ]
  },
  "docs:examples.md#39": {
   "duckdb": [
-   "SELECT users.channel, DATE_TRUNC('MONTH', users.signup_date) AS cohort, DATE_DIFF('MONTH', CAST(users.signup_date AS DATE), CAST(events.event_date AS DATE)) + CASE WHEN DAY(CAST(events.event_date AS DATE)) = DAY(LAST_DAY(CAST(events.event_date AS DATE))) AND DAY(CAST(users.signup_date AS DATE)) = DAY(LAST_DAY(CAST(users.signup_date AS DATE))) THEN 0 ELSE (DAY(CAST(events.event_date AS DATE)) - DAY(CAST(users.signup_date AS DATE))) / 31.0 END AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel, cohort, period ORDER BY channel NULLS FIRST, cohort NULLS FIRST, period NULLS FIRST"
+   "SELECT users.channel, DATE_TRUNC('MONTH', users.signup_date) AS cohort, (DATE_DIFF('MONTH', users.signup_date, events.event_date) - CASE WHEN events.event_date > users.signup_date AND DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(events.event_date AS TIMESTAMP)), CAST(events.event_date AS TIMESTAMP)) < DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(users.signup_date AS TIMESTAMP)), CAST(users.signup_date AS TIMESTAMP)) THEN 1 WHEN events.event_date < users.signup_date AND DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(events.event_date AS TIMESTAMP)), CAST(events.event_date AS TIMESTAMP)) > DATE_DIFF('MICROSECOND', DATE_TRUNC('MONTH', CAST(users.signup_date AS TIMESTAMP)), CAST(users.signup_date AS TIMESTAMP)) THEN -1 ELSE 0 END) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel, cohort, period ORDER BY channel NULLS FIRST, cohort NULLS FIRST, period NULLS FIRST"
   ],
   "postgres": [
-   "SELECT users.channel, DATE_TRUNC('MONTH', users.signup_date) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel, cohort, period ORDER BY channel NULLS FIRST, cohort NULLS FIRST, period NULLS FIRST"
+   "SELECT users.channel, DATE_TRUNC('MONTH', users.signup_date) AS cohort, CAST(EXTRACT(year FROM AGE(CAST(events.event_date AS TIMESTAMP), CAST(users.signup_date AS TIMESTAMP))) * 12 + EXTRACT(month FROM AGE(CAST(events.event_date AS TIMESTAMP), CAST(users.signup_date AS TIMESTAMP))) AS BIGINT) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel, cohort, period ORDER BY channel NULLS FIRST, cohort NULLS FIRST, period NULLS FIRST"
   ],
   "snowflake": [
-   "SELECT users.channel, DATE_TRUNC('MONTH', users.signup_date) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel, cohort, period ORDER BY channel NULLS FIRST, cohort NULLS FIRST, period NULLS FIRST"
+   "SELECT users.channel, DATE_TRUNC('MONTH', users.signup_date) AS cohort, (DATEDIFF(MONTH, users.signup_date, events.event_date) - CASE WHEN events.event_date > users.signup_date AND DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', events.event_date), events.event_date) < DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', users.signup_date), users.signup_date) THEN 1 WHEN events.event_date < users.signup_date AND DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', events.event_date), events.event_date) > DATEDIFF(MICROSECOND, DATE_TRUNC('MONTH', users.signup_date), users.signup_date) THEN -1 ELSE 0 END) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel, cohort, period ORDER BY channel NULLS FIRST, cohort NULLS FIRST, period NULLS FIRST"
   ],
   "bigquery": [
-   "SELECT users.channel, DATE_TRUNC(users.signup_date, MONTH) AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel, cohort, period ORDER BY channel, cohort, period"
+   "SELECT users.channel, DATE_TRUNC(users.signup_date, MONTH) AS cohort, (DATETIME_DIFF(CAST(events.event_date AS DATETIME), CAST(users.signup_date AS DATETIME), MONTH) - CASE WHEN CAST(events.event_date AS DATETIME) > CAST(users.signup_date AS DATETIME) AND DATETIME_DIFF(CAST(events.event_date AS DATETIME), DATETIME_TRUNC(CAST(events.event_date AS DATETIME), MONTH), MICROSECOND) < DATETIME_DIFF(CAST(users.signup_date AS DATETIME), DATETIME_TRUNC(CAST(users.signup_date AS DATETIME), MONTH), MICROSECOND) THEN 1 WHEN CAST(events.event_date AS DATETIME) < CAST(users.signup_date AS DATETIME) AND DATETIME_DIFF(CAST(events.event_date AS DATETIME), DATETIME_TRUNC(CAST(events.event_date AS DATETIME), MONTH), MICROSECOND) > DATETIME_DIFF(CAST(users.signup_date AS DATETIME), DATETIME_TRUNC(CAST(users.signup_date AS DATETIME), MONTH), MICROSECOND) THEN -1 ELSE 0 END) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel, cohort, period ORDER BY channel, cohort, period"
   ],
   "mysql": [
-   "SELECT users.channel, STR_TO_DATE(CONCAT(YEAR(users.signup_date), ' ', MONTH(users.signup_date), ' 1'), '%Y %c %e') AS cohort, MONTHS_BETWEEN(events.event_date, users.signup_date) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel, cohort, period ORDER BY channel, cohort, period"
+   "SELECT users.channel, STR_TO_DATE(CONCAT(YEAR(users.signup_date), ' ', MONTH(users.signup_date), ' 1'), '%Y %c %e') AS cohort, TIMESTAMPDIFF(MONTH, users.signup_date, events.event_date) AS period, COUNT(DISTINCT events.user_id) AS active FROM events INNER JOIN users ON events.user_id = users.id GROUP BY users.channel, cohort, period ORDER BY channel, cohort, period"
   ],
   "asql<-duckdb": [
-   "from events\n& users on events.user_id = users.id\ngroup by users.channel, cohort, period\nselect users.channel,\n    month(users.signup_date) AS cohort,\n    DATEDIFF(month(events.event_date::DATE), month(users.signup_date::DATE), MONTH) + CASE WHEN EXTRACT(DAY FROM events.event_date::DATE) = EXTRACT(DAY FROM LAST_DAY(events.event_date::DATE)) AND EXTRACT(DAY FROM users.signup_date::DATE) = EXTRACT(DAY FROM LAST_DAY(users.signup_date::DATE)) THEN 0 ELSE (EXTRACT(DAY FROM events.event_date::DATE) - EXTRACT(DAY FROM users.signup_date::DATE)) / 31.0 END AS period,\n    COUNT(DISTINCT events.user_id) AS active\norder by channel, cohort, period"
+   "from events\n& users on events.user_id = users.id\ngroup by users.channel, cohort, period\nselect users.channel,\n    month(users.signup_date) AS cohort,\n    (DATEDIFF(month(events.event_date), month(users.signup_date), MONTH) - CASE WHEN events.event_date > users.signup_date AND DATEDIFF(events.event_date::TIMESTAMPNTZ, month(events.event_date::TIMESTAMPNTZ), MICROSECOND) < DATEDIFF(users.signup_date::TIMESTAMPNTZ, month(users.signup_date::TIMESTAMPNTZ), MICROSECOND) THEN 1 WHEN events.event_date < users.signup_date AND DATEDIFF(events.event_date::TIMESTAMPNTZ, month(events.event_date::TIMESTAMPNTZ), MICROSECOND) > DATEDIFF(users.signup_date::TIMESTAMPNTZ, month(users.signup_date::TIMESTAMPNTZ), MICROSECOND) THEN -1 ELSE 0 END) AS period,\n    COUNT(DISTINCT events.user_id) AS active\norder by channel, cohort, period"
   ]
  },
  "docs:group_by.md#1": {
@@ -8446,7 +8606,7 @@
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "-- Most recent order per customer\nfrom orders\nqualify ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY -order_date) = 1"
+   "/* Most recent order per customer */\nfrom orders\nqualify ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY -order_date) = 1"
   ]
  },
  "docs:index.md#7": {
@@ -8466,7 +8626,7 @@
    "/* Previous period comparison */ SELECT sale_date, revenue, LAG(revenue, 1) OVER (ORDER BY sale_date) AS prev_revenue FROM sales ORDER BY sale_date"
   ],
   "asql<-duckdb": [
-   "-- Previous period comparison\nfrom sales\nselect sale_date, revenue, LAG(revenue, 1) OVER (ORDER BY sale_date) AS prev_revenue\norder by sale_date"
+   "/* Previous period comparison */\nfrom sales\nselect sale_date, revenue, LAG(revenue, 1) OVER (ORDER BY sale_date) AS prev_revenue\norder by sale_date"
   ]
  },
  "docs:index.md#8": {
@@ -8486,7 +8646,7 @@
    "/* Running totals (the running_sum accumulates in the query's order) */ SELECT sale_date, revenue, COALESCE(SUM(revenue) OVER (ORDER BY sale_date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative FROM sales ORDER BY sale_date"
   ],
   "asql<-duckdb": [
-   "-- Running totals (the running_sum accumulates in the query's order)\nfrom sales\nselect sale_date, revenue, SUM(revenue) OVER (ORDER BY sale_date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) ?? 0 AS cumulative\norder by sale_date"
+   "/* Running totals (the running_sum accumulates in the query's order) */\nfrom sales\nselect sale_date, revenue, SUM(revenue) OVER (ORDER BY sale_date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) ?? 0 AS cumulative\norder by sale_date"
   ]
  },
  "docs:index.md#9": {
@@ -8506,7 +8666,7 @@
    "/* Auto-joins on user_id \u2192 users.id */ SELECT orders.*, users.name FROM orders INNER JOIN users ON orders.user_id = users.id"
   ],
   "asql<-duckdb": [
-   "-- Auto-joins on user_id \u2192 users.id\nfrom orders\n& users on orders.user_id = users.id\nselect orders.*, users.name"
+   "/* Auto-joins on user_id \u2192 users.id */\nfrom orders\n& users on orders.user_id = users.id\nselect orders.*, users.name"
   ]
  },
  "docs:index.md#10": {
@@ -8526,7 +8686,7 @@
    "/* FK shorthand: department_id matches departments.id */ SELECT employees.*, departments.* FROM employees INNER JOIN departments ON employees.department_id = departments.id"
   ],
   "asql<-duckdb": [
-   "-- FK shorthand: department_id matches departments.id\nfrom employees\n& departments on employees.department_id = departments.id\nselect employees.*, departments.*"
+   "/* FK shorthand: department_id matches departments.id */\nfrom employees\n& departments on employees.department_id = departments.id\nselect employees.*, departments.*"
   ]
  },
  "docs:index.md#11": {
@@ -8729,7 +8889,7 @@
    "SELECT * FROM products WHERE name LIKE '%widget%' AND category IN ('electronics', 'computers')"
   ],
   "mysql": [
-   "SELECT * FROM products WHERE name LIKE '%widget%' AND category IN ('electronics', 'computers')"
+   "SELECT * FROM products WHERE name LIKE CAST('%widget%' AS BINARY) AND category IN ('electronics', 'computers')"
   ],
   "asql<-duckdb": [
    "from products\nwhere name LIKE '%widget%' AND category IN ('electronics', 'computers')"
@@ -9960,7 +10120,7 @@
    "/* This is a single-line comment */ SELECT * FROM users WHERE is_active /* inline comment */ /* This is a\n   multi-line comment */"
   ],
   "asql<-duckdb": [
-   "-- This is a single-line comment\nfrom users\nwhere is_active /* inline comment */ /* This is a\n   multi-line comment */"
+   "/* This is a single-line comment */\nfrom users\nwhere is_active /* inline comment */ /* This is a\n   multi-line comment */"
   ]
  },
  "docs:syntax/joins.md#1": {
@@ -10504,7 +10664,7 @@
    "/* Number orders per customer (most recent = 1) */ SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date /* Adds column: row_num */ DESC) AS row_num FROM orders"
   ],
   "asql<-duckdb": [
-   "-- Number orders per customer (most recent = 1)\nfrom orders\nselect *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY -order_date) AS row_num /* Adds column: row_num */"
+   "/* Number orders per customer (most recent = 1) */\nfrom orders\nselect *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY -order_date) AS row_num /* Adds column: row_num */"
   ]
  },
  "docs:syntax/window-functions.md#2": {

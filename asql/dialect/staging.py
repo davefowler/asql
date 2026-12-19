@@ -1117,14 +1117,6 @@ def carried_key(key: exp.Expr, name: str) -> exp.Expr:
 AUTO_CTE_RE = re.compile(r"__tmp\d+")
 
 
-# Each dialect spells intervals differently; a structured unit lets sqlglot
-# emit INTERVAL '7' DAY (BigQuery, MySQL, Trino) or INTERVAL '7 DAY' (Postgres).
-def time_interval(number: str, unit: str) -> exp.Interval:
-    return exp.Interval(
-        this=exp.Literal.string(number), unit=exp.var(unit.upper().removesuffix("S"))
-    )
-
-
 def merged_with(*withs: exp.With) -> exp.With:
     """One WITH holding the CTEs of each, in order. It is RECURSIVE when one
     of them was: the keyword covers the whole list."""
