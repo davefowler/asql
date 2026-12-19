@@ -65,7 +65,7 @@ from asql.core.provenance import (
 )
 from asql.core.settings import SettingError
 from asql.core.targets import building
-from asql.dialect import diagnostics as dx, language, staging, step_words
+from asql.dialect import diagnostics as dx, staging, step_words
 from asql.dialect.lowering import Lowering
 from asql.dialect.staging import (
     folded,
@@ -1594,6 +1594,9 @@ class ASQLParser(Parser):
         in the tokens by its body: the steps of the body follow."""
         definition = self.STEPS[keyword]
         at = self._index - 1
+        # Record the step position for misspelt step word detection.
+        if self.steps_read is not None and self._prev:
+            self.steps_read.append(self._prev.end)
         # The call of a step `def` whose body this step is in, if any.
         called = next((e for e in self._expansions if e[1] <= at < e[2]), None)
         spliced = self._expansions
