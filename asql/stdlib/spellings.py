@@ -114,6 +114,24 @@ plugin.spelling(own.Largest)(_extreme_sql)
 plugin.spelling(own.Smallest)(_extreme_sql)
 
 
+@plugin.spelling(exp.Bracket)
+def _subscript_sql(node: exp.Expr, generator: t.Any) -> str | None:
+    """`a[1]` read from a database that counts from one is `a[0]`: sqlglot
+    records the base it was written in (`source_offset`) and moves the index
+    only under an operand it knows to be an array, so say it is a position."""
+    base = node.args.get("source_offset")
+    index = node.expressions[0] if len(node.expressions) == 1 else None
+    if not base or node.args.get("offset") is not None:
+        return None
+    # Below the base it is no element of an array (PostgreSQL's `j[0]` on
+    # JSON, which counts from zero): as written.
+    if not (isinstance(index, exp.Literal) and index.is_int and index.to_py() >= base):
+        return None
+    positional = node.copy()
+    positional.set("offset", base)
+    return t.cast(str, generator.bracket_sql(positional))
+
+
 @plugin.spelling(own.FirstCharacters)
 def _first_characters_sql(node: exp.Expr, generator: t.Any) -> str:
     return f"{generator.sql(node.this)}[:{generator.sql(node.expression)}]"

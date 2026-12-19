@@ -321,7 +321,7 @@ def _reraise_coded(error: ParseError | TokenError, sql: str) -> t.NoReturn:
     """
     from asql.stdlib.diagnostics.syntax import coded, coded_token_error
 
-    with_code = (
+    with_code: Exception = (
         coded_token_error(error, sql) if isinstance(error, TokenError) else coded(error)
     )
     if with_code is error:

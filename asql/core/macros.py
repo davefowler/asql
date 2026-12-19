@@ -248,6 +248,12 @@ def nested_too_deeply() -> ASQLCompilationError:
     return ASQLCompilationError.from_code(NESTED_TOO_DEEPLY)
 
 
+def ran_out_of_stack(error: BaseException) -> bool:
+    """Whether `error` is sqlglot's parser running out of Python stack: it
+    reports its own `RecursionError` as a `ParseError` caused by one."""
+    return isinstance(error.__cause__, RecursionError)
+
+
 def as_operand(node: exp.Expr) -> exp.Expr:
     """`node` as one operand to whatever surrounds the call that built it:
     `2 * ratio(a, b)` must not regroup into `(2 * a) / b`."""

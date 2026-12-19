@@ -394,6 +394,8 @@ class ASQLParser(Parser):
         try:
             return self._parse_and_transform(raw_tokens, sql)
         except ParseError as error:
+            if macros.ran_out_of_stack(error):
+                raise macros.nested_too_deeply() from None
             # Where the parser stopped is often one token past the mistake.
             misspelt = (
                 step_words.misspelt_step(self, error) if self.offers_steps else None
@@ -402,7 +404,7 @@ class ASQLParser(Parser):
                 raise
             raise misspelt from error
         except RecursionError:
-            # sqlglot parses, and the passes walk, on the Python stack.
+            # The passes walk the tree on the Python stack.
             raise macros.nested_too_deeply() from None
 
     def _parse_and_transform(
