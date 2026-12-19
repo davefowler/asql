@@ -70,7 +70,7 @@ class ASQL(Dialect):
        Example: extend_dialect="duckdb" allows DuckDB syntax like [x FOR x IN arr]
 
     2. write dialect (OUTPUT) - What SQL dialect to generate.
-       This is passed to transpile(write=...) or compile(dialect=...)
+       This is the `write=` argument of `asql.transpile` and `asql.compile`.
 
     These can be DIFFERENT! You might write DuckDB-flavored ASQL but output Postgres.
 
@@ -87,10 +87,11 @@ class ASQL(Dialect):
         SET auto_spine = false;
         from orders group by month(date)
 
-    Key features handled:
-    - FROM-first syntax: `from users where status = 'active'`
-    - Pipeline operators: `from users | where x | group by y`
-    - Proper CTE wrapping: `group by X | where Y` → CTE + WHERE
+    Some of what it reads:
+    - FROM-first pipelines: `from users where status = 'active'`, one step
+      to a line or after an optional `|`
+    - Stages: a step that cannot join the SELECT built so far closes it as
+      a CTE (`group by X` then `where Y` → CTE + WHERE)
     - Descending order shorthand: `-column` → `column DESC`
     - NULL equality: `== null` → `IS NULL`
     - Ternary operator: `x ? y : z` → `CASE WHEN x THEN y ELSE z END`

@@ -625,6 +625,47 @@ mine.setting("fiscal_year_start", 1, validate=month_number)
 # error[ERR-SETTING-VALUE]: Invalid value for fiscal_year_start: '99' - must be a month number, 1 to 12
 ```
 
+### Spellings
+
+```python
+@mine.spelling(exp.Sqrt)
+def root(node, gen):
+    return f"root({gen.sql(node, 'this')})"
+```
+
+A spelling says how a node type is printed wherever ASQL text is written:
+SQL → ASQL, and the text the visual editor's JSON carries. Return `None` to
+leave a node alone. Several spellings may be registered for one node type
+(ASQL has its own for `exp.Paren`, `exp.DateTrunc` and the date parts): the
+last registered is asked first, one that returns `None` leaves the node to
+the one before it, and when none answers the node is printed the default
+way. Function calls and word operators need none;
+see [Round trips](#round-trips).
+
+### Escape hatches
+
+For grammar that is not a function, a step or a word operator:
+
+```python
+from sqlglot.tokens import TokenType
+
+@mine.syntax("_parse_unary")
+def percent(p, parse_next):             # 50 percent  →  50 / 100
+    this = parse_next()
+    if this is not None and p._match_text_seq("PERCENT"):
+        return exp.Paren(this=exp.Div(this=this, expression=exp.Literal.number(100)))
+    return this
+
+mine.table("PRIMARY_PARSERS", TokenType.HASH, lambda p, token: ...)
+```
+
+`syntax` layers a function around one of the parser's methods; `parse_next`
+continues to the layer below and finally to sqlglot's own method. `table`
+sets one entry of a parser lookup table. ASQL's own token-shaped syntax
+(`a ? b : c`, `7 days ago`, `#`, slices) is registered this way, in
+`asql/stdlib/syntax.py`. Both name sqlglot internals, which are not stable
+across sqlglot releases.
+
 ### Errors and warnings
 
 A plugin declares what it can say about a query, then says it from a hook:
@@ -859,47 +900,6 @@ A registration that could never run is refused the same way, when it is made
 or when the plugins are loaded: a target or a `slot` that does not exist, an
 operator word that is not one token, a function named after a keyword, a pass
 ordered against one of the other stage.
-
-### Spellings
-
-```python
-@mine.spelling(exp.Sqrt)
-def root(node, gen):
-    return f"root({gen.sql(node, 'this')})"
-```
-
-A spelling says how a node type is printed wherever ASQL text is written:
-SQL → ASQL, and the text the visual editor's JSON carries. Return `None` to
-leave a node alone. Several spellings may be registered for one node type
-(ASQL has its own for `exp.Paren`, `exp.DateTrunc` and the date parts): the
-last registered is asked first, one that returns `None` leaves the node to
-the one before it, and when none answers the node is printed the default
-way. Function calls and word operators need none;
-see [Round trips](#round-trips).
-
-### Escape hatches
-
-For grammar that is not a function, a step or a word operator:
-
-```python
-from sqlglot.tokens import TokenType
-
-@mine.syntax("_parse_unary")
-def percent(p, parse_next):             # 50 percent  →  50 / 100
-    this = parse_next()
-    if this is not None and p._match_text_seq("PERCENT"):
-        return exp.Paren(this=exp.Div(this=this, expression=exp.Literal.number(100)))
-    return this
-
-mine.table("PRIMARY_PARSERS", TokenType.HASH, lambda p, token: ...)
-```
-
-`syntax` layers a function around one of the parser's methods; `parse_next`
-continues to the layer below and finally to sqlglot's own method. `table`
-sets one entry of a parser lookup table. ASQL's own token-shaped syntax
-(`a ? b : c`, `7 days ago`, `#`, slices) is registered this way, in
-`asql/stdlib/syntax.py`. Both name sqlglot internals, which are not stable
-across sqlglot releases.
 
 ## Round trips
 

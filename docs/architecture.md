@@ -86,13 +86,13 @@ Every module directly under `asql/` is in a layer too, the lowest first:
 
 | Layer | Modules |
 |---|---|
-| base | `expressions`, `inflection`, `date_differences`, `dialect_features` |
+| base | `expressions`, `inflection`, `units`, `date_differences`, `dialect_features` |
 | framework | `core/`, `_settings_fields`, `errors`, `plugins`, `schema`, `semantic`, `column_tracking` |
 | skeleton | `dialect/`, `functions` |
 | language | `stdlib/` |
 | visual | `json_schema`, `visual_dialect/` |
 | api | `config`, `transpile`, `asql/__init__.py` |
-| tools | `cli`, `editor`, `ui_schema`, `settings_fields`, `skills/`, `playground/`, `testing/` |
+| tools | `cli`, `__main__`, `editor`, `ui_schema`, `settings_fields`, `skills/`, `playground/`, `testing/` |
 
 `tests/test_layering.py` reads every import (at the top of a module, inside
 a function or under `TYPE_CHECKING`) and fails on one that points up a
@@ -184,7 +184,7 @@ operators. A step is its two halves; the sugar steps live in
 `asql/stdlib/steps.py` as such pairs. Expression syntax shaped by tokens
 (`#`, `@2024-01-15`, `a ? b : c`, `== null`, `7 days ago`, `x + 7 days`,
 slices, `when`) is layered onto the parser's methods from
-`asql/stdlib/syntax.py`. `_bind`, at the bottom of `parser.py`, is the one
+`asql/stdlib/syntax.py`. `bind`, at the bottom of `parser.py`, is the one
 place the registry is read into the parser.
 
 `def` statements and `SET` statements are consumed by the parser as they are

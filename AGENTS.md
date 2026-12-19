@@ -22,6 +22,7 @@ points here; keep this file the single source of truth.
 | `just smoke` | build the wheel, install it in a clean venv, compile a query as a library and with the `asql` command, check the skill is packaged |
 | `just pr-review <n> [--post]` | Independent review of PR `n` by a fresh agent; writes `.tmp/review/pr-<n>-<sha>.md`, `--post` comments it on the PR |
 | `just serve` | playground on :8011 and docs on :8012 with reload |
+| `just docs-build` | build the docs site into `./site` with `mkdocs build --strict`: a page outside the nav, or a link to a page or heading that does not exist, fails it (what `.github/workflows/docs.yml` runs) |
 
 CI (`.github/workflows/ci.yml`) runs `just coverage`, `just smoke`, `just lint`,
 `just slow`,
@@ -105,7 +106,7 @@ recipes pin the locked environment (`uv run --all-extras --locked`).
 - `asql/cli.py` is the `asql` command (`compile`, `check`, `skill`,
   `init skills`); `asql/skills/` renders the skill pages an AI agent reads.
 - `asql/playground/` is the FastAPI playground; its examples
-  (`examples/asql/*.json`) double as test corpora.
+  (`asql/playground/examples/asql/*.json`) double as test corpora.
 - `docs/` is the mkdocs site; `docs/spec.md` is the language reference and
   `docs/architecture.md` describes the layers above.
 
@@ -158,8 +159,13 @@ summary and add a scenario.
 6. `just check` before pushing; `just fix` for formatting. mypy is strict:
    type new functions fully.
 7. Add a line under `## [Unreleased]` in `CHANGELOG.md` (Added / Changed / Fixed).
-8. Docs: ` ```asql-play ` blocks must compile (the docs build runs them);
-   use ` ```asql ` for snippets. Follow `docs/style_guide.md` in examples.
+8. Docs: ` ```asql-play ` blocks must compile and run
+   (`tests/test_docs_examples.py`, `tests/test_docs_execute.py`); use
+   ` ```asql ` for snippets. In `docs/spec.md` every ` ```asql ` block is
+   checked (`tests/test_spec_examples.py`): what the compiler does not do
+   goes under a "Planned / not implemented" heading, marked as planned.
+   `just docs-build` is strict: a page outside the nav or a broken link
+   fails it. Follow `docs/style_guide.md` in examples.
 
 ## Docs for agents
 
@@ -173,8 +179,8 @@ cannot drift from the compiler:
 - `asql/skills/templates/*.j2` hold the hand-written prose of the skill; the
   names, descriptions and examples in them come from the registry, and a name
   the registry no longer has fails the render. `just skills` writes the
-  result to `asql/skills/asql/` (`SKILL.md`, `functions.md`,
-  `diagnostics.md`); commit it. `tests/test_skills.py` fails when the
+  result to `asql/skills/asql/` (`SKILL.md`, `functions.md`, `steps.md`,
+  `patterns.md`, `diagnostics.md`); commit it. `tests/test_skills.py` fails when the
   committed pages are stale, and when the core page leaves 1-2k tokens.
 - `asql skill` prints the same pages for the live registry (`--plugin` adds a
   user's own functions); `asql init skills` installs `asql/skills/stub/SKILL.md`,

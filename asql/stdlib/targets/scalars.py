@@ -46,7 +46,9 @@ def _ignoring_null(node: exp.Expr) -> exp.Expr:
 
 def _each_falls_back(node: exp.Expr) -> exp.Expr:
     """`GREATEST(COALESCE(a, b), COALESCE(b, a))`: right whichever rule the
-    target's GREATEST follows for a NULL argument."""
+    target's GREATEST follows for a NULL argument, so it is asked for as the
+    target's own (where sqlglot has a spelling that ignores NULL, Trino's
+    `ARRAY_MAX(ARRAY_EXCEPT(...))`, it would wrap these in it)."""
     values = [node.this, *node.expressions]
     covered = [
         exp.Coalesce(
@@ -56,7 +58,7 @@ def _each_falls_back(node: exp.Expr) -> exp.Expr:
         for at, value in enumerate(values)
     ]
     return _sql_function(node)(
-        this=covered[0], expressions=covered[1:], ignore_nulls=True
+        this=covered[0], expressions=covered[1:], ignore_nulls=False
     )
 
 

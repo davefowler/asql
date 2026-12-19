@@ -20,7 +20,7 @@ In the docs, there are two ASQL fenced code block types:
 - **Snippet-only (no compilation)**: use ` ```asql `
 - **Runnable mini-playground (compiled to SQL)**: use ` ```asql-play `
 
-`asql-play` blocks **must** be valid ASQL queries (typically starting with `from` or `with`). Documentation builds will fail if an `asql-play` block doesn't compile.
+`asql-play` blocks **must** be valid ASQL queries (typically starting with `from` or `with`). The test suite compiles each one (`tests/test_docs_examples.py`) and runs it on DuckDB (`tests/test_docs_execute.py`).
 
 ```asql
 -- Snippet-only (syntax reference)

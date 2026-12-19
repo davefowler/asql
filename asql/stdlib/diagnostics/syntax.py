@@ -15,6 +15,7 @@ from sqlglot.errors import ParseError, TokenError
 from sqlglot.tokens import Token, TokenType
 
 from asql.core.diagnostics import span_at
+from asql.core.macros import nested_too_deeply, ran_out_of_stack
 
 # The skeleton's own (`asql/dialect/diagnostics.py`), under this module's
 # name too: the steps here raise some of them, and a code of this kind is
@@ -65,9 +66,12 @@ SYNTAX = plugin.diagnostic(
 )
 
 
-def coded(error: ParseError) -> ASQLSyntaxError:
+def coded(error: ParseError) -> ASQLError:
     """`error` as an error with a code: itself when it has one, otherwise
     `ERR-SYNTAX` with its message and position. Raise the result `from error`.
+
+    A parser of sqlglot's that ran out of stack (reading SQL: the ASQL parser
+    says so itself) is `ERR-NESTED-TOO-DEEPLY`, which is not a syntax error.
 
     A coded error raised while other text was being parsed (the body of a
     `plugin.macro`, which sqlglot's `parse_into` wraps in a plain
@@ -76,6 +80,8 @@ def coded(error: ParseError) -> ASQLSyntaxError:
     """
     if isinstance(error, ASQLSyntaxError) and error.diagnostic is not None:
         return error
+    if ran_out_of_stack(error):
+        return nested_too_deeply()
     cause = error.__cause__
     while cause is not None:
         if isinstance(cause, ASQLError) and cause.diagnostic is not None:

@@ -305,14 +305,19 @@ def error_response(
     would have given it; so does a tokenizer error, given the `query` text it
     is about.
     """
+    diagnostic = getattr(error, "diagnostic", None)
+    if diagnostic is None and isinstance(error, sqlglot.errors.ParseError):
+        with_code = coded(error)
+        if not isinstance(with_code, sqlglot.errors.ParseError):
+            # Not a mistake in the syntax (a query nested too deeply): its
+            # own words, under the endpoint's label.
+            error = with_code
+        diagnostic = with_code.diagnostic
     text = (
         f"{label}: {error_text(error, limit=limit)}" if label else labelled_error(error)
     )
     response: dict[str, t.Any] = {**also, "error": text}
-    diagnostic = getattr(error, "diagnostic", None)
-    if diagnostic is None and isinstance(error, sqlglot.errors.ParseError):
-        diagnostic = coded(error).diagnostic
-    elif diagnostic is None and isinstance(error, sqlglot.errors.TokenError):
+    if diagnostic is None and isinstance(error, sqlglot.errors.TokenError):
         diagnostic = coded_token_error(error, query).diagnostic
     if diagnostic is not None:
         response["diagnostic"] = diagnostic.to_dict()
