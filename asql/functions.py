@@ -21,7 +21,7 @@ from sqlglot import exp
 from sqlglot.helper import seq_get
 
 from asql import date_differences, units
-from asql.core.diagnostics import ARGUMENT_COUNT
+from asql.core.diagnostics import ARGUMENT_COUNT, DiagnosticDef
 from asql.errors import ASQLCompilationError
 
 # =============================================================================
@@ -131,28 +131,49 @@ def build_extreme(
     return builder
 
 
-def _unit_argument(arg: t.Any, last: bool = False) -> tuple[str | None, int]:
-    """The unit an argument names (or None), and how surely it is a unit.
+def _unit_argument(arg: t.Any) -> tuple[str | None, bool]:
+    """The unit an argument names (or None), and whether it can be nothing
+    else.
 
     A string names a unit in any spelling sqlglot knows (`'days'`, `'dd'`),
-    and is nothing else (3). A bare word may also be a column: it names a unit
-    by its full name or plural (`day`, `months`; 2), and by an abbreviation
-    (`d`, `hh`; 1) only as the last argument, where ASQL puts the unit.
+    and is nothing else. A bare word may also be a column: it names a unit
+    by its full name or plural (`day`, `months`) and never by an
+    abbreviation, so a column called `d` or `c` is not read as days or
+    centuries.
     """
     if isinstance(arg, exp.Literal):
         unit = date_differences.date_diff_unit(arg.name) if arg.is_string else None
-        return unit, 3
-    bare = isinstance(arg, exp.Var) or (
+        return unit, True
+    if not _bare_word(arg):
+        return None, False
+    return date_differences.date_diff_unit(arg.name, abbreviations=False), False
+
+
+def _bare_word(arg: t.Any) -> bool:
+    return isinstance(arg, exp.Var) or (
         isinstance(arg, exp.Column)
         and not arg.table
         and not (isinstance(arg.this, exp.Identifier) and arg.this.quoted)
     )
-    if not bare:
-        return None, 0
-    unit = date_differences.date_diff_unit(arg.name, abbreviations=False)
-    if unit is None and last:
-        return date_differences.date_diff_unit(arg.name), 1
-    return unit, 2
+
+
+def _abbreviation_hint(*places: t.Any) -> str:
+    """What to write for the bare word, among the arguments where a unit
+    goes, that abbreviates one. Nothing when two do: which of them was meant
+    for the unit is not ours to say."""
+    found = [
+        (place.name, unit)
+        for place in places
+        if _bare_word(place)
+        and (unit := date_differences.date_diff_unit(place.name)) is not None
+    ]
+    if len(found) != 1:
+        return ""
+    ((name, unit),) = found
+    return (
+        f": a bare `{name}` is a column, and the unit is written "
+        f"`{unit.lower()}` or as the string `'{name}'`"
+    )
 
 
 def _difference(end: t.Any, start: t.Any, unit: str) -> exp.DateDiff:
@@ -164,13 +185,16 @@ def _difference(end: t.Any, start: t.Any, unit: str) -> exp.DateDiff:
     return t.cast(exp.DateDiff, date_differences.mark(node, date_differences.TARGET))
 
 
-def build_two_date_diff(args: list[t.Any]) -> exp.DateDiff | None:
+def build_two_date_diff(
+    args: list[t.Any], *, two_units: DiagnosticDef, no_unit: DiagnosticDef
+) -> exp.DateDiff | None:
     """`datediff(end, start, unit)`: whole units from start to end.
 
     Also read: `datediff(end, start)` in days, and the unit first, as DuckDB
     and Snowflake write it (`date_diff('day', start, end)`). Which form a call
     is follows from where the unit stands; when both the first and the last
     argument could be it, the call is refused rather than guessed at.
+    `two_units` and `no_unit` are the refusals, the registration's to give.
     """
     if len(args) == 2:
         return whole_units(exp.DateDiff(this=args[0], expression=args[1]))
@@ -178,20 +202,18 @@ def build_two_date_diff(args: list[t.Any]) -> exp.DateDiff | None:
         return None
     first, second, third = args
     first_unit, first_sure = _unit_argument(first)
-    third_unit, third_sure = _unit_argument(third, last=True)
+    third_unit, third_sure = _unit_argument(third)
+    written = (
+        f"datediff({first.sql(dialect='asql')}, {second.sql(dialect='asql')}, "
+        f"{third.sql(dialect='asql')})"
+    )
     if first_unit is not None and third_unit is not None:
-        # The surer one is the unit; two of a kind do not decide.
+        # A string is the unit; two of a kind do not decide.
         if first_sure == third_sure:
-            raise ASQLCompilationError(
-                f"`datediff({first.sql(dialect='asql')}, "
-                f"{second.sql(dialect='asql')}, {third.sql(dialect='asql')})` "
-                f"is ambiguous: both `{first.name}` and `{third.name}` name a "
-                "unit. Write the unit as a string, last "
-                "(`datediff(end, start, 'day')`) or first "
-                "(`datediff('day', start, end)`), and qualify a column that "
-                "is named like a unit with its table (`t.day`)."
+            raise ASQLCompilationError.from_code(
+                two_units, written=written, first=first.name, last=third.name
             )
-        if first_sure > third_sure:
+        if first_sure:
             third_unit = None
         else:
             first_unit = None
@@ -201,13 +223,10 @@ def build_two_date_diff(args: list[t.Any]) -> exp.DateDiff | None:
         return _difference(third, second, first_unit)
     # Neither names a unit: compiled, the third argument would be dropped or
     # printed where the target expects a date part.
-    raise ASQLCompilationError(
-        f"`datediff({first.sql(dialect='asql')}, {second.sql(dialect='asql')}, "
-        f"{third.sql(dialect='asql')})` names no unit. Write it last "
-        "(`datediff(end, start, day)`) or first (`datediff('day', start, "
-        "end)`): second, minute, hour, day, week, month, quarter or year "
-        "for the whole units elapsed; decade, century, millennium, "
-        "millisecond, microsecond and nanosecond are left to the database."
+    raise ASQLCompilationError.from_code(
+        no_unit,
+        written=written,
+        abbreviation=_abbreviation_hint(first, third),
     )
 
 

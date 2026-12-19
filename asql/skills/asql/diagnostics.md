@@ -125,6 +125,20 @@ A date truncation compared with a number. In ASQL `month(created_at)` is the fir
 - Message: {unit}({column}) truncates to the start of the {unit} (a date), so it cannot be compared with the number {number}
 - Fix: Use extract({unit} from {column}) for the {unit} number, or compare {column} against a date range.
 
+### ERR-DATEDIFF-NO-UNIT
+
+A three-argument date difference that names no unit. A `datediff` with three arguments has two values and a unit. A bare word is the unit by its full name or plural (`day`, `months`); any other bare word is a column, also one that abbreviates a unit: `datediff(a, b, c)` is not a difference in centuries and `datediff(x, y, d)` not one in days, because tables do have columns called `c` and `d`. A string is a unit in any spelling the databases use (`'d'`, `'dd'`, `'days'`). `datediff(end, start)` with no unit is days.
+
+- Message: `{written}` names no unit{abbreviation}
+- Fix: Write the unit last (`datediff(end, start, day)`) or first (`datediff('day', start, end)`): second, minute, hour, day, week, month, quarter or year for the whole units elapsed; decade, century, millennium, millisecond, microsecond and nanosecond are left to the database.
+
+### ERR-DATEDIFF-TWO-UNITS
+
+A date difference whose first and last arguments both name a unit. `datediff` takes its unit last (`datediff(end, start, day)`) or first, as DuckDB and Snowflake write it (`datediff('day', start, end)`). With columns named `day` and `quarter`, `datediff(day, a, quarter)` could be either, and the two readings give different numbers. A string is always the unit and a qualified name always a column.
+
+- Message: `{written}` is ambiguous: both `{first}` and `{last}` name a unit
+- Fix: Write the unit as a string, last (`datediff(end, start, 'day')`) or first (`datediff('day', start, end)`), and qualify a column that is named like a unit with its table (`t.day`).
+
 ### ERR-DEF-EXPANSION-LIMIT
 
 Definitions that expand to more than the limit. A definition is expanded in place where it is used. One that uses another several times is that many times its size, and a few levels of that make a query too large to compile in reasonable time. What the definitions of one statement expand to is counted, and the statement is refused past the limit. The limit is a setting of the caller's, not of the query: a `SET` cannot raise it.
@@ -736,6 +750,20 @@ The target dialect cannot generate a date spine. `spine by month(created_at)` bu
 - Message: A date spine needs a series generator, which {target} does not have
 - Fix: Join a calendar table instead, or spine a column whose values exist in the data (`spine by region`).
 
+### ERR-TARGET-NO-EXPLODE
+
+The target dialect has no arrays to turn into rows. `explode tags as tag` gives one row per element of the array `tags`, which is `UNNEST` (or `FLATTEN`, `EXPLODE`) on the databases that have arrays. SQLite has none: a list there is text, or JSON that only `json_each` reads, with other columns than an unnested array has. Rows in a second table, joined, are the same data on every dialect.
+
+- Message: {target} has no array type and no UNNEST: `explode` cannot be compiled for it
+- Fix: Keep the elements as rows of a table of their own and join it: `from posts & post_tags on post_tags.post_id = posts.id`.
+
+### ERR-TARGET-NO-FILL
+
+The target dialect cannot skip NULLs in a window. `fill_forward(x)` is the last value of `x` that is not NULL, up to the current row: `LAST_VALUE(x IGNORE NULLS)` over the rows so far, and `fill_backward` is `FIRST_VALUE` over the rows that follow. PostgreSQL, MySQL and SQLite have no IGNORE NULLS, and without it the function returns the current row's own value, NULLs included. The same result takes two steps there: a running `count(x)` goes up by one at each value that is not NULL, so it numbers the runs a value fills, and the one value of a run is its `max`. Partition both windows alike to fill within groups, and write the fill's own `nulls first` / `nulls last` in the count's ordering.
+
+- Message: {target} has no IGNORE NULLS in a window function, needed by {written}{others}
+- Fix: Write each fill as two steps. First number the runs of rows one value fills: an `extend` with a `count` of the value over the fill's own window (its `partition by` and its `order by`). Then, in the next step, take the `max` of the value over the fill's partition and that count. For a fill backward the count runs over the ordering reversed: each key's direction turned round (`desc` for `asc`, `asc` for `desc`) and its NULLs at the other end (`nulls first` for `nulls last`, `nulls last` for `nulls first`). The functions reference shows both under "Gap-Filling Functions": https://analyticsql.com/reference/functions.html#gap-filling-functions
+
 ### ERR-TARGET-NO-PIVOT
 
 The target dialect has no PIVOT. `pivot sum(amount) by region values ('east', 'west')` compiles to the `PIVOT` clause of DuckDB, BigQuery and Snowflake. PostgreSQL, MySQL and SQLite have no such clause. What it computes is one aggregate per listed value, grouped by the remaining columns, and that can be written out on any dialect.
@@ -847,6 +875,13 @@ SET names a setting ASQL does not have. `SET name = value;` before a query sets 
 
 - Message: Unknown setting '{setting}'
 - Fix: Use the name of an ASQL setting (see the settings reference). `SET` changes how ASQL compiles the statements after it; a database session setting belongs in the session, not in the query.
+
+### ERR-UNKNOWN-STEP
+
+A word where a pipeline step was expected. A query is `from` and a list of steps, each starting with its word: `where`, `select`, `group by`, `order by`, `limit`. A word that is none of them is read as a name where a name can stand (`from users wher` names the table `wher`), and the query stops making sense at the next token (`age`, in `from users wher age > 30`). Where such a word is one or two letters from a step word, the error is at the word and names that step. The step words are those of the language as it is loaded, a plugin's included.
+
+- Message: `{word}` is not a pipeline step; `{step}` is
+- Fix: Write `{step}` in place of `{word}`.
 
 ### ERR-WINDOW-NEEDS-ORDER
 

@@ -374,3 +374,56 @@ TARGET_NESTED_DIFFERENCES = plugin.diagnostic(
         "levels ASQL stops and asks for the inner one as a column."
     ),
 )
+
+TARGET_NO_FILL = plugin.diagnostic(
+    "ERR-TARGET-NO-FILL",
+    title="The target dialect cannot skip NULLs in a window",
+    message=(
+        "{target} has no IGNORE NULLS in a window function, needed by {written}{others}"
+    ),
+    fix=(
+        "Write each fill as two steps. First number the runs of rows one "
+        "value fills: an `extend` with a `count` of the value over the "
+        "fill's own window (its `partition by` and its `order by`). Then, in "
+        "the next step, take the `max` of the value over the fill's "
+        "partition and that count. For a fill backward the count runs over "
+        "the ordering reversed: each key's direction turned round (`desc` "
+        "for `asc`, `asc` for `desc`) and its NULLs at the other end (`nulls "
+        "first` for `nulls last`, `nulls last` for `nulls first`). The "
+        "functions reference shows both "
+        'under "Gap-Filling Functions": '
+        "https://analyticsql.com/reference/functions.html#gap-filling-functions"
+    ),
+    doc=(
+        "`fill_forward(x)` is the last value of `x` that is not NULL, up to "
+        "the current row: `LAST_VALUE(x IGNORE NULLS)` over the rows so far, "
+        "and `fill_backward` is `FIRST_VALUE` over the rows that follow. "
+        "PostgreSQL, MySQL and SQLite have no IGNORE NULLS, and without it "
+        "the function returns the current row's own value, NULLs included. "
+        "The same result takes two steps there: a running `count(x)` goes up "
+        "by one at each value that is not NULL, so it numbers the runs a "
+        "value fills, and the one value of a run is its `max`. Partition "
+        "both windows alike to fill within groups, and write the fill's own "
+        "`nulls first` / `nulls last` in the count's ordering."
+    ),
+)
+
+TARGET_NO_EXPLODE = plugin.diagnostic(
+    "ERR-TARGET-NO-EXPLODE",
+    title="The target dialect has no arrays to turn into rows",
+    message=(
+        "{target} has no array type and no UNNEST: `explode` cannot be compiled for it"
+    ),
+    fix=(
+        "Keep the elements as rows of a table of their own and join it: "
+        "`from posts & post_tags on post_tags.post_id = posts.id`."
+    ),
+    doc=(
+        "`explode tags as tag` gives one row per element of the array "
+        "`tags`, which is `UNNEST` (or `FLATTEN`, `EXPLODE`) on the "
+        "databases that have arrays. SQLite has none: a list there is text, "
+        "or JSON that only `json_each` reads, with other columns than an "
+        "unnested array has. Rows in a second table, joined, are the same "
+        "data on every dialect."
+    ),
+)

@@ -412,3 +412,113 @@ class TestDefinitions:
         """F14: the body read the keyword, not the parameter."""
         with pytest.raises(sqlglot.errors.ParseError, match="keyword"):
             asql.transpile(f"def f({param}) = {param} + 1\nfrom t select f(x)")
+
+
+class TestADecoratorWithoutParentheses:
+    """`@plugin.rewrite` with nothing after it used to take the function for
+    the pass's name and register nothing: the pass never ran, with no error.
+    A decorator written bare registers what it decorates, or refuses there."""
+
+    @pytest.mark.parametrize("decorator", ["rewrite", "check"])
+    def test_a_bare_pass_decorator_registers_the_pass(self, decorator: str) -> None:
+        plugin = asql.Plugin("bare")
+        ran: list[str] = []
+
+        def note(ast: exp.Expr, ctx: object) -> None:
+            ran.append("note")
+
+        assert getattr(plugin, decorator)(note) is note
+        assert [declared.name for declared in plugin.passes] == ["note"]
+        asql.transpile("from t", plugins=[plugin])
+        assert ran == ["note"]
+
+    def test_a_bare_function_decorator_still_registers(self) -> None:
+        plugin = asql.Plugin("bare")
+
+        @plugin.function
+        def twice(x: exp.Expr) -> exp.Expr:
+            return x * 2
+
+        (sql,) = asql.transpile("from t select twice(a) as b", plugins=[plugin])
+        assert sql == "SELECT (a * 2) AS b FROM t"
+
+    @pytest.mark.parametrize(
+        ("decorator", "needs"),
+        [
+            ("step", "the step's keyword"),
+            ("operator", "the operator's words"),
+            ("spelling", "the node type"),
+            ("syntax", "the parser method"),
+        ],
+    )
+    def test_a_decorator_that_needs_an_argument_says_so(
+        self, decorator: str, needs: str
+    ) -> None:
+        plugin = asql.Plugin("bare")
+
+        def hook(*args: object) -> None:
+            return None
+
+        with pytest.raises(TypeError, match=needs) as refused:
+            getattr(plugin, decorator)(hook)
+        assert f"@plugin.{decorator}(" in str(refused.value)
+        registered = [
+            plugin.steps,
+            plugin.operators,
+            plugin.spellings,
+            plugin.syntax_layers,
+            plugin.passes,
+        ]
+        assert not any(registered)
+
+    def test_no_registering_method_takes_a_function_for_a_name(self) -> None:
+        """Every method of `Plugin` that returns a decorator, found by its
+        return annotation, so one added later is asked the same."""
+        import inspect
+
+        def hook(*args: object) -> None:
+            return None
+
+        for name, method in inspect.getmembers(asql.Plugin, inspect.isfunction):
+            if name.startswith("_") or "Callable[[F], F]" not in str(
+                inspect.signature(method).return_annotation
+            ):
+                continue
+            plugin = asql.Plugin("bare")
+            before = {key: list(value) for key, value in _lists(plugin).items()}
+            try:
+                returned = getattr(plugin, name)(hook)
+            except TypeError as refused:
+                # Refused where it was written, in the method's own words;
+                # another TypeError is a defect of the method.
+                if f"@plugin.{name}(" not in str(refused):
+                    raise
+                assert _lists(plugin) == before
+                continue
+            assert returned is hook, f"@plugin.{name} bare returned {returned!r}"
+            assert _lists(plugin) != before, f"@plugin.{name} bare registered nothing"
+
+
+def _lists(plugin: asql.Plugin) -> dict[str, list[object]]:
+    return {
+        key: list(value)
+        for key, value in vars(plugin).items()
+        if isinstance(value, list)
+    }
+
+
+class TestAnOperatorOnAKeywordIsRefusedWhereItIsRegistered:
+    @pytest.mark.parametrize("words", ["is roughly", "not near", "in about"])
+    def test_refused_by_the_decorator(self, words: str) -> None:
+        plugin = asql.Plugin("acme")
+        with pytest.raises(ValueError, match="cannot start with"):
+            plugin.operator(words)
+        assert plugin.operators == []
+
+    def test_a_keyword_after_the_first_word_is_fine(self) -> None:
+        plugin = asql.Plugin("acme")
+        plugin.operator("roughly is")(
+            lambda left, right: exp.EQ(this=left, expression=right)
+        )
+        (sql,) = asql.transpile("from t where a roughly is b", plugins=[plugin])
+        assert sql == "SELECT * FROM t WHERE a = b"

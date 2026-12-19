@@ -142,6 +142,34 @@ class ASQLSyntaxError(ASQLError, ParseError):
         self.errors = errors or []
         self.context = context
 
+    def __str__(self) -> str:
+        """As any coded error, with the line of the query the error is on
+        and the offending token marked under it."""
+        if self.diagnostic is None:
+            return super().__str__()
+        return self.diagnostic.render(excerpt=self.excerpt())
+
+    def excerpt(self, width: int = 100) -> list[str]:
+        """The line the error is on and a line of `^` under the token, as
+        plain text; a long line is cut to `width` characters around it.
+        Empty when the error has no place in the query."""
+        first: dict[str, t.Any] = self.errors[0] if self.errors else {}
+        token = (first.get("highlight") or "").split("\n")[0]
+        if not token or not first.get("line"):
+            return []
+        # A tab is one column, as it is in the position.
+        before = (first.get("start_context") or "").rsplit("\n", 1)[-1]
+        before = before.replace("\t", " ")
+        after = (first.get("end_context") or "").split("\n", 1)[0]
+        room = max(width - len(token), 0)
+        if len(before) + len(after) > room:
+            kept = max(room - min(len(after), room // 3), room // 2)
+            if len(before) > kept:
+                before = "..." + before[len(before) - kept + 3 :]
+            if len(before) + len(after) > room:
+                after = after[: max(room - len(before) - 3, 0)] + "..."
+        return [before + token + after, " " * len(before) + "^" * len(token)]
+
     @classmethod
     def at_token(
         cls,

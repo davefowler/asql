@@ -255,6 +255,7 @@ from posts
 | Snowflake | `CROSS JOIN LATERAL FLATTEN(INPUT => tags) AS tag` |
 | PostgreSQL | `CROSS JOIN LATERAL unnest(tags) AS tag` |
 | DuckDB | `CROSS JOIN UNNEST(tags) AS t(tag)` |
+| SQLite | refused (`ERR-TARGET-NO-EXPLODE`): no arrays; keep the elements in a table of their own and join it |
 
 ### Use Cases
 
