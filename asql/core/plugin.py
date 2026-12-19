@@ -507,11 +507,6 @@ class Plugin:
                 "query itself"
             )
         described = Shape(shape) if shape is not None else None
-        if described is not None and parse is not None:
-            raise ValueError(
-                f"step {keyword.lower()!r}: `shape` is the `parse` half; give "
-                "one of the two"
-            )
         if json is None and (
             described is not None or print is not None or parse is None
         ):
@@ -531,27 +526,27 @@ class Plugin:
             else tuple(word.upper() for word in starts_with)
         )
 
+        # (Built now: an argument that makes no step is refused here.)
+        definition = StepDef(
+            keyword=keyword.upper(),
+            apply=_not_yet,
+            parse=parse,
+            writes=tuple(writes),
+            trailing=trailing,
+            token=token,
+            example=example,
+            listed=listed,
+            guard=guard,
+            starts_with=starts,
+            slot=slot if slot is None or isinstance(slot, str) else tuple(slot),
+            recognise=recognise,
+            print=print,
+            json=json,
+            shape=described,
+        )
+
         def register(func: F) -> F:
-            self.steps.append(
-                StepDef(
-                    keyword=keyword.upper(),
-                    apply=func,
-                    parse=parse,
-                    writes=tuple(writes),
-                    trailing=trailing,
-                    token=token,
-                    doc=summary(func, doc),
-                    example=example,
-                    listed=listed,
-                    guard=guard,
-                    starts_with=starts,
-                    slot=slot if slot is None or isinstance(slot, str) else tuple(slot),
-                    recognise=recognise,
-                    print=print,
-                    json=json,
-                    shape=described,
-                )
-            )
+            self.steps.append(replace(definition, apply=func, doc=summary(func, doc)))
             return func
 
         return register
@@ -740,6 +735,10 @@ class Plugin:
 
     # A pass that only raises reads better under this name.
     check = rewrite
+
+
+def _not_yet(*_: object) -> None:
+    """The `apply` of a step whose function has not been decorated yet."""
 
 
 def _needs_argument(decorator: str, given: object, what: str, example: str) -> None:

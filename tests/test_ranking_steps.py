@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import pytest
 
+import asql
+from asql.errors import ASQLError
+
 from .fixtures import transpile
 
 
@@ -65,20 +68,24 @@ def test_ranking_step_refuses_a_direction_given_twice(step: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "query",
+    ("query", "after"),
     [
-        "from orders rank where rank.a = 1",
-        "from orders rank",
-        "from orders dense rank where x = 1",
-        "from orders number",
+        ("from t number x", "number"),
+        ("from t number 5", "number"),
+        ("from t rank x", "rank"),
+        ("from t dense rank x", "dense rank"),
+        ("from orders rank where rank.a = 1", "rank"),
+        ("from orders rank", "rank"),
+        ("from orders dense rank where x = 1", "dense rank"),
+        ("from orders number", "number"),
     ],
 )
-def test_a_ranking_word_without_by_is_a_coded_error(query: str) -> None:
-    # Not a step (no `by` follows), and not a crash in one.
-    from asql.errors import ASQLSyntaxError
-
-    with pytest.raises(ASQLSyntaxError, match=r"error\[ERR-"):
-        transpile(query)
+def test_a_ranking_step_without_by_says_so(query: str, after: str) -> None:
+    """The step is the word where a step starts; `by` is what is missing."""
+    with pytest.raises(ASQLError) as refused:
+        asql.transpile(query)
+    assert refused.value.code == "ERR-MISSING-KEYWORD"
+    assert f"Expected `by` after `{after}`" in str(refused.value)
 
 
 def test_a_table_named_rank_is_still_a_table() -> None:

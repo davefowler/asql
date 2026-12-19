@@ -272,7 +272,12 @@ class Shape:
         for part in parts:
             if isinstance(part, str):
                 if not self._word(p, part):
-                    p.expect_word(part, after=after())
+                    # The words that are there are read: the error names
+                    # the first that is missing, after them.
+                    words = part.split()
+                    while len(words) > 1 and self._word(p, words[0]):
+                        words = words[1:]
+                    p.expect_word(" ".join(words), after=after())
                 continue
             if isinstance(part, Choice):
                 if not self._starts(p, part, read):
@@ -304,6 +309,15 @@ class Shape:
         ):
             listed = ", ".join(f"`{name}`" for name in names)
             return f"`asql.Operands` with the step's operands ({listed})"
+        for part in self.operands:
+            value = found.get(part.name)
+            if value is None or isinstance(part, Choice):
+                continue
+            several = KINDS[part.kind].is_list
+            if isinstance(value, (list, tuple)) is not several:
+                return f"`{part.name}` as " + (
+                    "a list" if several else "one value, not a list"
+                )
         return None
 
     def missing(self, operands: t.Any) -> list[str]:

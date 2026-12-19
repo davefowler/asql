@@ -327,14 +327,16 @@ from asql.core import followed_by
 
 @mine.step("score", shape="by <key:ordering>", writes=("order",),
            guard=followed_by("BY"))                 # score by points
-def score(lowering, query, operands): ...
+def score(lowering, query, operands):
+    return query.order_by(*operands.key, copy=False)
 
 def a_number_follows(p):
     return p._next is not None and p._next.token_type == TokenType.NUMBER
 
 @mine.step("tail", shape="<n:number>", writes=("order", "limit"),
            starts_with=a_number_follows)            # tail 5
-def tail(lowering, query, operands): ...
+def tail(lowering, query, operands):
+    return query.limit(operands.n, copy=False)
 ```
 
 - `guard` is asked wherever the word appears: where it says no, the word is a
@@ -724,21 +726,26 @@ Every registration takes a line of description and a query that uses it:
 @mine.function(example="from orders select pct(tax, total) as tax_share")
 def pct(num, den):
     """Share of a total, in percent."""
-    ...
+    return 100 * num / exp.Nullif(this=den, expression=exp.Literal.number(0))
 
 @mine.step("top", shape="<n:number> by <key:column>", writes=("order", "limit"),
            example="from orders top 5 by total")
 def top(lowering, query, operands):
     """The first N rows by a key, largest first."""
-    ...
+    key = exp.Ordered(this=operands.key, desc=True)
+    return query.order_by(key, copy=False).limit(operands.n, copy=False)
 
 @mine.syntax("_parse_unary", example="from t select total 50 percent as half")
 def percent(p, parse_next):
     """`N percent` after a number: `50 percent` is 0.5."""
-    ...
+    this = parse_next()
+    if this is not None and p._match_text_seq("PERCENT"):
+        return exp.Paren(this=exp.Div(this=this, expression=exp.Literal.number(100)))
+    return this
 
 @mine.spelling(exp.Sqrt, doc="`SQRT(x)` is printed `root(x)`.")
-def root(node, gen): ...
+def root(node, gen):
+    return f"root({gen.sql(node, 'this')})"
 
 mine.setting(
     "fiscal_year_start",
@@ -775,9 +782,10 @@ listed, whatever its keyword.
 ```python
 @mine.step("only", shape="<condition:condition>", writes=("where",),
            doc="Keep the rows a condition holds for.")
-def only(lowering, query, operands): ...
+def only(lowering, query, operands):
+    return query.where(operands.condition, copy=False)
 
-mine.step("keep", writes=("where",), listed=False)(only)
+mine.step("keep", shape="<condition:condition>", writes=("where",), listed=False)(only)
 ```
 
 A visual editor lists functions by group, with their arguments. A function

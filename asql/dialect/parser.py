@@ -864,11 +864,7 @@ class ASQLParser(Parser):
             self._advance()
             return step.keyword
 
-        if (
-            self._curr
-            and self._word_may_start_step(self._index)
-            and self._match_texts(self.WORD_STEPS)
-        ):
+        if self._match_texts(self.WORD_STEPS):
             assert self._prev is not None  # _match_texts advanced past the match
             return self._prev.text.upper()
 

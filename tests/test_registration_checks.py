@@ -213,9 +213,10 @@ class TestMisspellingsThatNeverRan:
 
     @pytest.mark.parametrize("slot", ["where", ("order", "limit"), "name"], ids=repr)
     def test_slot_that_is_one(self, slot):
-        Plugin("p").step("zap", writes=(), slot=slot, recognise=lambda s, n: False)(
-            lambda lowering, query, operands: query
-        )
+        # (A step that is recognised is one that is printed: it has a shape.)
+        Plugin("p").step(
+            "zap", writes=(), shape="<n:number>", slot=slot, recognise=lambda s, n: None
+        )(lambda lowering, query, operands: query)
 
     @pytest.mark.parametrize(
         ("words", "word"),

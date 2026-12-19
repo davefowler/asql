@@ -293,7 +293,8 @@ class StepDef:
       parser read and the ASQL generator, and with a transform of the
       visual JSON and its reader: the transform is the record, each
       expression in it as ASQL text. A step with a `parse` half and
-      neither this nor a shape is written as the text it was read from.
+      neither this nor a shape is written as the text it was read from,
+      and has neither `json` nor `recognise`.
     - `json`: the transform's type; the keyword, unless given.
     - `slot` and `recognise(stage, node)`: how the step is found in a
       SELECT that was never ASQL (SQL read from another dialect). `slot` is
@@ -329,11 +330,43 @@ class StepDef:
                 f"step {self.keyword.lower()!r}: slot={self.slot!r} is not a "
                 f"part of a stage a step is found in: {names}"
             )
-        if self.slot is not None and self.recognise is None:
-            raise ValueError(
-                f"step {self.keyword.lower()!r}: `slot` says where `recognise` "
-                "looks for the step; give both or neither"
+        if problem := self._no_kind():
+            raise ValueError(f"step {self.keyword.lower()!r}: {problem}")
+
+    def _no_kind(self) -> str | None:
+        """What to change when the arguments do not make one of the kinds
+        of step: `shape`; `parse` with `print`; `parse` alone, which is
+        written as the text it was read from; the keyword and nothing
+        else. Every writer relies on there being no other."""
+        printed = self.shape is not None or self.print is not None
+        if self.shape is not None and self.parse is not None:
+            return "`shape` is the `parse` half; give one of the two"
+        if self.shape is not None and self.print is not None:
+            return "`shape` prints the step; give `shape`, or `parse` with `print`"
+        if self.print is not None and self.parse is None:
+            return (
+                "`print` writes the operands `parse` returns; give `parse` "
+                "too, or `shape` in place of both"
             )
+        if self.slot is not None and self.recognise is None:
+            return (
+                "`slot` says where `recognise` looks for the step; give `recognise` too"
+            )
+        if self.recognise is not None and self.slot is None:
+            return "`recognise` is asked about one part of a stage; give `slot` too"
+        if self.recognise is not None and not printed:
+            return (
+                "`recognise` returns operands, which are written by the "
+                "step's `shape` or its `print`; "
+                + ("give `print` too" if self.parse is not None else "give `shape`")
+            )
+        if self.json is not None and self.parse is not None and not printed:
+            return (
+                "a transform of the JSON is the operands `print` writes; "
+                "give `print` too, or leave `json` out: the step is kept "
+                "as its text"
+            )
+        return None
 
     trailing: bool = False
     token: t.Any = None
@@ -372,7 +405,7 @@ class StepDef:
         step declares; None when they are. Checked wherever operands come
         in: from `parse`, from `recognise`, and before they are printed."""
         if not self.takes_operands:
-            return None if operands is None else "None: the step has no operands"
+            return None if operands is None else "no operands: the step has none"
         if self.shape is not None:
             return self.shape.wrong(operands)
         if self.print is not None and record(operands) is None:
