@@ -100,6 +100,8 @@ group by rollup(year(date), month(date)) (
 |---------|----------|-----------|--------|------------|-------|--------|----------|
 | Column operators (`except`, `rename`, `replace`) | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
 | `try_cast` | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ |
+| `fill_forward` / `fill_backward` | ✅ | ✅ | ✅ | ❌ `ERR-TARGET-NO-FILL` | ❌ | ❌ | ✅ |
+| `explode` | ✅ | ✅ | ✅ | ✅ | ⚠️ | ❌ `ERR-TARGET-NO-EXPLODE` | ✅ |
 | `spine by` (basic) | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ |
 | `spine by` with ROLLUP/CUBE | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ❌ | ⚠️ |
 | `generate_series` for spines | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ |

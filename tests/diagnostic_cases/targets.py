@@ -29,6 +29,14 @@ CASES: dict[str, dict[str, object]] = {
         "sql": "from orders sample 10%",
         "write": "mysql",
     },
+    "ERR-TARGET-NO-FILL": {
+        "sql": "from prices order by day select day, fill_forward(price) as p",
+        "write": "postgres",
+    },
+    "ERR-TARGET-NO-EXPLODE": {
+        "sql": "from posts explode tags as tag",
+        "write": "sqlite",
+    },
     # Two of its refusals that ASQL says more about.
     "ERR-TARGET-NO-PIVOT": {
         "sql": "from sales pivot sum(amount) by region values ('east', 'west')",

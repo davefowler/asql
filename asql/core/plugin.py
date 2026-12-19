@@ -483,6 +483,7 @@ class Plugin:
             return query.order_by(key, copy=False).limit(n, copy=False)
         """
 
+        _needs_argument("step", keyword, "the step's keyword", '"top"')
         if token is None and len(keyword.split()) != 1:
             raise ValueError(
                 f"a step keyword is one word, not {keyword!r}: the rest of the "
@@ -573,11 +574,14 @@ class Plugin:
         def day_of_week(operand): ...           # `day of week created_at`
         """
 
+        _needs_argument("operator", words, "the operator's words", '"contains"')
         if position not in ("infix", "prefix"):
             raise ValueError(f"position must be 'infix' or 'prefix', not {position!r}")
         if not words.split():
             raise ValueError("an operator needs at least one word")
         _check_operator_spelling(words)
+        # Here and not when a query is first compiled with the plugin.
+        _check_operator_words(tuple(words.upper().split()), self.name)
         targets = named_targets(targets)
 
         def register(func: F) -> F:
@@ -616,6 +620,9 @@ class Plugin:
         (default: the first line of the docstring) and `example` are shown
         by `asql skill --plugin`.
         """
+        given: object = node
+        if not isinstance(given, type):
+            _needs_argument("spelling", given, "the node type", "exp.Abs")
 
         def register(func: F) -> F:
             self.spellings.append(
@@ -644,6 +651,7 @@ class Plugin:
         write; `asql skill --plugin` shows them, and a layer without them is
         invisible to whoever writes the queries.
         """
+        _needs_argument("syntax", method, "the parser method", '"_parse_assignment"')
 
         def register(func: F) -> F:
             self.syntax_layers.append(
@@ -662,6 +670,9 @@ class Plugin:
 
     # -- passes -----------------------------------------------------------
 
+    @t.overload
+    def rewrite(self, name: F, /) -> F: ...
+    @t.overload
     def rewrite(
         self,
         name: str | None = None,
@@ -671,8 +682,20 @@ class Plugin:
         before: t.Sequence[str] = (),
         targets: t.Sequence[str] = (),
         skip_targets: t.Sequence[str] = (),
-    ) -> t.Callable[[F], F]:
-        """Register an AST pass `fn(ast, ctx) -> ast | None`.
+    ) -> t.Callable[[F], F]: ...
+    def rewrite(
+        self,
+        name: F | str | None = None,
+        *,
+        stage: Stage = "compile",
+        after: t.Sequence[str] = (),
+        before: t.Sequence[str] = (),
+        targets: t.Sequence[str] = (),
+        skip_targets: t.Sequence[str] = (),
+    ) -> F | t.Callable[[F], F]:
+        """Register an AST pass `fn(ast, ctx) -> ast | None`, named `name`
+        (default: the function's name). `@plugin.rewrite` with nothing after
+        it is `@plugin.rewrite()`.
 
         `targets` / `skip_targets` name dialects as `write=` does
         (`"bigquery"`, `"postgresql"`); a name that is no dialect is refused.
@@ -691,10 +714,12 @@ class Plugin:
         targets = tuple(target_name(name) for name in _names(targets))
         skip_targets = tuple(target_name(name) for name in _names(skip_targets))
 
+        written = name if isinstance(name, str) else None
+
         def register(func: F) -> F:
             self.passes.append(
                 PassDef(
-                    name=name or func.__name__,
+                    name=written or func.__name__,
                     fn=func,
                     stage=stage,
                     after=tuple(after),
@@ -705,10 +730,23 @@ class Plugin:
             )
             return func
 
+        if name is not None and not isinstance(name, str):
+            return register(name)
         return register
 
     # A pass that only raises reads better under this name.
     check = rewrite
+
+
+def _needs_argument(decorator: str, given: object, what: str, example: str) -> None:
+    """`@plugin.step` with nothing after it hands the decorated function in
+    where `what` belongs; nothing would be registered under a usable name."""
+    if callable(given):
+        raise TypeError(
+            f"@plugin.{decorator} needs {what}: write "
+            f"@plugin.{decorator}({example}) above the function, not "
+            f"@plugin.{decorator} alone"
+        )
 
 
 def _names(value: str | t.Sequence[str]) -> tuple[str, ...]:
@@ -865,7 +903,7 @@ class Registry:
                 self.steps[step.keyword] = step
             for operator in plugin.operators:
                 claim(f"{operator.position} operator", operator.spelling, plugin)
-                _check_operator_words(operator, plugin.name)
+                _check_operator_words(operator.words, plugin.name)
                 named(operator, plugin, "operator", operator.spelling)
                 self.operators.append(operator)
             for declared in plugin.passes:
@@ -1277,14 +1315,14 @@ def _check_function_name(written: str, function: FunctionDef, plugin: str) -> No
     )
 
 
-def _check_operator_words(operator: OperatorDef, plugin: str) -> None:
+def _check_operator_words(words: tuple[str, ...], plugin: str) -> None:
     """An operator is recognized where a plain word can appear, so its first
     word cannot be one the tokenizer already reads as a SQL keyword."""
-    first = operator.words[0]
+    first = words[0]
     token = Tokenizer.KEYWORDS.get(first)
     if token is not None and token is not TokenType.VAR:
         raise ValueError(
-            f"operator {operator.spelling!r} cannot start with "
+            f"operator {' '.join(words).lower()!r} cannot start with "
             f"{first.lower()!r} (plugin {plugin!r}): it is a SQL keyword, and the tokenizer "
             "reads it as that keyword before any operator is looked for. An "
             "operator's first word must be a plain word; the words after it "

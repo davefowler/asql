@@ -423,9 +423,8 @@ def test_an_operator_on_a_keyword_says_what_an_operator_can_start_with() -> None
     from asql.core import Plugin
 
     plugin = Plugin("acme")
-    plugin.operator("is internal", position="prefix")(lambda operand: operand)
     with pytest.raises(ValueError, match="cannot start with") as raised:
-        asql.compile("from t", plugins=[plugin])
+        plugin.operator("is internal", position="prefix")
     text = str(raised.value)
     assert "operator 'is internal' cannot start with 'is'" in text
     # What to do instead, not only what is wrong.

@@ -32,6 +32,7 @@ import re
 import typing as t
 
 from sqlglot import exp
+from sqlglot.errors import ParseError
 from sqlglot.parser import Parser
 from sqlglot.tokens import Token, TokenType
 
@@ -64,7 +65,7 @@ from asql.core.provenance import (
 from asql.core.settings import SettingError
 from asql.core.shapes import kept
 from asql.core.targets import building
-from asql.dialect import diagnostics as dx, language, staging
+from asql.dialect import diagnostics as dx, language, staging, step_words
 from asql.dialect.staging import (
     GROUP_STAGE,
     STASHED,
@@ -370,6 +371,13 @@ class ASQLParser(Parser):
         ):
             self.dialect.settings[name] = value
 
+    # A parse error is looked at for a misspelt step word (`step_words`),
+    # which reads the query again with the step written: not that time.
+    offers_steps = True
+    # Where the last word of each step read as a step ends, when it is asked
+    # for (`step_words` asks, of the second reading).
+    steps_read: list[int] | None = None
+
     def parse(self, raw_tokens: list[Token], sql: str) -> list[exp.Expr | None]:
         """Parse tokens and apply ASQL transforms.
 
@@ -378,8 +386,21 @@ class ASQLParser(Parser):
         2. Drop SET and `def` statements from the result (ASQL config, not SQL)
         """
         self._shared_definitions = self._load_shared_definitions()
+        # A `SET` of the query changes the dialect's settings as it is read.
+        self.settings_at_start = {
+            key: dict(value) if isinstance(value, dict) else value
+            for key, value in self.dialect.settings.items()
+        }
         try:
             return self._parse_and_transform(raw_tokens, sql)
+        except ParseError as error:
+            # Where the parser stopped is often one token past the mistake.
+            misspelt = (
+                step_words.misspelt_step(self, error) if self.offers_steps else None
+            )
+            if misspelt is None:
+                raise
+            raise misspelt from error
         except RecursionError:
             # sqlglot parses, and the passes walk, on the Python stack.
             raise macros.nested_too_deeply() from None
@@ -427,6 +448,7 @@ class ASQLParser(Parser):
             # mapping. Quotes mark off a part and are no part of it; an
             # entry in quotes keeps its case.
             path = _setting_path(eq.this)
+            value_at: Token | None = None
             if path is None:
                 self.raise_coded(dx.UNKNOWN_SETTING, setting=written)
             key, entry = path
@@ -444,6 +466,11 @@ class ASQLParser(Parser):
                         value = False
             elif isinstance(value_expr, exp.Var):
                 value = value_expr.this
+            elif isinstance(value_expr, Definition):
+                # No value: what the setting takes is said by its
+                # declaration below, at the `def`.
+                value_at = self._def_of_this_set()
+                value = "def"
             else:
                 value = value_expr.sql().strip("\"'")
 
@@ -472,6 +499,12 @@ class ASQLParser(Parser):
                     # also 'true' and '5'; or a bare word), a number, true,
                     # false or null. The mapping's declaration says which
                     # of those it takes. Anything else is not a value.
+                    if value_at is not None:
+                        raise SettingError(
+                            f"Invalid value for {name}.{entry}: a `def` - "
+                            "write one value: text in quotes, a number, true, "
+                            "false or null"
+                        )
                     if isinstance(value_expr, exp.Null):
                         value = None
                     elif isinstance(value_expr, exp.Literal) or value_expr.is_number:
@@ -488,9 +521,27 @@ class ASQLParser(Parser):
                 if key == "ignore_diagnostics":
                     ignored_codes(value, self.REGISTRY.diagnostics)
             except SettingError as error:
-                self.raise_coded(dx.SETTING_VALUE, problem=str(error))
+                self.raise_coded(dx.SETTING_VALUE, value_at, problem=str(error))
+            if value_at is not None:
+                # A setting that takes any text: a `def` is still none.
+                self.raise_coded(
+                    dx.SETTING_VALUE,
+                    value_at,
+                    problem=f"Invalid value for {name}: a `def` is a statement "
+                    "of its own, written after the `;`",
+                )
 
             self._set_setting(key, value)
+
+    def _def_of_this_set(self) -> Token | None:
+        """The `def` written as the value of the SET just read."""
+        at = self._index - 1
+        while at > 0 and self._tokens[at].token_type != TokenType.SET:
+            at -= 1
+        for token in self._tokens[at : self._index]:
+            if token.text.lower() == "def":
+                return token
+        return None
 
     @classmethod
     def normalize_setting(cls, key: str, value: t.Any) -> t.Any:
@@ -883,7 +934,22 @@ class ASQLParser(Parser):
                 self._settings_written.append((len(self._definitions), written))
             self._reload_shared_definitions()
         elif statement is not None:
-            self._reject_aggregates_in_group_by(statement, first)
+            if isinstance(statement, (exp.Alias, exp.Column)):
+                # `form users`: a column named `form`, called `users`.
+                misspelt = (
+                    step_words.misspelt_from(self, first) if self.offers_steps else None
+                )
+                if misspelt is not None:
+                    raise misspelt
+            if not self._curr or self._curr.token_type in (
+                TokenType.SEMICOLON,
+                TokenType.R_PAREN,
+            ):
+                # The statement ended where one ends: the text, a `;`, or the
+                # `)` of the body it is. Any other token that stops it is the
+                # error (sqlglot reports it next), not what was read before
+                # it with that token unplaced.
+                self._reject_aggregates_in_group_by(statement, first)
             staging.repoint_stage_references(statement, self.setting("schema"))
             if self._definitions:
                 statement.meta[DEFINITIONS_META] = list(self._definitions)
@@ -1579,6 +1645,8 @@ class ASQLParser(Parser):
         """
         step = self.STEPS[transform_name]
         self._step_word = (self._prev.text if self._prev else transform_name).lower()
+        if self.steps_read is not None and self._prev:
+            self.steps_read.append(self._prev.end)
         if not isinstance(query, exp.Select):
             # A set operation a plugin step returned: the steps after it
             # read its rows as a stage (SQL takes no WHERE or QUALIFY on a

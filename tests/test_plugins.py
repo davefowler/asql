@@ -333,9 +333,8 @@ class TestOperators:
 
     def test_operator_cannot_start_with_a_sql_keyword(self):
         plugin = asql.Plugin("bad")
-        plugin.operator("is within")(lambda left, right: left)
         with pytest.raises(ValueError, match="cannot start with 'is'"):
-            asql.transpile("from t", plugins=[plugin])
+            plugin.operator("is within")
 
     def test_prefix_operator(self):
         assert self.compile("from t select absolute delta as d") == (

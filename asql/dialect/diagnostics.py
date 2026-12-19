@@ -154,6 +154,23 @@ UNEXPECTED_TOKEN = skeleton.diagnostic(
     ),
 )
 
+UNKNOWN_STEP = skeleton.diagnostic(
+    "ERR-UNKNOWN-STEP",
+    title="A word where a pipeline step was expected",
+    message="`{word}` is not a pipeline step; `{step}` is",
+    fix="Write `{step}` in place of `{word}`.",
+    doc=(
+        "A query is `from` and a list of steps, each starting with its "
+        "word: `where`, `select`, `group by`, `order by`, `limit`. A word "
+        "that is none of them is read as a name where a name can stand "
+        "(`from users wher` names the table `wher`), and the query stops "
+        "making sense at the next token (`age`, in `from users wher age > "
+        "30`). Where such a word is one or two letters from a step word, "
+        "the error is at the word and names that step. The step words are "
+        "those of the language as it is loaded, a plugin's included."
+    ),
+)
+
 TRAILING_COMMA = skeleton.diagnostic(
     "ERR-TRAILING-COMMA",
     title="A list ends with a comma",
