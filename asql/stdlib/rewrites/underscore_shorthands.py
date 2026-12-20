@@ -12,12 +12,15 @@ import typing as t
 
 from sqlglot import exp
 
+from asql.core.hooks import has_aggregates
 from asql.core.settings import CompileSettings, standard
+from asql.errors import ASQLCompilationError
+from asql.schema import Schema
+from asql.stdlib.diagnostics.grouping import SHORTHAND_OUTSIDE_GROUP
 from asql.stdlib.rewrites.auto_alias import auto_alias_names
 
 if t.TYPE_CHECKING:
     from asql.core import Registry
-    from asql.schema import Schema
 
 _IDENTIFIER_PATTERN = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 
@@ -187,13 +190,19 @@ def apply_implicit_function_aliases(
 
     Behavior:
     - Only rewrites unqualified projection columns in SELECT lists.
-    - If no schema is present: expand unconditionally.
+    - An aggregate (`sum_amount`) expands only in a SELECT that has a GROUP
+      BY, where a column that is no key cannot stand. In a SELECT with no
+      group it is the column of that name: `total_amount` and `min_price`
+      are what tables call their columns. Where a schema says it is no
+      column and its base is one, that is ERR-SHORTHAND-OUTSIDE-GROUP.
+    - If no schema is present: expand.
     - If schema is present, per SELECT (see `_Scope`):
         - If the full identifier is a column of one of its sources: do NOT expand.
         - Else if the base column is: expand.
         - Else, or when a source's columns are unknown: do NOT expand.
     """
     scope = _Scope(settings.schema) if settings.schema else None
+    stages = _Scope(Schema())
 
     natural = (registry or standard()).natural_functions()
     prefixes: list[str] = sorted(natural, key=len, reverse=True)
@@ -234,6 +243,17 @@ def apply_implicit_function_aliases(
 
             col_expr = exp.Column(this=exp.to_identifier(col_name))
             built = builder([col_expr])
+            if has_aggregates(built) and not select.args.get("group"):
+                # A column, unless what the SELECT reads is known not to
+                # have it: schema tables, and stages that name their columns.
+                if not (scope or stages).expands(select, name, col_name):
+                    return expr
+                raise ASQLCompilationError.from_code(
+                    SHORTHAND_OUTSIDE_GROUP,
+                    node=expr,
+                    name=name,
+                    call=f"{prefix.lower()}({col_name})",
+                )
             return exp.Alias(this=built, alias=exp.to_identifier(name))
 
         return expr

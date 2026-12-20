@@ -707,12 +707,22 @@ days_until(estimated_delivery)   -- whole days from now to the date
 
 #### Underscore shorthand
 
-A function's name and its one column can be joined by an underscore:
+A function's name and its one column can be joined by an underscore. For an
+aggregate this holds in a grouped stage only; in a `select` or `extend` with
+no `group by`, `sum_amount` is the column of that name, as `total_amount` and
+`min_price` are in many tables. A date part is read anywhere:
 
-<!-- spec: expressions from orders -->
 ```asql
-sum_amount        -- → sum(amount)
-month_created_at  -- → month(created_at)
+from orders group by status (sum_amount)   -- → sum(amount)
+from orders select month_created_at        -- → month(created_at)
+```
+
+With a schema that shows the table has `amount` and no `sum_amount`, the
+name outside a group is refused, and the fix is the call:
+
+<!-- spec: error ERR-SHORTHAND-OUTSIDE-GROUP -->
+```asql
+from orders select sum_amount
 ```
 
 ### Planned / not implemented (section 4)

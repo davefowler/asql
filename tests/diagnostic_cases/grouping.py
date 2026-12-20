@@ -24,4 +24,8 @@ CASES: dict[str, dict[str, object]] = {
     "ERR-PIVOT-GROUP-WITH-AGGREGATES": {
         "sql": _PIVOT + "group by region (# as n)",
     },
+    "ERR-SHORTHAND-OUTSIDE-GROUP": {
+        "sql": "from orders select sum_amount",
+        "schema": {"tables": {"orders": {"columns": ["id", "amount"]}}},
+    },
 }

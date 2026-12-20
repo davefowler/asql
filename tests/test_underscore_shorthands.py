@@ -8,6 +8,7 @@ import pytest
 import sqlglot
 from sqlglot import exp
 
+from asql.errors import ASQLCompilationError
 from tests.conftest import compile_one, db_rows as rows, same_sql
 
 SHORTHAND_SCHEMA: dict[str, t.Any] = {
@@ -66,22 +67,24 @@ class TestUnderscoreShorthandScope:
 
     def test_second_stage_reads_the_columns_the_first_projects(self) -> None:
         sql = self.shorthand(
-            "from orders where amount > 1 select status, amount select sum_amount"
+            "from orders where amount > 1 select status, amount "
+            "group by status (sum_amount)"
         )
         assert same_sql(
             sql,
             "WITH __tmp1 AS (SELECT status, amount FROM orders WHERE amount > 1) "
-            "SELECT SUM(amount) AS sum_amount FROM __tmp1",
+            "SELECT status, SUM(amount) AS sum_amount FROM __tmp1 GROUP BY status",
         )
 
     def test_cte_source(self) -> None:
         sql = self.shorthand(
-            "with big as (from orders where amount > 5) from big select sum_amount"
+            "with big as (from orders where amount > 5) "
+            "from big group by status (sum_amount)"
         )
         assert same_sql(
             sql,
             "WITH big AS (SELECT * FROM orders WHERE amount > 5) "
-            "SELECT SUM(amount) AS sum_amount FROM big",
+            "SELECT status, SUM(amount) AS sum_amount FROM big GROUP BY status",
         )
 
     def test_executes_over_a_join(self, db: t.Any) -> None:
@@ -114,3 +117,106 @@ class TestUnderscoreShorthandScope:
         tree = sqlglot.parse_one(self.shorthand(query), dialect="duckdb")
         assert isinstance(tree, exp.Select)
         assert all(isinstance(e, exp.Column) for e in tree.expressions), tree.sql()
+
+
+class TestAggregateShorthandNeedsAGroup:
+    """`sum_amount` is `sum(amount)` in a grouped stage, where a column that
+    is no key cannot stand; in a `select` with no group it is the column of
+    that name, with a schema or without. `total_amount` and `min_price` are
+    ordinary column names, and a query that reads them was silently turned
+    into `SUM(amount)` and `MIN(price)` when no schema was passed."""
+
+    PLAIN = "from users select total_amount, min_price, last_login, first_name"
+
+    def test_plain_select_without_a_schema_reads_columns(self) -> None:
+        assert same_sql(
+            compile_one(self.PLAIN),
+            "SELECT total_amount, min_price, last_login, first_name FROM users",
+        )
+
+    def test_plain_select_where_the_schema_lists_the_column(self) -> None:
+        schema = {
+            "tables": {
+                "users": {
+                    "columns": [
+                        "total_amount",
+                        "amount",
+                        "min_price",
+                        "price",
+                        "last_login",
+                        "first_name",
+                    ]
+                }
+            }
+        }
+        assert same_sql(
+            compile_one(self.PLAIN, schema=schema),
+            "SELECT total_amount, min_price, last_login, first_name FROM users",
+        )
+
+    def test_plain_select_where_the_schema_lacks_the_column(self) -> None:
+        """The schema says there is no `sum_amount` and that `amount`
+        is a column: the name can only be meant as the sum, and outside a
+        group that is said, not guessed."""
+        with pytest.raises(ASQLCompilationError) as raised:
+            compile_one("from orders select sum_amount", schema=SHORTHAND_SCHEMA)
+        error = raised.value.diagnostic
+        assert error is not None
+        assert error.code == "ERR-SHORTHAND-OUTSIDE-GROUP"
+        assert "`sum_amount`" in error.message
+        assert error.fix is not None and "`sum(amount)`" in error.fix
+        # The fix compiles, and is the sum.
+        assert same_sql(
+            compile_one("from orders select sum(amount)", schema=SHORTHAND_SCHEMA),
+            "SELECT SUM(amount) AS sum_amount FROM orders",
+        )
+
+    @pytest.mark.parametrize("schema", [None, SHORTHAND_SCHEMA])
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "from orders group by status (sum_amount)",
+            # SQL-shaped: a select of a grouped stage.
+            "from orders group by status select status, sum_amount",
+        ],
+    )
+    def test_in_a_grouped_stage_it_is_the_call(
+        self, query: str, schema: dict[str, t.Any] | None
+    ) -> None:
+        assert same_sql(
+            compile_one(query, schema=schema),
+            "SELECT status, SUM(amount) AS sum_amount FROM orders GROUP BY status",
+        )
+
+    def test_in_a_block_where_the_schema_lists_the_column(self) -> None:
+        """`total_items` is a column of `orders`: the column wins, as before."""
+        sql = compile_one(
+            "from orders group by status (total_items)", schema=SHORTHAND_SCHEMA
+        )
+        assert same_sql(sql, "SELECT status, total_items FROM orders GROUP BY status")
+
+    @pytest.mark.parametrize("schema", [None, SHORTHAND_SCHEMA])
+    def test_the_spaced_and_called_spellings_need_no_group(
+        self, schema: dict[str, t.Any] | None
+    ) -> None:
+        for query in (
+            "from orders select sum amount",
+            "from orders select sum of amount",
+            "from orders select sum(amount)",
+        ):
+            assert same_sql(
+                compile_one(query, schema=schema),
+                "SELECT SUM(amount) AS sum_amount FROM orders",
+            )
+
+    def test_extend_reads_a_column(self) -> None:
+        sql = compile_one("from users extend total_amount * 2 as doubled")
+        assert "SUM(" not in sql
+
+    def test_executes_as_the_column(self, db: t.Any) -> None:
+        db.execute("CREATE TABLE invoices (id INT, amount INT, total_amount INT)")
+        db.execute("INSERT INTO invoices VALUES (1, 10, 100), (2, 20, 200)")
+        assert rows(db, "from invoices select id, total_amount") == [
+            (1, 100),
+            (2, 200),
+        ]

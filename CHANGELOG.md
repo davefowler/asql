@@ -49,6 +49,7 @@ Queries that return other rows or numbers (one meaning per spelling, on every ta
 
 Queries that compiled and are now refused:
 
+- **Breaking:** an aggregate's underscore shorthand (`sum_amount`, `total_amount`, `min_price`, `count_orders`) is the call only in a grouped stage: a `group by ... ( ... )` block or the `select` of a `group by`. In a `select` or `extend` with no `group by` it is the column of that name, with a schema or without; `from users select total_amount, min_price` compiled to `SUM(amount)` and `MIN(price)` when no schema was passed. Where a schema, or an earlier stage that names its columns, shows there is no such column and its base is one, the query is refused with `ERR-SHORTHAND-OUTSIDE-GROUP`, whose fix is the call (`sum(amount)`). `sum amount`, `sum of amount` and `sum(amount)` are the aggregate anywhere, as before (#74)
 - **Breaking:** `datediff(e, s, d)`: a bare abbreviation is not a unit (`ERR-DATEDIFF-NO-UNIT`); write `day` or `'d'`
 - **Breaking:** `when`: a number or a string joined by `and`, `or` or `not` in a branch is `ERR-WHEN-BARE-VALUE`. `when n = 1 or 2 then …` compiled to `n = 1 OR 2`, true for every row; write `n = 1 or n = 2`, or `in (1, 2)`
 - **Breaking:** `when then 1`, a branch with no condition, is `ERR-MISSING-EXPRESSION`; it compiled to SQL no database reads

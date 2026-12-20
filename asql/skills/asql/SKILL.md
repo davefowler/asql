@@ -75,8 +75,9 @@ Each with an example in `asql skill steps`: `distinct`, `except`, `rename`, `rep
 ## Functions
 
 A one-argument ASQL function may be written without parentheses:
-`sum(amount)`, `sum amount` and `sum_amount` are the same. Write the call
-form; expect the others in queries you read.
+`sum(amount)` and `sum amount` are the same, and so is `sum_amount` in a
+`group by`. In a `select` with no `group by`, `sum_amount` is the column of
+that name. Write the call form; expect the others in queries you read.
 
 What ASQL adds to the target's own functions (`asql skill functions`):
 
