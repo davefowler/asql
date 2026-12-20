@@ -53,17 +53,21 @@ from asql.stdlib.diagnostics.targets import TARGET_DISTINCT_ON_ORDER
 _WRAPPER = "_distinct_on"
 
 
-def order_distinct_on(ast: exp.Expr, schema: t.Any = None) -> exp.Expr:
+def order_distinct_on(
+    ast: exp.Expr, schema: t.Any = None, target: str | None = "postgres"
+) -> exp.Expr:
     """Lead each DISTINCT ON's ORDER BY with its ON keys; the new root when
     the statement's own SELECT was wrapped."""
     for select in list(ast.find_all(exp.Select)):
-        wrapped = _lead_with_the_on_keys(select, schema)
+        wrapped = _lead_with_the_on_keys(select, schema, target)
         if select is ast and wrapped is not None:
             ast = wrapped
     return ast
 
 
-def _lead_with_the_on_keys(select: exp.Select, schema: t.Any) -> exp.Select | None:
+def _lead_with_the_on_keys(
+    select: exp.Select, schema: t.Any, target: str | None
+) -> exp.Select | None:
     """Sort `select` by its ON expressions first; the SELECT around it
     that sorts the rows as written, when their order matters."""
     distinct = select.args.get("distinct")
@@ -93,7 +97,8 @@ def _lead_with_the_on_keys(select: exp.Select, schema: t.Any) -> exp.Select | No
     else:
         columns = [_output_column(select, each) for each in select.expressions]
     outer_keys = [
-        _outer_key(select, ordered, reads_input, star, schema) for ordered in original
+        _outer_key(select, ordered, reads_input, star, schema, target)
+        for ordered in original
     ]
     limit = select.args.get("limit")
     offset = select.args.get("offset")
@@ -133,6 +138,7 @@ def _outer_key(
     reads_input: bool,
     star: bool,
     schema: t.Any,
+    target: str | None,
 ) -> exp.Ordered:
     """The key the SELECT around `select` sorts by for `ordered`, which
     means what it means on `select` (DuckDB's reading): a name read after
@@ -165,7 +171,9 @@ def _outer_key(
             select.select(exp.alias_(computed.copy(), name), copy=False)
             key.set("this", exp.column(name))
             return key
-    elif reading == "carry" and _one_relation_has_each(select, ordered.this, schema):
+    elif reading == "carry" and _one_relation_has_each(
+        select, ordered.this, schema, target
+    ):
         return _by_name(key)
     raise ASQLDialectError.from_code(
         TARGET_DISTINCT_ON_ORDER, key=ordered.this.sql(dialect="postgres")
@@ -178,7 +186,9 @@ def _by_name(key: exp.Ordered) -> exp.Ordered:
     return key
 
 
-def _one_relation_has_each(select: exp.Select, key: exp.Expr, schema: t.Any) -> bool:
+def _one_relation_has_each(
+    select: exp.Select, key: exp.Expr, schema: t.Any, target: str | None
+) -> bool:
     """Whether each column `key` reads is one the rows of `select` have
     under its name once: no named column of `select` has the name, and the
     schema shows exactly one of the tables it reads with that column."""
@@ -189,12 +199,14 @@ def _one_relation_has_each(select: exp.Select, key: exp.Expr, schema: t.Any) -> 
     }
     return all(
         column.name.lower() not in named
-        and _one_relation_has(select, column.name.lower(), schema)
+        and _one_relation_has(select, column.name.lower(), schema, target)
         for column in key.find_all(exp.Column)
     )
 
 
-def _one_relation_has(select: exp.Select, name: str, schema: t.Any) -> bool:
+def _one_relation_has(
+    select: exp.Select, name: str, schema: t.Any, target: str | None
+) -> bool:
     """Whether the schema shows exactly one table `select` reads with a
     column `name` (False when a table is not known)."""
     if schema is None:
@@ -202,9 +214,7 @@ def _one_relation_has(select: exp.Select, name: str, schema: t.Any) -> bool:
     having = 0
     for source in sources(select):
         known = (
-            table_in(schema, source, "postgres")
-            if isinstance(source, exp.Table)
-            else None
+            table_in(schema, source, target) if isinstance(source, exp.Table) else None
         )
         if known is None:
             return False

@@ -44,6 +44,9 @@ def resolve_count_entities(stmt: exp.Expr, settings: CompileSettings) -> exp.Exp
             continue
         name = count.this.name
         read = sources(select)
+        # No target: this is a parse-stage pass, whose result is also what
+        # SQL -> ASQL and the visual editor show, before any target is
+        # chosen. `Orders` is the schema's `orders` here on every target.
         known = [
             (each.alias_or_name, tbl)
             for each in read

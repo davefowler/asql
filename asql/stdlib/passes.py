@@ -339,7 +339,7 @@ _compile(
 # the columns of a `*`.
 _compile(
     "distinct_on_order",
-    lambda ast, ctx: distinct_on.order_distinct_on(ast, ctx.schema),
+    lambda ast, ctx: distinct_on.order_distinct_on(ast, ctx.schema, ctx.target),
     targets=["postgres"],
     after=["carried_order_helpers", "column_operators", "qualify_paging"],
 )

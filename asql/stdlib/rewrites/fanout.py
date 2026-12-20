@@ -87,6 +87,9 @@ class _Scope:
         self._known: dict[str, t.Any] = {}
         # alias -> schema table, whether or not it lists columns
         self.listed: dict[str, t.Any] = {}
+        # alias -> (as written, as the schema spells it), for a table the
+        # schema lists only in another case than the target reads it in
+        self.other_case: dict[str, tuple[str, str]] = {}
 
         from_clause = _select_from(query)
         sources = [from_clause.this] if from_clause else []
@@ -103,6 +106,10 @@ class _Scope:
             if isinstance(source, exp.Table):
                 self.tables[alias] = source.name.lower()
                 table = self.listed[alias] = table_in(schema, source, target)
+                other = schema.get_table(source.name) if table is None else None
+                if other is not None and other.spelling != source.name:
+                    # `Orders` where the target keeps a table's case.
+                    self.other_case[alias] = (source.name, other.spelling)
             self._known[alias] = table if table is not None and table.columns else None
 
         self._output_names = {
@@ -477,6 +484,8 @@ def _require_decidable(query: exp.Select, scope: _Scope, edges: list[_Edge]) -> 
             if candidates
             else "the schema lists it for none of the joined tables"
         )
+        for written, listed in scope.other_case.values():
+            where = f"`{written}` is not a table the schema lists; it lists `{listed}`"
         edge = edges[0]
         raise ASQLCompilationError.from_code(
             FANOUT_COLUMN_UNDECIDED,

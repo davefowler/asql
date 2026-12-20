@@ -34,6 +34,7 @@ class _Scope:
     """
 
     def __init__(self, stmt: exp.Expr, schema: Schema) -> None:
+        # No target: a parse-stage pass, run before one is chosen.
         self.relations = Relations(stmt, None, schema)
         self._sources: dict[int, list[set[str]] | None] = {}
 

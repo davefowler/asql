@@ -18,7 +18,7 @@ import pytest
 import sqlglot
 from sqlglot import exp
 
-from asql.errors import ASQLCompilationError, ASQLDialectError
+from asql.errors import ASQLCompilationError, ASQLDialectError, ASQLError
 from asql.relations import fresh_name, same_name, table_in
 from asql.schema import Schema
 from tests.conftest import compile_, tree
@@ -360,6 +360,143 @@ def test_distinct_on_reads_a_dotted_table_as_the_schema_lists_it() -> None:
         compiled(DISTINCT.format(table="s.orders"), two)
     assert refused.value.code == "ERR-TARGET-DISTINCT-ON-ORDER"
     assert compiled(DISTINCT.format(table="orders"), two)
+
+
+# --- Each pass that asks, asks with the target it compiles for --------------
+FANOUT = {
+    "tables": {
+        "orders": {
+            "columns": [
+                {"name": "order_id", "primary_key": True},
+                "customer_id",
+                "shipping_cost",
+            ]
+        },
+        "order_items": {"columns": ["order_id", "item_id", "quantity"]},
+    },
+    "relationships": [{"from": "order_items.order_id", "to": "orders.order_id"}],
+}
+INFLATED = (
+    "from Orders & order_items on Orders.order_id = order_items.order_id "
+    "group by customer_id (sum(shipping_cost) as s, count(item_id) as n)"
+)
+
+
+@pytest.mark.parametrize(
+    ("target", "table"),
+    [
+        ("mysql", "Orders"),
+        ("clickhouse", "Orders"),
+        ("postgres", "`Orders`"),
+        ("snowflake", "`Orders`"),
+    ],
+)
+def test_fanout_does_not_take_a_table_in_another_case_for_the_schema_s(
+    target: str, table: str
+) -> None:
+    """`Orders` is not the schema's `orders` there, so nothing says which
+    table `item_id` is in; the refusal says which table is not listed."""
+    with pytest.raises(ASQLError) as refused:
+        compiled(INFLATED.replace("Orders", table), FANOUT, write=target)
+    assert refused.value.code == "ERR-FANOUT-COLUMN-UNDECIDED"
+    assert "`Orders` is not a table the schema lists; it lists `orders`" in str(
+        refused.value
+    )
+
+
+@pytest.mark.parametrize("target", ["postgres", "sqlite", "duckdb"])
+def test_fanout_protects_a_table_in_another_case_where_it_is_the_schema_s(
+    target: str,
+) -> None:
+    protected = tree(compiled(INFLATED, FANOUT, write=target), target)
+    (join,) = protected.args["joins"]
+    assert isinstance(join.this, exp.Subquery)  # order_items, aggregated first
+
+
+def test_distinct_on_asks_with_the_target_it_is_given() -> None:
+    """The pass is PostgreSQL's, whose table rule is the one of no target;
+    given MySQL's, `Orders` is not the schema's `orders`."""
+    from asql.core.context import Context
+    from asql.core.settings import standard
+    from asql.stdlib.targets.distinct_on import order_distinct_on
+
+    schema = Schema.from_dict({"tables": {"orders": _O, "users": _U}})
+    query = DISTINCT.format(table="Orders").replace("orders.", "Orders.")
+
+    def parsed() -> exp.Expr:
+        # As the pass meets it: DuckDB has DISTINCT ON as written.
+        return tree(compile_(query, "duckdb"))
+
+    assert order_distinct_on(parsed(), schema, "postgres") is not None
+    with pytest.raises(ASQLDialectError):
+        order_distinct_on(parsed(), schema, "mysql")
+    (registered,) = (
+        each for each in standard().passes if each.name == "distinct_on_order"
+    )
+    with pytest.raises(ASQLDialectError):
+        registered.fn(parsed(), Context(settings={"schema": schema}, target="mysql"))
+
+
+ENTITY = {
+    "tables": {
+        "orders": {"columns": [{"name": "id", "primary_key": True}, "user_id"]},
+    }
+}
+
+
+@pytest.mark.parametrize("target", ["mysql", "clickhouse", "postgres", "duckdb"])
+def test_an_entity_count_reads_tables_before_there_is_a_target(target: str) -> None:
+    """`# orders` is resolved while the query is parsed, which is before a
+    target is chosen: `Orders` is the schema's `orders` on every target
+    (its key is counted), and a quoted `Orders` is not."""
+    query = "from {table} group by user_id (# orders as n)"
+    counted = tree(compiled(query.format(table="Orders"), ENTITY, write=target), target)
+    assert counted.find(exp.Distinct) is not None
+    quoted = tree(
+        compiled(query.format(table="`Orders`"), ENTITY, write=target), target
+    )
+    assert quoted.find(exp.Distinct) is None
+
+
+def test_a_quoted_table_of_a_star_modifier_is_another_name() -> None:
+    """Qualifying is done as the query is parsed, with no target: a quoted
+    `T` is not the table `t`."""
+    joined = "from t & u on t.id = u.id select * except {table}.a"
+    assert compiled(joined.format(table="T"), write="duckdb")
+    with pytest.raises(ASQLError) as refused:
+        compiled(joined.format(table="`T`"), write="duckdb")
+    assert refused.value.code == "ERR-STAR-COLUMN-NEEDS-TABLE"
+
+
+def test_a_shorthand_is_a_column_where_the_schema_has_one() -> None:
+    has = {"tables": {"orders": {"columns": ["amount", "sum_amount"]}}}
+    has_not = {"tables": {"orders": {"columns": ["amount"]}}}
+    query = "from orders select sum_amount"
+    assert tree(compiled(query, has)).find(exp.Sum) is None
+    assert tree(compiled(query, has_not)).find(exp.Sum) is not None
+
+
+@pytest.mark.parametrize("excluded", ["a, `A`", "t.a, `T`.a"])
+def test_an_except_names_a_column_once_as_the_target_reads_names(
+    excluded: str,
+) -> None:
+    """Snowflake reads `a` as `"A"`: the list would name one column twice."""
+    star = tree(compiled(f"from t except {excluded}", write="snowflake"), "snowflake")
+    (one,) = star.find(exp.Star).args["except_"]
+    assert one.name == "A" or one.table == "T"
+    kept = tree(compiled(f"from t except {excluded}", write="postgres", schema=T_AB))
+    assert kept is not None
+
+
+def test_a_listed_column_is_spelled_as_the_target_reads_the_schema() -> None:
+    """A column the query does not name is written as the schema spells it,
+    which on Oracle is in capitals for a lower-case spelling."""
+    listed = tree(compiled("from t per a first by -id", T_AB, write="oracle"), "oracle")
+    names = {each.this for each in listed.find_all(exp.Identifier) if each.quoted}
+    assert "B" in names and "b" not in names
+
+
+T_AB = {"tables": {"t": {"columns": ["id", "a", "b"]}}}
 
 
 def test_the_schema_as_sqlglot_s_own() -> None:
