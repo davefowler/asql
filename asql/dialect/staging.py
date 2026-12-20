@@ -1039,6 +1039,9 @@ def select_all(table: exp.Expr) -> exp.Select:
 # created_at`), so its names are columns of the rows read, never the aliases.
 # Such an ordering is written back before the projection (`PipelineStage`).
 ORDER_BEFORE_PROJECTION = "asql_order_before_projection"
+# On a grouped SELECT whose projection is a `select` step's: `group by k
+# select ...`, where a block would have put the keys in it.
+GROUP_SELECTED_BY_STEP = "asql_group_selected_by_step"
 
 
 def ordered_before_projection(select: exp.Expr) -> bool:

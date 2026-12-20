@@ -26,6 +26,7 @@ from asql.core.diagnostics import ARGUMENT_COUNT, ARGUMENTS_REFUSED, DiagnosticD
 from asql.core.hooks import (
     WRITES,
     Builder,
+    Foreign,
     FunctionDef,
     OperatorDef,
     PassDef,
@@ -454,6 +455,7 @@ class Plugin:
         print: t.Callable[[t.Any, t.Any], t.Any] | None = None,  # noqa: A002
         json: str | None = None,
         shape: str | None = None,
+        foreign: t.Sequence[str | Foreign] = (),
     ) -> t.Callable[[F], F]:
         """Register a pipeline step: the function decorated is its `apply`
         half, and `parse` (or `shape`) its `parse` half. See `StepDef` for
@@ -484,6 +486,12 @@ class Plugin:
         @plugin.step("top", parse=read_top, writes=("order", "limit"),
                      print=lambda o, w: f"top {w.sql(o.n)} by {w.sql(o.key.this)}")
         def top(lowering, query, operands): ...
+
+        `foreign` names the words other languages write for the step
+        (`foreign=("head", "take")`): one of them written where the step
+        can stand is refused with the step named, and is a name anywhere
+        else. `asql.Foreign(word, write=..., fix=...)` for a word whose fix
+        is more than the keyword in its place.
 
         `p` is the parser: sqlglot's methods (underscored), and ASQL's own
         without an underscore (`expect`, `step_end`,
@@ -543,6 +551,9 @@ class Plugin:
             print=print,
             json=json,
             shape=described,
+            foreign=tuple(
+                Foreign(each) if isinstance(each, str) else each for each in foreign
+            ),
         )
 
         def register(func: F) -> F:
@@ -924,6 +935,7 @@ class Registry:
         # same JSON transform, are refused here, not when a query is printed.
         self.steps_at("")
         self.json_steps()
+        self.foreign_step_words()
 
     def _table(self, name: str, build: t.Callable[[], _T]) -> _T:
         """`build()`, once per registry. The caller must not mutate it."""
@@ -1137,6 +1149,26 @@ class Registry:
             return table
 
         return self._table("json_steps", build)
+
+    def foreign_step_words(self) -> t.Mapping[str, tuple[StepDef, Foreign]]:
+        """Another language's word for a step → the step, and what the step
+        says of the word."""
+
+        def build() -> dict[str, tuple[StepDef, Foreign]]:
+            table: dict[str, tuple[StepDef, Foreign]] = {}
+            for step in self.steps.values():
+                for foreign in step.foreign:
+                    holder = table.get(foreign.word)
+                    if holder is not None and holder[0].keyword != step.keyword:
+                        raise ValueError(
+                            f"`{foreign.word}` is given as another language's "
+                            f"word for two steps, `{holder[0].keyword.lower()}` "
+                            f"and `{step.keyword.lower()}`"
+                        )
+                    table[foreign.word] = (step, foreign)
+            return table
+
+        return self._table("foreign_step_words", build)
 
     def word_steps(self) -> frozenset[str]:
         """Keywords of the steps matched as words."""

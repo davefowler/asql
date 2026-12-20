@@ -223,6 +223,13 @@ A join would inflate an aggregate. The schema says one row of a table matches ma
 - Message: Fanout: {aggregate} would count each {tables} row once per matching {many} row ({many}.{fk_column} references {one}), and the query cannot be rewritten to prevent it: {reason}
 - Fix: {advice} Write `SET fanout_protection = false;` before the query to keep the joined-row result.
 
+### ERR-FOREIGN-STEP
+
+Another language's word for a pipeline step. The word is how PRQL, dplyr, pandas, polars or a SQL dialect starts the step, and ASQL has one word for each step: `where` for `filter`; `extend` for `derive`, `mutate` and `with_columns`; `limit` for `take`, `head` and `top`; `order by` for `sort` and `arrange`; `group by keys ( aggregates )` for `aggregate`, `summarize` and `summarise`; `select distinct` or `deduplicate by` for a `distinct` with columns. The words are not reserved: a table or a column called `filter` or `top` is read as that name. The error is given where the word stands in a step's place, which is where the query with ASQL's step written there reads on. A plugin's steps name such words of their own.
+
+- Message: `{word}` is another language's word for this step; ASQL's is `{step}`
+- Fix: {fix}
+
 ### ERR-HAVING-WITHOUT-GROUP
 
 A `having` with no `group by` to filter. `having` belongs to the `group by` (or `spine by`) before it and is applied to that query's groups. Written before the `group by`, after a step that closes the grouped query (`limit`, another `select`), or with no grouping at all, it has no groups to filter; it used to be printed as a HAVING all the same, which the database refused or applied to a `group by` written after it. `where` after a `group by` does what `having` does.
@@ -926,6 +933,13 @@ COUNT(*) beside a join that multiplies rows. `#` or `count(*)` in a query that j
 
 - Message: COUNT(*) counts joined rows at the current grain, and this join can multiply rows
 - Fix: Use COUNT(<table>.<column>) or COUNT(DISTINCT ...) to count entities; keep COUNT(*) if joined rows are what you mean to count.
+
+### WARN-GROUP-KEY-NOT-SELECTED
+
+A `select` after `group by` leaves a grouping key out. `group by country (count(*) as n)` returns `country` and `n`: the keys of a `group by` with a block are columns already. Without a block the `select` that follows is the whole projection, as in SQL, so `from users group by country select count(*) as n` returns one count for each country and nothing that says which country a count is of. That is now and then what is wanted (the counts alone, to average them in the next step), so the query compiles as written. A key counts as returned when the `select` has it under any name, reads it in an expression, or has `*`.
+
+- Message: the rows are grouped by {keys}, and the `select` that follows does not return {keys}: no column says which group a row is
+- Fix: Add {keys} to the `select`, or write the aggregates in a block after the keys in place of the `select`, which keeps every key: `group by country (count(*) as n)`. Leave the query as it is if the groups need no name.
 
 ### WARN-ORDER-READS-INPUT-COLUMN
 

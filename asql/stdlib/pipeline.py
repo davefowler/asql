@@ -18,7 +18,7 @@ import typing as t
 from sqlglot import exp
 from sqlglot.tokens import TokenType
 
-from asql.core import Plugin
+from asql.core import Foreign, Plugin
 from asql.core.shapes import Operands
 from asql.dialect import staging
 from asql.dialect.parser import ASQLParser
@@ -368,9 +368,49 @@ _DOCS: dict[str, tuple[str, str]] = {
 }
 
 
+# keyword → the words other languages write for the step. Each is refused
+# where the step can stand, with the step named (ERR-FOREIGN-STEP), and is a
+# name anywhere else.
+_FOREIGN: dict[str, tuple[str | Foreign, ...]] = {
+    "WHERE": ("filter",),
+    "LIMIT": ("take", "head", "top"),
+    "ORDER BY": ("sort", "arrange"),
+    "GROUP BY": tuple(
+        Foreign(
+            word,
+            fix=(
+                "Write the aggregates in the block of a `group by`, after "
+                "its keys: `group by country (count(*) as n)`. With no keys, "
+                "write them in a `select`: `select count(*) as n`."
+            ),
+        )
+        for word in ("aggregate", "summarize", "summarise")
+    ),
+    # ASQL's `distinct` is of whole rows; another language's takes columns.
+    "SELECT": (
+        Foreign(
+            "distinct",
+            write="select distinct",
+            fix=(
+                "Write `select distinct` in place of `distinct` for the "
+                "distinct values of those columns, or `deduplicate by` them "
+                "with an `order by` to keep one whole row for each."
+            ),
+        ),
+    ),
+}
+
+
 def _clause(keyword: str, token: TokenType, apply: Apply, **said: t.Any) -> None:
     doc, example = _DOCS.get(keyword, (None, ""))
-    plugin.step(keyword, token=token, doc=doc, example=example, **said)(apply)
+    plugin.step(
+        keyword,
+        token=token,
+        doc=doc,
+        example=example,
+        foreign=_FOREIGN.get(keyword, ()),
+        **said,
+    )(apply)
 
 
 def _condition(keyword: str, token: TokenType, apply: Apply) -> None:

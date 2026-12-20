@@ -351,6 +351,13 @@ def tail(lowering, query, operands):
 Both checks get the parser standing on the keyword and must not consume
 anything.
 
+A step can name the words other languages write for it:
+`foreign=("head", "take")`. Such a word written where the step can stand is
+refused with the step named (`ERR-FOREIGN-STEP`: "Write `tail` in place of
+`head`."), and stays a name everywhere else, so no column or table is taken
+from anyone. `asql.Foreign("head", fix="...")` gives the fix in your own
+words when it is more than the keyword in the word's place.
+
 #### The parser `parse` receives
 
 `p` is ASQL's parser, a subclass of sqlglot's. Its underscore methods

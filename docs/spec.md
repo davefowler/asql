@@ -107,6 +107,14 @@ Each step reads the result of the one before it, one step to a line or after a p
 | `limit` | Limit rows | `LIMIT` | `limit 10` |
 | `stash as` | Define reusable CTE | `WITH ... AS` | `stash as active_users` |
 
+Each step has one word. Another language's word for one, written in its
+place, is refused with ASQL's (`ERR-FOREIGN-STEP`): `filter` (`where`);
+`derive`, `mutate`, `with_columns` (`extend`); `take`, `head`, `top`
+(`limit`); `sort`, `arrange` (`order by`); `aggregate`, `summarize`,
+`summarise` (`group by keys ( aggregates )`); `distinct` with columns
+(`select distinct`, or `deduplicate by`). None of them is reserved: a table
+or a column of that name is read as the name.
+
 The steps SQL has no clause for are in sections 5.7 (`per`), 6.4 (`spine
 by`) and 13 (`except`, `rename`, `replace`, `deduplicate`, `pivot`,
 `unpivot`, `explode`); `sample` is in [Sampling](syntax/sampling.md), and
