@@ -85,6 +85,8 @@ class Lowering:
         # The order of the rows a `stash as` named, which they do not have
         # the columns for: refused when a step after it reads them in order.
         self._lost: staging.OrderNotKept | None = None
+        # One for the pipeline: a step of a `def` used twice warns once.
+        self._context = Context.from_dialect(parser.dialect)
 
     @property
     def step(self) -> Step:
@@ -254,7 +256,7 @@ class Lowering:
         ):
             # Written before the step gave the SELECT another projection: it
             # goes on sorting by the columns of the rows the SELECT reads.
-            warn = Context.from_dialect(self.dialect).warn
+            warn = self._context.warn
             try:
                 staging.order_reads_rows(
                     order, query, projection, self.setting("schema"), warn

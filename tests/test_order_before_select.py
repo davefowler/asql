@@ -14,13 +14,13 @@ from pathlib import Path
 
 import pytest
 import sqlglot
-from sqlglot import exp
 
 import asql
 from asql.core.pipeline import PIPELINE_META
 from asql.dialect import ASQL
 from asql.errors import ASQLCompilationError, ASQLError
 from asql.schema import Column, Schema, Table
+from tests.conftest import tree as _tree
 
 from .test_baseline import TARGETS
 from .test_visual_roundtrip import (
@@ -44,10 +44,6 @@ SHOP = _schema(
     orders=("id", "customer_id", "amount", "created_at", "region"),
     customers=("id", "name", "region"),
 )
-
-
-def _tree(sql: str, dialect: str) -> exp.Expr:
-    return sqlglot.parse_one(sql, read=dialect)
 
 
 # The qualifier is the relation's own identifier -------------------------------

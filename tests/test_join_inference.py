@@ -8,10 +8,10 @@ import pytest
 import sqlglot
 from sqlglot import exp
 
-import asql
 from asql.errors import ASQLResolutionError
 from asql.schema import Column, Relationship, Schema, Table
 from asql.stdlib.rewrites.join_inference import JoinCondition, resolve_join_condition
+from tests.conftest import compile_one
 
 
 class TestResolveJoinCondition:
@@ -183,11 +183,6 @@ SCHEMA: dict[str, t.Any] = {
 
 
 COLUMNS_ONLY: dict[str, t.Any] = {"tables": SCHEMA["tables"]}
-
-
-def compile_one(query: str, write: str = "duckdb", **settings: t.Any) -> str:
-    (sql,) = asql.transpile(query, write=write, **settings)
-    return sql
 
 
 def join_conditions(sql: str) -> list[str]:

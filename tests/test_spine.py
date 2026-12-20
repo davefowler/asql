@@ -20,6 +20,7 @@ from sqlglot import exp
 import asql
 from asql.errors import ASQLCompilationError
 from asql.schema import Schema
+from tests.conftest import compile_one, db_rows as rows
 
 from .fixtures import transpile
 
@@ -581,40 +582,6 @@ class TestSpineKeepsTheOrdering:
         order = sqlglot.parse_one(sql, read="duckdb").args["order"].expressions[0]
         assert order.this.sql() == "spine_col_0_spine.spine_col_0_key"
         assert order.args.get("nulls_first") is True
-
-
-def compile_one(query: str, write: str = "duckdb", **settings: t.Any) -> str:
-    (sql,) = asql.transpile(query, write=write, **settings)
-    return sql
-
-
-@pytest.fixture
-def db() -> t.Iterator[t.Any]:
-    duckdb = pytest.importorskip("duckdb")
-    con = duckdb.connect()
-    con.execute(
-        """
-        create table users(id int, name text, region text, signup_date date);
-        create table orders(
-            id int, user_id int, amount int, status text, created_at timestamp
-        );
-        insert into users values
-            (1, 'a', 'east', '2024-01-05'), (2, 'b', 'west', '2024-03-10'),
-            (3, 'c', 'north', '2024-03-11');
-        insert into orders values
-            (1, 1, 10, 'paid', '2024-01-10'), (2, 1, 20, 'paid', '2024-03-02'),
-            (3, 2, 5, 'open', '2024-03-20'), (4, 2, 7, 'paid', '2024-05-01');
-        """
-    )
-    yield con
-    con.close()
-
-
-def rows(db: t.Any, query: str, **settings: t.Any) -> list[tuple[t.Any, ...]]:
-    result: list[tuple[t.Any, ...]] = db.execute(
-        compile_one(query, **settings)
-    ).fetchall()
-    return sorted(result, key=repr)
 
 
 JOINED = "from orders & users on orders.user_id = users.id"

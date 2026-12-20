@@ -6,23 +6,11 @@ First found as the parser and step bugs found by the 2026-11-30 audit
 
 from __future__ import annotations
 
-import duckdb
 import pytest
 
-import asql
+from tests.conftest import compile_, rows
 
 from .fixtures import transpile
-
-
-def compile_(query: str, write: str = "duckdb", **settings: object) -> str:
-    return asql.transpile(query, write=write, **settings)[0]
-
-
-def rows(query: str, setup: str) -> list[tuple]:
-    con = duckdb.connect()
-    con.execute(setup)
-    return con.execute(compile_(query)).fetchall()
-
 
 T = """
 create table t (a int, b int, c int);
