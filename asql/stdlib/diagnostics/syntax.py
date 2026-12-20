@@ -231,11 +231,10 @@ WHEN_BARE_VALUE = plugin.diagnostic(
     title="A value where a `when` branch needs a test",
     message=(
         "`{found}` in a `when` branch joins the value `{value}` with `and`, "
-        "`or` or `not`, which tests nothing; `{instead}` compares it"
+        "`or` or `not`, which tests nothing; write {instead}"
     ),
     fix=(
-        "Write a test on each side: `{instead}`. For one of several values "
-        "write `in`, as in `in (2, 3) then`."
+        "Write {instead}. For one of several values write `in`, as in `in (2, 3) then`."
     ),
     doc=(
         "A branch of `when` is one value, compared with the left side of the "

@@ -356,6 +356,8 @@ def test_a_branch_with_a_part_missing_is_refused(expression: str, says: str) -> 
 # truth of each operand on each row, not by a database.
 
 #  id  n     s     p      q      k
+PROSE_FIX = "a comparison with a column on each side"
+
 GRID_SETUP = """create table g as select * from (values
     (1, 10,   'a',  true,  false, 2),
     (2, 15,   'b',  false, true,  0),
@@ -408,6 +410,20 @@ OPERANDS: dict[str, tuple[str, tuple[Operand, Operand]]] = {
 REFUSED_BARE = {"number", "string"}
 
 
+def _flipped(comparison: str) -> str:
+    """`n = 10` as `10 = n`; a test that is not an equality as it is."""
+    return " = ".join(reversed(comparison.split(" = ")))
+
+
+def _fix_query(refused: pytest.ExceptionInfo[ASQLSyntaxError]) -> str:
+    """The condition the refusal says to write."""
+    assert refused.value.code == "ERR-WHEN-BARE-VALUE"
+    instead = refused.value.diagnostic.fields["instead"]
+    assert instead in refused.value.diagnostic.fix
+    assert instead.startswith("`"), instead
+    return str(instead.strip("`"))
+
+
 def _not(a: bool | None) -> bool | None:
     return None if a is None else not a
 
@@ -437,6 +453,8 @@ WRITTEN = {
     "compared": lambda a, b: (a.compared, b.compared),
     # `when n = 10 or 15 then`: the first is a test, the second is not.
     "one of each": lambda a, b: (a.compared, b.bare),
+    # `when 10 = n or 15 then`: the same with the value written first.
+    "one of each, value first": lambda a, b: (_flipped(a.compared), b.bare),
 }
 GRID = [
     pytest.param(written, first, shape, kind, id=f"{written}-{position}-{shape}-{kind}")
@@ -445,7 +463,7 @@ GRID = [
     for shape in SHAPES
     for kind in OPERANDS
     # `not` takes one operand, so "one of each" is "compared" there.
-    if not (written == "one of each" and shape == "not")
+    if not (written.startswith("one of each") and shape == "not")
 ]
 
 
@@ -473,25 +491,32 @@ def test_what_and_or_and_not_join_is_tested_or_refused(
 
     with pytest.raises(ASQLSyntaxError) as refused:
         _grid_rows(condition, base, first)
-    assert refused.value.code == "ERR-WHEN-BARE-VALUE"
-    instead = refused.value.diagnostic.fields["instead"]
-    assert instead in refused.value.diagnostic.fix
     if first and written == "bare":
         # Nothing in `when 10 or 15 then` says what the values are of: the
-        # fix compares them with a column called `x`, to be renamed.
-        assert same_sql(
-            compile_(f"from g select when {instead} then 'x' as r"),
-            compile_(
-                "from g select when "
-                + template.format(
-                    one.compared.replace(f"{base} =", "x ="),
-                    two.compared.replace(f"{base} =", "x ="),
-                )
-                + " then 'x' as r"
-            ),
-        )
+        # fix is said in words, with no query that could be the wrong one.
+        assert refused.value.code == "ERR-WHEN-BARE-VALUE"
+        assert PROSE_FIX in refused.value.diagnostic.fix
+        assert "`" not in refused.value.diagnostic.fields["instead"]
     else:
-        assert _grid_rows(instead, base, first) == expected
+        assert _grid_rows(_fix_query(refused), base, first) == expected
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "10 = 15 or 3",  # two constants compared
+        "n = k or 3",  # two columns: which one is 3 a value of?
+        "n + 1 = 4 or 3",  # no column alone on either side
+    ],
+)
+def test_no_fix_is_computed_where_what_to_compare_with_is_not_known(
+    condition: str,
+) -> None:
+    with pytest.raises(ASQLSyntaxError) as refused:
+        compile_(f"from g select when {condition} then 'x' as r")
+    assert refused.value.code == "ERR-WHEN-BARE-VALUE"
+    assert PROSE_FIX in refused.value.diagnostic.fix
+    assert "`" not in refused.value.diagnostic.fields["instead"]
 
 
 def test_the_refusal_s_other_fix_one_of_several_values() -> None:
@@ -511,19 +536,13 @@ def test_the_refusal_s_other_fix_one_of_several_values() -> None:
 def test_null_beside_a_refused_value_is_left_as_written() -> None:
     with pytest.raises(ASQLSyntaxError) as refused:
         compile_("from g select when n is 3 then 'c', null or 10 then 'x' as r")
-    assert refused.value.code == "ERR-WHEN-BARE-VALUE"
-    assert _grid_rows(refused.value.diagnostic.fields["instead"], "n", False) == [
-        *"xyyyy"
-    ]
+    assert _grid_rows(_fix_query(refused), "n", False) == [*"xyyyy"]
 
 
 def test_parentheses_around_the_whole_condition_do_not_hide_it() -> None:
     with pytest.raises(ASQLSyntaxError) as refused:
         compile_("from g select when n is 3 then 'c', (10 or 15) then 'x' as r")
-    assert refused.value.code == "ERR-WHEN-BARE-VALUE"
-    assert _grid_rows(refused.value.diagnostic.fields["instead"], "n", False) == [
-        *"xxyyy"
-    ]
+    assert _grid_rows(_fix_query(refused), "n", False) == [*"xxyyy"]
 
 
 def test_a_test_that_is_not_a_comparison_stands_alone_after_a_base() -> None:

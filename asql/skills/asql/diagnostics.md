@@ -908,8 +908,8 @@ A word where a pipeline step was expected. A query is `from` and a list of steps
 
 A value where a `when` branch needs a test. A branch of `when` is one value, compared with the left side of the first branch (`when n is 1 then 'one', 2 then 'two'`), or a condition. In a condition every side of `and`, `or` and `not` is a test: a comparison, or a column or call that is a boolean. A number or string there is not compared with anything, and `2 or 3` is true for every row, so it is refused.
 
-- Message: `{found}` in a `when` branch joins the value `{value}` with `and`, `or` or `not`, which tests nothing; `{instead}` compares it
-- Fix: Write a test on each side: `{instead}`. For one of several values write `in`, as in `in (2, 3) then`.
+- Message: `{found}` in a `when` branch joins the value `{value}` with `and`, `or` or `not`, which tests nothing; write {instead}
+- Fix: Write {instead}. For one of several values write `in`, as in `in (2, 3) then`.
 
 ### ERR-WINDOW-NEEDS-ORDER
 

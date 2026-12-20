@@ -524,16 +524,23 @@ def _when_condition(
         operands = list(_when_operands(fixed))
         bare = [each for each in operands if _is_constant(each)]
         if bare:
-            tested = (each.this for each in operands if type(each) in COMPARED)
-            subject = base or next(tested, exp.column("x"))
+            # What the values are of: the base, or the one column of the
+            # first comparison. Where neither says, no query is suggested.
+            first = next((each for each in operands if type(each) in COMPARED), None)
+            sides = (first.this, first.expression) if first else ()
+            columns = [side for side in sides if isinstance(side, exp.Column)]
+            subject = base or (columns[0] if len(columns) == 1 else None)
             value = bare[0].sql(dialect="asql")
-            for each in bare:
-                each.replace(exp.EQ(this=subject.copy(), expression=each.copy()))
+            instead = "a comparison with a column on each side"
+            if subject is not None:
+                for each in bare:
+                    each.replace(exp.EQ(this=subject.copy(), expression=each.copy()))
+                instead = f"`{fixed.sql(dialect='asql')}`"
             p.raise_coded(
                 dx.WHEN_BARE_VALUE,
                 found=whole.sql(dialect="asql"),
                 value=value,
-                instead=fixed.sql(dialect="asql"),
+                instead=instead,
             )
     elif base is not None and not isinstance(whole, exp.Predicate):
         whole = exp.EQ(this=base.copy(), expression=whole)
