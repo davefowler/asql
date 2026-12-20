@@ -405,52 +405,81 @@ class TestSecondLimitOrdersByWhatTheFirstDid:
         assert sql.endswith("SELECT * FROM __tmp1 ORDER BY __tmp1.x DESC LIMIT 2")
 
     @pytest.mark.parametrize(
-        ("query", "fix"),
+        ("query", "unstaged"),
         [
             # The key is the input column, and the select gives its name to
             # something else, or to nothing.
-            ("from n order by -x select -x as x limit 3 limit 2", "Keep the column"),
+            (
+                "from n order by -x select -x as x limit 3 limit 2",
+                "from n order by -x select -x as x limit 2",
+            ),
             # `x as k` after `-x as x` is that alias, not the column sorted by.
             (
                 "from n order by -x select -x as x, x as k limit 3 limit 2",
-                "Keep the column",
+                "from n order by -x select -x as x, x as k limit 2",
             ),
-            ("from n order by -x limit 3 select -x as x limit 2", "Keep the column"),
-            ("from n order by -x select x * 2 as y limit 3 limit 2", "Keep the column"),
-            ("from n select x * 2 as y order by -x limit 3 limit 2", "Keep the column"),
-            ("from n order by -x select x * 2 limit 3 limit 2", "Keep the column"),
+            (
+                "from n order by -x limit 3 select -x as x limit 2",
+                "from n order by -x select -x as x limit 2",
+            ),
+            (
+                "from n order by -x select x * 2 as y limit 3 limit 2",
+                "from n order by -x select x * 2 as y limit 2",
+            ),
+            (
+                "from n select x * 2 as y order by -x limit 3 limit 2",
+                "from n order by -x select x * 2 as y limit 2",
+            ),
+            (
+                "from n order by -x select x * 2 limit 3 limit 2",
+                "from n order by -x select x * 2 limit 2",
+            ),
             (
                 "from n order by -x select x * 2 as y offset 2 offset 3",
-                "Keep the column",
-            ),
-            (
-                "from n select distinct x % 3 as y order by -x limit 3 limit 2",
-                "Keep the column",
+                "from n order by -x select x * 2 as y offset 5",
             ),
             # One key reads a column the select does not output.
             (
                 "from n select row_number() over (order by x) as y order by y + x "
                 "limit 3 limit 2",
-                "Keep the column",
+                "from n select row_number() over (order by x) as y order by y + x "
+                "limit 2",
             ),
             (
                 "from n select x * 2 as y order by -(y + x) limit 3 limit 2",
-                "Keep the column",
+                "from n select x * 2 as y order by -(y + x) limit 2",
             ),
             # An aggregate the block does not name.
             (
                 "from n group by x % 3 as k (# as c) order by -max(x) limit 3 limit 2",
-                "MAX(x) as sort_key",
+                "from n group by x % 3 as k (# as c) order by -max(x) limit 2",
             ),
         ],
     )
-    def test_an_order_that_cannot_be_kept_is_refused(self, query, fix):
+    def test_an_order_that_cannot_be_kept_is_refused(self, con, query, unstaged):
         with pytest.raises(asql.errors.ASQLError) as error:
             asql.transpile(query, write="duckdb")
         assert error.value.code == "ERR-ORDER-NOT-KEPT"
-        assert fix in str(error.value)
         # The first rows are kept by that order: moving it is no way out.
-        assert "or write the `order by` after" not in str(error.value)
+        assert "write the `order by`" not in str(error.value)
+        # What the fix says to write returns the rows of the one `limit`,
+        # in order, and the column it sorts by.
+        (fixed,) = error.value.diagnostic.fields["fixed"]
+        expected = con.sql(asql.transpile(unstaged, write="duckdb")[0])
+        got = con.sql(asql.transpile(fixed, write="duckdb")[0])
+        at = [got.columns.index(name) for name in expected.columns]
+        assert [tuple(row[i] for i in at) for row in got.fetchall()] == (
+            expected.fetchall()
+        )
+
+    def test_distinct_rows_sorted_by_a_column_they_lack(self):
+        # No one row of `x` for a `y`: the key cannot be kept in the rows.
+        query = "from n select distinct x % 3 as y order by -x limit 3 limit 2"
+        with pytest.raises(asql.errors.ASQLError) as error:
+            asql.transpile(query, write="duckdb")
+        assert error.value.code == "ERR-ORDER-NOT-KEPT"
+        # Selecting `x` as well would make other rows distinct: not offered.
+        assert error.value.diagnostic.fields["fixed"] == []
 
     def test_a_key_of_a_joined_table_under_a_star(self, con):
         # The stage has every column of both tables, and an `id` of each.

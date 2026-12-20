@@ -210,55 +210,135 @@ class TestPastAStage:
         assert len(orderings("from t order by v limit 4 where id != 4")) == 2
 
 
-# (the query, the step that is refused, a query the refusal's fix leads to)
+# (the query; the step past which the order cannot be kept; the same rows
+# in order, written with no stage after the key is left out; whether the
+# refusal has a query to offer)
 REFUSED = [
     (
         "from t order by v select id where id != 4",
         "where",
-        "from t order by v select id, v where id != 4",
-    ),
-    (
-        "from t order by v select id where id != 4",
-        "where",
-        "from t select id, v where id != 4 order by v",
+        "from t order by v where id != 4 select id",
+        True,
     ),
     (
         "from t order by v select id, -v as v limit 4 where id != 4",
         "where",
-        "from t order by v select id, v as key, -v as v limit 4 where id != 4",
-    ),
-    (
-        "from t order by v except v limit 4 where id != 4",
-        "where",
-        "from t order by v limit 4 where id != 4 except v",
+        "from t order by v limit 4 where id != 4 select id, -v as v",
+        True,
     ),
     (
         "from t order by v select id extend prior(id) as before",
         "extend",
-        "from t order by v select id, v extend prior(id) as before",
+        "from t order by v select id, prior(id) as before",
+        True,
     ),
     (
         "from t order by v select id stash as s where id != 4",
-        "where",
-        "from t select id, v stash as s where id != 4 order by v",
+        "stash",
+        "from t order by v where id != 4 select id",
+        True,
     ),
     (
-        "from t order by 3 limit 4 select id where id != 4",
-        "select",
-        "from t order by v limit 4 select id, v where id != 4",
+        "from t group by g (# as c) order by -max(v) limit 2 where c > 0",
+        "where",
+        "from t group by g (# as c) order by -max(v) limit 2",
+        True,
+    ),
+    # No `select` to keep the column in: the refusal says what is wrong.
+    (
+        "from t order by v except v limit 4 where id != 4",
+        "where",
+        "from t order by v limit 4 where id != 4 except v",
+        False,
+    ),
+    ("from t order by 3 limit 4 select id", "select", "", False),
+]
+
+# A lost order that nothing reads is no reason to refuse: a later step sorts
+# the rows again, or ends the order. (The query, and the same rows written
+# without the `order by` that is lost.)
+NOT_READ = [
+    (
+        "from t order by -v select id where id > 1 order by id",
+        "from t where id > 1 select id order by id",
+    ),
+    (
+        "from t order by v select id, g where id > 1 group by g (# as c)",
+        "from t where id > 1 group by g (# as c)",
+    ),
+    (
+        "from t order by v select id where id > 1 select count(*) as c",
+        "from t where id > 1 select count(*) as c",
+    ),
+    (
+        "from t order by v select id, g where id > 1 select distinct g",
+        "from t where id > 1 select distinct g",
+    ),
+    (
+        "from t order by v select id, v limit 3 select id select count(*) as c",
+        "from t order by v limit 3 select count(*) as c",
     ),
 ]
 
 
+def _named(con: t.Any, query: str, columns: list[str]) -> list[tuple[t.Any, ...]]:
+    relation = con.sql(sql_of(query))
+    at = [relation.columns.index(name) for name in columns]
+    return [tuple(row[i] for i in at) for row in relation.fetchall()]
+
+
 class TestRefused:
-    @pytest.mark.parametrize(("query", "step", "fixed"), REFUSED)
-    def test_a_key_the_stage_does_not_have(
-        self, con: t.Any, query: str, step: str, fixed: str
+    @pytest.mark.parametrize(("query", "step", "unstaged", "offers"), REFUSED)
+    def test_a_key_the_rows_lost_where_they_are_read(
+        self, con: t.Any, query: str, step: str, unstaged: str, offers: bool
     ) -> None:
+        """Each query the fix says to write, alone, returns the rows of the
+        pipeline in its order (and a column more, to sort by)."""
         error = refusal(query)
         assert error.code == "ERR-ORDER-NOT-KEPT"
-        assert f"`{step}`" in str(error)
-        assert con.sql(sql_of(fixed)).fetchall()
+        assert f"past `{step}`" in str(error)
+        fixes = error.diagnostic.fields["fixed"]
+        assert bool(fixes) == offers
+        assert "write the `order by` last" not in str(error)
+        for fixed in fixes:
+            # The fix shows the step to write, and the query has it.
+            assert error.diagnostic.fix.split("`")[-2] in fixed
+            expected = con.sql(sql_of(unstaged))
+            assert _named(con, fixed, expected.columns) == expected.fetchall()
+
+    @pytest.mark.parametrize(("query", "same"), NOT_READ)
+    def test_a_lost_order_nothing_reads_is_not_refused(
+        self, con: t.Any, query: str, same: str
+    ) -> None:
+        assert sorted(rows(con, query)) == sorted(rows(con, same))
+        if " order by id" in query:
+            assert rows(con, query) == rows(con, same)
+
+    @pytest.mark.parametrize(
+        ("then", "refused"),
+        [
+            ("", True),
+            (" limit 2", True),
+            (" offset 1", True),
+            (" distinct on (id)", True),
+            (" extend prior(id) as before", True),
+            (" extend running_sum(id) as so_far", True),
+            (" where id < 5", True),
+            (" order by id", False),
+            (" order by id limit 2", False),
+            (" group by id (# as c)", False),
+            (" select count(*) as c", False),
+            (" extend sum(id) over (order by id) as s order by id", False),
+        ],
+    )
+    def test_the_refusal_is_where_the_rows_are_read_in_order(
+        self, then: str, refused: bool
+    ) -> None:
+        query = "from t order by v select id where id > 1" + then
+        if refused:
+            assert refusal(query).code == "ERR-ORDER-NOT-KEPT"
+        else:
+            sql_of(query)
 
     def test_a_key_of_one_table_of_a_join(self, con: t.Any) -> None:
         """The stage returns every column of both tables. A key of the
@@ -383,43 +463,60 @@ class TestStepAfterSelect:
         assert sorted(rows(con, fixed)) == [("a", 80), ("b", 50), ("c", 20)]
 
     @pytest.mark.parametrize(
-        "query",
+        ("query", "expected"),
         [
-            "from t select sum(v) as total group by total",
-            "from t select max(v, id) as m, g group by g (count(*) as n)",
-            "from t select g, v group by g (sum(v) as total)",
+            ("from t select sum(v) as total group by total", [(150,)]),
+            (
+                "from t select max(v, id) as m, g group by g (count(*) as n)",
+                [("a", 2), ("b", 2), ("c", 1)],
+            ),
+            (
+                "from t select g, v group by g (sum(v) as total)",
+                [("a", 80), ("b", 50), ("c", 20)],
+            ),
         ],
     )
-    def test_group_by_after_a_select_of_rows(self, con: t.Any, query: str) -> None:
-        assert con.sql(sql_of(query)).fetchall()
+    def test_group_by_after_a_select_of_rows(
+        self, con: t.Any, query: str, expected: list[tuple[t.Any, ...]]
+    ) -> None:
+        assert sorted(rows(con, query)) == expected
 
     @pytest.mark.parametrize(
-        ("query", "fixed"),
+        ("query", "fixed", "expected"),
         [
             (
                 "from t group by g (count(*) as n) where v > 15",
                 "from t where v > 15 group by g (count(*) as n)",
+                [("a", 2), ("b", 1), ("c", 1)],
             ),
             (
                 "from t select id where v > 15",
                 "from t where v > 15 select id",
+                [(1,), (3,), (4,), (5,)],
             ),
             (
                 "from t select id group by g (count(*) as n)",
                 "from t select id, g group by g (count(*) as n)",
+                [("a", 2), ("b", 2), ("c", 1)],
             ),
             (
                 "from t select id extend v + 1 as more",
                 "from t select id, v extend v + 1 as more",
+                [(1, 30, 31), (2, 10, 11), (3, 50, 51), (4, 20, 21), (5, 40, 41)],
             ),
             (
-                "from t select id limit 2 where v > 15",
-                "from t select id, v limit 2 where v > 15",
+                "from t select id order by id limit 2 where v > 15",
+                "from t select id, v order by id limit 2 where v > 15",
+                [(1, 30)],
             ),
         ],
     )
     def test_a_column_the_rows_do_not_have(
-        self, con: t.Any, query: str, fixed: str
+        self,
+        con: t.Any,
+        query: str,
+        fixed: str,
+        expected: list[tuple[t.Any, ...]],
     ) -> None:
         """The step reads the stage, never the table behind it: the database
         says the stage has no such column, and returns no rows of another
@@ -428,21 +525,56 @@ class TestStepAfterSelect:
         assert staged.args.get("with_") is not None
         with pytest.raises(duckdb.BinderException, match='"[vg]"'):
             con.sql(staged.sql("duckdb")).fetchall()
-        con.sql(sql_of(fixed)).fetchall()
+        assert sorted(rows(con, fixed)) == expected
 
     @pytest.mark.parametrize(
-        "query",
+        ("query", "expected"),
         [
-            "from t select id, v as w where w > 15",
-            "from t group by g (sum(v) as total) where total > 15 and g != 'c'",
-            "from t group by g (sum(v) as total) having total > 15",
-            "from t group by g (sum(v) as total) having sum(v) > 15",
-            "from t select id, v extend v + 1 as more, more * 2 as twice",
-            "from t select id, g as tg join u on u.g = tg where v > 7",
-            "from t select id, g where g in (from u where v > 7 select g)",
-            "from t select * except v where id > 1",
-            "from t select id, v limit 2 where [n * 2 for n in [v]][0] > 0",
+            (
+                "from t select id, v as w where w > 15",
+                [(1, 30), (3, 50), (4, 20), (5, 40)],
+            ),
+            (
+                "from t group by g (sum(v) as total) where total > 15 and g != 'c'",
+                [("a", 80), ("b", 50)],
+            ),
+            (
+                "from t group by g (sum(v) as total) having total > 25",
+                [("a", 80), ("b", 50)],
+            ),
+            (
+                "from t group by g (sum(v) as total) having sum(v) > 25",
+                [("a", 80), ("b", 50)],
+            ),
+            (
+                "from t select id, v extend v + 1 as more, more * 2 as twice where id < 3",
+                [(1, 30, 31, 62), (2, 10, 11, 22)],
+            ),
+            (
+                "from t select id, g as tg join u on u.g = tg where v > 7",
+                [
+                    (1, "a", "a", 9, 100),
+                    (2, "b", "b", 8, 200),
+                    (3, "a", "a", 9, 100),
+                    (5, "b", "b", 8, 200),
+                ],
+            ),
+            (
+                "from t select id, g where g in (from u where v > 7 select g)",
+                [(1, "a"), (2, "b"), (3, "a"), (5, "b")],
+            ),
+            (
+                "from t select * except v where id > 3",
+                [(4, "c", 2, 400), (5, "b", 4, 200)],
+            ),
+            (
+                "from t select id, v order by id limit 2 "
+                "where [n * 2 for n in [v]][0] > 0",
+                [(1, 30), (2, 10)],
+            ),
         ],
     )
-    def test_a_column_the_rows_have(self, con: t.Any, query: str) -> None:
-        assert con.sql(sql_of(query)).fetchall()
+    def test_a_column_the_rows_have(
+        self, con: t.Any, query: str, expected: list[tuple[t.Any, ...]]
+    ) -> None:
+        assert sorted(rows(con, query)) == expected

@@ -289,13 +289,17 @@ reads the stage is given the ordering again (`order by x limit 3 where y > 1`
 is still in the order of `x`). It stays through the steps after it until one
 that writes `"group"`, `"order"` or `"source"` (`staging.ENDS_ORDER`), which
 takes its place. The ordering is the `ORDER BY` of the `SELECT` the step is
-given, by the names of the stage's columns; when the rows no longer have a
-key under any name, the query is refused with `ERR-ORDER-NOT-KEPT`. A step
+given, by the names of the stage's columns. When the rows no longer have a
+key under any name the order is lost: the query is refused with
+`ERR-ORDER-NOT-KEPT` where the rows are read in it (the statement returns
+them, or a `limit`, an `offset`, a `distinct on` or a window that takes the
+query's order reads them), and not when a later step sorts them again or
+ends the order. A step
 that returns another `SELECT` keeps
 the order when that `SELECT` reads the query it was given as its `FROM`
 (`select * from (query) as w`), unless it is a `SELECT DISTINCT` whose
 columns do not hold the key. One that reads the query some other way
-(joined beside another table, or `distinct` without the key) is refused
+(joined beside another table) is refused
 with `ERR-ORDER-NOT-KEPT`, since the `order by` before it would be lost.
 One that does not read the query at all (`select 1 as one`) returns rows
 that have no order to keep.

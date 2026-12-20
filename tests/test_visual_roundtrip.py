@@ -200,6 +200,12 @@ CASES: list[tuple[str, str]] = [
     ("day_of_week_filter", "from t where day of week d in (0, 6)"),
     ("union_order_limit", "from a union from b order by x limit 2"),
     ("union_by_name", "from a union by name from b"),
+    # A side that keeps its first rows in an order keeps its ORDER BY.
+    ("union_side_ordered_limit", "from a order by x limit 2 union all from b"),
+    (
+        "union_right_side_ordered_limit",
+        "from a union all (from b order by x limit 2)",
+    ),
     ("union_with_stash", "from a where x = 1 stash as s select y union from b"),
     (
         "union_staged_both_sides",

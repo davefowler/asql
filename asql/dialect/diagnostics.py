@@ -12,6 +12,8 @@ A parser method raises one with `p.raise_coded(DEFINITION, **fields)`; the
 generator raises an `ASQLCompilationError.from_code(...)`.
 """
 
+import typing as t
+
 from asql.core import Plugin
 
 # Where each code is explained, for this package's codes and the standard
@@ -82,10 +84,11 @@ ORDER_NOT_KEPT = skeleton.diagnostic(
     "ERR-ORDER-NOT-KEPT",
     title="The rows cannot be read back in the order they were sorted in",
     message=(
-        "This `{step}` reads the rows so far as a table, which has no order "
-        "of its own, and they cannot be sorted by `{key}` again: {why}"
+        "`order by {key}` sorts rows that {reader} in that order, but past "
+        "`{step}` they cannot be sorted by it: {why}"
     ),
-    # What to write differs with the reason: the refusal says which.
+    # Built from the query: each thing it says to write was written and
+    # compiled (`asql.dialect.remedies`); the queries are in `fields["fixed"]`.
     fix="{remedy}",
     doc=(
         "An `order by` gives the rows of a pipeline an order, and the steps "
@@ -96,14 +99,19 @@ ORDER_NOT_KEPT = skeleton.diagnostic(
         "or after a `select`, a window step after a `select`) reads its rows "
         "as a table, and a table has no order: the ordering is written again "
         "on the query that reads it, by the names of the columns those rows "
-        "have. It is kept only when they have every column the keys read, "
-        "under its own name or the one a `select` gave it. `from orders "
-        "order by created_at select id where id > 5` is refused: the rows "
-        "the `where` reads have no `created_at`. Keep the column (`select "
-        "id, created_at`), or write the `order by` last. Nothing is added "
-        "to the rows to sort by. A position (`order by 2`) is kept where it "
-        "names a column the query lists, and a plugin's step keeps the "
-        "order when it reads the rows it was given from its FROM."
+        "have: a key's own name, the one a `select` gave it, or the name of "
+        "the column computed as the same expression. When the rows do not "
+        "have a key the order is lost, and the query is refused where the "
+        "rows are read in it: the statement returns them, or a `limit`, an "
+        "`offset`, a `distinct on` or a window that takes the query's order "
+        "reads them. `from orders order by created_at select id where id > "
+        "5` is refused: the rows the `where` reads have no `created_at`. "
+        "The fix is the query with the key kept (`select id, created_at`), "
+        "and it compiled before it was offered. A later `order by` sorts "
+        "the rows again and a grouping ends the order, so the same query "
+        "with either after it is not refused. Nothing is added to the rows "
+        "to sort by. A plugin's step keeps the order when it reads the rows "
+        "it was given from its FROM."
     ),
 )
 
@@ -172,6 +180,22 @@ ORDER_KEY_NEEDS_TABLE = skeleton.diagnostic(
     ),
 )
 
+# Where the order of a pipeline's rows ends: the steps that make other
+# rows, and the ways the rows are read as a table. The warning's page and
+# the spec list these (`tests/execution/test_order_without_effect.py`).
+ORDER_ENDS: t.Final = (
+    "`group by`",
+    "`spine`",
+    "a `select` with an aggregate",
+    "`sample`",
+    "`pivot`",
+    "`unpivot`",
+    "a `distinct` of rows without the keys",
+    "a set operation",
+    "a query in parentheses",
+    "a `stash as` that a later `from` reads",
+)
+
 ORDER_HAS_NO_EFFECT = skeleton.diagnostic(
     "WARN-ORDER-HAS-NO-EFFECT",
     title="An `order by` sorts rows that are read in no order",
@@ -181,10 +205,9 @@ ORDER_HAS_NO_EFFECT = skeleton.diagnostic(
     ),
     fix="Write the `order by` after {after}, or take it out.",
     doc=(
-        "An `order by` lasts through the steps after it until one that makes "
-        "other rows (`group by`, `sample`, `recurse`, a `distinct` of rows "
-        "without the keys, a set operation) or until the rows are read as a "
-        "table (a query in parentheses, a stash that a later `from` reads). "
+        "An `order by` lasts through the steps after it until the order ends: "
+        + ", ".join(ORDER_ENDS)
+        + ". "
         "Those rows have no order, so the `ORDER BY` is not written in the "
         "SQL; when no `limit`, `distinct on` or window in between read the "
         "rows in it, the `order by` did nothing, and the compiler says so. "

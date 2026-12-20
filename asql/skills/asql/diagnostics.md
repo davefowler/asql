@@ -444,9 +444,9 @@ An `order by` before a `select` names a column of one of several tables. An `ord
 
 ### ERR-ORDER-NOT-KEPT
 
-The rows cannot be read back in the order they were sorted in. An `order by` gives the rows of a pipeline an order, and the steps after it keep it (a filter, a `select`, a join, a `limit`, a window) or end it (a grouping, another `order by`, a set operation, a `distinct` of rows without the keys). A step that cannot be merged into the query so far (a `where` after a `limit` or after a `select`, a window step after a `select`) reads its rows as a table, and a table has no order: the ordering is written again on the query that reads it, by the names of the columns those rows have. It is kept only when they have every column the keys read, under its own name or the one a `select` gave it. `from orders order by created_at select id where id > 5` is refused: the rows the `where` reads have no `created_at`. Keep the column (`select id, created_at`), or write the `order by` last. Nothing is added to the rows to sort by. A position (`order by 2`) is kept where it names a column the query lists, and a plugin's step keeps the order when it reads the rows it was given from its FROM.
+The rows cannot be read back in the order they were sorted in. An `order by` gives the rows of a pipeline an order, and the steps after it keep it (a filter, a `select`, a join, a `limit`, a window) or end it (a grouping, another `order by`, a set operation, a `distinct` of rows without the keys). A step that cannot be merged into the query so far (a `where` after a `limit` or after a `select`, a window step after a `select`) reads its rows as a table, and a table has no order: the ordering is written again on the query that reads it, by the names of the columns those rows have: a key's own name, the one a `select` gave it, or the name of the column computed as the same expression. When the rows do not have a key the order is lost, and the query is refused where the rows are read in it: the statement returns them, or a `limit`, an `offset`, a `distinct on` or a window that takes the query's order reads them. `from orders order by created_at select id where id > 5` is refused: the rows the `where` reads have no `created_at`. The fix is the query with the key kept (`select id, created_at`), and it compiled before it was offered. A later `order by` sorts the rows again and a grouping ends the order, so the same query with either after it is not refused. Nothing is added to the rows to sort by. A plugin's step keeps the order when it reads the rows it was given from its FROM.
 
-- Message: This `{step}` reads the rows so far as a table, which has no order of its own, and they cannot be sorted by `{key}` again: {why}
+- Message: `order by {key}` sorts rows that {reader} in that order, but past `{step}` they cannot be sorted by it: {why}
 - Fix: {remedy}
 
 ### ERR-ORDER-POSITION-AFTER-STAR
@@ -894,7 +894,7 @@ A value where a `when` branch needs a test. A branch of `when` is one value, com
 
 A running, rolling or prior/next window has no ordering. A running total, a rolling average and `prior()` / `next()` depend on the order of the rows. ASQL takes it from the `order by` of the step the function is in, or of the rows that step reads (`group by ... order by month` and then `extend running_sum(revenue)`), unless the function has its own `over (order by ...)`. Without any of these the database may read the rows in any order, and the result would look plausible and change from run to run.
 
-- Message: {function} needs an ordering, and the query has no `order by`
+- Message: {function} needs an ordering, and {lacks}
 - Fix: {remedy}, or write an explicit `over (order by ...)` on the function.
 
 ### ERR-WINDOW-ORDERED-BY-ITSELF
@@ -922,7 +922,7 @@ COUNT(*) beside a join that multiplies rows. `#` or `count(*)` in a query that j
 
 ### WARN-ORDER-HAS-NO-EFFECT
 
-An `order by` sorts rows that are read in no order. An `order by` lasts through the steps after it until one that makes other rows (`group by`, `sample`, `recurse`, a `distinct` of rows without the keys, a set operation) or until the rows are read as a table (a query in parentheses, a stash that a later `from` reads). Those rows have no order, so the `ORDER BY` is not written in the SQL; when no `limit`, `distinct on` or window in between read the rows in it, the `order by` did nothing, and the compiler says so. `from orders order by amount group by status (# as n)` warns; `from orders order by amount limit 10 group by status (# as n)` does not, since the `limit` keeps the first ten. A second `order by` takes the place of the first without a warning: that is what writing it means.
+An `order by` sorts rows that are read in no order. An `order by` lasts through the steps after it until the order ends: `group by`, `spine`, a `select` with an aggregate, `sample`, `pivot`, `unpivot`, a `distinct` of rows without the keys, a set operation, a query in parentheses, a `stash as` that a later `from` reads. Those rows have no order, so the `ORDER BY` is not written in the SQL; when no `limit`, `distinct on` or window in between read the rows in it, the `order by` did nothing, and the compiler says so. `from orders order by amount group by status (# as n)` warns; `from orders order by amount limit 10 group by status (# as n)` does not, since the `limit` keeps the first ten. A second `order by` takes the place of the first without a warning: that is what writing it means.
 
 - Message: `order by {key}` has no effect: {ender}, and no step between the `order by` and {after} reads the rows in that order
 - Fix: Write the `order by` after {after}, or take it out.

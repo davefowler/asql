@@ -15,21 +15,36 @@ WINDOW_SPEC_CLASH = plugin.diagnostic(
     ),
 )
 
+NO_ORDER_BY = "the query has no `order by`"
 NEEDS_AN_ORDER_BY = (
     "Add an `order by` step before or after the step that holds the function"
 )
-ORDER_BY_OUTSIDE = (
-    "Move the `order by` out of the parentheses, to after them (`from (...) "
-    "order by {key} ...`): a query in parentheses is read as a table, which "
-    "has no order"
+# A sorted query in parentheses: its order is not the order of what reads it.
+ORDER_BY_IN_PARENTHESES = (
+    "the `order by` in the parentheses sorts a query that is read as a "
+    "table, which has no order"
+)
+ORDER_BY_MOVED = (
+    "Move the `order by` to after the parentheses (`from (...) order by {key} ...`)"
+)
+ORDER_BY_REPEATED = (
+    "Write the `order by` after the parentheses as well (`from (...) order by "
+    "{key} ...`), and leave the one inside, which the query in the "
+    "parentheses keeps its rows by"
+)
+KEEPING = ", keeping {columns} in the columns the query in the parentheses returns"
+UNDER_ANOTHER_NAME = (
+    "; another column the query in the parentheses returns has the name "
+    "{columns}, so select the one it sorts by under a name of its own "
+    "there and sort by that name"
 )
 
 WINDOW_NEEDS_ORDER = plugin.diagnostic(
     "ERR-WINDOW-NEEDS-ORDER",
     title="A running, rolling or prior/next window has no ordering",
-    message="{function} needs an ordering, and the query has no `order by`",
-    # (`{remedy}` is NEEDS_AN_ORDER_BY, or for a sorted query in parentheses
-    # ORDER_BY_OUTSIDE.)
+    message="{function} needs an ordering, and {lacks}",
+    # (NEEDS_AN_ORDER_BY, or for a sorted query in parentheses what to do
+    # with its `order by`: ORDER_BY_MOVED, ORDER_BY_REPEATED.)
     fix="{remedy}, or write an explicit `over (order by ...)` on the function.",
     doc=(
         "A running total, a rolling average and `prior()` / `next()` depend on "

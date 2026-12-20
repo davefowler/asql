@@ -20,12 +20,13 @@ import typing as t
 from dataclasses import dataclass
 
 from sqlglot import exp
+from sqlglot.errors import ParseError, TokenError
 from sqlglot.tokens import TokenType
 
 from asql.core.checked import PASSES_THROUGH
 from asql.core.context import Context
 from asql.core.pipeline import PIPELINE_META, Pipeline, Step
-from asql.dialect import diagnostics as dx, staging
+from asql.dialect import diagnostics as dx, remedies, staging
 from asql.errors import ASQLCompilationError, ASQLError, ASQLSyntaxError
 
 if t.TYPE_CHECKING:
@@ -33,6 +34,12 @@ if t.TYPE_CHECKING:
 
     from asql.core.diagnostics import DiagnosticDef
     from asql.dialect.parser import ASQLParser
+
+
+# Set on the dialect a fix is tried with (`Lowering.compiles`): a refusal
+# there builds no fix of its own.
+TRIAL = "_tries_a_fix"
+_SET_OPERATIONS = (TokenType.UNION, TokenType.EXCEPT, TokenType.INTERSECT)
 
 
 @dataclass
@@ -82,9 +89,11 @@ class Lowering:
         self.built = Built()
         # The SELECTs the step being applied closed the query into, if it did.
         self._closed: list[exp.Select] = []
-        # The order of the rows a `stash as` named, which they do not have
-        # the columns for: refused when a step after it reads them in order.
+        # The order the rows are in, by a key they no longer have (a stage
+        # was closed without its column): refused where the rows are read
+        # in that order (`_refuse_an_order_read`), dropped where it ends.
         self._lost: staging.OrderNotKept | None = None
+        self._lost_past: tuple[exp.Expr, ...] = ()  # the stages closed by then
         # One for the pipeline: a step of a `def` used twice warns once.
         self._context = Context.from_dialect(parser.dialect)
         # A step read the rows in the order they are in now (a `limit`, a
@@ -184,17 +193,27 @@ class Lowering:
             self.built.stashed is not None and self.built.stashed == self.index
         )
         following = t.cast("Token | None", self._parser._curr)
-        if following is not None and following.token_type == TokenType.FROM:
-            if self.pipeline.stashed:
-                # Only the stash is read from here on, and as a table.
-                self._warn_of_an_order_without_effect(
-                    query,
-                    "a stash read by `from` is a table, which has no order",
-                    "the `from` that reads the stash",
-                )
+        kind = following.token_type if following is not None else None
+        if kind == TokenType.FROM and self.pipeline.stashed:
+            # Only the stash is read from here on, and as a table.
+            self._warn_of_an_order_without_effect(
+                query,
+                "a stash read by `from` is a table, which has no order",
+                "the `from` that reads the stash",
+            )
+        elif self._lost is not None and kind == TokenType.R_PAREN:
+            self._warn_of_an_order_without_effect(
+                query,
+                "a query in parentheses is read as a table, which has no order",
+                "the parentheses",
+            )
+        elif self._lost is not None and kind in _SET_OPERATIONS:
+            self._warn_of_an_order_without_effect(
+                query, "the rows of a set operation have no order", "the set operation"
+            )
         elif self._lost is not None:
             # The rows the statement returns, sorted by what they lack.
-            self._refuse(self._lost)
+            self._refuse(self._lost, None)
         self.pipeline.order_used = self._order_used or staging.uses_its_order(query)
         query.meta[PIPELINE_META] = self.pipeline
         return query
@@ -258,8 +277,8 @@ class Lowering:
         projection = (
             [each.copy() for each in query.expressions] if order is not None else []
         )
-        lost = self._lost
         self._closed.clear()
+        stages = len(_stages(query))
         operands = (copy.deepcopy(step.operands),) if definition.takes_operands else ()
         # Called from this frame, not through `hook.call`: a step is on the
         # Python stack for every query nested in its operands.
@@ -276,8 +295,6 @@ class Lowering:
         if result is not given:
             self._order_of_another_query(given, result)
         self._tables_in_parentheses(result)
-        if lost is not None and self._lost is lost:
-            self._refuse(lost)  # the step read rows a `stash as` left unsorted
         if result is not query and not any(result is each for each in self._closed):
             self.built = Built()  # a SELECT of the step's own making
         if definition.keyword not in ("LIMIT", "OFFSET") and (
@@ -302,8 +319,23 @@ class Lowering:
                 staging.order_reads_rows(
                     order, query, projection, self.setting("schema"), warn
                 )
-            except staging.OrderNotKept as refused:
-                self._refuse(refused)
+            except staging.OrderNotKept as lost:
+                # `order by 2 select x`: the position is of columns the
+                # SELECT no longer has.
+                self._lose(lost, *_stages(result))
+                if staging.reads_in_order(query):
+                    # `order by 2 limit 3 select x`: one SELECT, whose
+                    # `limit` keeps rows by the order.
+                    self._refuse(lost, f"a step before `{self.word}` reads")
+                query.set("order", None)
+        if self._lost is not None and any(
+            # (An `extend` of a window closes the SELECT it wrote it on.)
+            staging.reads_in_order(each)
+            for each in (result, *_stages(result)[stages:])
+            # (A stage closed before the order was lost read its own.)
+            if not any(each is past for past in self._lost_past)
+        ):
+            self._refuse(self._lost, self.index)
         return result
 
     # -- stages -----------------------------------------------------------------
@@ -313,7 +345,6 @@ class Lowering:
         query: exp.Query,
         name: str | None = None,
         ordered: bool = True,
-        deferred: bool = False,
     ) -> exp.Select:
         """Close the query so far into a CTE and return `select * from` it.
 
@@ -325,35 +356,43 @@ class Lowering:
         ORDER BY is written on the SELECT returned, in the names of the
         stage's columns (`staging.order_of_stage`), and taken off the stage
         unless the stage keeps rows by it (a `limit`, a window). A key that
-        reads a column the stage does not return is refused
-        (`ERR-ORDER-NOT-KEPT`).
+        reads a column the stage does not return cannot be written there:
+        the order is lost, and the query is refused (`ERR-ORDER-NOT-KEPT`)
+        when a step, or the statement, reads the rows in it; a step that
+        sorts them again or ends the order makes no difference of it.
 
         A random order is not kept: it would be drawn a second time.
         `ordered=False` is for a step that ends the order (a grouping, a
-        sort of its own): the SELECT returned reads the stage in no order,
-        and nothing is refused. `deferred` is for a stage the steps after
-        may not read at all (`stash as`): a key that cannot be kept is
-        refused when a step, or the statement, reads the rows in order.
+        sort of its own): the SELECT returned reads the stage in no order.
         """
         self._complete_bare_group(query)
-        kept = lost = None
+        kept = None
         if isinstance(query, exp.Select) and query.args.get("order") is not None:
             self._order_used = self._order_used or staging.uses_its_order(query)
             if ordered:
                 try:
                     kept = staging.order_of_stage(query, self.setting("schema"))
-                except staging.OrderNotKept as refused:
-                    if not deferred:
-                        self._refuse(refused)
-                    lost = refused
+                except staging.OrderNotKept as lost:
+                    self._lose(lost, query)
             staging.end_order(query)
         staged = self._stage(query, name)
         if kept is not None:
             staged.set("order", staging.read_from(kept, staged))
             self.built.carried = True
-        if lost is not None:
-            self._lost = lost
         return staged
+
+    @property
+    def order_is_lost(self) -> bool:
+        """The rows are in an order by a key they no longer have."""
+        return self._lost is not None
+
+    def _lose(self, lost: staging.OrderNotKept, *stages: exp.Expr) -> None:
+        """The rows are in an order they cannot be sorted by from here on.
+        `stages` are closed already: the one that has the order and not a
+        key's column, or those before a position stopped counting."""
+        lost.at = self.index
+        self._lost = lost
+        self._lost_past = stages
 
     def stage_for(self, query: exp.Query, *writes: str) -> exp.Query:
         """`query`, closed into a stage first if a step that writes these
@@ -404,20 +443,66 @@ class Lowering:
 
     # -- the order of the rows ---------------------------------------------------
 
-    def _refuse(self, refused: staging.OrderNotKept) -> t.NoReturn:
-        written = refused.key.copy()
-        for column in written.find_all(exp.Column):
-            if staging.AUTO_CTE_RE.fullmatch(column.table):
-                column.set("table", None)  # a stage's name is not the user's
-        key = written.sql(dialect=self.dialect)
+    def _refuse(
+        self, lost: staging.OrderNotKept, reader: int | str | None
+    ) -> t.NoReturn:
+        """`ERR-ORDER-NOT-KEPT`: the step at `reader` (None: the statement;
+        or as said) reads the rows in an order whose key they lost. The fix is what
+        `remedies.of` built from the query and saw compile."""
+        steps = self.pipeline.steps
+        said = lost.key.copy()
+        if not any("joins" in each.definition.writes for each in steps):
+            for column in said.find_all(exp.Column):
+                column.set("table", None)  # the one table, as it was written
+        key = _as_written(said, self.dialect)
+        step = steps[lost.at].word if 0 <= lost.at < len(steps) else self.word
+        why = lost.why.format(
+            step=step,
+            key=key,
+            part=_as_written(lost.part, self.dialect),
+            column=lost.column.name if lost.column is not None else "",
+        )
+        if lost.staged:
+            why = f"`{step}` reads the rows so far as a table, and {why}"
+        offered = (
+            []
+            if getattr(self.dialect, TRIAL, False)
+            else remedies.of(
+                self._parser.sql,
+                steps,
+                lost,
+                self.compiles,
+                lambda node: _as_written(node, self.dialect),
+            )
+        )
         self.raise_coded(
             dx.ORDER_NOT_KEPT,
             error=ASQLCompilationError,
-            step=self.word,
             key=key,
-            why=refused.why.format(step=self.word),
-            remedy=refused.remedy.format(key=key, step=self.word),
+            step=step,
+            reader=reader
+            if isinstance(reader, str)
+            else "the query returns"
+            if reader is None
+            else f"`{steps[reader].word}` reads",
+            why=why,
+            remedy=" ".join(said for said, _ in offered)
+            or "Sort by a column the rows have where they are read, by its "
+            "name, or take the `order by` out.",
+            fixed=[query for _, query in offered],
         )
+
+    def compiles(self, text: str) -> exp.Expr | None:
+        """The last statement of `text`, read as this query is being read;
+        None when it is refused. For a fix that is offered only when what
+        it says to write compiles."""
+        trial = type(self.dialect).standing_as(self.dialect)
+        setattr(trial, TRIAL, True)
+        try:
+            trees = trial.parse(text)
+        except (ASQLError, ParseError, TokenError):
+            return None
+        return trees[-1] if trees else None
 
     def _tables_in_parentheses(self, query: exp.Query) -> None:
         """Warn of each pipeline in parentheses that `query` reads as a
@@ -453,37 +538,45 @@ class Lowering:
         wrote, and is refused.
         """
         order = given.args.get("order")
-        if order is None:
+        if order is None and self._lost is None:
             return
-        made = f"`{self.word}` makes rows that have no order", f"`{self.word}`"
         if not isinstance(result, exp.Select):
             end_order_of_sides(result, self._context)
-            self._warn_of_an_order_without_effect(given, *made)
-            staging.end_order(given)
+            self.no_order(given)
             return
         # `given` itself, or the copy of it the step put in its FROM.
         read = staging.query_read(result, given)
         if result.args.get("order") is not None or staging.makes_groups(result):
-            if result.args.get("order") is None:
-                self._warn_of_an_order_without_effect(given, *made)
-            staging.end_order(read if read is not None else given)
+            self.no_order(
+                read if read is not None else given,
+                replaced=result.args.get("order") is not None,
+            )
             return
+        if read is None and not any(
+            node is given or node == given for node in result.find_all(exp.Select)
+        ):
+            self._lost = None  # `select 1 as one`: rows the step did not read
+            return
+        if order is None:
+            return  # still lost: the step's rows are the rows it was given
+        if read is None:
+            # A plugin's mistake, not the query's: said at once.
+            self.raise_coded(
+                dx.ORDER_NOT_KEPT,
+                error=ASQLCompilationError,
+                key=_as_written(order.expressions[0].this, self.dialect),
+                step=self.word,
+                reader=f"`{self.word}` is given",
+                why=f"the rows `{self.word}` returns are not the rows it "
+                "was given, read from its FROM, so their order is not known",
+                remedy="Have the step read the query it is given from its FROM.",
+                fixed=[],
+            )
         try:
-            if read is None:
-                if not any(
-                    node is given or node == given
-                    for node in result.find_all(exp.Select)
-                ):
-                    return  # `select 1 as one`
-                raise staging.OrderNotKept(
-                    order.expressions[0].this,
-                    "the rows it returns are not the rows it was given, read "
-                    "from its FROM, so their order is not known",
-                    "Have the step read the query it is given from its FROM",
-                )
             kept = staging.order_of_stage(read, self.setting("schema"))
-        except staging.OrderNotKept as refused:
-            self._refuse(refused)
+        except staging.OrderNotKept as lost:
+            self._lose(lost, read)
+            kept = None
         self._order_used = self._order_used or staging.uses_its_order(read)
         staging.end_order(read)
         if kept is None:
@@ -524,9 +617,25 @@ class Lowering:
                 self.raise_coded(
                     dx.SELECT_MIXES_AGGREGATE,
                     error=ASQLCompilationError,
-                    aggregate=aggregates[0].unalias().sql(dialect=self.dialect),
-                    column=column.sql(dialect=self.dialect),
+                    aggregate=_as_written(aggregates[0].unalias(), self.dialect),
+                    column=_as_written(column, self.dialect),
                 )
+
+
+def _stages(query: exp.Query) -> list[exp.Expr]:
+    """The queries of the WITH of `query`, in order."""
+    with_ = query.args.get("with_")
+    return [each.this for each in with_.expressions] if with_ is not None else []
+
+
+def _as_written(node: exp.Expr, dialect: t.Any) -> str:
+    """`node` as ASQL for a message: a stage's name is not the user's, and
+    functions are in lower case, as the docs write them."""
+    written = node.copy()
+    for column in written.find_all(exp.Column):
+        if staging.AUTO_CTE_RE.fullmatch(column.table):
+            column.set("table", None)
+    return str(written.sql(dialect=dialect, normalize_functions="lower"))
 
 
 def warn_order_has_no_effect(
@@ -534,14 +643,10 @@ def warn_order_has_no_effect(
 ) -> None:
     """`WARN-ORDER-HAS-NO-EFFECT` for the `order by` whose first key is
     `key`: `ender` says what ends it, `after` where to write it instead."""
-    written = key.copy()
-    for column in written.find_all(exp.Column):
-        if staging.AUTO_CTE_RE.fullmatch(column.table):
-            column.set("table", None)  # a stage's name is not the user's
     context.warn(
         dx.ORDER_HAS_NO_EFFECT,
         node=key,
-        key=written.sql(dialect="asql"),
+        key=_as_written(key, "asql"),
         ender=ender,
         after=after,
     )

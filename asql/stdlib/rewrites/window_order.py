@@ -11,12 +11,18 @@ import typing as t
 from sqlglot import exp
 
 from asql.core.provenance import origin_of
+from asql.dialect import staging
 from asql.errors import ASQLCompilationError
 from asql.stdlib.diagnostics.windows import (
+    KEEPING,
     NEEDS_AN_ORDER_BY,
-    ORDER_BY_OUTSIDE,
+    NO_ORDER_BY,
+    ORDER_BY_IN_PARENTHESES,
+    ORDER_BY_MOVED,
+    ORDER_BY_REPEATED,
     ORDER_POSITION_AFTER_STAR,
     ORDER_POSITION_OUT_OF_RANGE,
+    UNDER_ANOTHER_NAME,
     WINDOW_NEEDS_ORDER,
     WINDOW_ORDERED_BY_ITSELF,
 )
@@ -111,18 +117,52 @@ def _query_order(select: exp.Select | None, node: exp.Expr, function: str) -> ex
     if order is None:
         from_ = select.args.get("from_") if select is not None else None
         table = from_.this if from_ is not None else None
-        inside = (
-            table.this.args.get("order") if isinstance(table, exp.Subquery) else None
-        )
+        inner = table.this if isinstance(table, exp.Subquery) else None
+        inside = inner.args.get("order") if isinstance(inner, exp.Select) else None
+        lacks, remedy = NO_ORDER_BY, NEEDS_AN_ORDER_BY
+        if isinstance(inner, exp.Select) and inside is not None:
+            lacks, remedy = ORDER_BY_IN_PARENTHESES, _order_by_outside(inner, inside)
         raise ASQLCompilationError.from_code(
-            WINDOW_NEEDS_ORDER,
-            node=node,
-            function=function,
-            remedy=NEEDS_AN_ORDER_BY
-            if inside is None
-            else ORDER_BY_OUTSIDE.format(key=inside.sql(dialect="asql")[9:]),
+            WINDOW_NEEDS_ORDER, node=node, function=function, lacks=lacks, remedy=remedy
         )
     return t.cast(exp.Order, order)
+
+
+def _order_by_outside(inner: exp.Select, order: exp.Order) -> str:
+    """What to do with the `order by` of `inner`, a query in parentheses
+    whose rows a window outside reads: move it out, or (where `inner` keeps
+    rows by it) write it outside as well; with the key columns `inner`
+    does not return to be kept in it."""
+    bare = order.copy()
+    for column in bare.find_all(exp.Column):
+        column.set("table", None)  # outside, the columns are the query's
+    written = bare.sql(dialect="asql", normalize_functions="lower")[len("ORDER BY ") :]
+    remedy = ORDER_BY_REPEATED if staging.uses_its_order(inner) else ORDER_BY_MOVED
+    names = staging.output_names(inner)
+    have = {name.lower() for name in names} if names is not None else None
+    # A column of the query's that is not the key has the key's name.
+    taken = {
+        each.alias_or_name.lower()
+        for each in inner.expressions
+        if not each.is_star
+        and not (
+            isinstance(each.unalias(), exp.Column)
+            and each.unalias().name.lower() == each.alias_or_name.lower()
+        )
+    }
+    keys = sorted({column.name for column in order.find_all(exp.Column)})
+    renamed = [f"`{name}`" for name in keys if name.lower() in taken]
+    missing = [
+        f"`{name}`"
+        for name in keys
+        if name.lower() not in taken and have is not None and name.lower() not in have
+    ]
+    said = remedy.format(key=written)
+    if missing:
+        said += KEEPING.format(columns=" and ".join(missing))
+    if renamed:
+        said += UNDER_ANOTHER_NAME.format(columns=" and ".join(renamed))
+    return said
 
 
 def _written(window: exp.Window) -> str:

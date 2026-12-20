@@ -471,7 +471,6 @@ class ASQLGenerator(Generator):
     # Set while a statement is written that is still the tree the parser
     # read: each pipeline in it is written from the steps that were read.
     _recorded = False
-    # Set while a statement whose carried orders are written out is printed.
 
     def sql(
         self,
@@ -1032,9 +1031,7 @@ class ASQLGenerator(Generator):
         stage = PipelineStage(expression, self.REGISTRY, name=stage_name)
         return "\n".join([*parts, *self.stage_lines(stage)])
 
-    def stage_lines(
-        self, stage: Stage, source: bool = True, more: t.Sequence[Step] = ()
-    ) -> list[str]:
+    def stage_lines(self, stage: Stage, more: t.Sequence[Step] = ()) -> list[str]:
         """A SELECT as the lines of a pipeline: it is read as steps
         (`asql.core.steps`), and each is written from its operands, with
         the steps in `more` after them."""
@@ -1047,7 +1044,7 @@ class ASQLGenerator(Generator):
             for step in self._raised(stage, slot, node)
         ]
         written = self.steps_lines([*steps, *more])
-        if stage.source is None or not source:
+        if stage.source is None:
             return written
         left = stage.source_left()
         first = self.commented(

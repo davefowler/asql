@@ -184,6 +184,8 @@ def _without_an_order_it_loses(
     order ends there, in a stage of its own when the query keeps rows by
     it."""
     order = query.args.get("order")
+    if order is None and lowering.order_is_lost:
+        return lowering.no_order(query)  # by a key the rows lost already
     if order is None or staging.distinct_keeps_order(order, projections):
         return query
     lowering.no_order(query)
@@ -248,9 +250,9 @@ def stash(lowering: Lowering, query: exp.Query, written: Operands) -> exp.Query:
         stashed = query
     else:
         # The steps after it may not read these rows at all (a `from`
-        # starts another pipeline): an order they cannot keep is refused
-        # when a step reads them in it.
-        stashed = lowering.close_stage(query, alias.sql(comments=False), deferred=True)
+        # starts another pipeline): an order they cannot keep is lost, and
+        # refused only where a step, or the statement, reads them in it.
+        stashed = lowering.close_stage(query, alias.sql(comments=False))
     lowering.built.stashed = lowering.index
     return stashed
 

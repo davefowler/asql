@@ -64,8 +64,14 @@ The order of the rows is decided in lowering too: the `ORDER BY` of the
 `SELECT` being built is the order of the pipeline. When a stage is closed,
 each key is mapped to the output column of the stage that holds it and
 written on the `SELECT` that reads the stage (`staging.order_of_stage`,
-`staging.read_from`); a key no column holds is refused there
-(`ERR-ORDER-NOT-KEPT`). No pass derives an order from the finished tree.
+`staging.read_from`). A key and a computed column are the same when they
+are the same expression over the same input columns
+(`staging._over_output` is the one place that decides it). A key no column
+holds makes the order lost, which is refused (`ERR-ORDER-NOT-KEPT`) where
+the rows are read in it: at the end of the statement, or by a `limit`, an
+`offset`, a `distinct on` or a window that takes the query's order. The
+fix it gives is the query edited (`asql.dialect.remedies`), offered only
+when it compiles. No pass derives an order from the finished tree.
 
 ## Core and standard library
 

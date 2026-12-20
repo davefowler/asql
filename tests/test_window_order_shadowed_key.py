@@ -75,3 +75,67 @@ def test_the_fix_is_the_order_by_after_the_parentheses() -> None:
         (3, 2),
         (1, 3),
     ]
+
+
+def _refused(query: str) -> ASQLCompilationError:
+    with pytest.raises(ASQLCompilationError) as refused:
+        asql.transpile(query)
+    assert refused.value.code == "ERR-WINDOW-NEEDS-ORDER"
+    # The query in the parentheses has an `order by`: it is not the window's.
+    assert "has no `order by`" not in refused.value.diagnostic.message
+    assert "the `order by` in the parentheses" in refused.value.diagnostic.message
+    return refused.value
+
+
+def test_an_order_the_inner_query_keeps_rows_by_is_repeated() -> None:
+    # The two first orders by created_at are 2 and 3. Moving the `order by`
+    # out would keep two other rows; it is written again outside.
+    inner = "from orders order by created_at limit 2"
+    fix = _refused(f"from ({inner}) select id, prior(id) as p").diagnostic.fix
+    assert fix.startswith("Write the `order by` after the parentheses as well")
+    assert "leave the one inside" in fix
+    assert rows(
+        f"from ({inner}) order by created_at select id, prior(id) as p", SETUP
+    ) == [(2, None), (3, 2)]
+
+
+def test_a_key_the_inner_query_leaves_out_is_kept_in_it() -> None:
+    fix = _refused(
+        "from (from orders order by created_at select id) select id, prior(id) as p"
+    ).diagnostic.fix
+    assert fix.startswith("Move the `order by` to after the parentheses")
+    assert "keeping `created_at` in the columns" in fix
+    assert rows(
+        "from (from orders select id, created_at) order by created_at "
+        "select id, prior(id) as p",
+        SETUP,
+    ) == [(2, None), (3, 2), (1, 3)]
+
+
+def test_a_key_left_out_of_a_query_that_keeps_rows_by_it() -> None:
+    fix = _refused(
+        "from (from orders order by created_at select id limit 2) "
+        "select id, prior(id) as p"
+    ).diagnostic.fix
+    assert "after the parentheses as well" in fix
+    assert "keeping `created_at` in the columns" in fix
+    assert rows(
+        "from (from orders order by created_at select id, created_at limit 2) "
+        "order by created_at select id, prior(id) as p",
+        SETUP,
+    ) == [(2, None), (3, 2)]
+
+
+def test_a_key_whose_name_another_column_has_is_named_apart() -> None:
+    # Outside, `created_at` is the amount: sorting by it is another order
+    # (by amount the ids run 3, 2, 1).
+    fix = _refused(
+        "from (from orders order by created_at select id, amount as created_at) "
+        "select id, prior(id) as p"
+    ).diagnostic.fix
+    assert "another column the query in the parentheses returns has the name" in fix
+    assert rows(
+        "from (from orders select id, amount as created_at, "
+        "orders.created_at as sort_key) order by sort_key select id, prior(id) as p",
+        SETUP,
+    ) == [(2, None), (3, 2), (1, 3)]

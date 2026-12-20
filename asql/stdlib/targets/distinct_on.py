@@ -81,15 +81,12 @@ def _lead_with_the_on_keys(select: exp.Select, schema: t.Any) -> exp.Select | No
     )
     if not _order_matters(select):
         return None
-    reads_input = False  # a key that reads the rows is written with its relation
     star = any(each.is_star for each in select.expressions)
     if star:
         columns: list[exp.Expr] = [exp.Star()]
     else:
         columns = [_output_column(select, each) for each in select.expressions]
-    outer_keys = [
-        _outer_key(select, ordered, reads_input, star, schema) for ordered in original
-    ]
+    outer_keys = [_outer_key(select, ordered, star, schema) for ordered in original]
     limit = select.args.get("limit")
     offset = select.args.get("offset")
     select.set("limit", None)
@@ -125,7 +122,6 @@ def _position(key: exp.Expr) -> bool:
 def _outer_key(
     select: exp.Select,
     ordered: exp.Ordered,
-    reads_input: bool,
     star: bool,
     schema: t.Any,
 ) -> exp.Ordered:
@@ -148,7 +144,7 @@ def _outer_key(
     key = ordered.copy()
     if _position(ordered.this):
         return key
-    reading = output_reading(select, ordered.this, reads_input)
+    reading = output_reading(select, ordered.this)
     if reading == "name":
         return _by_name(key)
     if not star:
