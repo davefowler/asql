@@ -38,10 +38,6 @@ class Language(t.NamedTuple):
     # A statement with those names written on it: for a writer comparing
     # what it wrote with a tree read from SQL, which no pass has named.
     name_columns: t.Callable[[exp.Expr, CompileSettings], exp.Expr]
-    # A copy of a tree with the order of each stage's rows written as the
-    # compile stage writes it, and what each node is in the copy (by id):
-    # for a writer that prints a query in SQL's shape. `schema` is second.
-    written_out: t.Callable[[exp.Expr, t.Any], tuple[exp.Expr, dict[int, exp.Expr]]]
 
 
 _installed: Language | None = None

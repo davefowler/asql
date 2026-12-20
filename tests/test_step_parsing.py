@@ -57,8 +57,11 @@ class TestSample:
     """L2: a sample reads the rows of the query so far."""
 
     def test_sample_after_order_by_is_not_the_first_rows(self):
-        sql = compile_("from t order by a sample 2")
-        assert "ORDER BY a NULLS FIRST)" in sql  # the ordering is its own stage
+        # A sample is drawn from the rows whatever order they are in ...
+        assert compile_("from t order by a sample 2") == compile_("from t sample 2")
+        # ... and from the first rows when a `limit` kept those.
+        sql = compile_("from t order by a limit 3 sample 2")
+        assert "ORDER BY a NULLS FIRST LIMIT 3)" in sql
         assert "ORDER BY RANDOM() LIMIT 2" in sql
 
     def test_percentage_after_group_by_samples_the_groups(self):

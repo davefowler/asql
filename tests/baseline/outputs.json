@@ -2719,24 +2719,24 @@
    "from t\norder by a\nlimit 5\noffset 2 stash as __tmp1\n\nfrom __tmp1\norder by __tmp1.a\nlimit 10\noffset 1"
   ]
  },
- "limit_twice_order_before_shadowing_select": {
+ "limit_twice_order_before_renaming_select": {
   "duckdb": [
-   "WITH __tmp1 AS (SELECT -a AS a, t.a AS _o FROM t ORDER BY t.a NULLS FIRST LIMIT 10) SELECT * EXCLUDE (_o) FROM __tmp1 ORDER BY __tmp1._o NULLS FIRST LIMIT 2"
+   "WITH __tmp1 AS (SELECT a AS k, -a AS a FROM t ORDER BY t.a NULLS FIRST LIMIT 10) SELECT * FROM __tmp1 ORDER BY __tmp1.k NULLS FIRST LIMIT 2"
   ],
   "postgres": [
-   "WITH __tmp1 AS (SELECT -a AS a, t.a AS _o FROM t ORDER BY t.a NULLS FIRST LIMIT 10) SELECT a FROM __tmp1 ORDER BY __tmp1._o NULLS FIRST LIMIT 2"
+   "WITH __tmp1 AS (SELECT a AS k, -a AS a FROM t ORDER BY t.a NULLS FIRST LIMIT 10) SELECT * FROM __tmp1 ORDER BY __tmp1.k NULLS FIRST LIMIT 2"
   ],
   "snowflake": [
-   "WITH __tmp1 AS (SELECT -a AS a, t.a AS _o FROM t ORDER BY t.a NULLS FIRST LIMIT 10) SELECT * EXCLUDE (_o) FROM __tmp1 ORDER BY __tmp1._o NULLS FIRST LIMIT 2"
+   "WITH __tmp1 AS (SELECT a AS k, -a AS a FROM t ORDER BY t.a NULLS FIRST LIMIT 10) SELECT * FROM __tmp1 ORDER BY __tmp1.k NULLS FIRST LIMIT 2"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (SELECT -a AS a, t.a AS _o FROM t ORDER BY t.a LIMIT 10) SELECT * EXCEPT (_o) FROM __tmp1 ORDER BY __tmp1._o LIMIT 2"
+   "WITH __tmp1 AS (SELECT a AS k, -a AS a FROM t ORDER BY t.a LIMIT 10) SELECT * FROM __tmp1 ORDER BY __tmp1.k LIMIT 2"
   ],
   "mysql": [
-   "WITH __tmp1 AS (SELECT -a AS a, t.a AS _o FROM t ORDER BY t.a LIMIT 10) SELECT a FROM __tmp1 ORDER BY __tmp1._o LIMIT 2"
+   "WITH __tmp1 AS (SELECT a AS k, -a AS a FROM t ORDER BY t.a LIMIT 10) SELECT * FROM __tmp1 ORDER BY __tmp1.k LIMIT 2"
   ],
   "asql<-duckdb": [
-   "from t\nselect -a AS a, t.a AS _o\norder by t.a\nlimit 10 stash as __tmp1\n\nfrom __tmp1\nexcept _o\norder by __tmp1._o\nlimit 2"
+   "from t\nselect a AS k, -a AS a\norder by t.a\nlimit 10 stash as __tmp1\n\nfrom __tmp1\norder by __tmp1.k\nlimit 2"
   ]
  },
  "limit_twice_order_after_select": {
@@ -2759,44 +2759,44 @@
    "from t\nselect -a AS a\norder by a\nlimit 10 stash as __tmp1\n\nfrom __tmp1\norder by __tmp1.a\nlimit 2"
   ]
  },
- "limit_twice_order_key_not_selected": {
+ "limit_twice_order_keys_selected": {
   "duckdb": [
-   "WITH __tmp1 AS (SELECT b, a * 2 AS c, a AS _o FROM t ORDER BY a NULLS FIRST, b DESC LIMIT 10) SELECT * EXCLUDE (_o) FROM __tmp1 ORDER BY __tmp1._o NULLS FIRST, __tmp1.b DESC LIMIT 2"
+   "WITH __tmp1 AS (SELECT b, a, a * 2 AS c FROM t ORDER BY a NULLS FIRST, b DESC LIMIT 10) SELECT * FROM __tmp1 ORDER BY __tmp1.a NULLS FIRST, __tmp1.b DESC LIMIT 2"
   ],
   "postgres": [
-   "WITH __tmp1 AS (SELECT b, a * 2 AS c, a AS _o FROM t ORDER BY a NULLS FIRST, b DESC NULLS LAST LIMIT 10) SELECT b, c FROM __tmp1 ORDER BY __tmp1._o NULLS FIRST, __tmp1.b DESC NULLS LAST LIMIT 2"
+   "WITH __tmp1 AS (SELECT b, a, a * 2 AS c FROM t ORDER BY a NULLS FIRST, b DESC NULLS LAST LIMIT 10) SELECT * FROM __tmp1 ORDER BY __tmp1.a NULLS FIRST, __tmp1.b DESC NULLS LAST LIMIT 2"
   ],
   "snowflake": [
-   "WITH __tmp1 AS (SELECT b, a * 2 AS c, a AS _o FROM t ORDER BY a NULLS FIRST, b DESC NULLS LAST LIMIT 10) SELECT * EXCLUDE (_o) FROM __tmp1 ORDER BY __tmp1._o NULLS FIRST, __tmp1.b DESC NULLS LAST LIMIT 2"
+   "WITH __tmp1 AS (SELECT b, a, a * 2 AS c FROM t ORDER BY a NULLS FIRST, b DESC NULLS LAST LIMIT 10) SELECT * FROM __tmp1 ORDER BY __tmp1.a NULLS FIRST, __tmp1.b DESC NULLS LAST LIMIT 2"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (SELECT b, a * 2 AS c, a AS _o FROM t ORDER BY a, b DESC LIMIT 10) SELECT * EXCEPT (_o) FROM __tmp1 ORDER BY __tmp1._o, __tmp1.b DESC LIMIT 2"
+   "WITH __tmp1 AS (SELECT b, a, a * 2 AS c FROM t ORDER BY a, b DESC LIMIT 10) SELECT * FROM __tmp1 ORDER BY __tmp1.a, __tmp1.b DESC LIMIT 2"
   ],
   "mysql": [
-   "WITH __tmp1 AS (SELECT b, a * 2 AS c, a AS _o FROM t ORDER BY a, b DESC LIMIT 10) SELECT b, c FROM __tmp1 ORDER BY __tmp1._o, __tmp1.b DESC LIMIT 2"
+   "WITH __tmp1 AS (SELECT b, a, a * 2 AS c FROM t ORDER BY a, b DESC LIMIT 10) SELECT * FROM __tmp1 ORDER BY __tmp1.a, __tmp1.b DESC LIMIT 2"
   ],
   "asql<-duckdb": [
-   "from t\nselect b, a * 2 AS c, a AS _o\norder by a, -b\nlimit 10 stash as __tmp1\n\nfrom __tmp1\nexcept _o\norder by __tmp1._o, -__tmp1.b\nlimit 2"
+   "from t\nselect b, a, a * 2 AS c\norder by a, -b\nlimit 10 stash as __tmp1\n\nfrom __tmp1\norder by __tmp1.a, -__tmp1.b\nlimit 2"
   ]
  },
- "offset_twice_order_before_shadowing_select": {
+ "offset_twice_order_before_renaming_select": {
   "duckdb": [
-   "WITH __tmp1 AS (SELECT -a AS a, t.a AS _o FROM t ORDER BY t.a NULLS FIRST OFFSET 2) SELECT * EXCLUDE (_o) FROM __tmp1 ORDER BY __tmp1._o NULLS FIRST OFFSET 3"
+   "WITH __tmp1 AS (SELECT a AS k, -a AS a FROM t ORDER BY t.a NULLS FIRST OFFSET 2) SELECT * FROM __tmp1 ORDER BY __tmp1.k NULLS FIRST OFFSET 3"
   ],
   "postgres": [
-   "WITH __tmp1 AS (SELECT -a AS a, t.a AS _o FROM t ORDER BY t.a NULLS FIRST OFFSET 2) SELECT a FROM __tmp1 ORDER BY __tmp1._o NULLS FIRST OFFSET 3"
+   "WITH __tmp1 AS (SELECT a AS k, -a AS a FROM t ORDER BY t.a NULLS FIRST OFFSET 2) SELECT * FROM __tmp1 ORDER BY __tmp1.k NULLS FIRST OFFSET 3"
   ],
   "snowflake": [
-   "WITH __tmp1 AS (SELECT -a AS a, t.a AS _o FROM t ORDER BY t.a NULLS FIRST LIMIT NULL OFFSET 2) SELECT * EXCLUDE (_o) FROM __tmp1 ORDER BY __tmp1._o NULLS FIRST LIMIT NULL OFFSET 3"
+   "WITH __tmp1 AS (SELECT a AS k, -a AS a FROM t ORDER BY t.a NULLS FIRST LIMIT NULL OFFSET 2) SELECT * FROM __tmp1 ORDER BY __tmp1.k NULLS FIRST LIMIT NULL OFFSET 3"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (SELECT -a AS a, t.a AS _o FROM t ORDER BY t.a OFFSET 2) SELECT * EXCEPT (_o) FROM __tmp1 ORDER BY __tmp1._o OFFSET 3"
+   "WITH __tmp1 AS (SELECT a AS k, -a AS a FROM t ORDER BY t.a OFFSET 2) SELECT * FROM __tmp1 ORDER BY __tmp1.k OFFSET 3"
   ],
   "mysql": [
-   "WITH __tmp1 AS (SELECT -a AS a, t.a AS _o FROM t ORDER BY t.a OFFSET 2) SELECT a FROM __tmp1 ORDER BY __tmp1._o OFFSET 3"
+   "WITH __tmp1 AS (SELECT a AS k, -a AS a FROM t ORDER BY t.a OFFSET 2) SELECT * FROM __tmp1 ORDER BY __tmp1.k OFFSET 3"
   ],
   "asql<-duckdb": [
-   "from t\nselect -a AS a, t.a AS _o\norder by t.a\noffset 2 stash as __tmp1\n\nfrom __tmp1\nexcept _o\norder by __tmp1._o\noffset 3"
+   "from t\nselect a AS k, -a AS a\norder by t.a\noffset 2 stash as __tmp1\n\nfrom __tmp1\norder by __tmp1.k\noffset 3"
   ]
  },
  "sample_n": {
@@ -3245,22 +3245,22 @@
  },
  "order_inherited_shadowed": {
   "duckdb": [
-   "WITH __tmp1 AS (SELECT id, amount, created_at FROM orders ORDER BY created_at NULLS FIRST) SELECT id, amount AS created_at, LAG(id, 1) OVER (ORDER BY __tmp1.created_at NULLS FIRST) AS p FROM __tmp1 ORDER BY __tmp1.created_at NULLS FIRST"
+   "WITH __tmp1 AS (SELECT id, amount, created_at FROM orders) SELECT id, amount AS created_at, LAG(id, 1) OVER (ORDER BY __tmp1.created_at NULLS FIRST) AS p FROM __tmp1 ORDER BY __tmp1.created_at NULLS FIRST"
   ],
   "postgres": [
-   "WITH __tmp1 AS (SELECT id, amount, created_at FROM orders ORDER BY created_at NULLS FIRST) SELECT id, amount AS created_at, LAG(id, 1) OVER (ORDER BY __tmp1.created_at NULLS FIRST) AS p FROM __tmp1 ORDER BY __tmp1.created_at NULLS FIRST"
+   "WITH __tmp1 AS (SELECT id, amount, created_at FROM orders) SELECT id, amount AS created_at, LAG(id, 1) OVER (ORDER BY __tmp1.created_at NULLS FIRST) AS p FROM __tmp1 ORDER BY __tmp1.created_at NULLS FIRST"
   ],
   "snowflake": [
-   "WITH __tmp1 AS (SELECT id, amount, created_at FROM orders ORDER BY created_at NULLS FIRST) SELECT id, amount AS created_at, LAG(id, 1) OVER (ORDER BY __tmp1.created_at NULLS FIRST) AS p FROM __tmp1 ORDER BY __tmp1.created_at NULLS FIRST"
+   "WITH __tmp1 AS (SELECT id, amount, created_at FROM orders) SELECT id, amount AS created_at, LAG(id, 1) OVER (ORDER BY __tmp1.created_at NULLS FIRST) AS p FROM __tmp1 ORDER BY __tmp1.created_at NULLS FIRST"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (SELECT id, amount, created_at FROM orders ORDER BY created_at) SELECT id, amount AS created_at, LAG(id, 1) OVER (ORDER BY __tmp1.created_at) AS p FROM __tmp1 ORDER BY __tmp1.created_at"
+   "WITH __tmp1 AS (SELECT id, amount, created_at FROM orders) SELECT id, amount AS created_at, LAG(id, 1) OVER (ORDER BY __tmp1.created_at) AS p FROM __tmp1 ORDER BY __tmp1.created_at"
   ],
   "mysql": [
-   "WITH __tmp1 AS (SELECT id, amount, created_at FROM orders ORDER BY created_at) SELECT id, amount AS created_at, LAG(id, 1) OVER (ORDER BY __tmp1.created_at) AS p FROM __tmp1 ORDER BY __tmp1.created_at"
+   "WITH __tmp1 AS (SELECT id, amount, created_at FROM orders) SELECT id, amount AS created_at, LAG(id, 1) OVER (ORDER BY __tmp1.created_at) AS p FROM __tmp1 ORDER BY __tmp1.created_at"
   ],
   "asql<-duckdb": [
-   "from orders\nselect id, amount, created_at\norder by created_at stash as __tmp1\n\nfrom __tmp1\nselect id, amount AS created_at, LAG(id, 1) OVER (ORDER BY __tmp1.created_at) AS p\norder by __tmp1.created_at"
+   "from orders\nselect id, amount, created_at stash as __tmp1\n\nfrom __tmp1\nselect id, amount AS created_at, LAG(id, 1) OVER (ORDER BY __tmp1.created_at) AS p\norder by __tmp1.created_at"
   ]
  },
  "per_first_two_keys": {
@@ -5129,6 +5129,104 @@
    "from t\nselect * EXCEPT (a, c), c + 1 AS c"
   ]
  },
+ "subscript_first_element": {
+  "duckdb": [
+   "SELECT a[1] AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT a[1] AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT a[0] AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT a[OFFSET(0)] AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT a[0] AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect a[0] AS x"
+  ]
+ },
+ "subscript_nested": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT a[1][2] AS x FROM t) SELECT * FROM __tmp1 WHERE a[3] > 1"
+  ],
+  "postgres": [
+   "WITH __tmp1 AS (SELECT a[1][2] AS x FROM t) SELECT * FROM __tmp1 WHERE a[3] > 1"
+  ],
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT a[0][1] AS x FROM t) SELECT * FROM __tmp1 WHERE a[2] > 1"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT a[OFFSET(0)][OFFSET(1)] AS x FROM t) SELECT * FROM __tmp1 WHERE a[OFFSET(2)] > 1"
+  ],
+  "mysql": [
+   "WITH __tmp1 AS (SELECT a[0][1] AS x FROM t) SELECT * FROM __tmp1 WHERE a[2] > 1"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect a[0][1] AS x stash as __tmp1\n\nfrom __tmp1\nwhere a[2] > 1"
+  ]
+ },
+ "subscript_of_an_array": {
+  "duckdb": [
+   "SELECT [10, 20, 30][2] AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT (ARRAY[10, 20, 30])[2] AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT [10, 20, 30][1] AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT [10, 20, 30][OFFSET(1)] AS x FROM t"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\nselect ARRAY(10, 20, 30)[1] AS x"
+  ]
+ },
+ "subscript_key_and_slice": {
+  "duckdb": [
+   "SELECT m['k'] AS v, SUBSTRING(name, 1, 3) AS n FROM t"
+  ],
+  "postgres": [
+   "SELECT m['k'] AS v, SUBSTRING(name FROM 1 FOR 3) AS n FROM t"
+  ],
+  "snowflake": [
+   "SELECT m['k'] AS v, SUBSTRING(name, 1, 3) AS n FROM t"
+  ],
+  "bigquery": [
+   "SELECT m['k'] AS v, SUBSTRING(name, 1, 3) AS n FROM t"
+  ],
+  "mysql": [
+   "SELECT m['k'] AS v, SUBSTRING(name, 1, 3) AS n FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect m['k'] AS v, SUBSTRING(name, 1, 3) AS n"
+  ]
+ },
+ "subscript_computed_and_negative": {
+  "duckdb": [
+   "SELECT a[i] AS x, a[-1] AS y FROM t"
+  ],
+  "postgres": [
+   "SELECT a[i] AS x, a[-1] AS y FROM t"
+  ],
+  "snowflake": [
+   "SELECT a[i] AS x, a[-1] AS y FROM t"
+  ],
+  "bigquery": [
+   "SELECT a[i] AS x, a[-1] AS y FROM t"
+  ],
+  "mysql": [
+   "SELECT a[i] AS x, a[-1] AS y FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect a[i] AS x, a[-1] AS y"
+  ]
+ },
  "own_DayOfMonth_on_column": {
   "duckdb": [
    "SELECT EXTRACT(DAY FROM a) AS x FROM t"
@@ -5771,22 +5869,22 @@
  },
  "carried_order_extend": {
   "duckdb": [
-   "WITH __tmp1 AS (SELECT * FROM t ORDER BY x NULLS FIRST LIMIT 2), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1 ORDER BY __tmp1.x NULLS FIRST) SELECT * FROM __tmp2 ORDER BY __tmp2.x NULLS FIRST"
+   "WITH __tmp1 AS (SELECT * FROM t ORDER BY x NULLS FIRST LIMIT 2), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1) SELECT * FROM __tmp2 ORDER BY __tmp2.x NULLS FIRST"
   ],
   "postgres": [
-   "WITH __tmp1 AS (SELECT * FROM t ORDER BY x NULLS FIRST LIMIT 2), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1 ORDER BY __tmp1.x NULLS FIRST) SELECT * FROM __tmp2 ORDER BY __tmp2.x NULLS FIRST"
+   "WITH __tmp1 AS (SELECT * FROM t ORDER BY x NULLS FIRST LIMIT 2), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1) SELECT * FROM __tmp2 ORDER BY __tmp2.x NULLS FIRST"
   ],
   "snowflake": [
-   "WITH __tmp1 AS (SELECT * FROM t ORDER BY x NULLS FIRST LIMIT 2), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1 ORDER BY __tmp1.x NULLS FIRST) SELECT * FROM __tmp2 ORDER BY __tmp2.x NULLS FIRST"
+   "WITH __tmp1 AS (SELECT * FROM t ORDER BY x NULLS FIRST LIMIT 2), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1) SELECT * FROM __tmp2 ORDER BY __tmp2.x NULLS FIRST"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (SELECT * FROM t ORDER BY x LIMIT 2), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1 ORDER BY __tmp1.x) SELECT * FROM __tmp2 ORDER BY __tmp2.x"
+   "WITH __tmp1 AS (SELECT * FROM t ORDER BY x LIMIT 2), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1) SELECT * FROM __tmp2 ORDER BY __tmp2.x"
   ],
   "mysql": [
-   "WITH __tmp1 AS (SELECT * FROM t ORDER BY x LIMIT 2), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1 ORDER BY __tmp1.x) SELECT * FROM __tmp2 ORDER BY __tmp2.x"
+   "WITH __tmp1 AS (SELECT * FROM t ORDER BY x LIMIT 2), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1) SELECT * FROM __tmp2 ORDER BY __tmp2.x"
   ],
   "asql<-duckdb": [
-   "from t\norder by x\nlimit 2 stash as __tmp1\n\nfrom __tmp1\nselect *, y * 2 AS z\norder by __tmp1.x stash as __tmp2\n\nfrom __tmp2\norder by __tmp2.x"
+   "from t\norder by x\nlimit 2 stash as __tmp1\n\nfrom __tmp1\nextend y * 2 AS z stash as __tmp2\n\nfrom __tmp2\norder by __tmp2.x"
   ]
  },
  "carried_order_select": {
@@ -5829,84 +5927,84 @@
    "from t\norder by -x\nlimit 3 stash as __tmp1\n\nfrom __tmp1\nwhere y > 1\norder by -__tmp1.x\nlimit 2 stash as __tmp2\n\nfrom __tmp2\nwhere y < 9\norder by -__tmp2.x"
   ]
  },
- "carried_helper_where": {
+ "carried_renamed_where": {
   "duckdb": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x NULLS FIRST LIMIT 2) SELECT * EXCLUDE (_o) FROM __tmp1 WHERE y > 1 ORDER BY __tmp1._o NULLS FIRST"
+   "WITH __tmp1 AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x NULLS FIRST LIMIT 2) SELECT * FROM __tmp1 WHERE y > 1 ORDER BY __tmp1.k NULLS FIRST"
   ],
   "postgres": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x NULLS FIRST LIMIT 2) SELECT x, y FROM __tmp1 WHERE y > 1 ORDER BY __tmp1._o NULLS FIRST"
+   "WITH __tmp1 AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x NULLS FIRST LIMIT 2) SELECT * FROM __tmp1 WHERE y > 1 ORDER BY __tmp1.k NULLS FIRST"
   ],
   "snowflake": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x NULLS FIRST LIMIT 2) SELECT * EXCLUDE (_o) FROM __tmp1 WHERE y > 1 ORDER BY __tmp1._o NULLS FIRST"
+   "WITH __tmp1 AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x NULLS FIRST LIMIT 2) SELECT * FROM __tmp1 WHERE y > 1 ORDER BY __tmp1.k NULLS FIRST"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x LIMIT 2) SELECT * EXCEPT (_o) FROM __tmp1 WHERE y > 1 ORDER BY __tmp1._o"
+   "WITH __tmp1 AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x LIMIT 2) SELECT * FROM __tmp1 WHERE y > 1 ORDER BY __tmp1.k"
   ],
   "mysql": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x LIMIT 2) SELECT x, y FROM __tmp1 WHERE y > 1 ORDER BY __tmp1._o"
+   "WITH __tmp1 AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x LIMIT 2) SELECT * FROM __tmp1 WHERE y > 1 ORDER BY __tmp1.k"
   ],
   "asql<-duckdb": [
-   "from t\nselect -x AS x, y, t.x AS _o\norder by t.x\nlimit 2 stash as __tmp1\n\nfrom __tmp1\nwhere y > 1\nexcept _o\norder by __tmp1._o"
+   "from t\nselect x AS k, -x AS x, y\norder by t.x\nlimit 2 stash as __tmp1\n\nfrom __tmp1\nwhere y > 1\norder by __tmp1.k"
   ]
  },
- "carried_helper_extend": {
+ "carried_renamed_extend": {
   "duckdb": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x NULLS FIRST LIMIT 2), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1 ORDER BY __tmp1._o NULLS FIRST) SELECT * EXCLUDE (_o) FROM __tmp2 ORDER BY __tmp2._o NULLS FIRST"
+   "WITH __tmp1 AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x NULLS FIRST LIMIT 2), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1) SELECT * FROM __tmp2 ORDER BY __tmp2.k NULLS FIRST"
   ],
   "postgres": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x NULLS FIRST LIMIT 2), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1 ORDER BY __tmp1._o NULLS FIRST) SELECT x, y, z FROM __tmp2 ORDER BY __tmp2._o NULLS FIRST"
+   "WITH __tmp1 AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x NULLS FIRST LIMIT 2), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1) SELECT * FROM __tmp2 ORDER BY __tmp2.k NULLS FIRST"
   ],
   "snowflake": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x NULLS FIRST LIMIT 2), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1 ORDER BY __tmp1._o NULLS FIRST) SELECT * EXCLUDE (_o) FROM __tmp2 ORDER BY __tmp2._o NULLS FIRST"
+   "WITH __tmp1 AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x NULLS FIRST LIMIT 2), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1) SELECT * FROM __tmp2 ORDER BY __tmp2.k NULLS FIRST"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x LIMIT 2), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1 ORDER BY __tmp1._o) SELECT * EXCEPT (_o) FROM __tmp2 ORDER BY __tmp2._o"
+   "WITH __tmp1 AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x LIMIT 2), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1) SELECT * FROM __tmp2 ORDER BY __tmp2.k"
   ],
   "mysql": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x LIMIT 2), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1 ORDER BY __tmp1._o) SELECT x, y, z FROM __tmp2 ORDER BY __tmp2._o"
+   "WITH __tmp1 AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x LIMIT 2), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1) SELECT * FROM __tmp2 ORDER BY __tmp2.k"
   ],
   "asql<-duckdb": [
-   "from t\nselect -x AS x, y, t.x AS _o\norder by t.x\nlimit 2 stash as __tmp1\n\nfrom __tmp1\nselect *, y * 2 AS z\norder by __tmp1._o stash as __tmp2\n\nfrom __tmp2\nexcept _o\norder by __tmp2._o"
+   "from t\nselect x AS k, -x AS x, y\norder by t.x\nlimit 2 stash as __tmp1\n\nfrom __tmp1\nextend y * 2 AS z stash as __tmp2\n\nfrom __tmp2\norder by __tmp2.k"
   ]
  },
- "carried_helper_select": {
+ "carried_renamed_select": {
   "duckdb": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x NULLS FIRST LIMIT 2) SELECT y FROM __tmp1 ORDER BY __tmp1._o NULLS FIRST"
+   "WITH __tmp1 AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x NULLS FIRST LIMIT 2) SELECT y FROM __tmp1 ORDER BY __tmp1.k NULLS FIRST"
   ],
   "postgres": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x NULLS FIRST LIMIT 2) SELECT y FROM __tmp1 ORDER BY __tmp1._o NULLS FIRST"
+   "WITH __tmp1 AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x NULLS FIRST LIMIT 2) SELECT y FROM __tmp1 ORDER BY __tmp1.k NULLS FIRST"
   ],
   "snowflake": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x NULLS FIRST LIMIT 2) SELECT y FROM __tmp1 ORDER BY __tmp1._o NULLS FIRST"
+   "WITH __tmp1 AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x NULLS FIRST LIMIT 2) SELECT y FROM __tmp1 ORDER BY __tmp1.k NULLS FIRST"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x LIMIT 2) SELECT y FROM __tmp1 ORDER BY __tmp1._o"
+   "WITH __tmp1 AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x LIMIT 2) SELECT y FROM __tmp1 ORDER BY __tmp1.k"
   ],
   "mysql": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x LIMIT 2) SELECT y FROM __tmp1 ORDER BY __tmp1._o"
+   "WITH __tmp1 AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x LIMIT 2) SELECT y FROM __tmp1 ORDER BY __tmp1.k"
   ],
   "asql<-duckdb": [
-   "from t\nselect -x AS x, y, t.x AS _o\norder by t.x\nlimit 2 stash as __tmp1\n\nfrom __tmp1\nselect y\norder by __tmp1._o"
+   "from t\nselect x AS k, -x AS x, y\norder by t.x\nlimit 2 stash as __tmp1\n\nfrom __tmp1\nselect y\norder by __tmp1.k"
   ]
  },
- "carried_helper_chain": {
+ "carried_renamed_chain": {
   "duckdb": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x NULLS FIRST LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1 ORDER BY __tmp1._o NULLS FIRST) SELECT * EXCLUDE (_o) FROM __tmp2 WHERE z > 1 ORDER BY __tmp2._o NULLS FIRST LIMIT 2"
+   "WITH __tmp1 AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x NULLS FIRST LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1) SELECT * FROM __tmp2 WHERE z > 1 ORDER BY __tmp2.k NULLS FIRST LIMIT 2"
   ],
   "postgres": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x NULLS FIRST LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1 ORDER BY __tmp1._o NULLS FIRST) SELECT x, y, z FROM __tmp2 WHERE z > 1 ORDER BY __tmp2._o NULLS FIRST LIMIT 2"
+   "WITH __tmp1 AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x NULLS FIRST LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1) SELECT * FROM __tmp2 WHERE z > 1 ORDER BY __tmp2.k NULLS FIRST LIMIT 2"
   ],
   "snowflake": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x NULLS FIRST LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1 ORDER BY __tmp1._o NULLS FIRST) SELECT * EXCLUDE (_o) FROM __tmp2 WHERE z > 1 ORDER BY __tmp2._o NULLS FIRST LIMIT 2"
+   "WITH __tmp1 AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x NULLS FIRST LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1) SELECT * FROM __tmp2 WHERE z > 1 ORDER BY __tmp2.k NULLS FIRST LIMIT 2"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1 ORDER BY __tmp1._o) SELECT * EXCEPT (_o) FROM __tmp2 WHERE z > 1 ORDER BY __tmp2._o LIMIT 2"
+   "WITH __tmp1 AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1) SELECT * FROM __tmp2 WHERE z > 1 ORDER BY __tmp2.k LIMIT 2"
   ],
   "mysql": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1 ORDER BY __tmp1._o) SELECT x, y, z FROM __tmp2 WHERE z > 1 ORDER BY __tmp2._o LIMIT 2"
+   "WITH __tmp1 AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1) SELECT * FROM __tmp2 WHERE z > 1 ORDER BY __tmp2.k LIMIT 2"
   ],
   "asql<-duckdb": [
-   "from t\nselect -x AS x, y, t.x AS _o\norder by t.x\nlimit 3 stash as __tmp1\n\nfrom __tmp1\nselect *, y * 2 AS z\norder by __tmp1._o stash as __tmp2\n\nfrom __tmp2\nwhere z > 1\nexcept _o\norder by __tmp2._o\nlimit 2"
+   "from t\nselect x AS k, -x AS x, y\norder by t.x\nlimit 3 stash as __tmp1\n\nfrom __tmp1\nextend y * 2 AS z stash as __tmp2\n\nfrom __tmp2\nwhere z > 1\norder by __tmp2.k\nlimit 2"
   ]
  },
  "carried_stash": {
@@ -5929,44 +6027,44 @@
    "from t\norder by x\nlimit 3 stash as s\n\nfrom s\nwhere y > 1\norder by s.x"
   ]
  },
- "carried_stash_helper": {
+ "carried_stash_renamed": {
   "duckdb": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x NULLS FIRST LIMIT 3), s AS (SELECT * EXCLUDE (_o) FROM __tmp1) SELECT * EXCLUDE (_o) FROM __tmp1 AS s WHERE y > 1 ORDER BY s._o NULLS FIRST"
+   "WITH s AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x NULLS FIRST LIMIT 3) SELECT * FROM s WHERE y > 1 ORDER BY s.k NULLS FIRST"
   ],
   "postgres": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x NULLS FIRST LIMIT 3), s AS (SELECT x, y FROM __tmp1) SELECT x, y FROM __tmp1 AS s WHERE y > 1 ORDER BY s._o NULLS FIRST"
+   "WITH s AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x NULLS FIRST LIMIT 3) SELECT * FROM s WHERE y > 1 ORDER BY s.k NULLS FIRST"
   ],
   "snowflake": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x NULLS FIRST LIMIT 3), s AS (SELECT * EXCLUDE (_o) FROM __tmp1) SELECT * EXCLUDE (_o) FROM __tmp1 AS s WHERE y > 1 ORDER BY s._o NULLS FIRST"
+   "WITH s AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x NULLS FIRST LIMIT 3) SELECT * FROM s WHERE y > 1 ORDER BY s.k NULLS FIRST"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x LIMIT 3), s AS (SELECT * EXCEPT (_o) FROM __tmp1) SELECT * EXCEPT (_o) FROM __tmp1 AS s WHERE y > 1 ORDER BY s._o"
+   "WITH s AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x LIMIT 3) SELECT * FROM s WHERE y > 1 ORDER BY s.k"
   ],
   "mysql": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x LIMIT 3), s AS (SELECT x, y FROM __tmp1) SELECT x, y FROM __tmp1 AS s WHERE y > 1 ORDER BY s._o"
+   "WITH s AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x LIMIT 3) SELECT * FROM s WHERE y > 1 ORDER BY s.k"
   ],
   "asql<-duckdb": [
-   "from t\nselect -x AS x, y, t.x AS _o\norder by t.x\nlimit 3 stash as __tmp1\n\nfrom __tmp1\nexcept _o stash as s\n\nfrom __tmp1 AS s\nwhere y > 1\nexcept _o\norder by s._o"
+   "from t\nselect x AS k, -x AS x, y\norder by t.x\nlimit 3 stash as s\n\nfrom s\nwhere y > 1\norder by s.k"
   ]
  },
  "carried_stash_after_steps": {
   "duckdb": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x NULLS FIRST LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1 ORDER BY __tmp1._o NULLS FIRST), s AS (SELECT * EXCLUDE (_o) FROM __tmp2) SELECT * EXCLUDE (_o) FROM __tmp2 AS s WHERE z > 1 ORDER BY s._o NULLS FIRST LIMIT 2"
+   "WITH __tmp1 AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x NULLS FIRST LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1), s AS (SELECT * FROM __tmp2) SELECT * FROM s WHERE z > 1 ORDER BY s.k NULLS FIRST LIMIT 2"
   ],
   "postgres": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x NULLS FIRST LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1 ORDER BY __tmp1._o NULLS FIRST), s AS (SELECT x, y, z FROM __tmp2) SELECT x, y, z FROM __tmp2 AS s WHERE z > 1 ORDER BY s._o NULLS FIRST LIMIT 2"
+   "WITH __tmp1 AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x NULLS FIRST LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1), s AS (SELECT * FROM __tmp2) SELECT * FROM s WHERE z > 1 ORDER BY s.k NULLS FIRST LIMIT 2"
   ],
   "snowflake": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x NULLS FIRST LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1 ORDER BY __tmp1._o NULLS FIRST), s AS (SELECT * EXCLUDE (_o) FROM __tmp2) SELECT * EXCLUDE (_o) FROM __tmp2 AS s WHERE z > 1 ORDER BY s._o NULLS FIRST LIMIT 2"
+   "WITH __tmp1 AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x NULLS FIRST LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1), s AS (SELECT * FROM __tmp2) SELECT * FROM s WHERE z > 1 ORDER BY s.k NULLS FIRST LIMIT 2"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1 ORDER BY __tmp1._o), s AS (SELECT * EXCEPT (_o) FROM __tmp2) SELECT * EXCEPT (_o) FROM __tmp2 AS s WHERE z > 1 ORDER BY s._o LIMIT 2"
+   "WITH __tmp1 AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1), s AS (SELECT * FROM __tmp2) SELECT * FROM s WHERE z > 1 ORDER BY s.k LIMIT 2"
   ],
   "mysql": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1 ORDER BY __tmp1._o), s AS (SELECT x, y, z FROM __tmp2) SELECT x, y, z FROM __tmp2 AS s WHERE z > 1 ORDER BY s._o LIMIT 2"
+   "WITH __tmp1 AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1), s AS (SELECT * FROM __tmp2) SELECT * FROM s WHERE z > 1 ORDER BY s.k LIMIT 2"
   ],
   "asql<-duckdb": [
-   "from t\nselect -x AS x, y, t.x AS _o\norder by t.x\nlimit 3 stash as __tmp1\n\nfrom __tmp1\nselect *, y * 2 AS z\norder by __tmp1._o stash as __tmp2\n\nfrom __tmp2\nexcept _o stash as s\n\nfrom __tmp2 AS s\nwhere z > 1\nexcept _o\norder by s._o\nlimit 2"
+   "from t\nselect x AS k, -x AS x, y\norder by t.x\nlimit 3 stash as __tmp1\n\nfrom __tmp1\nextend y * 2 AS z stash as __tmp2\n\nfrom __tmp2 stash as s\n\nfrom s\nwhere z > 1\norder by s.k\nlimit 2"
   ]
  },
  "carried_stash_read_again": {
@@ -5991,22 +6089,22 @@
  },
  "carried_order_recursive": {
   "duckdb": [
-   "WITH RECURSIVE _recurse_t AS (SELECT *, 1 AS _level FROM t UNION ALL SELECT t.*, _recurse_t._level + 1 FROM t AS t JOIN _recurse_t ON t.parent_id = _recurse_t.id WHERE _recurse_t._level < 100), __tmp1 AS (SELECT * FROM _recurse_t ORDER BY x NULLS FIRST LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1 ORDER BY __tmp1.x NULLS FIRST) SELECT * FROM __tmp2 ORDER BY __tmp2.x NULLS FIRST"
+   "WITH RECURSIVE _recurse_t AS (SELECT *, 1 AS _level FROM t UNION ALL SELECT t.*, _recurse_t._level + 1 FROM t AS t JOIN _recurse_t ON t.parent_id = _recurse_t.id WHERE _recurse_t._level < 100), __tmp1 AS (SELECT * FROM _recurse_t ORDER BY x NULLS FIRST LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1) SELECT * FROM __tmp2 ORDER BY __tmp2.x NULLS FIRST"
   ],
   "postgres": [
-   "WITH RECURSIVE _recurse_t AS (SELECT *, 1 AS _level FROM t UNION ALL SELECT t.*, _recurse_t._level + 1 FROM t AS t JOIN _recurse_t ON t.parent_id = _recurse_t.id WHERE _recurse_t._level < 100), __tmp1 AS (SELECT * FROM _recurse_t ORDER BY x NULLS FIRST LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1 ORDER BY __tmp1.x NULLS FIRST) SELECT * FROM __tmp2 ORDER BY __tmp2.x NULLS FIRST"
+   "WITH RECURSIVE _recurse_t AS (SELECT *, 1 AS _level FROM t UNION ALL SELECT t.*, _recurse_t._level + 1 FROM t AS t JOIN _recurse_t ON t.parent_id = _recurse_t.id WHERE _recurse_t._level < 100), __tmp1 AS (SELECT * FROM _recurse_t ORDER BY x NULLS FIRST LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1) SELECT * FROM __tmp2 ORDER BY __tmp2.x NULLS FIRST"
   ],
   "snowflake": [
-   "WITH RECURSIVE _recurse_t AS (SELECT *, 1 AS _level FROM t UNION ALL SELECT t.*, _recurse_t._level + 1 FROM t AS t JOIN _recurse_t ON t.parent_id = _recurse_t.id WHERE _recurse_t._level < 100), __tmp1 AS (SELECT * FROM _recurse_t ORDER BY x NULLS FIRST LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1 ORDER BY __tmp1.x NULLS FIRST) SELECT * FROM __tmp2 ORDER BY __tmp2.x NULLS FIRST"
+   "WITH RECURSIVE _recurse_t AS (SELECT *, 1 AS _level FROM t UNION ALL SELECT t.*, _recurse_t._level + 1 FROM t AS t JOIN _recurse_t ON t.parent_id = _recurse_t.id WHERE _recurse_t._level < 100), __tmp1 AS (SELECT * FROM _recurse_t ORDER BY x NULLS FIRST LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1) SELECT * FROM __tmp2 ORDER BY __tmp2.x NULLS FIRST"
   ],
   "bigquery": [
-   "WITH RECURSIVE _recurse_t AS (SELECT *, 1 AS _level FROM t UNION ALL SELECT t.*, _recurse_t._level + 1 FROM t AS t JOIN _recurse_t ON t.parent_id = _recurse_t.id WHERE _recurse_t._level < 100), __tmp1 AS (SELECT * FROM _recurse_t ORDER BY x LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1 ORDER BY __tmp1.x) SELECT * FROM __tmp2 ORDER BY __tmp2.x"
+   "WITH RECURSIVE _recurse_t AS (SELECT *, 1 AS _level FROM t UNION ALL SELECT t.*, _recurse_t._level + 1 FROM t AS t JOIN _recurse_t ON t.parent_id = _recurse_t.id WHERE _recurse_t._level < 100), __tmp1 AS (SELECT * FROM _recurse_t ORDER BY x LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1) SELECT * FROM __tmp2 ORDER BY __tmp2.x"
   ],
   "mysql": [
-   "WITH RECURSIVE _recurse_t AS (SELECT *, 1 AS _level FROM t UNION ALL SELECT t.*, _recurse_t._level + 1 FROM t AS t JOIN _recurse_t ON t.parent_id = _recurse_t.id WHERE _recurse_t._level < 100), __tmp1 AS (SELECT * FROM _recurse_t ORDER BY x LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1 ORDER BY __tmp1.x) SELECT * FROM __tmp2 ORDER BY __tmp2.x"
+   "WITH RECURSIVE _recurse_t AS (SELECT *, 1 AS _level FROM t UNION ALL SELECT t.*, _recurse_t._level + 1 FROM t AS t JOIN _recurse_t ON t.parent_id = _recurse_t.id WHERE _recurse_t._level < 100), __tmp1 AS (SELECT * FROM _recurse_t ORDER BY x LIMIT 3), __tmp2 AS (SELECT *, y * 2 AS z FROM __tmp1) SELECT * FROM __tmp2 ORDER BY __tmp2.x"
   ],
   "asql<-duckdb": [
-   "with recursive _recurse_t as (\nfrom t\nselect *, 1 AS _level UNION ALL from t AS t\n& _recurse_t on t.parent_id = _recurse_t.id\nwhere _recurse_t._level < 100\nselect t.*, _recurse_t._level + 1\n),\n__tmp1 as (\nfrom _recurse_t\norder by x\nlimit 3\n),\n__tmp2 as (\nfrom __tmp1\nselect *, y * 2 AS z\norder by __tmp1.x\n)\n\nfrom __tmp2\norder by __tmp2.x"
+   "with recursive _recurse_t as (\nfrom t\nselect *, 1 AS _level UNION ALL from t AS t\n& _recurse_t on t.parent_id = _recurse_t.id\nwhere _recurse_t._level < 100\nselect t.*, _recurse_t._level + 1\n),\n__tmp1 as (\nfrom _recurse_t\norder by x\nlimit 3\n),\n__tmp2 as (\nfrom __tmp1\nselect *, y * 2 AS z\n)\n\nfrom __tmp2\norder by __tmp2.x"
   ]
  },
  "order_before_a_shadowing_alias_in_a_subquery": {
@@ -6031,22 +6129,22 @@
  },
  "order_before_extend": {
   "duckdb": [
-   "WITH __tmp1 AS (SELECT *, x + 100 AS z FROM t ORDER BY y DESC, x NULLS FIRST) SELECT * FROM __tmp1 ORDER BY __tmp1.y DESC, __tmp1.x NULLS FIRST"
+   "WITH __tmp1 AS (SELECT *, x + 100 AS z FROM t) SELECT * FROM __tmp1 ORDER BY __tmp1.y DESC, __tmp1.x NULLS FIRST"
   ],
   "postgres": [
-   "WITH __tmp1 AS (SELECT *, x + 100 AS z FROM t ORDER BY y DESC NULLS LAST, x NULLS FIRST) SELECT * FROM __tmp1 ORDER BY __tmp1.y DESC NULLS LAST, __tmp1.x NULLS FIRST"
+   "WITH __tmp1 AS (SELECT *, x + 100 AS z FROM t) SELECT * FROM __tmp1 ORDER BY __tmp1.y DESC NULLS LAST, __tmp1.x NULLS FIRST"
   ],
   "snowflake": [
-   "WITH __tmp1 AS (SELECT *, x + 100 AS z FROM t ORDER BY y DESC NULLS LAST, x NULLS FIRST) SELECT * FROM __tmp1 ORDER BY __tmp1.y DESC NULLS LAST, __tmp1.x NULLS FIRST"
+   "WITH __tmp1 AS (SELECT *, x + 100 AS z FROM t) SELECT * FROM __tmp1 ORDER BY __tmp1.y DESC NULLS LAST, __tmp1.x NULLS FIRST"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (SELECT *, x + 100 AS z FROM t ORDER BY y DESC, x) SELECT * FROM __tmp1 ORDER BY __tmp1.y DESC, __tmp1.x"
+   "WITH __tmp1 AS (SELECT *, x + 100 AS z FROM t) SELECT * FROM __tmp1 ORDER BY __tmp1.y DESC, __tmp1.x"
   ],
   "mysql": [
-   "WITH __tmp1 AS (SELECT *, x + 100 AS z FROM t ORDER BY y DESC, x) SELECT * FROM __tmp1 ORDER BY __tmp1.y DESC, __tmp1.x"
+   "WITH __tmp1 AS (SELECT *, x + 100 AS z FROM t) SELECT * FROM __tmp1 ORDER BY __tmp1.y DESC, __tmp1.x"
   ],
   "asql<-duckdb": [
-   "from t\nselect *, x + 100 AS z\norder by -y, x stash as __tmp1\n\nfrom __tmp1\norder by -__tmp1.y, __tmp1.x"
+   "from t\nextend x + 100 AS z stash as __tmp1\n\nfrom __tmp1\norder by -__tmp1.y, __tmp1.x"
   ]
  },
  "qualify_then_distinct": {
@@ -6085,24 +6183,24 @@
    "from t\norder by 2 DESC, 1"
   ]
  },
- "carried_helper_recursive": {
+ "carried_renamed_recursive": {
   "duckdb": [
-   "WITH RECURSIVE _recurse_t AS (SELECT *, 1 AS _level FROM t UNION ALL SELECT t.*, _recurse_t._level + 1 FROM t AS t JOIN _recurse_t ON t.parent_id = _recurse_t.id WHERE _recurse_t._level < 100), __tmp1 AS (SELECT -x AS x, y, _recurse_t.x AS _o FROM _recurse_t ORDER BY _recurse_t.x NULLS FIRST LIMIT 3) SELECT * EXCLUDE (_o) FROM __tmp1 WHERE y > 0 ORDER BY __tmp1._o NULLS FIRST"
+   "WITH RECURSIVE _recurse_t AS (SELECT *, 1 AS _level FROM t UNION ALL SELECT t.*, _recurse_t._level + 1 FROM t AS t JOIN _recurse_t ON t.parent_id = _recurse_t.id WHERE _recurse_t._level < 100), __tmp1 AS (SELECT x AS k, -x AS x, y FROM _recurse_t ORDER BY _recurse_t.x NULLS FIRST LIMIT 3) SELECT * FROM __tmp1 WHERE y > 0 ORDER BY __tmp1.k NULLS FIRST"
   ],
   "postgres": [
-   "WITH RECURSIVE _recurse_t AS (SELECT *, 1 AS _level FROM t UNION ALL SELECT t.*, _recurse_t._level + 1 FROM t AS t JOIN _recurse_t ON t.parent_id = _recurse_t.id WHERE _recurse_t._level < 100), __tmp1 AS (SELECT -x AS x, y, _recurse_t.x AS _o FROM _recurse_t ORDER BY _recurse_t.x NULLS FIRST LIMIT 3) SELECT x, y FROM __tmp1 WHERE y > 0 ORDER BY __tmp1._o NULLS FIRST"
+   "WITH RECURSIVE _recurse_t AS (SELECT *, 1 AS _level FROM t UNION ALL SELECT t.*, _recurse_t._level + 1 FROM t AS t JOIN _recurse_t ON t.parent_id = _recurse_t.id WHERE _recurse_t._level < 100), __tmp1 AS (SELECT x AS k, -x AS x, y FROM _recurse_t ORDER BY _recurse_t.x NULLS FIRST LIMIT 3) SELECT * FROM __tmp1 WHERE y > 0 ORDER BY __tmp1.k NULLS FIRST"
   ],
   "snowflake": [
-   "WITH RECURSIVE _recurse_t AS (SELECT *, 1 AS _level FROM t UNION ALL SELECT t.*, _recurse_t._level + 1 FROM t AS t JOIN _recurse_t ON t.parent_id = _recurse_t.id WHERE _recurse_t._level < 100), __tmp1 AS (SELECT -x AS x, y, _recurse_t.x AS _o FROM _recurse_t ORDER BY _recurse_t.x NULLS FIRST LIMIT 3) SELECT * EXCLUDE (_o) FROM __tmp1 WHERE y > 0 ORDER BY __tmp1._o NULLS FIRST"
+   "WITH RECURSIVE _recurse_t AS (SELECT *, 1 AS _level FROM t UNION ALL SELECT t.*, _recurse_t._level + 1 FROM t AS t JOIN _recurse_t ON t.parent_id = _recurse_t.id WHERE _recurse_t._level < 100), __tmp1 AS (SELECT x AS k, -x AS x, y FROM _recurse_t ORDER BY _recurse_t.x NULLS FIRST LIMIT 3) SELECT * FROM __tmp1 WHERE y > 0 ORDER BY __tmp1.k NULLS FIRST"
   ],
   "bigquery": [
-   "WITH RECURSIVE _recurse_t AS (SELECT *, 1 AS _level FROM t UNION ALL SELECT t.*, _recurse_t._level + 1 FROM t AS t JOIN _recurse_t ON t.parent_id = _recurse_t.id WHERE _recurse_t._level < 100), __tmp1 AS (SELECT -x AS x, y, _recurse_t.x AS _o FROM _recurse_t ORDER BY _recurse_t.x LIMIT 3) SELECT * EXCEPT (_o) FROM __tmp1 WHERE y > 0 ORDER BY __tmp1._o"
+   "WITH RECURSIVE _recurse_t AS (SELECT *, 1 AS _level FROM t UNION ALL SELECT t.*, _recurse_t._level + 1 FROM t AS t JOIN _recurse_t ON t.parent_id = _recurse_t.id WHERE _recurse_t._level < 100), __tmp1 AS (SELECT x AS k, -x AS x, y FROM _recurse_t ORDER BY _recurse_t.x LIMIT 3) SELECT * FROM __tmp1 WHERE y > 0 ORDER BY __tmp1.k"
   ],
   "mysql": [
-   "WITH RECURSIVE _recurse_t AS (SELECT *, 1 AS _level FROM t UNION ALL SELECT t.*, _recurse_t._level + 1 FROM t AS t JOIN _recurse_t ON t.parent_id = _recurse_t.id WHERE _recurse_t._level < 100), __tmp1 AS (SELECT -x AS x, y, _recurse_t.x AS _o FROM _recurse_t ORDER BY _recurse_t.x LIMIT 3) SELECT x, y FROM __tmp1 WHERE y > 0 ORDER BY __tmp1._o"
+   "WITH RECURSIVE _recurse_t AS (SELECT *, 1 AS _level FROM t UNION ALL SELECT t.*, _recurse_t._level + 1 FROM t AS t JOIN _recurse_t ON t.parent_id = _recurse_t.id WHERE _recurse_t._level < 100), __tmp1 AS (SELECT x AS k, -x AS x, y FROM _recurse_t ORDER BY _recurse_t.x LIMIT 3) SELECT * FROM __tmp1 WHERE y > 0 ORDER BY __tmp1.k"
   ],
   "asql<-duckdb": [
-   "with recursive _recurse_t as (\nfrom t\nselect *, 1 AS _level UNION ALL from t AS t\n& _recurse_t on t.parent_id = _recurse_t.id\nwhere _recurse_t._level < 100\nselect t.*, _recurse_t._level + 1\n),\n__tmp1 as (\nfrom _recurse_t\nselect -x AS x, y, _recurse_t.x AS _o\norder by _recurse_t.x\nlimit 3\n)\n\nfrom __tmp1\nwhere y > 0\nexcept _o\norder by __tmp1._o"
+   "with recursive _recurse_t as (\nfrom t\nselect *, 1 AS _level UNION ALL from t AS t\n& _recurse_t on t.parent_id = _recurse_t.id\nwhere _recurse_t._level < 100\nselect t.*, _recurse_t._level + 1\n),\n__tmp1 as (\nfrom _recurse_t\nselect x AS k, -x AS x, y\norder by _recurse_t.x\nlimit 3\n)\n\nfrom __tmp1\nwhere y > 0\norder by __tmp1.k"
   ]
  },
  "carried_order_in_a_scalar_subquery": {
@@ -6145,44 +6243,44 @@
    "from (from t\norder by x\nlimit 9 stash as __tmp1\n\nfrom __tmp1\nwhere y > 0\norder by __tmp1.x) AS s\nlimit 3"
   ]
  },
- "carried_stash_helper_qualified": {
+ "carried_stash_renamed_qualified": {
   "duckdb": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x NULLS FIRST LIMIT 3), s AS (SELECT * EXCLUDE (_o) FROM __tmp1) SELECT * EXCLUDE (_o) FROM __tmp1 AS s WHERE s.y > 0 ORDER BY s._o NULLS FIRST"
+   "WITH s AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x NULLS FIRST LIMIT 3) SELECT * FROM s WHERE s.y > 0 ORDER BY s.k NULLS FIRST"
   ],
   "postgres": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x NULLS FIRST LIMIT 3), s AS (SELECT x, y FROM __tmp1) SELECT x, y FROM __tmp1 AS s WHERE s.y > 0 ORDER BY s._o NULLS FIRST"
+   "WITH s AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x NULLS FIRST LIMIT 3) SELECT * FROM s WHERE s.y > 0 ORDER BY s.k NULLS FIRST"
   ],
   "snowflake": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x NULLS FIRST LIMIT 3), s AS (SELECT * EXCLUDE (_o) FROM __tmp1) SELECT * EXCLUDE (_o) FROM __tmp1 AS s WHERE s.y > 0 ORDER BY s._o NULLS FIRST"
+   "WITH s AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x NULLS FIRST LIMIT 3) SELECT * FROM s WHERE s.y > 0 ORDER BY s.k NULLS FIRST"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x LIMIT 3), s AS (SELECT * EXCEPT (_o) FROM __tmp1) SELECT * EXCEPT (_o) FROM __tmp1 AS s WHERE s.y > 0 ORDER BY s._o"
+   "WITH s AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x LIMIT 3) SELECT * FROM s WHERE s.y > 0 ORDER BY s.k"
   ],
   "mysql": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x LIMIT 3), s AS (SELECT x, y FROM __tmp1) SELECT x, y FROM __tmp1 AS s WHERE s.y > 0 ORDER BY s._o"
+   "WITH s AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x LIMIT 3) SELECT * FROM s WHERE s.y > 0 ORDER BY s.k"
   ],
   "asql<-duckdb": [
-   "from t\nselect -x AS x, y, t.x AS _o\norder by t.x\nlimit 3 stash as __tmp1\n\nfrom __tmp1\nexcept _o stash as s\n\nfrom __tmp1 AS s\nwhere s.y > 0\nexcept _o\norder by s._o"
+   "from t\nselect x AS k, -x AS x, y\norder by t.x\nlimit 3 stash as s\n\nfrom s\nwhere s.y > 0\norder by s.k"
   ]
  },
- "carried_stash_helper_joined": {
+ "carried_stash_renamed_joined": {
   "duckdb": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x NULLS FIRST LIMIT 3), s AS (SELECT * EXCLUDE (_o) FROM __tmp1) SELECT s.* EXCLUDE (_o), u.* FROM __tmp1 AS s INNER JOIN u ON s.y = u.y ORDER BY s._o NULLS FIRST"
+   "WITH s AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x NULLS FIRST LIMIT 3) SELECT s.*, u.* FROM s INNER JOIN u ON s.y = u.y ORDER BY s.k NULLS FIRST"
   ],
   "postgres": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x NULLS FIRST LIMIT 3), s AS (SELECT x, y FROM __tmp1) SELECT s.x, s.y, u.* FROM __tmp1 AS s INNER JOIN u ON s.y = u.y ORDER BY s._o NULLS FIRST"
+   "WITH s AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x NULLS FIRST LIMIT 3) SELECT s.*, u.* FROM s INNER JOIN u ON s.y = u.y ORDER BY s.k NULLS FIRST"
   ],
   "snowflake": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x NULLS FIRST LIMIT 3), s AS (SELECT * EXCLUDE (_o) FROM __tmp1) SELECT s.* EXCLUDE (_o), u.* FROM __tmp1 AS s INNER JOIN u ON s.y = u.y ORDER BY s._o NULLS FIRST"
+   "WITH s AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x NULLS FIRST LIMIT 3) SELECT s.*, u.* FROM s INNER JOIN u ON s.y = u.y ORDER BY s.k NULLS FIRST"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x LIMIT 3), s AS (SELECT * EXCEPT (_o) FROM __tmp1) SELECT s.* EXCEPT (_o), u.* FROM __tmp1 AS s INNER JOIN u ON s.y = u.y ORDER BY s._o"
+   "WITH s AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x LIMIT 3) SELECT s.*, u.* FROM s INNER JOIN u ON s.y = u.y ORDER BY s.k"
   ],
   "mysql": [
-   "WITH __tmp1 AS (SELECT -x AS x, y, t.x AS _o FROM t ORDER BY t.x LIMIT 3), s AS (SELECT x, y FROM __tmp1) SELECT s.x, s.y, u.* FROM __tmp1 AS s INNER JOIN u ON s.y = u.y ORDER BY s._o"
+   "WITH s AS (SELECT x AS k, -x AS x, y FROM t ORDER BY t.x LIMIT 3) SELECT s.*, u.* FROM s INNER JOIN u ON s.y = u.y ORDER BY s.k"
   ],
   "asql<-duckdb": [
-   "from t\nselect -x AS x, y, t.x AS _o\norder by t.x\nlimit 3 stash as __tmp1\n\nfrom __tmp1\nexcept _o stash as s\n\nfrom __tmp1 AS s\n& u on s.y = u.y\nselect s.* EXCEPT (_o), u.*\norder by s._o"
+   "from t\nselect x AS k, -x AS x, y\norder by t.x\nlimit 3 stash as s\n\nfrom s\n& u on s.y = u.y\nselect s.*, u.*\norder by s.k"
   ]
  },
  "carried_order_distinct_on": {
@@ -6207,22 +6305,22 @@
  },
  "carried_position_unnamed": {
   "duckdb": [
-   "WITH __tmp1 AS (SELECT UPPER(y) AS upper_y, x FROM t ORDER BY 1 DESC) SELECT x FROM __tmp1 ORDER BY __tmp1.upper_y DESC"
+   "WITH __tmp1 AS (SELECT UPPER(y) AS upper_y, x FROM t) SELECT x FROM __tmp1 ORDER BY __tmp1.upper_y DESC"
   ],
   "postgres": [
-   "WITH __tmp1 AS (SELECT UPPER(y) AS upper_y, x FROM t ORDER BY 1 DESC NULLS LAST) SELECT x FROM __tmp1 ORDER BY __tmp1.upper_y DESC NULLS LAST"
+   "WITH __tmp1 AS (SELECT UPPER(y) AS upper_y, x FROM t) SELECT x FROM __tmp1 ORDER BY __tmp1.upper_y DESC NULLS LAST"
   ],
   "snowflake": [
-   "WITH __tmp1 AS (SELECT UPPER(y) AS upper_y, x FROM t ORDER BY 1 DESC NULLS LAST) SELECT x FROM __tmp1 ORDER BY __tmp1.upper_y DESC NULLS LAST"
+   "WITH __tmp1 AS (SELECT UPPER(y) AS upper_y, x FROM t) SELECT x FROM __tmp1 ORDER BY __tmp1.upper_y DESC NULLS LAST"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (SELECT UPPER(y) AS upper_y, x FROM t ORDER BY 1 DESC) SELECT x FROM __tmp1 ORDER BY __tmp1.upper_y DESC"
+   "WITH __tmp1 AS (SELECT UPPER(y) AS upper_y, x FROM t) SELECT x FROM __tmp1 ORDER BY __tmp1.upper_y DESC"
   ],
   "mysql": [
-   "WITH __tmp1 AS (SELECT UPPER(y) AS upper_y, x FROM t ORDER BY 1 DESC) SELECT x FROM __tmp1 ORDER BY __tmp1.upper_y DESC"
+   "WITH __tmp1 AS (SELECT UPPER(y) AS upper_y, x FROM t) SELECT x FROM __tmp1 ORDER BY __tmp1.upper_y DESC"
   ],
   "asql<-duckdb": [
-   "from t\nselect UPPER(y) AS upper_y, x\norder by 1 DESC stash as __tmp1\n\nfrom __tmp1\nselect x\norder by -__tmp1.upper_y"
+   "from t\nselect UPPER(y) AS upper_y, x stash as __tmp1\n\nfrom __tmp1\nselect x\norder by -__tmp1.upper_y"
   ]
  },
  "playground:pipe:Complete Analytics Query": {
@@ -7147,26 +7245,6 @@
   ],
   "asql<-duckdb": [
    "from orders\nwhere (amount - discount) > 0\ngroup by region\nselect region, SUM((amount - discount)) AS net_revenue, SUM(discount) AS discounts stash as __tmp1\n\nfrom __tmp1\nextend (discounts / NULLIF(net_revenue, 0)) AS discount_rate stash as __tmp2\n\nfrom __tmp2\norder by -net_revenue"
-  ]
- },
- "docs:README.md#1": {
-  "duckdb": [
-   "SELECT * FROM users"
-  ],
-  "postgres": [
-   "SELECT * FROM users"
-  ],
-  "snowflake": [
-   "SELECT * FROM users"
-  ],
-  "bigquery": [
-   "SELECT * FROM users"
-  ],
-  "mysql": [
-   "SELECT * FROM users"
-  ],
-  "asql<-duckdb": [
-   "from users"
   ]
  },
  "docs:coming-from/dbt.md#1": {
@@ -11343,22 +11421,22 @@
  },
  "docs:syntax/window-functions.md#8": {
   "duckdb": [
-   "WITH __tmp1 AS (SELECT DATE_TRUNC('DAY', created_at) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date ORDER BY date NULLS FIRST), __tmp2 AS (SELECT *, COALESCE(SUM(daily_revenue) OVER (ORDER BY __tmp1.date NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY __tmp1.date NULLS FIRST) SELECT * FROM __tmp2 ORDER BY __tmp2.date NULLS FIRST"
+   "WITH __tmp1 AS (SELECT DATE_TRUNC('DAY', created_at) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date), __tmp2 AS (SELECT *, COALESCE(SUM(daily_revenue) OVER (ORDER BY __tmp1.date NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY __tmp1.date NULLS FIRST) SELECT * FROM __tmp2 ORDER BY __tmp2.date NULLS FIRST"
   ],
   "postgres": [
-   "WITH __tmp1 AS (SELECT DATE_TRUNC('DAY', created_at) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date ORDER BY date NULLS FIRST), __tmp2 AS (SELECT *, COALESCE(SUM(daily_revenue) OVER (ORDER BY __tmp1.date NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY __tmp1.date NULLS FIRST) SELECT * FROM __tmp2 ORDER BY __tmp2.date NULLS FIRST"
+   "WITH __tmp1 AS (SELECT DATE_TRUNC('DAY', created_at) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date), __tmp2 AS (SELECT *, COALESCE(SUM(daily_revenue) OVER (ORDER BY __tmp1.date NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY __tmp1.date NULLS FIRST) SELECT * FROM __tmp2 ORDER BY __tmp2.date NULLS FIRST"
   ],
   "snowflake": [
-   "WITH __tmp1 AS (SELECT DATE_TRUNC('DAY', created_at) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date ORDER BY date NULLS FIRST), __tmp2 AS (SELECT *, COALESCE(SUM(daily_revenue) OVER (ORDER BY __tmp1.date NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY __tmp1.date NULLS FIRST) SELECT * FROM __tmp2 ORDER BY __tmp2.date NULLS FIRST"
+   "WITH __tmp1 AS (SELECT DATE_TRUNC('DAY', created_at) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date), __tmp2 AS (SELECT *, COALESCE(SUM(daily_revenue) OVER (ORDER BY __tmp1.date NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY __tmp1.date NULLS FIRST) SELECT * FROM __tmp2 ORDER BY __tmp2.date NULLS FIRST"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (SELECT DATE_TRUNC(created_at, DAY) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date ORDER BY date), __tmp2 AS (SELECT *, COALESCE(SUM(daily_revenue) OVER (ORDER BY __tmp1.date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY __tmp1.date) SELECT * FROM __tmp2 ORDER BY __tmp2.date"
+   "WITH __tmp1 AS (SELECT DATE_TRUNC(created_at, DAY) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date), __tmp2 AS (SELECT *, COALESCE(SUM(daily_revenue) OVER (ORDER BY __tmp1.date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY __tmp1.date) SELECT * FROM __tmp2 ORDER BY __tmp2.date"
   ],
   "mysql": [
-   "WITH __tmp1 AS (SELECT DATE(created_at) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date ORDER BY date), __tmp2 AS (SELECT *, COALESCE(SUM(daily_revenue) OVER (ORDER BY __tmp1.date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY __tmp1.date) SELECT * FROM __tmp2 ORDER BY __tmp2.date"
+   "WITH __tmp1 AS (SELECT DATE(created_at) AS date, SUM(amount) AS daily_revenue FROM orders GROUP BY date), __tmp2 AS (SELECT *, COALESCE(SUM(daily_revenue) OVER (ORDER BY __tmp1.date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS cumulative_revenue FROM __tmp1 ORDER BY __tmp1.date) SELECT * FROM __tmp2 ORDER BY __tmp2.date"
   ],
   "asql<-duckdb": [
-   "from orders\ngroup by date\nselect day(created_at) AS date, SUM(amount) AS daily_revenue\norder by date stash as __tmp1\n\nfrom __tmp1\nselect *, SUM(daily_revenue) OVER (ORDER BY __tmp1.date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) ?? 0 AS cumulative_revenue\norder by __tmp1.date stash as __tmp2\n\nfrom __tmp2\norder by __tmp2.date"
+   "from orders\ngroup by date\nselect day(created_at) AS date, SUM(amount) AS daily_revenue stash as __tmp1\n\nfrom __tmp1\nselect *, SUM(daily_revenue) OVER (ORDER BY __tmp1.date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) ?? 0 AS cumulative_revenue\norder by __tmp1.date stash as __tmp2\n\nfrom __tmp2\norder by __tmp2.date"
   ]
  },
  "docs:tutorial.md#1": {

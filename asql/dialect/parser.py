@@ -718,14 +718,8 @@ class ASQLParser(Parser):
             return None
 
         # The rows of a set operation have no order, and SQL takes no ORDER
-        # BY on a side of one: an ordering carried for a stage ends here.
-        # (sqlglot reads `a union b union c` in one call: every side of it.)
-        operation: exp.Expr | None = combined
-        while isinstance(operation, exp.SetOperation) and operation is not this:
-            for side_query in (operation.this, operation.expression):
-                if isinstance(side_query, exp.Expr):
-                    staging.end_stage_order(side_query)
-            operation = operation.this
+        # BY on a side of one: the order of a side ends here.
+        staging.end_order_of_sides(combined)
         withs = [
             side_query.args["with_"].pop()
             for side_query in (combined.this, combined.expression)

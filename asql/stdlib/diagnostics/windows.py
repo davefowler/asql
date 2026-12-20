@@ -34,30 +34,6 @@ WINDOW_NEEDS_ORDER = plugin.diagnostic(
     ),
 )
 
-WINDOW_ORDER_COLUMN_DROPPED = plugin.diagnostic(
-    "ERR-WINDOW-ORDER-COLUMN-DROPPED",
-    title="The ordering a window needs is by a column its rows do not have",
-    message=(
-        "{function} needs an ordering, and the `order by {order}` of the query "
-        "its rows are read from is by a column those rows do not have"
-    ),
-    fix=(
-        "Keep `{order}` in the `select` of that query, write its steps in the "
-        "same pipeline as the function instead of in parentheses, or write an "
-        "explicit `over (order by ...)` on the function."
-    ),
-    doc=(
-        "A running or rolling window and `prior()` / `next()` take the "
-        "ordering of the rows they read. In one pipeline the rows of each "
-        "step stay in the order of the `order by` before it, even past a "
-        "`select` or `except` that drops the column or a `replace` that "
-        "gives its name to another: the compiler carries the key along. The "
-        "rows of a query in parentheses (`from (from t order by d select "
-        "a) ...`) or of a stage read by its name are a table, and their "
-        "query's ordering can be taken only by a column they still have."
-    ),
-)
-
 WINDOW_ORDERED_BY_ITSELF = plugin.diagnostic(
     "ERR-WINDOW-ORDERED-BY-ITSELF",
     title="The query is ordered by the running window that needs its order",

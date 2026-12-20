@@ -17,8 +17,8 @@ import sqlglot
 from sqlglot import exp
 
 import asql
+from asql.core.pipeline import PIPELINE_META
 from asql.dialect import ASQL
-from asql.dialect.staging import ORDER_BEFORE_PROJECTION
 from asql.errors import ASQLCompilationError, ASQLError
 from asql.schema import Column, Schema, Table
 
@@ -99,8 +99,8 @@ QUOTED = [
     (
         "from `Orders` select id, amount, created_at order by created_at "
         "select id, amount as created_at, prior(id) as p",
-        'WITH __tmp1 AS (SELECT id, amount, created_at FROM "Orders" '
-        "ORDER BY created_at NULLS FIRST) SELECT id, amount AS created_at, "
+        'WITH __tmp1 AS (SELECT id, amount, created_at FROM "Orders") '
+        "SELECT id, amount AS created_at, "
         "LAG(id, 1) OVER (ORDER BY __tmp1.created_at NULLS FIRST) AS p "
         "FROM __tmp1 ORDER BY __tmp1.created_at NULLS FIRST",
     ),
@@ -190,7 +190,7 @@ UNCHANGED = [
         "from orders group by region (sum(amount) as revenue) order by region "
         "extend running_sum(revenue) as total",
         "WITH __tmp1 AS (SELECT region, SUM(amount) AS revenue FROM orders "
-        "GROUP BY region ORDER BY region NULLS FIRST), __tmp2 AS (SELECT *, "
+        "GROUP BY region), __tmp2 AS (SELECT *, "
         "COALESCE(SUM(revenue) OVER (ORDER BY __tmp1.region NULLS FIRST ROWS "
         "BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS total FROM __tmp1 "
         "ORDER BY __tmp1.region NULLS FIRST) SELECT * FROM __tmp2 "
@@ -211,16 +211,18 @@ def test_a_key_no_output_can_capture_is_left_as_written(
 
 
 def _order_before_projection(query: str) -> bool:
+    """Whether a pipeline of `query` has an `order by` with a `select` after."""
     try:
         trees = sqlglot.parse(query, read=ASQL())
     except (sqlglot.errors.SqlglotError, ASQLError, ValueError):
         return False
-    return any(
-        order.meta.get(ORDER_BEFORE_PROJECTION)
-        for tree in trees
-        if tree is not None
-        for order in tree.find_all(exp.Order)
-    )
+    for tree in trees:
+        for node in tree.walk() if tree is not None else ():
+            record = node.meta.get(PIPELINE_META)
+            words = [step.keyword for step in record.steps] if record else []
+            if "ORDER BY" in words and "SELECT" in words[words.index("ORDER BY") :]:
+                return True
+    return False
 
 
 _RECORDED = json.loads(

@@ -83,13 +83,6 @@ CASES: dict[str, dict[str, object]] = {
         "sql": "from orders select try_cast(note as integer) as n",
         "write": "postgres",
     },
-    "ERR-TARGET-ORDER-KEY-NEEDS-SCHEMA": {
-        "sql": (
-            "from orders & customers on orders.customer_id = customers.id "
-            "order by customers.name limit 10 where amount > 5"
-        ),
-        "write": "postgres",
-    },
     "ERR-TARGET-DISTINCT-ON-ORDER": {
         "sql": (
             "from orders & customers on orders.customer_id = customers.id "

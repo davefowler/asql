@@ -180,20 +180,14 @@ def _without_an_order_it_loses(
     lowering: Lowering, query: exp.Query, projections: t.Sequence[exp.Expr]
 ) -> exp.Query:
     """`query`, about to be made DISTINCT on `projections`, without an
-    ordering those rows cannot keep (`staging.distinct_keeps_order`): one
-    carried for a stage ends, and one written on the query stays in the
-    stage it is closed into."""
-    if query.args.get("order") is None and staging.stage_order(query) is not None:
-        # The ordering of the stage the rows are read from.
-        try:
-            carried = staging.ordering_of(t.cast(exp.Select, query))
-        except staging.OrderNotKept:
-            carried = None
-        if carried is None or not staging.distinct_keeps_order(carried, projections):
-            lowering.no_order(query)
-        return query
+    ordering those rows cannot keep (`staging.distinct_keeps_order`): the
+    order ends there, in a stage of its own when the query keeps rows by
+    it."""
     order = query.args.get("order")
     if order is None or staging.distinct_keeps_order(order, projections):
+        return query
+    lowering.no_order(query)
+    if query.args.get("order") is None:
         return query
     return lowering.close_stage(query, ordered=False)
 
@@ -234,66 +228,31 @@ def stash(lowering: Lowering, query: exp.Query, written: Operands) -> exp.Query:
     # eliminate_ctes to correctly handle the CTE reference.
     # As SQL text: the name keeps the quotes it was written with.
     alias: exp.Expr = written.name
-    alias_name = alias.sql(comments=False)
     passthrough = staging.passthrough_cte_name(query)
     # The pipeline closed that stage itself and no `stash as` named it, so
     # nothing else reads it by its name. (`from __tmp1 stash as s`, a
     # pipeline of its own, and `stash as __tmp1 stash as s` keep `__tmp1`
     # for whatever reads it.)
-    own_stage = (
+    if (
         passthrough is not None
         and AUTO_CTE_RE.fullmatch(passthrough) is not None
         and lowering.built.own_stage
-        and not lowering.built.stashed
-    )
-    # `order by x select -x as x stash as s`: the rows are sorted by a key
-    # they do not have. The stage that carries it is the compiler's
-    # (`__tmp1`), `s` is those rows without the key's column, and the
-    # pipeline goes on reading `__tmp1`, in order. Not for a stage named as
-    # the compiler names its own: that is a compiled query printed back,
-    # and is the compiler's stage.
-    hides = not AUTO_CTE_RE.fullmatch(alias.name) and staging.needs_a_helper(query)
-    stashed: exp.Query
-    if own_stage and hides:
-        # The stage that carries the key is closed already.
-        stashed = query
-        lowering.built.stashed_as = _name_the_rows(stashed, alias)
-    elif own_stage:
+        and lowering.built.stashed is None
+    ):
         # `extend x as y stash as foo`: the extend already closed its stage
         # into __tmpN, so name that CTE instead of chaining `foo AS (SELECT *
         # FROM __tmpN)` behind it.
         with_ = query.args["with_"]
         with_.expressions[-1].set("alias", exp.TableAlias(this=alias.copy()))
         query.args["from_"].this.set("this", alias.copy())
-        if staging.stage_order(query) == passthrough:
-            query.meta[staging.ORDER_OF_STAGE] = alias.name
         stashed = query
-    elif hides:
-        stashed = lowering.close_stage(query)
-        lowering.built.stashed_as = _name_the_rows(stashed, alias)
     else:
-        stashed = lowering.close_stage(query, alias_name)
-    lowering.built.stashed = True
+        # The steps after it may not read these rows at all (a `from`
+        # starts another pipeline): an order they cannot keep is refused
+        # when a step reads them in it.
+        stashed = lowering.close_stage(query, alias.sql(comments=False), deferred=True)
+    lowering.built.stashed = lowering.index
     return stashed
-
-
-def _name_the_rows(stashed: exp.Query, name: exp.Expr) -> str:
-    """Add `name AS (SELECT * FROM stage)` for the stage `stashed` reads in
-    order, as the rows of that stage without the columns the compiler gave
-    it to be sorted by (`staging.HIDES_HELPERS_OF`). Returns the SQL of
-    `stashed` as that leaves it."""
-    rows = stashed.copy()
-    rows.set("with_", None)
-    rows.meta.pop(staging.ORDER_OF_STAGE, None)
-    rows.meta[staging.HIDES_HELPERS_OF] = rows.args["from_"].this.name
-    # The name as written: it keeps its quotes.
-    named = exp.CTE(this=rows, alias=exp.TableAlias(this=name.copy()))
-    named.meta[staging.STAGE] = True
-    stashed.args["with_"].append("expressions", named)
-    # The pipeline goes on reading the stage as `name`: `s.id` after
-    # `stash as s` is a column of these rows.
-    stashed.args["from_"].this.set("alias", exp.TableAlias(this=name.copy()))
-    return stashed.sql()
 
 
 _ON = "orders.customer_id = customers.id"

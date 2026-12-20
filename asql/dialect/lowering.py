@@ -6,6 +6,11 @@ the source, in order, and returns the query. It is the one place that
 decides where a SELECT ends and a stage begins (`STAGE_BEFORE`), what the
 stage is called, and what becomes of the order of its rows; a step's `apply`
 half says only what the step writes.
+
+The order of the rows is the ORDER BY of the SELECT being built, and
+lowering keeps it there (see "The order of the rows" in `staging`): it
+takes it off when a step ends the order, and writes it again, by name, on
+the SELECT that reads a stage. Nothing looks for an order afterwards.
 """
 
 from __future__ import annotations
@@ -15,8 +20,10 @@ import typing as t
 from dataclasses import dataclass
 
 from sqlglot import exp
+from sqlglot.tokens import TokenType
 
 from asql.core.checked import PASSES_THROUGH
+from asql.core.context import Context
 from asql.core.pipeline import PIPELINE_META, Pipeline, Step
 from asql.dialect import diagnostics as dx, staging
 from asql.errors import ASQLCompilationError, ASQLError, ASQLSyntaxError
@@ -41,16 +48,17 @@ class Built:
       pair any more.
     - `own_stage`: it is the `select * from` a stage this pipeline closed,
       not a pipeline started `from` a stage by name.
-    - `stashed`: a `stash as` left it. `stashed_as` is its SQL then, when
-      that is not `select * from name` (the stage's rows are sorted by a
-      helper column): while it still reads so, no step has followed.
+    - `stashed`: a `stash as` left it: the place of that step in the
+      pipeline.
+    - `carried`: its ORDER BY is the order of the stage it reads, written
+      on it when that stage was closed, and no `order by` of its own.
     """
 
     group: str | None = None
     paged_by_step: bool = False
     own_stage: bool = False
-    stashed: bool = False
-    stashed_as: str | None = None
+    stashed: int | None = None
+    carried: bool = False
 
 
 class Lowering:
@@ -74,8 +82,9 @@ class Lowering:
         self.built = Built()
         # The SELECTs the step being applied closed the query into, if it did.
         self._closed: list[exp.Select] = []
-        # The SELECTs a step said are in no order of a stage (`no_order`).
-        self._unordered: list[exp.Expr] = []
+        # The order of the rows a `stash as` named, which they do not have
+        # the columns for: refused when a step after it reads them in order.
+        self._lost: staging.OrderNotKept | None = None
 
     @property
     def step(self) -> Step:
@@ -118,11 +127,12 @@ class Lowering:
         raise self.coded_error(definition, token, error, **fields)
 
     def no_order(self, query: exp.Query) -> exp.Query:
-        """The rows of `query` are in no order of a stage any more: a step
-        sorted them, grouped them or drew a sample. Lowering does not look
-        for an order to keep there."""
-        staging.end_stage_order(query)
-        self._unordered.append(query)
+        """The rows of `query` are in no order any more: a step sorts them
+        again, groups them or draws a sample. An ORDER BY that sorted them
+        for the steps after it is taken off."""
+        self._lost = None
+        self.built.carried = False
+        staging.end_order(query)
         return query
 
     # -- the pipeline -----------------------------------------------------------
@@ -135,10 +145,15 @@ class Lowering:
             query = self._apply(query, self.step)
         self._complete_bare_group(query)
         # A `from` after it starts another pipeline, which can read the stash.
-        self.pipeline.stashed = self.built.stashed and (
-            staging.passthrough_cte_name(query) is not None
-            or self.built.stashed_as == query.sql()
+        self.pipeline.stashed = (
+            self.built.stashed is not None and self.built.stashed == self.index
         )
+        following = t.cast("Token | None", self._parser._curr)
+        if self._lost is not None and not (
+            following is not None and following.token_type == TokenType.FROM
+        ):
+            # The rows the statement returns, sorted by what they lack.
+            self._refuse(self._lost)
         query.meta[PIPELINE_META] = self.pipeline
         return query
 
@@ -171,9 +186,12 @@ class Lowering:
             # read its rows as a stage (SQL takes no WHERE or QUALIFY on a
             # UNION, nor an ORDER BY of an expression).
             query = self.close_stage(query, ordered=False)
-        # A step that sorts, or whose rows are groups, takes the place of an
-        # ordering the query only carries for the stage it reads.
+        # A step that sorts, or whose rows are groups, ends the order the
+        # rows had: the ORDER BY goes, unless the query keeps rows by it
+        # (`limit 2 group by ...`), and then it stays in the stage.
         ends_order = bool(staging.ENDS_ORDER.intersection(definition.writes))
+        if ends_order:
+            self.no_order(query)
         blocking = staging.stage_before(query, definition.writes)
         # A `group by k` without a block awaits its `select`. (Not after a
         # pivot: the pivot makes the columns, so the grouped rows are
@@ -189,18 +207,16 @@ class Lowering:
                 step=definition.keyword.lower(),
             )
         elif blocking:
+            if "group" in definition.writes:
+                self._groups_once(query)
             # `limit 10 where x = 1` filters the ten rows, not the table.
             query = self.close_stage(query, ordered=not ends_order)
-        if ends_order:
-            # Not before the stage is closed: the rows it keeps may be the
-            # first ones in that order (`limit 2 group by ...`).
-            self.no_order(query)
         order = query.args.get("order")
         # Copies: a step may change a projection in place (`rename` the `*`).
         projection = (
             [each.copy() for each in query.expressions] if order is not None else []
         )
-        carried = staging.stage_order(query)
+        lost = self._lost
         self._closed.clear()
         operands = (copy.deepcopy(step.operands),) if definition.takes_operands else ()
         # Called from this frame, not through `hook.call`: a step is on the
@@ -215,22 +231,10 @@ class Lowering:
             self.registry.hook(definition).query(result)
         # The rows the step read: the query, or the stage it closed it into.
         given = self._closed[-1] if self._closed else query
-        if (
-            (carried is not None or given is not query)
-            and staging.stage_order(given) is not None
-            # A step that ended the order itself (`recurse`, `sample`) has
-            # nothing to keep.
-            and not any(result is each for each in self._unordered)
-        ):
-            self._order_after_step(given, result)
-        reader = result if staging.stage_order(result) else None
-        if reader is not None:
-            reader.meta[staging.LAST_STEP] = self.word
-            self._refuse_lost_order(
-                staging.positions_kept,
-                t.cast(exp.Select, reader),
-                self.setting("schema"),
-            )
+        if result is not given:
+            self._order_of_another_query(given, result)
+        if lost is not None and self._lost is lost:
+            self._refuse(lost)  # the step read rows a `stash as` left unsorted
         if result is not query and not any(result is each for each in self._closed):
             self.built = Built()  # a SELECT of the step's own making
         if definition.keyword not in ("LIMIT", "OFFSET") and (
@@ -240,29 +244,33 @@ class Lowering:
             # any other step (`limit 3 select a offset 2`, a plugin's
             # `top 2 by x offset 1`) the second reads the rows the first kept.
             self.built.paged_by_step = True
+        # `query` itself, which a step may have closed into a stage after
+        # changing its projection (`extend`), with the ORDER BY it had.
         if (
             order is not None
-            # `query` itself, which a step may have closed into a stage
-            # after changing its projection (`extend`).
             and query.args.get("order") is order
             and not query.args.get("group")
             and query.expressions != projection
         ):
-            order.meta[staging.ORDER_BEFORE_PROJECTION] = True
-            # `order by 2 select a`: the 2 counted the columns before.
-            self._refuse_lost_order(
-                staging.name_positions,
-                order,
-                query,
-                projection,
-                self.setting("schema"),
-            )
+            # Written before the step gave the SELECT another projection: it
+            # goes on sorting by the columns of the rows the SELECT reads.
+            warn = Context.from_dialect(self.dialect).warn
+            try:
+                staging.order_reads_rows(
+                    order, query, projection, self.setting("schema"), warn
+                )
+            except staging.OrderNotKept as refused:
+                self._refuse(refused)
         return result
 
     # -- stages -----------------------------------------------------------------
 
     def close_stage(
-        self, query: exp.Query, name: str | None = None, ordered: bool = True
+        self,
+        query: exp.Query,
+        name: str | None = None,
+        ordered: bool = True,
+        deferred: bool = False,
     ) -> exp.Select:
         """Close the query so far into a CTE and return `select * from` it.
 
@@ -270,43 +278,37 @@ class Lowering:
         query cannot take the step as it is (a `where` after a `limit`). The
         CTE is named `name`, or `__tmpN`.
 
-        A stage has no order of its own. When the query was sorted (by an
-        `order by`, or by the ordering of a stage it reads in turn), the
-        SELECT returned is marked as reading the stage's rows in their
-        order (`staging.ORDER_OF_STAGE`); no ORDER BY is written on it. The
-        compile pass `carried_order` gives it the ordering on the finished
-        tree, by name where the stage's rows have the key and through a
-        column added to the stage where they do not. A key that cannot be
-        carried either way is refused here (`ERR-ORDER-NOT-KEPT`).
+        A stage has no order of its own. When the query was sorted, its
+        ORDER BY is written on the SELECT returned, in the names of the
+        stage's columns (`staging.order_of_stage`), and taken off the stage
+        unless the stage keeps rows by it (a `limit`, a window). A key that
+        reads a column the stage does not return is refused
+        (`ERR-ORDER-NOT-KEPT`).
 
-        A random order is not carried: it would be drawn a second time.
+        A random order is not kept: it would be drawn a second time.
         `ordered=False` is for a step that ends the order (a grouping, a
         sort of its own): the SELECT returned reads the stage in no order,
-        and nothing is refused. The stage itself keeps the order of the
-        rows it reads when what it keeps depends on it (`... limit 2 group
-        by k`: the two rows are the first two).
+        and nothing is refused. `deferred` is for a stage the steps after
+        may not read at all (`stash as`): a key that cannot be kept is
+        refused when a step, or the statement, reads the rows in order.
         """
         self._complete_bare_group(query)
-        if not ordered or not isinstance(query, exp.Select):
-            if not staging.uses_its_order(query):
-                self.no_order(query)
-            return self._stage(query, name)
-        schema = self.setting("schema")
-        try:
-            keys = staging.stage_keys(query, schema)
-        except staging.OrderNotKept as refused:
-            self._refuse(refused)
-        if keys is None or (
-            name is not None
-            and not staging.AUTO_CTE_RE.fullmatch(name)
-            and any(key.by_name is None for key in keys)
-        ):
-            # A stage the user named has the columns the user gave it, and
-            # no other: the order of its rows ends there when they do not
-            # have the keys (`stash` keeps it another way: see there).
-            return self._stage(query, name)
+        kept = lost = None
+        if isinstance(query, exp.Select) and query.args.get("order") is not None:
+            if ordered:
+                try:
+                    kept = staging.order_of_stage(query, self.setting("schema"))
+                except staging.OrderNotKept as refused:
+                    if not deferred:
+                        self._refuse(refused)
+                    lost = refused
+            staging.end_order(query)
         staged = self._stage(query, name)
-        staged.meta[staging.ORDER_OF_STAGE] = staged.args["from_"].this.name
+        if kept is not None:
+            staged.set("order", staging.read_from(kept, staged))
+            self.built.carried = True
+        if lost is not None:
+            self._lost = lost
         return staged
 
     def stage_for(self, query: exp.Query, *writes: str) -> exp.Query:
@@ -316,14 +318,14 @@ class Lowering:
 
         For a step that finds out what it writes from its operands: a
         `select` with an aggregate in it. A step that sorts or groups
-        ("order", "group", "source": `staging.ENDS_ORDER`) takes the place
-        of an ordering carried from a stage before it.
+        ("order", "group", "source": `staging.ENDS_ORDER`) ends the order
+        the rows had.
         """
         ends_order = bool(staging.ENDS_ORDER.intersection(writes))
-        if staging.stage_before(query, writes):
-            query = self.close_stage(query, ordered=not ends_order)
         if ends_order:
             self.no_order(query)
+        if staging.stage_before(query, writes):
+            query = self.close_stage(query, ordered=not ends_order)
         return query
 
     def _stage(self, query: exp.Query, name: str | None) -> exp.Select:
@@ -356,97 +358,101 @@ class Lowering:
         self._closed.append(staged)
         return staged
 
-    # -- the order of a stage's rows --------------------------------------------
+    # -- the order of the rows ---------------------------------------------------
 
     def _refuse(self, refused: staging.OrderNotKept) -> t.NoReturn:
-        key = refused.key.sql(dialect=self.dialect)
+        written = refused.key.copy()
+        for column in written.find_all(exp.Column):
+            if staging.AUTO_CTE_RE.fullmatch(column.table):
+                column.set("table", None)  # a stage's name is not the user's
+        key = written.sql(dialect=self.dialect)
         self.raise_coded(
             dx.ORDER_NOT_KEPT,
             error=ASQLCompilationError,
             step=self.word,
             key=key,
-            why=refused.why,
+            why=refused.why.format(step=self.word),
             remedy=refused.remedy.format(key=key, step=self.word),
         )
 
-    def _refuse_lost_order(self, check: t.Callable[..., None], *args: t.Any) -> None:
-        """Run a check of `staging` that raises `OrderNotKept`, as the coded
-        error of the step being applied."""
+    def _order_of_another_query(self, given: exp.Select, result: exp.Query) -> None:
+        """What becomes of the order of `given`, the rows a step read, when
+        the step returned a query of its own making.
+
+        A SELECT that reads `given` from its FROM (a plugin's `select *
+        from (given) as w`) has its rows in that order, written on it as on
+        the reader of a stage. One that sorts or groups them has its own,
+        and a set operation none. Rows the step did not read have no order
+        to keep; any other query of `given` would lose the order the user
+        wrote, and is refused.
+        """
+        order = given.args.get("order")
+        if order is None:
+            return
+        if not isinstance(result, exp.Select):
+            staging.end_order_of_sides(result)
+            staging.end_order(given)
+            return
+        # `given` itself, or the copy of it the step put in its FROM.
+        read = staging.query_read(result, given)
+        if result.args.get("order") is not None or staging.makes_groups(result):
+            staging.end_order(read if read is not None else given)
+            return
         try:
-            check(*args)
+            if read is None:
+                if not any(
+                    node is given or node == given
+                    for node in result.find_all(exp.Select)
+                ):
+                    return  # `select 1 as one`
+                raise staging.OrderNotKept(
+                    order.expressions[0].this,
+                    "the rows it returns are not the rows it was given, read "
+                    "from its FROM, so their order is not known",
+                    "Have the step read the query it is given from its FROM",
+                )
+            kept = staging.order_of_stage(read, self.setting("schema"))
         except staging.OrderNotKept as refused:
             self._refuse(refused)
-
-    def _order_after_step(self, query: exp.Select, result: exp.Query) -> None:
-        """Where the order of a stage that `query` read its rows in goes
-        once a step has run on it (see `close_stage`).
-
-        It ends when the step sorted the rows or made groups of them. It
-        stays on `query` when the step wrote onto it, and on the SELECT a
-        step closed a stage into. A step that returns a new SELECT reading
-        `query` as its source (a plugin's `select * from (query) as w`) is
-        marked as reading that source in order. Any other SELECT has rows
-        whose order cannot be said, and the `order by` the user wrote
-        would be lost: that is refused.
-        """
-        if not isinstance(result, exp.Select):
-            # A UNION (or any query but a SELECT) of the rows: they are in no
-            # order, and an ORDER BY on a branch would not even parse. A
-            # branch may be a copy of `query` the step changed, so every
-            # SELECT in it that reads the same stage in order stops doing so.
-            stage = query.meta.get(staging.ORDER_OF_STAGE)
-            for select in result.find_all(exp.Select):
-                if select is query or (
-                    stage is not None
-                    and select.meta.get(staging.ORDER_OF_STAGE) == stage
-                ):
-                    self.no_order(select)
-            self.no_order(query)
+        staging.end_order(read)
+        if kept is None:
             return
-        if result is query or staging.ends_carried_order(result):
-            # A new SELECT that sorts or groups the rows reads `query` as a
-            # stage, which keeps its own order (it may keep the first rows).
-            if result is query and staging.ends_carried_order(result):
-                self.no_order(query)
-            return
-        if staging.stage_order(result) is not None:
-            return
-        source = staging.relation_reading(result, query)
-        remedy = (
-            f"Write the `order by` after `{self.word}`, or have the step "
-            "read the query it is given from its FROM."
-        )
-        if source is None:
-            if not staging.contains_query(result, query):
-                # Rows the step did not read from the ones it was given
-                # (`select 1 as one`): they have no order to keep.
-                return
-            self.raise_coded(
-                dx.ORDER_NOT_KEPT,
-                error=ASQLCompilationError,
-                step=self.word,
-                key=staging.written_keys(query),
-                why=(
-                    "the rows it returns are not the rows it was given, read "
-                    "from its FROM, so their order is not known"
-                ),
-                remedy=remedy,
-            )
-        result.meta[staging.ORDER_OF_STAGE] = source
+        kept = staging.read_from(kept, result)
         distinct = result.args.get("distinct")
-        if distinct is not None and not distinct.args.get("on"):
-            # The check the `distinct` step makes (`_without_an_order_it_loses`):
-            # SQL sorts distinct rows only by columns they have.
-            order = staging.ordering_of(result, self.setting("schema"))
-            if order is not None and not staging.distinct_keeps_order(
-                order, list(result.expressions)
-            ):
-                self.no_order(result)
+        if (
+            distinct is None
+            or distinct.args.get("on")
+            or staging.distinct_keeps_order(kept, list(result.expressions))
+        ):
+            result.set("order", kept)
+
+    # -- what a step reads ---------------------------------------------------------
+
+    def _groups_once(self, query: exp.Query) -> None:
+        """Refuse a `group by` after a `select` that has an aggregate, which
+        folds the rows into one, beside a column of each of them (`select
+        region, sum(amount) group by region`: SQL's clause order for
+        `group by region (sum(amount))`)."""
+        if not isinstance(query, exp.Select) or query.args.get("group"):
+            return
+        # (`max(a, b)` is declared an aggregate and is the larger of two
+        # values of a row: only what SQL folds rows with is meant here.)
+        aggregates = [
+            each
+            for each in query.expressions
+            if staging.has_aggregate(each)
+            and each.find(exp.AggFunc, exp.Anonymous) is not None
+        ]
+        if not aggregates:
+            return
+        for each in query.expressions:
+            column = (
+                each if each.is_star else next(staging.rows_own_columns(each), None)
+            )
+            if column is not None:
                 self.raise_coded(
-                    dx.ORDER_NOT_KEPT,
+                    dx.SELECT_MIXES_AGGREGATE,
                     error=ASQLCompilationError,
-                    step=self.word,
-                    key=staging.written_keys(query),
-                    why="the `distinct` rows it returns do not have the key",
-                    remedy=remedy,
+                    aggregate=aggregates[0].unalias().sql(dialect=self.dialect),
+                    column=column.sql(dialect=self.dialect),
                 )

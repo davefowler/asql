@@ -15,13 +15,10 @@ from sqlglot.optimizer.qualify_columns import qualify_columns
 
 from asql.core.settings import CompileSettings
 from asql.dialect import staging
-from asql.dialect.staging import CARRIED_HELPERS, read_by
+from asql.dialect.staging import read_by
 from asql.dialect_features import supports_column_exclude
 from asql.errors import ASQLDialectError
-from asql.stdlib.diagnostics.targets import (
-    TARGET_ORDER_KEY_NEEDS_SCHEMA,
-    TARGET_STAR_NEEDS_SCHEMA,
-)
+from asql.stdlib.diagnostics.targets import TARGET_STAR_NEEDS_SCHEMA
 from asql.stdlib.targets.sqlglot_schema_adapter import to_sqlglot_schema
 
 COLUMN_OPERATORS_REQUIRE = "Column operators ('except', 'rename', 'replace') require"
@@ -87,24 +84,6 @@ def transform_column_operators_for_dialect(
     if not schema and _list_known_columns(stmt, dialect):
         return stmt
     if not schema:
-        # A `*` the compiler wrote, less the column a stage is sorted by.
-        keys = next(
-            (
-                star.meta[CARRIED_HELPERS]
-                for star in stmt.find_all(exp.Star)
-                if star.meta.get(CARRIED_HELPERS)
-            ),
-            None,
-        )
-        if keys is not None and not any(
-            star.args.get(modifier)
-            for star in stmt.find_all(exp.Star)
-            for modifier in ("except_", "rename", "replace")
-            if not star.meta.get(CARRIED_HELPERS)
-        ):
-            raise ASQLDialectError.from_code(
-                TARGET_ORDER_KEY_NEEDS_SCHEMA, target=dialect, key=keys
-            )
         raise ASQLDialectError.from_code(
             TARGET_STAR_NEEDS_SCHEMA, target=dialect, what=COLUMN_OPERATORS_REQUIRE
         )

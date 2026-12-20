@@ -23,7 +23,7 @@ from asql.stdlib import (
     steps,
     syntax,
 )
-from asql.stdlib.rewrites import auto_alias, carried_order
+from asql.stdlib.rewrites import auto_alias
 
 PLUGINS = (
     settings.plugin,
@@ -46,7 +46,6 @@ install(
             projections, CompileSettings.from_dict({}, REGISTRY)
         ),
         name_columns=auto_alias.apply_auto_aliasing,
-        written_out=carried_order.written_out,
     )
 )
 

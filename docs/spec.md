@@ -1904,6 +1904,28 @@ from events order by -year(created_at), event_name
 
 This syntax makes it easy to order by computed values like date functions.
 
+**The order lasts through the steps after it.** The rows stay in the order
+of the last `order by` until a step that makes other rows (`group by`,
+another `order by`, `sample`, `recurse`, a set operation): `order by x
+limit 3 where y > 1` returns its rows in the order of `x`. Where a step
+has to read the rows so far as a table (a step after a `limit`, a `where`
+on a computed column), the order is kept only when every key is a column
+those rows have, under its own name or another (`select created_at as
+day`). A key the rows no longer have is refused (`ERR-ORDER-NOT-KEPT`):
+select the key, or write the `order by` last.
+
+<!-- spec: whole -->
+```asql
+from orders
+  order by created_at
+  select id, amount, created_at
+  limit 10
+  where amount > 100
+```
+
+A query in parentheses is a table, which has no order: `from (from t order
+by x) select prior(id)` gives `prior` no order to read (`ERR-WINDOW-NEEDS-ORDER`).
+
 ### 10.3 Multiple Order Columns
 
 Multiple order columns are separated by commas:
@@ -2017,11 +2039,11 @@ from active
 ```
 
 **Reserved names.** The compiler names the stages it closes `__tmp1`,
-`__tmp2`, ..., and a column it adds to carry a sort key through a stage
-`_o`, `_o2`, ... or `__o`. It never takes a name the query writes, nor,
+`__tmp2`, ..., and a column it adds to a stage on a target without
+`QUALIFY` `_o`, `_o2`, .... It never takes a name the query writes, nor,
 given a `schema=`, a column of a table the query reads. Without a schema it
 cannot see a table column that only a `*` reads: don't give tables columns
-named `__tmpN`, `__o` or `_oN`.
+named `__tmpN` or `_oN`.
 
 ### Planned / not implemented (section 11)
 

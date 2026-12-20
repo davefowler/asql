@@ -29,9 +29,6 @@ read by name only where the schema shows one table with each column it
 reads and no named column has the name; otherwise it is refused
 (`ERR-TARGET-DISTINCT-ON-ORDER`). A position (`ORDER BY 2`) counts the same
 columns inside and out.
-
-The same holds for an ordering a stage carries into a `distinct on` that
-reads it (`carried_order`).
 """
 
 from __future__ import annotations
@@ -41,7 +38,6 @@ import typing as t
 from sqlglot import exp
 
 from asql.dialect.staging import (
-    ORDER_BEFORE_PROJECTION,
     helper_name,
     key_of_input,
     output_reading,
@@ -85,7 +81,7 @@ def _lead_with_the_on_keys(select: exp.Select, schema: t.Any) -> exp.Select | No
     )
     if not _order_matters(select):
         return None
-    reads_input = bool(order.meta.get(ORDER_BEFORE_PROJECTION))
+    reads_input = False  # a key that reads the rows is written with its relation
     star = any(each.is_star for each in select.expressions)
     if star:
         columns: list[exp.Expr] = [exp.Star()]

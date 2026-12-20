@@ -25,7 +25,6 @@ import sqlglot
 from sqlglot import exp, transforms
 
 from asql.dialect.staging import (
-    ORDER_BEFORE_PROJECTION,
     carried_key,
     helper_name,
     reads_output_by_name,
@@ -72,11 +71,7 @@ def lift_paging_out_of_qualify(
             carried = [
                 ordered
                 for ordered in order.expressions
-                if not reads_output_by_name(
-                    select,
-                    ordered.this,
-                    bool(order.meta.get(ORDER_BEFORE_PROJECTION)),
-                )
+                if not reads_output_by_name(select, ordered.this)
             ]
             if carried and select.args.get("distinct"):
                 # A key that DISTINCT could not carry: the ordering stays

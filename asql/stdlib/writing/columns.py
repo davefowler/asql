@@ -8,13 +8,12 @@ from sqlglot import exp
 
 from asql.core.shapes import Operands
 from asql.core.steps import Stage
-from asql.dialect.staging import AUTO_CTE_RE, ordered_before_projection
+from asql.dialect.staging import AUTO_CTE_RE
 from asql.stdlib.operands import Pairs, Renamed, Replaced
 
 # What `extend` never shares a SELECT with: it closes the stage it adds to,
-# so a later step is in the next one. (An `order by` written before it is
-# the exception, and is written back before it.)
-_AFTER_EXTEND = ("group", "having", "distinct", "qualify", "limit", "offset")
+# so a later step is in the next one.
+_AFTER_EXTEND = ("group", "having", "distinct", "qualify", "order", "limit", "offset")
 
 
 def extend(stage: Stage, select: exp.Select) -> Operands | None:
@@ -31,7 +30,6 @@ def extend(stage: Stage, select: exp.Select) -> Operands | None:
         or not others
         or not all(isinstance(e, exp.Alias) for e in others)
         or any(stage.filled(slot) for slot in _AFTER_EXTEND)
-        or (stage.filled("order") and not ordered_before_projection(stage.select))
         or not (stage.name and AUTO_CTE_RE.fullmatch(stage.name))
     ):
         return None

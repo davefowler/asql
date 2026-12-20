@@ -11,7 +11,7 @@ from asql.core.pipeline import Step
 from asql.core.shapes import Operands
 from asql.core.steps import Stage
 from asql.dialect.generator import no_spelling, null_ordering
-from asql.dialect.staging import is_plain_star_projection, stage_order
+from asql.dialect.staging import is_plain_star_projection
 from asql.stdlib.diagnostics import reverse as dx
 from asql.stdlib.operands import Limited, Projection, Ranked
 
@@ -31,8 +31,6 @@ def select(stage: Stage, select: exp.Select) -> t.Any:
     columns = list(select.expressions)
     if distinct is not None and distinct.args.get("on") is not None:
         stage.take("distinct")
-        if carried_distinct_on(select):
-            return Projection(columns, True, _on(select))
         dedupe, before = distinct_on_step(stage, select)
         projection = stage.step("SELECT", Projection(columns))
         return [dedupe, projection] if before else [projection, dedupe]
@@ -46,24 +44,12 @@ def select(stage: Stage, select: exp.Select) -> t.Any:
 def distinct(stage: Stage, distinct: exp.Distinct) -> t.Any:
     # With a projection the `select` step wrote it; here every column is kept.
     if distinct.args.get("on") is not None:
-        if carried_distinct_on(stage.select):
-            return Operands(on=_on(stage.select))
         return distinct_on_step(stage, stage.select)[0]
     plain = is_plain_star_projection(stage.select)
     # After a `qualify` (see `Stage.pieces`) a `select` would be a stage.
     if plain and not stage.filled("qualify"):
         return stage.step("SELECT", Projection([exp.Star()], True))
     return Operands(on=None)
-
-
-def carried_distinct_on(select: exp.Select) -> bool:
-    """Whether `select` is a `distinct on (keys)` that reads its stage in
-    order and has no ORDER BY of its own. The row kept is the first in the
-    order of the stage it reads, which the compiler writes
-    (`carried_order`): `distinct on` as it was written."""
-    distinct = select.args.get("distinct")
-    on = distinct.args.get("on") if isinstance(distinct, exp.Distinct) else None
-    return bool(on is not None and not select.args.get("order") and stage_order(select))
 
 
 def distinct_on_step(stage: Stage, select: exp.Select) -> tuple[Step, bool]:

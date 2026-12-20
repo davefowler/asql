@@ -234,20 +234,20 @@ CASES: list[tuple[str, str]] = [
     ("limit_twice", "from t order by a limit 10 limit 2"),
     ("limit_offset_twice", "from t order by a limit 5 offset 2 limit 10 offset 1"),
     (
-        "limit_twice_order_before_shadowing_select",
-        "from t order by a select -a as a limit 10 limit 2",
+        "limit_twice_order_before_renaming_select",
+        "from t order by a select a as k, -a as a limit 10 limit 2",
     ),
     (
         "limit_twice_order_after_select",
         "from t select -a as a order by a limit 10 limit 2",
     ),
     (
-        "limit_twice_order_key_not_selected",
-        "from t order by a, -b select b, a * 2 as c limit 10 limit 2",
+        "limit_twice_order_keys_selected",
+        "from t order by a, -b select b, a, a * 2 as c limit 10 limit 2",
     ),
     (
-        "offset_twice_order_before_shadowing_select",
-        "from t order by a select -a as a offset 2 offset 3",
+        "offset_twice_order_before_renaming_select",
+        "from t order by a select a as k, -a as a offset 2 offset 3",
     ),
     # --- misc stages ---------------------------------------------------
     ("sample_n", "from orders sample 100"),
@@ -782,10 +782,10 @@ CASES += [
     ("day_of_week_group", "from t group by day_of_week(d) (# as n)"),
 ]
 
-# A stage closed over an ORDER BY carries its order to the steps after it:
-# by name where its rows have the key, through a column of the compiler's
-# where they do not (`-x as x`). The steps print as the stage and what reads
-# it, and read back they carry it again; the column is never printed.
+# The steps after a stage closed over an ORDER BY read its rows in that
+# order: by the name the stage's rows have the key under, also one a
+# `select` gave it (`x as k`) where another column took its own (`-x as x`).
+# The steps print as the stage and what reads it, and read back the same.
 CARRIED_ORDER = [
     ("carried_order_where", "from t order by x limit 2 where y > 1"),
     ("carried_order_extend", "from t order by x limit 2 extend y * 2 as z"),
@@ -794,26 +794,31 @@ CARRIED_ORDER = [
         "carried_order_chain",
         "from t order by -x limit 3 where y > 1 limit 2 where y < 9",
     ),
-    ("carried_helper_where", "from t order by x select -x as x, y limit 2 where y > 1"),
     (
-        "carried_helper_extend",
-        "from t order by x select -x as x, y limit 2 extend y * 2 as z",
+        "carried_renamed_where",
+        "from t order by x select x as k, -x as x, y limit 2 where y > 1",
     ),
-    ("carried_helper_select", "from t order by x select -x as x, y limit 2 select y"),
     (
-        "carried_helper_chain",
-        "from t order by x select -x as x, y limit 3 extend y * 2 as z where z > 1 limit 2",
+        "carried_renamed_extend",
+        "from t order by x select x as k, -x as x, y limit 2 extend y * 2 as z",
     ),
-    # A stage the user names, read on in the order of its rows: by the key
-    # it has, and by one only a stage of the compiler's holds.
+    (
+        "carried_renamed_select",
+        "from t order by x select x as k, -x as x, y limit 2 select y",
+    ),
+    (
+        "carried_renamed_chain",
+        "from t order by x select x as k, -x as x, y limit 3 extend y * 2 as z where z > 1 limit 2",
+    ),
+    # A stage the user names, read on in the order of its rows.
     ("carried_stash", "from t order by x limit 3 stash as s where y > 1"),
     (
-        "carried_stash_helper",
-        "from t order by x select -x as x, y limit 3 stash as s where y > 1",
+        "carried_stash_renamed",
+        "from t order by x select x as k, -x as x, y limit 3 stash as s where y > 1",
     ),
     (
         "carried_stash_after_steps",
-        "from t order by x select -x as x, y limit 3 extend y * 2 as z "
+        "from t order by x select x as k, -x as x, y limit 3 extend y * 2 as z "
         "stash as s where z > 1 limit 2",
     ),
     (
@@ -846,11 +851,11 @@ CASES += [
     ),
     # A position sorted by descending is `2 desc`, never `-2`.
     ("positional_descending", "from t order by 2 desc, 1"),
-    # A `with recursive` whose stage is read in the order of a key it does
-    # not have: the column the compiler gives it, written out.
+    # A `with recursive` whose stage is read in the order of a key a
+    # `select` renamed.
     (
-        "carried_helper_recursive",
-        "from t recurse(parent_id) order by x select -x as x, y limit 3 where y > 0",
+        "carried_renamed_recursive",
+        "from t recurse(parent_id) order by x select x as k, -x as x, y limit 3 where y > 0",
     ),
     # A stage read in order inside a subquery, which the JSON carries as
     # SQL text: the ORDER BY written there too.
@@ -863,14 +868,14 @@ CASES += [
         "carried_order_in_a_from_subquery",
         "from (from t order by x limit 9 where y > 0) s limit 3",
     ),
-    # `stash as s` of rows sorted by a key they do not have, read by name.
+    # `stash as s` of rows sorted by a key a `select` renamed, read by name.
     (
-        "carried_stash_helper_qualified",
-        "from t order by x select -x as x, y limit 3 stash as s where s.y > 0",
+        "carried_stash_renamed_qualified",
+        "from t order by x select x as k, -x as x, y limit 3 stash as s where s.y > 0",
     ),
     (
-        "carried_stash_helper_joined",
-        "from t order by x select -x as x, y limit 3 stash as s & u on s.y = u.y",
+        "carried_stash_renamed_joined",
+        "from t order by x select x as k, -x as x, y limit 3 stash as s & u on s.y = u.y",
     ),
     # A `distinct on` that keeps the first row of a stage read in order.
     (
