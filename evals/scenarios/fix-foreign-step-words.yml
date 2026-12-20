@@ -1,29 +1,46 @@
 id: fix-foreign-step-words
+category: fix-query
+canary: asql-eval-canary-7c3e5a90d1b4
 tags: [diagnostic, fix-query, where, order-by, limit, other-languages]
+dataset: billing
 task: >
-  The query in given.asql does not compile: it is written with another
-  language's words for its steps. Fix it so that it returns the 2 paid orders
-  with the highest shipping cost, the highest first. Columns: order id,
-  shipping cost. The row order matters.
+  The query in {given} is rejected with an error. Fix it so that it returns the
+  2 paid invoices with the highest amount due, the highest first. Columns:
+  invoice id, amount due. The row order matters.
 compare:
   ordered: true
 given: |
-  from orders
+  from invoices
     filter status = 'paid'
-    sort -shipping_cost
+    sort -amount_due
     take 2
-    select id, shipping_cost
+    select id, amount_due
+given_sql: |
+  SELECT id, amount_due
+  FROM invoices
+  FILTER status = 'paid'
+  SORT BY amount_due DESC
+  TAKE 2
 expect_diagnostics: [ERR-FOREIGN-STEP]
 reference:
   sql: |
-    SELECT id, shipping_cost
-    FROM orders
+    SELECT id, amount_due
+    FROM invoices
     WHERE status = 'paid'
-    ORDER BY shipping_cost DESC
+    ORDER BY amount_due DESC
     LIMIT 2
 solution: |
-  from orders
+  from invoices
     where status = 'paid'
-    order by -shipping_cost
+    order by -amount_due
     limit 2
-    select id, shipping_cost
+    select id, amount_due
+wrong:
+  mistake: reads `sort -amount_due` as ascending, so the two lowest paid invoices
+    come back
+  sql: |
+    SELECT id, amount_due
+    FROM invoices
+    WHERE status = 'paid'
+    ORDER BY amount_due
+    LIMIT 2
