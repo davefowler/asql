@@ -327,7 +327,10 @@ class TestAutoNamedColumnInALaterStage:
         diagnostic = raised.value.diagnostic
         assert diagnostic is not None
         assert diagnostic.code == "ERR-SHORTHAND-OUTSIDE-GROUP"
-        assert diagnostic.fix is not None and "`max(sum_amount)`" in diagnostic.fix
+        assert (
+            diagnostic.fix is not None
+            and "`max(sum_amount) as max_sum_amount`" in diagnostic.fix
+        )
 
     def test_subquery_source(self) -> None:
         sql = compile_(

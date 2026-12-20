@@ -164,12 +164,84 @@ class TestAggregateShorthandNeedsAGroup:
         assert error is not None
         assert error.code == "ERR-SHORTHAND-OUTSIDE-GROUP"
         assert "`sum_amount`" in error.message
-        assert error.fix is not None and "`sum(amount)`" in error.fix
-        # The fix compiles, and is the sum.
+        assert error.fix is not None
+        assert "`sum(amount) as sum_amount`" in error.fix
+
+    @pytest.mark.parametrize(
+        ("prefix", "function"),
+        [
+            ("sum", "SUM"),
+            ("total", "SUM"),
+            ("avg", "AVG"),
+            ("average", "AVG"),
+            ("count", "COUNT"),
+            ("min", "MIN"),
+            ("minimum", "MIN"),
+            ("max", "MAX"),
+            ("maximum", "MAX"),
+        ],
+    )
+    def test_the_fix_is_the_aggregate_under_the_name_written(
+        self, prefix: str, function: str
+    ) -> None:
+        name = f"{prefix}_amount"
+        with pytest.raises(ASQLCompilationError) as raised:
+            compile_one(f"from orders select {name}", schema=SHORTHAND_SCHEMA)
+        diagnostic = raised.value.diagnostic
+        assert diagnostic is not None and diagnostic.fix is not None
+        fix = diagnostic.fix.split("`")[1]
         assert same_sql(
-            compile_one("from orders select sum(amount)", schema=SHORTHAND_SCHEMA),
-            "SELECT SUM(amount) AS sum_amount FROM orders",
+            compile_one(f"from orders select {fix}", schema=SHORTHAND_SCHEMA),
+            f"SELECT {function}(amount) AS {name} FROM orders",
         )
+
+    def test_the_fix_of_an_aliased_shorthand_keeps_its_alias(self) -> None:
+        with pytest.raises(ASQLCompilationError) as raised:
+            compile_one("from orders select total_amount as t", schema=SHORTHAND_SCHEMA)
+        diagnostic = raised.value.diagnostic
+        assert diagnostic is not None and diagnostic.fix is not None
+        assert "`total(amount)` in place" in diagnostic.fix
+
+    @pytest.mark.parametrize("schema", [None, SHORTHAND_SCHEMA])
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "from payments group by status, total_amount (count(*) as n)",
+            "from payments group by status, total_amount select status, total_amount, count(*) as n",
+            "select status, total_amount, count(*) as n from payments group by status, total_amount",
+            "select status, total_amount, count(*) as n from payments group by 1, 2",
+            "select status, total_amount, count(*) as n from payments group by all",
+        ],
+    )
+    def test_a_group_key_is_a_column(
+        self, db: t.Any, query: str, schema: dict[str, t.Any] | None
+    ) -> None:
+        """`payments` has `amount` and `total_amount`; the key is the column."""
+        db.execute("CREATE TABLE payments (status TEXT, amount INT, total_amount INT)")
+        db.execute(
+            "INSERT INTO payments VALUES ('a', 1, 100), ('a', 2, 100), ('b', 3, 300)"
+        )
+        assert rows(db, query, schema=schema) == [("a", 100, 2), ("b", 300, 1)]
+
+    def test_a_quoted_name_is_a_name(self) -> None:
+        sql = compile_one('from orders group by status ("sum_amount")')
+        assert "SUM(" not in sql
+
+    def test_a_subquery_may_read_the_column_from_the_query_around_it(self) -> None:
+        """`total_items` could be a column of the outer query's table; what
+        the subquery reads itself does not decide it."""
+        schema = {
+            "tables": {
+                "users": {"columns": ["id", "sum_amount"]},
+                "orders": {"columns": ["id", "user_id", "amount"]},
+            }
+        }
+        sql = compile_one(
+            "from users select id, (from orders where orders.user_id = users.id "
+            "select sum_amount limit 1) as t",
+            schema=schema,
+        )
+        assert "SUM(" not in sql
 
     @pytest.mark.parametrize("schema", [None, SHORTHAND_SCHEMA])
     @pytest.mark.parametrize(

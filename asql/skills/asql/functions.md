@@ -50,11 +50,11 @@ Inside `group by keys ( ... )`, or in `select` for a total over all rows.
 
 | Function | Also written | What it does | Example |
 |---|---|---|---|
-| `sum` | `total`, `sum x`, `sum_x` | Sum of a column; also written `sum amount` or `sum_amount`. | `from orders group by region (sum(amount) as amount)` |
-| `avg` | `average`, `avg x`, `avg_x` | Average of a column; also written `avg amount` or `avg_amount`. | `from orders group by region (avg(amount) as amount)` |
-| `count` | `count x`, `count_x` | Number of rows with a value (`#` counts every row); also written `count amount` or `count_amount`. | `from orders group by region (count(amount) as amount)` |
-| `min` | `minimum`, `min x`, `min_x` | Smallest value of a column; also written `min amount` or `min_amount`. With several arguments, `min(a, b)`, the smallest of them in each row, nulls ignored. | `from orders group by region (min(amount) as amount)` |
-| `max` | `maximum`, `max x`, `max_x` | Largest value of a column; also written `max amount` or `max_amount`. With several arguments, `max(a, b)`, the largest of them in each row, nulls ignored. | `from orders group by region (max(amount) as amount)` |
+| `sum` | `total`, `sum x`, `sum_x` | Sum of a column; also written `sum amount`, and `sum_amount` in a `group by`. | `from orders group by region (sum(amount) as amount)` |
+| `avg` | `average`, `avg x`, `avg_x` | Average of a column; also written `avg amount`, and `avg_amount` in a `group by`. | `from orders group by region (avg(amount) as amount)` |
+| `count` | `count x`, `count_x` | Number of rows with a value (`#` counts every row); also written `count amount`, and `count_amount` in a `group by`. | `from orders group by region (count(amount) as amount)` |
+| `min` | `minimum`, `min x`, `min_x` | Smallest value of a column; also written `min amount`, and `min_amount` in a `group by`. With several arguments, `min(a, b)`, the smallest of them in each row, nulls ignored. | `from orders group by region (min(amount) as amount)` |
+| `max` | `maximum`, `max x`, `max_x` | Largest value of a column; also written `max amount`, and `max_amount` in a `group by`. With several arguments, `max(a, b)`, the largest of them in each row, nulls ignored. | `from orders group by region (max(amount) as amount)` |
 | `uniq` | `uniq x`, `uniq_x` | Number of distinct values: `count(distinct col)`. | `from orders group by region (uniq(customer_id) as customers)` |
 | `last` |  | `last(value order by x)`: the value on the last row by that ordering (`first(value order by x)` for the first). | `from orders group by customer_id (last(status order by created_at) as latest_status)` |
 | `arg_max` | `argmax` | `arg_max(value, key)`: `value` on the row where `key` is largest. | `from orders group by customer_id (arg_max(status, created_at) as latest_status)` |

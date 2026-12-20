@@ -287,8 +287,8 @@ for _aggregate in _AGGREGATES:
         category="aggregate",
         args=[_aggregate.takes],
         returns=_aggregate.gives,
-        doc=f"{_aggregate.doc}; also written `{_written} amount` or "
-        f"`{_written}_amount`."
+        doc=f"{_aggregate.doc}; also written `{_written} amount`, and "
+        f"`{_written}_amount` in a `group by`."
         + (
             f" With several arguments, `{_written}(a, b)`, the "
             f"{'largest' if _aggregate.node is exp.Max else 'smallest'} of them "
