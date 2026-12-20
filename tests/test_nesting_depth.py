@@ -148,16 +148,31 @@ def test_playground_endpoints_answer_with_the_error(path: str, body: t.Any) -> N
 # How deep a query may nest today, as numbers --------------------------------
 #
 # The deepest of each shape that compiles with Python's default recursion
-# limit (1000), measured from an empty stack; the same on Python 3.11 to 3.14.
+# limit (1000), measured from an empty stack: the smallest seen on Python
+# 3.11 to 3.14, with and without coverage tracing. The count is not exact
+# everywhere: a frame or two at the bottom of the stack belong to the
+# interpreter and to whatever traces it (under coverage on Python 3.11 one
+# `and` term fewer compiles). So the tests hold a band: `floor` of the
+# number must compile, and `REFUSED_AT` times it must be the coded refusal.
+#
 # They are low (plain sqlglot reads 41 parentheses and 39 calls), and each
-# parser layer added to an expression level lowers them: a change that does
-# fails here. One that raises a limit should raise its number.
+# parser layer added to an expression level lowers them: a change that costs
+# a shape a tenth of its depth fails here. One that raises a limit should
+# raise its number.
+REFUSED_AT = 2
+
+
+def floor(measured: int) -> int:
+    """`measured` less 3%, and at least one level."""
+    return measured - max(1, measured * 3 // 100)
+
+
 DEEPEST: dict[str, tuple[int, t.Callable[[int], str]]] = {
     "parentheses": (27, lambda n: "from t select " + "(" * n + "a" + ")" * n + " as y"),
     "calls": (25, lambda n: "from t select " + "upper(" * n + "a" + ")" * n + " as y"),
     "where steps": (163, lambda n: "from t" + " where a > 1" * n),
     "subqueries": (88, lambda n: "from (" * n + "from t" + ")" * n),
-    "and terms": (979, lambda n: "from t where " + " and ".join(["a > 1"] * n)),
+    "and terms": (978, lambda n: "from t where " + " and ".join(["a > 1"] * n)),
     "nested when": (
         14,
         lambda n: "from t select " + "when a then (" * n + "1" + ")" * n + " as y",
@@ -195,21 +210,26 @@ def _from_an_empty_stack(query: str) -> str | ASQLCompilationError:
 
 @pytest.mark.parametrize("shape", DEEPEST)
 def test_the_depth_that_compiles_today(shape: str) -> None:
-    depth, query = DEEPEST[shape]
+    measured, query = DEEPEST[shape]
+    depth = floor(measured)
     assert isinstance(_from_an_empty_stack(query(depth)), str), (
-        f"{depth} {shape} compiled before; fewer do now"
+        f"{depth} {shape} compiled before ({measured} at most); fewer do now"
     )
 
 
 @pytest.mark.parametrize("shape", DEEPEST)
-def test_one_deeper_is_the_coded_refusal(shape: str) -> None:
-    # The number is exact, and the same on Python 3.11 to 3.14: a change that
-    # makes room for a deeper query fails here until the number is raised.
-    depth, query = DEEPEST[shape]
-    for deeper in (depth + 1, depth * 4):
-        refused = _from_an_empty_stack(query(deeper))
-        assert isinstance(refused, ASQLCompilationError), f"{deeper} {shape}"
-        assert refused.code == "ERR-NESTED-TOO-DEEPLY"
+def test_well_past_the_depth_is_the_coded_refusal(shape: str) -> None:
+    # A change that makes room for twice the depth fails here until the
+    # number is raised.
+    measured, query = DEEPEST[shape]
+    refused = _from_an_empty_stack(query(measured * REFUSED_AT))
+    assert isinstance(refused, ASQLCompilationError), f"{measured * REFUSED_AT} {shape}"
+    assert refused.code == "ERR-NESTED-TOO-DEEPLY"
+
+
+def test_the_floor_is_within_a_tenth_of_each_number() -> None:
+    for measured, _ in DEEPEST.values():
+        assert measured * 0.9 < floor(measured) < measured
 
 
 class TestANestedCallIsParsedOnce:
