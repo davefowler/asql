@@ -13,6 +13,7 @@ from sqlglot import exp
 
 from asql import expressions as own
 from asql.core import Plugin
+from asql.dialect.diagnostics import SQL_SAFE_FUNCTION
 from asql.dialect.generator import (
     EXTRACTION_SPELLINGS,
     extraction_sql,
@@ -119,14 +120,33 @@ def _subscript_sql(node: exp.Expr, generator: t.Any) -> str | None:
     """`a[1]` read from a database that counts from one is `a[0]`: sqlglot
     records the base it was written in (`source_offset`) and moves the index
     only under an operand it knows to be an array, so say it is a position."""
+    if node.args.get("safe"):
+        raise no_spelling(
+            "BigQuery's SAFE_OFFSET / SAFE_ORDINAL, a subscript that is NULL "
+            "past the end of the array",
+            "Keep this query in SQL, or test the length first: ASQL's `a[0]` "
+            "is BigQuery's `a[OFFSET(0)]`, which raises there.",
+            SQL_SAFE_FUNCTION,
+            node,
+        )
     base = node.args.get("source_offset")
     index = node.expressions[0] if len(node.expressions) == 1 else None
     if not base or node.args.get("offset") is not None:
         return None
-    # Below the base it is no element of an array (PostgreSQL's `j[0]` on
-    # JSON, which counts from zero): as written.
-    if not (isinstance(index, exp.Literal) and index.is_int and index.to_py() >= base):
+    if not (isinstance(index, exp.Literal) and index.is_int):
         return None
+    if index.to_py() < base:
+        # No element of an array that counts from `base`: NULL there, or
+        # PostgreSQL's first element of a JSON array. ASQL's `[0]` is the
+        # first element of an array, which is neither.
+        raise no_spelling(
+            f"the subscript [{index.name}] of a database whose arrays count "
+            f"from {base}",
+            "Keep this query in SQL. For an element of a JSON array write "
+            f"`j -> {index.name}`; for the first element of an array, "
+            f"`a[{base}]` in the SQL, which is ASQL's `a[0]`.",
+            node=node,
+        )
     positional = node.copy()
     positional.set("offset", base)
     return t.cast(str, generator.bracket_sql(positional))

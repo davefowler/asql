@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from sqlglot import exp
 
-from asql.dialect.staging import folded, read_by
 from asql.errors import ASQLCompilationError
+from asql.relations import read_by, same_name, sources
 from asql.stdlib.diagnostics.joins import STAR_COLUMN_NEEDS_TABLE
 
 
@@ -20,10 +20,7 @@ def _collect_joined_tables(expression: exp.Expr) -> list[exp.Identifier]:
         return refs
     # Only this SELECT's own FROM/JOINs: a closed pipeline stage (CTE) is a
     # table to the SELECT reading it, not its joined tables.
-    from_expr = expression.args.get("from_")
-    sources = [from_expr.this] if from_expr else []
-    sources += [join.this for join in expression.args.get("joins") or []]
-    for source in sources:
+    for source in sources(expression):
         table = source.this if isinstance(source, exp.Alias) else source
         # (`from t explode xs as x` hangs the UNNEST on the table.)
         if not isinstance(table, exp.Table) or table.args.get("joins"):
@@ -101,9 +98,7 @@ def _expand_select_star_with_qualification(select: exp.Select) -> None:
                 # `T.a` is a column of `t`: every target folds both alike.
                 table = column.args.get("table")
                 for ref in tables:
-                    if isinstance(table, exp.Identifier) and folded(table) == folded(
-                        ref
-                    ):
+                    if isinstance(table, exp.Identifier) and same_name(table, ref):
                         return ref
                 return None
 

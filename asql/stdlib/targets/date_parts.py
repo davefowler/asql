@@ -35,7 +35,6 @@ from asql.stdlib.diagnostics.targets import (
     TARGET_NO_TIME_ZONES,
 )
 from asql.stdlib.targets import written
-from asql.stdlib.targets.sqlglot_schema_adapter import to_sqlglot_schema
 
 if t.TYPE_CHECKING:
     from asql.core import Context
@@ -91,7 +90,7 @@ def types_on_copy(
     typed = stmt.copy()
     for node in nodes:
         del node.meta[_TYPED_ID]
-    sg_schema = to_sqlglot_schema(schema, dialect=dialect)
+    sg_schema = schema.mapping(dialect) if schema else None
     # Unresolvable columns stay UNKNOWN.
     with contextlib.suppress(OptimizeError):
         qualify_columns(typed, schema=sg_schema or {}, expand_stars=True)
@@ -101,7 +100,8 @@ def types_on_copy(
         for node in typed.walk()
         if _TYPED_ID in node.meta
     }
-    return [found[i] for i in range(len(nodes))]
+    # A node qualifying replaced (a column of an UNPIVOT) has no type here.
+    return [found.get(i) for i in range(len(nodes))]
 
 
 def _is_relative_date(node: exp.Expr) -> bool:

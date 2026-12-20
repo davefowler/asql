@@ -4731,24 +4731,24 @@
    "from t\nselect * EXCEPT (a, c), a + 1 AS c stash as _alias0_0\n\nfrom _alias0_0\nselect *, c AS z stash as _alias0_1\n\nfrom _alias0_1"
   ]
  },
- "arg_min_outside_group": {
+ "arg_min_before_over": {
   "duckdb": [
-   "SELECT customer_id, FIRST_VALUE(id) OVER (ORDER BY d ASC) AS first, FIRST_VALUE(id) OVER (ORDER BY d DESC) AS last FROM orders"
+   "SELECT customer_id, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d ASC) AS first, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d DESC) AS last FROM orders"
   ],
   "postgres": [
-   "SELECT customer_id, FIRST_VALUE(id) OVER (ORDER BY d ASC) AS first, FIRST_VALUE(id) OVER (ORDER BY d DESC NULLS LAST) AS last FROM orders"
+   "SELECT customer_id, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d ASC) AS first, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d DESC NULLS LAST) AS last FROM orders"
   ],
   "snowflake": [
-   "SELECT customer_id, FIRST_VALUE(id) OVER (ORDER BY d ASC) AS first, FIRST_VALUE(id) OVER (ORDER BY d DESC NULLS LAST) AS last FROM orders"
+   "SELECT customer_id, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d ASC) AS first, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d DESC NULLS LAST) AS last FROM orders"
   ],
   "bigquery": [
-   "SELECT customer_id, FIRST_VALUE(id) OVER (ORDER BY d IS NULL, d ASC) AS first, FIRST_VALUE(id) OVER (ORDER BY d DESC) AS last FROM orders"
+   "SELECT customer_id, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d IS NULL, d ASC) AS first, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d DESC) AS last FROM orders"
   ],
   "mysql": [
-   "SELECT customer_id, FIRST_VALUE(id) OVER (ORDER BY CASE WHEN d IS NULL THEN 1 ELSE 0 END, d ASC) AS first, FIRST_VALUE(id) OVER (ORDER BY d DESC) AS last FROM orders"
+   "SELECT customer_id, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY CASE WHEN d IS NULL THEN 1 ELSE 0 END, d ASC) AS first, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d DESC) AS last FROM orders"
   ],
   "asql<-duckdb": [
-   "from orders\nselect customer_id, FIRST_VALUE(id) OVER (ORDER BY d nulls last) AS first, FIRST_VALUE(id) OVER (ORDER BY -d) AS last"
+   "from orders\nselect customer_id, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d nulls last) AS first, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY -d) AS last"
   ]
  },
  "sql_replace_twice_reading": {

@@ -1,61 +1,32 @@
-"""Compiler transforms for ASQL column operators (except/rename/replace).
+"""Column operators (`except`, `rename`, `replace`) for the target.
 
-These operators parse into BigQuery/Snowflake-style star modifiers like:
-    SELECT * EXCEPT(col), expr AS col
-
-Some dialects do not support this syntax. When a schema is provided, we can
-expand `*` into an explicit column list instead.
+They parse into star modifiers (`SELECT * EXCLUDE (col), expr AS col`). A
+target that has them takes them as they are. For one that has not, each
+such `*` is written as the columns it returns: with a schema by sqlglot's
+own star expansion (`qualify_columns`), without one from the stage or
+subquery it reads, where that names its columns (`Relations.expand_stars`).
 """
 
 from __future__ import annotations
 
 from sqlglot import exp
-from sqlglot.dialects.dialect import Dialect
 from sqlglot.optimizer.qualify_columns import qualify_columns
 
 from asql.core.settings import CompileSettings
-from asql.dialect import staging
-from asql.dialect.staging import read_by
-from asql.dialect_features import supports_column_exclude
+from asql.core.targets import has
 from asql.errors import ASQLDialectError
+from asql.relations import STAR_MODIFIERS, Relations, name_key, read_by, sources
 from asql.stdlib.diagnostics.targets import TARGET_STAR_NEEDS_SCHEMA
-from asql.stdlib.targets.sqlglot_schema_adapter import to_sqlglot_schema
 
 COLUMN_OPERATORS_REQUIRE = "Column operators ('except', 'rename', 'replace') require"
 
 
-def _one_exclusion_per_column(stmt: exp.Expr, dialect: str) -> None:
-    """Keep one entry of a star's EXCLUDE per column, as `dialect` names
-    columns: the parser kept `"A"` and `a` apart, which are one column on
-    DuckDB (which ignores case, quoted or not) and on Snowflake (which
-    raises an unquoted name), and two on PostgreSQL. A list naming one
-    column twice is an error on the targets that have EXCLUDE."""
-    try:
-        normalize = Dialect.get_or_raise(dialect).normalize_identifier
-    except ValueError:
-        return  # a target sqlglot does not know: its names are not ours to fold
-
-    def key(column: exp.Expr) -> tuple[str, str]:
-        if not isinstance(column, exp.Column):
-            return ("", column.sql())
-        table = column.args.get("table")
-        return (
-            normalize(table.copy()).name if isinstance(table, exp.Identifier) else "",
-            normalize(column.this.copy()).name,
-        )
-
-    for star in stmt.find_all(exp.Star):
-        excluded = star.args.get("except_")
-        if not excluded:
-            continue
-        seen: set[tuple[str, str]] = set()
-        kept = []
-        for column in excluded:
-            if key(column) not in seen:
-                seen.add(key(column))
-                kept.append(column)
-        if len(kept) < len(excluded):
-            star.set("except_", kept)
+def _modified(stmt: exp.Expr) -> list[exp.Star]:
+    return [
+        star
+        for star in stmt.find_all(exp.Star)
+        if any(star.args.get(modifier) for modifier in STAR_MODIFIERS)
+    ]
 
 
 def transform_column_operators_for_dialect(
@@ -63,47 +34,86 @@ def transform_column_operators_for_dialect(
     dialect: str | None,
     settings: CompileSettings,
 ) -> exp.Expr:
-    """Rewrite star column operators into explicit columns for unsupported dialects.
-
-    This uses SQLGlot's schema-aware star expansion (`qualify_columns(..., expand_stars=True)`),
-    which already understands `Star(except_=...)`.
-    """
-    if dialect:
-        _one_exclusion_per_column(stmt, dialect)
-    if not dialect or supports_column_exclude(dialect):
-        return stmt
-    modified = any(
-        star.args.get(modifier)
-        for star in stmt.find_all(exp.Star)
-        for modifier in ("except_", "rename", "replace")
-    )
-    if not modified:
+    """One EXCLUDE entry per column, as `dialect` names columns (a list
+    naming one twice is an error where there is EXCLUDE); and for a dialect
+    without star modifiers, the columns of each modified `*` listed."""
+    stars = _modified(stmt) if dialect else []
+    for star in stars:
+        kept = {
+            (
+                name_key(each.args.get("table") or "", dialect, "table"),
+                name_key(each, dialect),
+            ): each
+            for each in reversed(star.args.get("except_") or [])
+        }
+        if len(kept) < len(star.args.get("except_") or []):
+            star.set("except_", list(reversed(kept.values())))
+    if not stars or has(dialect, "star_exclude"):
         return stmt
 
     schema = settings.schema
-    if not schema and _list_known_columns(stmt, dialect):
-        return stmt
-    if not schema:
-        raise ASQLDialectError.from_code(
-            TARGET_STAR_NEEDS_SCHEMA, target=dialect, what=COLUMN_OPERATORS_REQUIRE
+    if schema and schema.tables:
+        _spell_as_the_columns(stars, Relations(stmt, dialect, schema))
+        stmt = qualify_columns(
+            stmt,
+            schema=schema.mapping(dialect),
+            expand_alias_refs=False,
+            expand_stars=True,
+            allow_partial_qualification=True,
+            dialect=dialect,
         )
-
-    sqlglot_schema = to_sqlglot_schema(schema, dialect=dialect)
-    if not sqlglot_schema:
+        _quote_tables_as_written(stmt)
+    # What the statement itself says: a stage or a subquery that names its
+    # columns (with a schema, one sqlglot did not find: `Big` read as `big`).
+    relations = Relations(stmt, dialect, schema)
+    for select in stmt.find_all(exp.Select):
+        relations.expand_stars(select)
+    left = _modified(stmt)
+    if schema or not left:
         return stmt
-
-    # NOTE: qualify_columns also performs column qualification; we allow partial qualification
-    # to reduce the amount of rewriting. We only rely on the star expansion behavior here.
-    expanded = qualify_columns(
-        stmt,
-        schema=sqlglot_schema,
-        expand_alias_refs=False,
-        expand_stars=True,
-        allow_partial_qualification=True,
-        dialect=dialect,
+    raise ASQLDialectError.from_code(
+        TARGET_STAR_NEEDS_SCHEMA, target=dialect, what=COLUMN_OPERATORS_REQUIRE
     )
-    _quote_tables_as_written(expanded)
-    return expanded
+
+
+def _spell_as_the_columns(stars: list[exp.Star], relations: Relations) -> None:
+    """Spell each column a star's modifier names as the star's source has
+    it: sqlglot's star expansion matches the two as text, and `AMT` is the
+    column `amt` wherever the target reads them as one name. A table's
+    columns are spelled as sqlglot's schema has them (as the target reads
+    the schema's names), a stage's or a subquery's as it wrote them."""
+    for star in stars:
+        projection = star.parent if isinstance(star.parent, exp.Column) else star
+        select = projection.parent
+        if not isinstance(select, exp.Select):
+            continue
+        spelled: dict[str, str] = {}
+        table = projection.args.get("table")
+        for source in relations.star_sources(select, table) or []:
+            known = relations.table(source)
+            if known is not None:
+                keys = [relations.key(column.name) for column in known.columns.values()]
+                found = dict(zip(keys, keys, strict=True))
+            else:
+                found = {
+                    relations.key(name): name.name
+                    for name in relations.columns(source) or []
+                }
+            spelled = {**found, **spelled}
+        named = [
+            *(star.args.get("except_") or []),
+            *(each.this for each in star.args.get("rename") or []),
+        ]
+        for name in [each.this for each in named] + [
+            each.args.get("alias") for each in star.args.get("replace") or []
+        ]:
+            spelling = (
+                spelled.get(relations.key(name))
+                if isinstance(name, exp.Identifier)
+                else None
+            )
+            if spelling is not None and spelling != name.name:
+                name.set("this", spelling)
 
 
 def _quote_tables_as_written(stmt: exp.Expr) -> None:
@@ -111,17 +121,12 @@ def _quote_tables_as_written(stmt: exp.Expr) -> None:
     string; where the query wrote that name quoted (`FROM t AS "Foo"`),
     the column says it quoted too, or it names another table."""
     for select in stmt.find_all(exp.Select):
-        quoted: dict[str, exp.Identifier] = {}
-        sources = [select.args.get("from_"), *(select.args.get("joins") or [])]
-        for source in sources:
-            if source is None:
-                continue
-            name = read_by(source.this)
-            if name is not None and name.quoted:
-                quoted[name.name] = name
-        if not quoted:
-            continue
-        for column in select.expressions:
+        quoted = {
+            name.name: name
+            for name in map(read_by, sources(select))
+            if name is not None and name.quoted
+        }
+        for column in select.expressions if quoted else ():
             for part in column.find_all(exp.Column):
                 table = part.args.get("table")
                 if (
@@ -130,63 +135,3 @@ def _quote_tables_as_written(stmt: exp.Expr) -> None:
                     and table.name in quoted
                 ):
                     part.set("table", quoted[table.name].copy())
-
-
-def _list_known_columns(stmt: exp.Expr, dialect: str) -> bool:
-    """Write each `* EXCLUDE (...)` of `stmt` as the columns it returns,
-    when it reads a stage or a subquery whose columns the statement names
-    (`WITH s AS (SELECT x, y, _o ...) SELECT * EXCLUDE (_o) FROM s`). All
-    or nothing: False, and `stmt` as it was, when one cannot be.
-
-    The columns are named as the stage wrote them, quoted where it quoted
-    them, and the ones left out are the ones `dialect` reads the
-    exclusion as naming (`foo` is `Foo` there, and not `"Foo"`)."""
-    try:
-        normalize = Dialect.get_or_raise(dialect).normalize_identifier
-    except ValueError:
-        return False
-
-    def key(name: exp.Identifier) -> str:
-        return str(normalize(name.copy()).name)
-
-    listed: list[tuple[exp.Select, exp.Expr, list[exp.Expr]]] = []
-    for star in stmt.find_all(exp.Star):
-        if not any(star.args.get(each) for each in ("except_", "rename", "replace")):
-            continue
-        if star.args.get("rename") or star.args.get("replace"):
-            return False
-        projection = star.parent if isinstance(star.parent, exp.Column) else star
-        select = projection.parent
-        if not isinstance(select, exp.Select) or projection not in select.expressions:
-            return False
-        table = projection.args.get("table")
-        relation = staging.relation_of(select, table.name if table else None)
-        names = (
-            staging.relation_identifiers(select, relation, key=key)
-            if relation is not None
-            else None
-        )
-        if names is None or len({key(name) for name in names}) != len(names):
-            return False
-        left_out = {
-            key(each.this)
-            for each in star.args["except_"]
-            if isinstance(each.this, exp.Identifier)
-        }
-        listed.append(
-            (
-                select,
-                projection,
-                [
-                    exp.Column(this=name, table=table.copy() if table else None)
-                    for name in names
-                    if key(name) not in left_out
-                ],
-            )
-        )
-    for select, star_projection, columns in listed:
-        expressions: list[exp.Expr] = []
-        for each in select.expressions:
-            expressions.extend(columns if each is star_projection else [each])
-        select.set("expressions", expressions)
-    return bool(listed)

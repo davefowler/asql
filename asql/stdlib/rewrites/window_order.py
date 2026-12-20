@@ -13,6 +13,7 @@ from sqlglot import exp
 from asql.core.provenance import origin_of
 from asql.dialect import staging
 from asql.errors import ASQLCompilationError
+from asql.relations import name_key, same_name
 from asql.stdlib.diagnostics.windows import (
     KEEPING,
     NEEDS_AN_ORDER_BY,
@@ -139,23 +140,25 @@ def _order_by_outside(inner: exp.Select, order: exp.Order) -> str:
     written = bare.sql(dialect="asql", normalize_functions="lower")[len("ORDER BY ") :]
     remedy = ORDER_BY_REPEATED if staging.uses_its_order(inner) else ORDER_BY_MOVED
     names = staging.output_names(inner)
-    have = {name.lower() for name in names} if names is not None else None
+    have = {name_key(name) for name in names} if names is not None else None
     # A column of the query's that is not the key has the key's name.
     taken = {
-        each.alias_or_name.lower()
+        name_key(each.alias_or_name)
         for each in inner.expressions
         if not each.is_star
         and not (
             isinstance(each.unalias(), exp.Column)
-            and each.unalias().name.lower() == each.alias_or_name.lower()
+            and same_name(each.unalias(), each.alias_or_name)
         )
     }
     keys = sorted({column.name for column in order.find_all(exp.Column)})
-    renamed = [f"`{name}`" for name in keys if name.lower() in taken]
+    renamed = [f"`{name}`" for name in keys if name_key(name) in taken]
     missing = [
         f"`{name}`"
         for name in keys
-        if name.lower() not in taken and have is not None and name.lower() not in have
+        if name_key(name) not in taken
+        and have is not None
+        and name_key(name) not in have
     ]
     said = remedy.format(key=written)
     if missing:

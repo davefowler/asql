@@ -335,8 +335,9 @@ def test_a_long_line_is_cut_around_the_token() -> None:
 @pytest.mark.parametrize("name", ["prom", "firm", "fromm", "form"])
 def test_a_name_near_from_is_the_name_it_was(name: str) -> None:
     """`form users` is a misspelt `from users`. `form` alone is a column:
-    `from` written in its place is no query."""
-    assert asql.transpile(name) == [name]
+    `from` written in its place is no query, and neither is a column."""
+    with pytest.raises(ASQLError, match="ERR-NOT-A-QUERY"):
+        asql.transpile(name)
     error = _error(f"{name} users")
     assert (error.code, _column(error)) == ("ERR-UNKNOWN-STEP", (1, 1))
 

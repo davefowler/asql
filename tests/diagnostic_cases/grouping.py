@@ -8,6 +8,9 @@ CASES: dict[str, dict[str, object]] = {
     "ERR-SPINE-UNITS-DO-NOT-NEST": {
         "sql": "from orders spine by month(created_at), week(created_at) (# as n)",
     },
+    "ERR-SPINE-UNIT": {
+        "sql": "from orders group by spine(minute(created_at)) (# as n)",
+    },
     "ERR-SPINE-WITH-ROLLUP": {
         "sql": "select spine(month(created_at)) as m, region, count(*) as n "
         "from orders group by spine(month(created_at)), rollup (region)",
@@ -23,5 +26,9 @@ CASES: dict[str, dict[str, object]] = {
     },
     "ERR-PIVOT-GROUP-WITH-AGGREGATES": {
         "sql": _PIVOT + "group by region (# as n)",
+    },
+    "ERR-SHORTHAND-OUTSIDE-GROUP": {
+        "sql": "from orders select sum_amount",
+        "schema": {"tables": {"orders": {"columns": ["id", "amount"]}}},
     },
 }

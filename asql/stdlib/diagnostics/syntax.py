@@ -33,10 +33,13 @@ from asql.dialect.diagnostics import (
     MISSING_NAME as MISSING_NAME,
     MISSING_NUMBER as MISSING_NUMBER,
     MISSING_OPEN_PAREN as MISSING_OPEN_PAREN,
+    NOT_A_QUERY as NOT_A_QUERY,
+    NOT_IMPLEMENTED as NOT_IMPLEMENTED,
     ORDER_NOT_KEPT as ORDER_NOT_KEPT,
     SCHEMA_SET_INLINE as SCHEMA_SET_INLINE,
     SETTING_NOT_INLINE as SETTING_NOT_INLINE,
     SETTING_VALUE as SETTING_VALUE,
+    STASH_NAME_TAKEN as STASH_NAME_TAKEN,
     STEP_AFTER_BARE_GROUP as STEP_AFTER_BARE_GROUP,
     STEP_AFTER_LIMIT as STEP_AFTER_LIMIT,
     STEP_WORD_OR_COLUMN as STEP_WORD_OR_COLUMN,
@@ -199,6 +202,67 @@ PER_OPERATION = plugin.diagnostic(
         "`per <columns>` names the groups and must be followed by what "
         "happens inside each one: `first by` / `last by` keep a single row, "
         "`number by`, `rank by` and `dense rank by` add a column."
+    ),
+)
+
+COMPARISON_CHAIN = plugin.diagnostic(
+    "ERR-COMPARISON-CHAIN",
+    title="A comparison whose operand is a comparison",
+    message="`{written}` compares the result of a comparison{reading}",
+    fix="{remedy}",
+    doc=(
+        "`1 < x < 10` is `(1 < x) < 10` in SQL: a boolean compared with 10, "
+        "which some databases refuse and others answer. `a > 1 & b > 1` is "
+        "the same shape, because `&` inside an expression is the bitwise "
+        "operator and binds tighter than `>`: `a > (1 & b) > 1`. Conditions "
+        "are joined with `and`; a comparison that is meant as a value is "
+        "written in parentheses, `(a > 1) = flag`."
+    ),
+)
+
+GROUP_KEY_OR_CALL = plugin.diagnostic(
+    "ERR-GROUP-KEY-OR-CALL",
+    title="A name before a parenthesis that reads two ways",
+    message=(
+        "`{name} ({inside})` after `{after}` reads two ways: the key "
+        "`{name}` and an aggregate block, or a call to a function `{name}`; "
+        "neither `{name}` nor `{inner}` is a function ASQL knows"
+    ),
+    fix=(
+        "For a key and a block, name the aggregate: `{after} {name} "
+        "({inside} as total)`. For a call, name the key: `{after} "
+        "{name}({inside}) as key`."
+    ),
+    doc=(
+        "A parenthesis that ends `group by` is the aggregate block unless "
+        "the word before it is a function. A function of the database's own "
+        "is not known to ASQL, so `group by region (median_of(amount))` can "
+        "be the key `region` with the database's aggregate `median_of`, or "
+        "the database's function `region` called on `median_of(amount)`. "
+        "An alias decides: inside the parentheses it makes them a block, "
+        "after them a key."
+    ),
+)
+
+PICK_OUTSIDE_GROUP = plugin.diagnostic(
+    "ERR-PICK-OUTSIDE-GROUP",
+    title="arg_max / arg_min with no group and no `over`",
+    message=(
+        "`{call}` is outside an aggregate block and has no `over`: it is "
+        "one value for a group of rows, and the query does not say which rows"
+    ),
+    fix=(
+        "For one value a group, write it in an aggregate block: `group by "
+        "<key> ({call} as <name>)`. For that value on every row, say over "
+        "which rows: `{call} over (partition by <key>)`."
+    ),
+    doc=(
+        "`arg_max(x, k)` is `x` on the row where `k` is largest, among a "
+        "group of rows. In an aggregate block the group is the block's; "
+        "before `over (...)` it is the window's. A bare call in a `select` "
+        "was compiled as a window over every row, which returns the same "
+        "value on each: neither the one row an aggregate gives nor a value "
+        "per group."
     ),
 )
 

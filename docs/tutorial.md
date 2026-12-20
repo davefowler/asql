@@ -283,7 +283,7 @@ from products
 
 ```asql
 from sales
-  pivot sum_amount by status values ("pending", "shipped", "delivered")
+  pivot sum(amount) by status values ("pending", "shipped", "delivered")
   group by customer_id
 ```
 

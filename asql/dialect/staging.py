@@ -18,6 +18,7 @@ from asql.core.steps import Stage
 from asql.dialect import diagnostics as dx, language
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
+from asql.relations import name_key
 
 
 def unwrap_spine(key: exp.Expr) -> exp.Expr:
@@ -26,7 +27,10 @@ def unwrap_spine(key: exp.Expr) -> exp.Expr:
     if isinstance(key, Spine):
         return key.this
     if isinstance(key, exp.Alias) and isinstance(key.this, Spine):
-        return exp.Alias(this=key.this.this, alias=key.args["alias"])
+        # Copies: a node given to a second parent no longer answers to
+        # the first, and a pass that replaces it (the week start of
+        # `week(d) as w`) would leave the GROUP BY key as it was.
+        return exp.Alias(this=key.this.this.copy(), alias=key.args["alias"].copy())
     return key
 
 
@@ -236,18 +240,13 @@ def read_by_name(source: exp.Expr) -> exp.Identifier:
 
 
 def folded(name: exp.Expr | str) -> str:
-    """A name as it is the same on every target. Two unquoted names that
-    differ only in case are one column on every target (DuckDB ignores the
-    case, PostgreSQL lowers it, Snowflake raises it); a quoted name is the
-    same as another only where both are quoted the same. Whether a quoted
-    and an unquoted name are one column depends on the target: the compile
-    pass `column_operators` decides that with the target's normalisation."""
-    identifier = name.this if isinstance(name, exp.Column) else name
-    if isinstance(identifier, exp.Identifier):
-        text = identifier.this
-        return f'"{text}"' if identifier.quoted else text.lower()
-    text = identifier.name if isinstance(identifier, exp.Expr) else identifier
-    return str(text).lower()
+    """A name as it is the same on every target (`asql.relations.name_key`
+    with no target: the pipeline is lowered before one is known). Two
+    unquoted names that differ only in case are one column everywhere; a
+    quoted name is the same as another only where both are quoted the
+    same. Whether a quoted and an unquoted name are one column depends on
+    the target, which the compile passes decide."""
+    return name_key(name)
 
 
 def except_columns(columns: t.Iterable[exp.Expr]) -> list[exp.Column]:

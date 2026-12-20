@@ -317,7 +317,11 @@ def _fields(template: str) -> set[str]:
 # whether `infer_join_keys` would help depend on why the convention gave none.
 # A window without an order: where the `order by` goes depends on whether a
 # query in parentheses has one already.
+# A spelling that is not implemented has its own replacement; a comparison
+# chain is two conditions or a value in parentheses, by what was chained.
 _FIX_HAS_ITS_OWN_FIELDS = {
+    "ERR-NOT-IMPLEMENTED",
+    "ERR-COMPARISON-CHAIN",
     "ERR-JOIN-NO-RELATIONSHIP",
     "ERR-TARGET-NO-TRY-CAST",
     "ERR-ORDER-NOT-KEPT",

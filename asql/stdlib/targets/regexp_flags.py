@@ -18,13 +18,10 @@ from sqlglot import exp
 from asql.errors import ASQLDialectError
 from asql.stdlib.diagnostics.targets import TARGET_REGEXP_FLAGS
 
-# The targets whose REGEXP_REPLACE reads a fourth argument of text as flags.
-TAKE_FLAGS = ("duckdb", "postgres")
-
 
 def reject_regexp_flags(ast: exp.Expr, target: str) -> exp.Expr:
     """Refuse a `regexp_replace` with flags, for a `target` that is none of
-    `TAKE_FLAGS`; `ast` as it is otherwise."""
+    the targets with `regexp_flags`; `ast` as it is otherwise."""
     for call in ast.find_all(exp.RegexpReplace):
         flags = call.args.get("modifiers")
         if flags is not None:

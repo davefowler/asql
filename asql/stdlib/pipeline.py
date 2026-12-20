@@ -80,15 +80,18 @@ def limit(lowering: Lowering, query: exp.Query, written: Limited) -> exp.Query:
         if written.percent or written.ties
         else None
     )
-    limit_ = exp.Limit(
-        expression=written.count, offset=written.skip, limit_options=options
-    )
+    limit_ = exp.Limit(expression=written.count, limit_options=options)
+    skips = written.skip is not None
     if (
         query.args.get("limit")
         or lowering.built.paged_by_step
-        or (query.args.get("offset") and written.percent)
+        or (query.args.get("offset") and (written.percent or skips))
     ):
         query = lowering.close_stage(query)
+    if written.skip is not None:
+        # `limit 5, 10` is `limit 10 offset 5`. `LIMIT 5, 10` is MySQL's
+        # spelling, and no other database reads it.
+        query.offset(written.skip, copy=False)
     return query.limit(limit_, copy=False)
 
 
@@ -235,12 +238,22 @@ def stash(lowering: Lowering, query: exp.Query, written: Operands) -> exp.Query:
     # nothing else reads it by its name. (`from __tmp1 stash as s`, a
     # pipeline of its own, and `stash as __tmp1 stash as s` keep `__tmp1`
     # for whatever reads it.)
-    if (
+    own_stage = (
         passthrough is not None
         and AUTO_CTE_RE.fullmatch(passthrough) is not None
         and lowering.built.own_stage
         and lowering.built.stashed is None
-    ):
+    )
+    # The stage being named is not a second CTE of the name.
+    taken = {
+        cte.alias.lower()
+        for cte in (query.args["with_"].expressions if query.args.get("with_") else ())
+    } - ({passthrough.lower()} if own_stage and passthrough else set())
+    if alias.name.lower() in taken:
+        raise ASQLCompilationError.from_code(
+            dx.STASH_NAME_TAKEN, node=alias, name=alias.name
+        )
+    if own_stage:
         # `extend x as y stash as foo`: the extend already closed its stage
         # into __tmpN, so name that CTE instead of chaining `foo AS (SELECT *
         # FROM __tmpN)` behind it.
