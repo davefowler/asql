@@ -1,0 +1,28 @@
+id: weekly-shipments
+category: spine
+holdout: true
+canary: asql-eval-canary-cfc18267ed22
+tags: [spine, guaranteed-groups, dates, week]
+dataset: freight
+task: >
+  The number of shipments shipped in each week from the week of Monday 3 March 2025
+  to the week of Monday 31 March 2025. Weeks start on Monday. A week without shipments
+  must still have a row, with 0. Give the week as its Monday. Columns: week, shipments.
+requires: [\bspine\b]
+reference:
+  sql: |
+    SELECT CAST(w.week AS DATE) AS week, COUNT(s.id) AS shipments
+    FROM generate_series(DATE '2025-03-03', DATE '2025-03-31', INTERVAL 7 DAY) AS w(week)
+    LEFT JOIN shipments AS s
+      ON s.shipped_on >= w.week AND s.shipped_on < w.week + INTERVAL 7 DAY
+    GROUP BY w.week
+solution: |
+  from shipments
+    where shipped_on >= @2025-03-03 and shipped_on < @2025-04-07
+    spine by week_monday(shipped_on) as week_start (# as shipments)
+wrong:
+  mistake: a plain GROUP BY has no row for the week without shipments
+  sql: |
+    SELECT CAST(DATE_TRUNC('week', shipped_on) AS DATE) AS week, COUNT(*) AS shipments
+    FROM shipments
+    GROUP BY 1

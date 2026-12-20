@@ -1,4 +1,6 @@
 id: top-shipping-customers
+category: basics
+canary: asql-eval-canary-e51437ef50f8
 tags: [group-by, order-by, limit]
 task: >
   The 3 customers who were charged the most shipping in total on paid
@@ -20,3 +22,11 @@ solution: |
     group by customer_id (sum(shipping_cost) as shipping)
     order by -shipping
     limit 3
+wrong:
+  mistake: leaves out the status filter
+  sql: |
+    SELECT customer_id, SUM(shipping_cost) AS shipping
+    FROM orders
+    GROUP BY customer_id
+    ORDER BY shipping DESC
+    LIMIT 3

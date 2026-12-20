@@ -1,4 +1,6 @@
 id: all-emails
+category: basics
+canary: asql-eval-canary-ec0b3fdbd8b7
 tags: [set-operations, union]
 task: >
   Every email address that belongs to a customer or is subscribed to the
@@ -10,3 +12,7 @@ solution: |
   from customers select email
   union
   from newsletter select email
+wrong:
+  mistake: keeps the duplicates (UNION ALL)
+  sql: |
+    SELECT email FROM customers UNION ALL SELECT email FROM newsletter

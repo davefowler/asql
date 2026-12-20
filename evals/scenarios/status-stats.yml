@@ -1,4 +1,6 @@
 id: status-stats
+category: basics
+canary: asql-eval-canary-1d4492cba6fc
 tags: [group-by, aggregates]
 task: >
   For each order status: how many orders there are, their average shipping
@@ -16,3 +18,9 @@ solution: |
       avg(shipping_cost) as avg_shipping,
       max(shipping_cost) as max_shipping
     )
+wrong:
+  mistake: counts customers, not orders
+  sql: |
+    SELECT status, COUNT(DISTINCT customer_id), AVG(shipping_cost), MAX(shipping_cost)
+    FROM orders
+    GROUP BY status

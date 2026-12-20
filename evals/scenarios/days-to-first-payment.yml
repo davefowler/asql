@@ -1,0 +1,30 @@
+id: days-to-first-payment
+category: dates
+canary: asql-eval-canary-e6c54a76f667
+tags: [dates, date-difference, join, group-by]
+dataset: billing
+task: >
+  For each invoice with status paid: the number of days from the day it was issued
+  to the day of its first payment (0 when it was paid the same day). One row per
+  invoice, however many payments it has. Columns: invoice id, days to first payment.
+reference:
+  sql: |
+    SELECT i.id, MIN(p.paid_on) - i.issued_on AS days
+    FROM invoices AS i
+    JOIN payments AS p ON p.invoice_id = i.id
+    WHERE i.status = 'paid'
+    GROUP BY i.id, i.issued_on
+solution: |
+  from invoices
+    where status = 'paid'
+    & payments
+    group by invoices.id (
+      days_between(min(payments.paid_on), min(invoices.issued_on)) as days
+    )
+wrong:
+  mistake: one row per payment, so an invoice paid twice appears twice
+  sql: |
+    SELECT i.id, p.paid_on - i.issued_on AS days
+    FROM invoices AS i
+    JOIN payments AS p ON p.invoice_id = i.id
+    WHERE i.status = 'paid'

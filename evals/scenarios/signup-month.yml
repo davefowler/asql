@@ -1,4 +1,6 @@
 id: signup-month
+category: dates
+canary: asql-eval-canary-b11e8e87b1fe
 tags: [filter, dates, date-literal, date-truncation]
 task: >
   Customers who signed up on or after 1 February 2024, with the month they
@@ -14,3 +16,9 @@ solution: |
   from customers
     where signup_date >= @2024-02-01
     select name, month(signup_date) as signup_month
+wrong:
+  mistake: gives the month as text, not as its first day
+  sql: |
+    SELECT name, STRFTIME(signup_date, '%Y-%m') AS signup_month
+    FROM customers
+    WHERE signup_date >= DATE '2024-02-01'

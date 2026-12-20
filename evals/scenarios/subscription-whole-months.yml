@@ -1,0 +1,30 @@
+id: subscription-whole-months
+category: dates
+holdout: true
+canary: asql-eval-canary-3e141fd5cffe
+tags: [dates, date-difference, filter]
+dataset: billing
+task: >
+  For each subscription that has ended: the number of whole months it lasted. A
+  month is whole once the same day of the following month is reached: 25 January
+  to 25 April is 3 months, 25 January to 24 April is 2. Columns: subscription id,
+  whole months.
+reference:
+  sql: |
+    SELECT id,
+           (EXTRACT(year FROM ended_on) - EXTRACT(year FROM started_on)) * 12
+           + EXTRACT(month FROM ended_on) - EXTRACT(month FROM started_on)
+           - CASE WHEN EXTRACT(day FROM ended_on) < EXTRACT(day FROM started_on) THEN 1 ELSE 0 END
+           AS whole_months
+    FROM subscriptions
+    WHERE ended_on IS NOT NULL
+solution: |
+  from subscriptions
+    where ended_on is not null
+    select id, months_between(ended_on, started_on) as whole_months
+wrong:
+  mistake: DATE_DIFF counts the month boundaries crossed, not the whole months elapsed
+  sql: |
+    SELECT id, DATE_DIFF('month', started_on, ended_on) AS whole_months
+    FROM subscriptions
+    WHERE ended_on IS NOT NULL

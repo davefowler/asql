@@ -1,0 +1,47 @@
+id: cohort-activity-by-week-offset
+category: cohort
+holdout: true
+canary: asql-eval-canary-8018b8b325c3
+tags: [cohort, retention, week, date-difference, count-distinct]
+dataset: web
+task: >
+  A visitor's cohort is the week they were first seen in (weeks start on Monday).
+  For each cohort and each week in which any of its visitors viewed a page: how
+  many weeks after the cohort week that week is (0 for the cohort week itself) and
+  the number of the cohort's visitors who viewed a page in it. A visitor counts
+  once in a week. Give the cohort as the Monday of its week. Columns: cohort, weeks
+  after, active visitors.
+reference:
+  sql: |
+    SELECT CAST(DATE_TRUNC('week', v.first_seen_on) AS DATE) AS cohort,
+           DATE_DIFF(
+             'week',
+             CAST(DATE_TRUNC('week', v.first_seen_on) AS DATE),
+             CAST(DATE_TRUNC('week', p.viewed_at) AS DATE)
+           ) AS weeks_after,
+           COUNT(DISTINCT v.id) AS active
+    FROM visitors AS v
+    JOIN page_views AS p ON p.visitor_id = v.id
+    GROUP BY 1, 2
+solution: |
+  from page_views
+    & visitors
+    group by
+      week_monday(visitors.first_seen_on) as cohort,
+      weeks_between(
+        week_monday(page_views.viewed_at), week_monday(visitors.first_seen_on)
+      ) as weeks_after
+    (## visitors.id as active)
+wrong:
+  mistake: counts page views, not the visitors who made them
+  sql: |
+    SELECT CAST(DATE_TRUNC('week', v.first_seen_on) AS DATE) AS cohort,
+           DATE_DIFF(
+             'week',
+             CAST(DATE_TRUNC('week', v.first_seen_on) AS DATE),
+             CAST(DATE_TRUNC('week', p.viewed_at) AS DATE)
+           ) AS weeks_after,
+           COUNT(*) AS active
+    FROM visitors AS v
+    JOIN page_views AS p ON p.visitor_id = v.id
+    GROUP BY 1, 2

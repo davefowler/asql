@@ -1,0 +1,36 @@
+id: fix-ambiguous-referral-join
+category: fix-query
+canary: asql-eval-canary-1b0ca09c28ef
+tags: [diagnostic, fix-query, join, role-playing-join]
+dataset: billing
+task: >
+  The query in {given} is rejected with an error. Fix it so that it returns the
+  total bonus earned by each account that has referred others (the bonus goes to
+  the account that made the referral). Columns: account name, total bonus.
+given: |
+  from referrals
+    & accounts
+    group by accounts.name (sum(referrals.bonus) as bonus)
+given_sql: |
+  SELECT a.name, SUM(r.bonus) AS bonus
+  FROM referrals AS r
+  JOIN accounts AS a ON a.id = r.account_id
+  GROUP BY a.name
+expect_diagnostics: [ERR-JOIN-AMBIGUOUS-RELATIONSHIP]
+reference:
+  sql: |
+    SELECT a.name, SUM(r.bonus) AS bonus
+    FROM referrals AS r
+    JOIN accounts AS a ON a.id = r.referrer_id
+    GROUP BY a.name
+solution: |
+  from referrals
+    & accounts on referrer_id
+    group by accounts.name (sum(referrals.bonus) as bonus)
+wrong:
+  mistake: follows the other key, so the bonus lands on the account that was referred
+  sql: |
+    SELECT a.name, SUM(r.bonus) AS bonus
+    FROM referrals AS r
+    JOIN accounts AS a ON a.id = r.referred_id
+    GROUP BY a.name

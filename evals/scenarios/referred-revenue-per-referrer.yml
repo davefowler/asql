@@ -1,0 +1,43 @@
+id: referred-revenue-per-referrer
+category: multi-hop
+holdout: true
+canary: asql-eval-canary-4231d5b15fce
+tags: [multi-hop, role-playing-join, fanout, left-join]
+dataset: billing
+task: >
+  For each account that has referred others: how many accounts it referred, and
+  the total amount invoiced to the accounts it referred, leaving out void invoices
+  (0 when they were invoiced nothing). Columns: referrer name, referred accounts,
+  invoiced.
+reference:
+  sql: |
+    SELECT a.name, COUNT(*) AS referred_accounts, SUM(COALESCE(t.invoiced, 0)) AS invoiced
+    FROM referrals AS r
+    JOIN accounts AS a ON a.id = r.referrer_id
+    LEFT JOIN (
+      SELECT s.account_id, SUM(i.amount_due) AS invoiced
+      FROM subscriptions AS s
+      JOIN invoices AS i ON i.subscription_id = s.id
+      WHERE i.status <> 'void'
+      GROUP BY s.account_id
+    ) AS t ON t.account_id = r.referred_id
+    GROUP BY a.name
+solution: |
+  from referrals
+    & accounts as referrer on referrals.referrer_id = referrer.id
+    &? subscriptions on subscriptions.account_id = referrals.referred_id
+    &? invoices
+      on invoices.subscription_id = subscriptions.id and invoices.status != 'void'
+    group by referrer.name (
+      ## referrals.referred_id as referred_accounts,
+      sum(invoices.amount_due) ?? 0 as invoiced
+    )
+wrong:
+  mistake: counts the joined rows, so a referred account counts once per invoice
+  sql: |
+    SELECT a.name, COUNT(*) AS referred_accounts, COALESCE(SUM(i.amount_due), 0) AS invoiced
+    FROM referrals AS r
+    JOIN accounts AS a ON a.id = r.referrer_id
+    LEFT JOIN subscriptions AS s ON s.account_id = r.referred_id
+    LEFT JOIN invoices AS i ON i.subscription_id = s.id AND i.status <> 'void'
+    GROUP BY a.name

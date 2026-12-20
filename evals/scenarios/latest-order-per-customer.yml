@@ -1,4 +1,6 @@
 id: latest-order-per-customer
+category: latest-per-group
+canary: asql-eval-canary-2e8d36e88ba0
 tags: [per-first, deduplicate, window]
 task: >
   The most recent order of each customer who has ordered.
@@ -13,3 +15,9 @@ solution: |
   from orders
     per customer_id first by -order_date
     select customer_id, id, order_date
+wrong:
+  mistake: orders ascending, so it keeps the first order, not the latest
+  sql: |
+    SELECT customer_id, id, order_date
+    FROM orders
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date) = 1

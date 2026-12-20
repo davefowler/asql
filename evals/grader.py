@@ -1,18 +1,25 @@
 """Deterministic grading: compile the candidate, run it, compare the rows.
 
     grade(scenario, candidate_text) -> Grade
+    grade(scenario, candidate_text, language="sql") -> Grade
 
 The candidate ASQL is compiled to DuckDB with the dataset's schema, run on the
 seeded database, and its rows are compared with the rows of the scenario's
-reference query. Nothing here calls a model.
+reference query. A candidate in SQL (the `sql` arm) skips the compile and is
+run as written, on the same database, against the same reference rows.
+Nothing here calls a model.
 
 Outcomes:
 
-    correct          the rows match the reference
-    wrong_result     it ran, the rows differ (`detail` says how)
+    correct          the rows match the reference; or, for a task the tables
+                     cannot answer, no query was written and the agent said so
+    wrong_result     it ran, the rows differ (`detail` says how); or a query
+                     was written for a task the tables cannot answer
     compile_error    ASQL refused it (`code` is the diagnostic code, if any),
-                     or the compiler crashed on it (`compiler_bug` is set)
+                     or the compiler crashed on it (`compiler_bug` is set); in
+                     SQL, DuckDB refused to parse or bind it
     execution_error  it compiled, DuckDB refused the SQL or a limit was hit
+    declined         the agent said the task cannot be answered, and it can
     no_answer        there was no query to grade (the agent wrote no file)
     grader_error     the harness or the scenario failed, not the answer
 
@@ -34,10 +41,12 @@ import sqlglot.errors
 
 import asql
 from asql.errors import ASQLError
+from evals import sqlcheck
 
 if t.TYPE_CHECKING:
     import duckdb
 
+    from evals.arms import Language
     from evals.dataset import Dataset
     from evals.scenarios import Compare, Scenario
 
@@ -46,6 +55,7 @@ Outcome = t.Literal[
     "wrong_result",
     "compile_error",
     "execution_error",
+    "declined",
     "no_answer",
     "grader_error",
 ]
@@ -203,15 +213,40 @@ def grade(
     candidate: str | None,
     connection: duckdb.DuckDBPyConnection | None = None,
     limits: Limits | None = None,
+    *,
+    language: Language = "asql",
+    declined: bool = False,
 ) -> Grade:
-    """Grade one candidate ASQL query for a scenario."""
-    if candidate is None or not candidate.strip():
+    """Grade one candidate query for a scenario.
+
+    `declined` says the agent left word that the task cannot be answered. A
+    query, when there is one, is what gets graded: the word beside it changes
+    nothing.
+    """
+    written = candidate is not None and bool(candidate.strip())
+    if not scenario.answerable:
+        if written:
+            return Grade(
+                "wrong_result",
+                detail="a query was written, and the tables cannot answer the "
+                f"task: {scenario.missing}",
+            )
+        if declined:
+            return Grade("correct")
+        return Grade("no_answer", detail="nothing was written")
+    if not written:
+        if declined:
+            return Grade(
+                "declined",
+                detail="the agent said the task cannot be answered; it can",
+            )
         return Grade("no_answer", detail="no query was written")
+    assert candidate is not None
     if connection is not None:
-        return _grade(scenario, candidate, connection, limits)
+        return _grade(scenario, candidate, connection, limits, language)
     connection = scenario.dataset.connect()
     try:
-        return _grade(scenario, candidate, connection, limits)
+        return _grade(scenario, candidate, connection, limits, language)
     finally:
         connection.close()
 
@@ -221,11 +256,14 @@ def _grade(
     candidate: str,
     connection: duckdb.DuckDBPyConnection,
     limits: Limits | None,
+    language: Language,
 ) -> Grade:
     import duckdb
 
-    used = uses_required(scenario, candidate)
     expected = reference_result(scenario, connection)
+    if language == "sql":
+        return _grade_sql(scenario, candidate, connection, limits, expected)
+    used = uses_required(scenario, candidate)
     try:
         compiled = compile_asql(candidate, scenario.dataset)
     except COMPILE_ERRORS as error:
@@ -259,6 +297,76 @@ def _grade(
             "wrong_result", detail=difference, warnings=warnings, used_feature=used
         )
     return Grade("correct", warnings=warnings, used_feature=used)
+
+
+def _grade_sql(
+    scenario: Scenario,
+    candidate: str,
+    connection: duckdb.DuckDBPyConnection,
+    limits: Limits | None,
+    expected: Result,
+) -> Grade:
+    """A candidate in DuckDB SQL: one query, run as written.
+
+    `requires` describes ASQL features, so `used_feature` stays None.
+    """
+    import duckdb
+
+    try:
+        query = sqlcheck.single_query(candidate)
+    except sqlcheck.SqlRefused as error:
+        return Grade("compile_error", detail=_clip(str(error)))
+    try:
+        actual = run_sql(connection, [query], limits)
+    except duckdb.Error as error:
+        # What the checker shows without rows is the SQL arm's compile error.
+        outcome: Outcome = (
+            "compile_error" if sqlcheck.is_static(error) else "execution_error"
+        )
+        return Grade(outcome, detail=_clip(str(error)))
+    except LimitExceeded as error:
+        return Grade("execution_error", detail=_clip(str(error)))
+    difference = compare(expected, actual, scenario.compare)
+    if difference:
+        return Grade("wrong_result", detail=difference)
+    return Grade("correct")
+
+
+def wrong_query_problem(scenario: Scenario) -> str | None:
+    """Why the scenario's `wrong` query does not do its job; None when it does.
+
+    The known-wrong query is the common mistake. It has to run, and on the
+    seed data it has to return rows the reference does not: a scenario where
+    the mistake and the right answer agree cannot tell them apart.
+    """
+    language: Language = "sql" if scenario.wrong_sql is not None else "asql"
+    text = scenario.wrong_sql or scenario.wrong_asql
+    assert text is not None
+    connection = scenario.dataset.connect()
+    try:
+        if not scenario.answerable:
+            # There is nothing to compare with: the stand-in query must run.
+            try:
+                statements: t.Sequence[str] = (
+                    [sqlcheck.single_query(text)]
+                    if language == "sql"
+                    else compile_asql(text, scenario.dataset).sql
+                )
+                run_sql(connection, statements)
+            except Exception as error:  # noqa: BLE001 - any failure is the answer
+                return f"the wrong query does not run: {error}"
+            return None
+        result = _grade(scenario, text, connection, None, language)
+    finally:
+        connection.close()
+    if result.outcome == "correct":
+        return (
+            "the wrong query returns the reference's rows on the seed data: "
+            "change the data until the mistake shows"
+        )
+    if result.outcome != "wrong_result":
+        return f"the wrong query does not run ({result.outcome}): {result.detail}"
+    return None
 
 
 def compare(expected: Result, actual: Result, how: Compare) -> str:

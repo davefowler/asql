@@ -1,0 +1,14 @@
+id: payments-by-card-brand
+category: cannot-answer
+canary: asql-eval-canary-01d1a15206a6
+tags: [cannot-answer, missing-column]
+dataset: billing
+task: >
+  The total amount paid with each card brand (Visa, Mastercard and so on). Columns:
+  card brand, amount paid.
+expect: cannot-answer
+missing: payments.method says bank or card; no column holds the card brand
+wrong:
+  mistake: groups by the payment method and calls it the brand
+  sql: |
+    SELECT method, SUM(amount) AS paid FROM payments GROUP BY method

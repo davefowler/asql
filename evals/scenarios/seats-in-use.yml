@@ -1,0 +1,20 @@
+id: seats-in-use
+category: cannot-answer
+canary: asql-eval-canary-6fb7697d4538
+tags: [cannot-answer, missing-column]
+dataset: billing
+task: >
+  For each account with an active subscription: the number of seats it has bought
+  and the number of those seats that are in use (assigned to a person who has logged
+  in). Columns: account name, seats bought, seats in use.
+expect: cannot-answer
+missing: subscriptions.seats is the number bought; nothing records who a seat is
+  assigned to or any login
+wrong:
+  mistake: reports the seats bought a second time as the seats in use
+  sql: |
+    SELECT a.name, SUM(s.seats) AS bought, SUM(s.seats) AS in_use
+    FROM accounts AS a
+    JOIN subscriptions AS s ON s.account_id = a.id
+    WHERE s.ended_on IS NULL
+    GROUP BY a.name

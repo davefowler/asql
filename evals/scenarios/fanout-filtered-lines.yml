@@ -1,7 +1,9 @@
 id: fanout-filtered-lines
+category: fanout
+canary: asql-eval-canary-80ab93a1e06b
 tags: [fanout, diagnostic, fix-query, subquery]
 task: >
-  The query in given.asql is rejected by the compiler. Write a query that
+  The query in {given} is rejected with an error. Write a query that
   answers what it was meant to: for each customer, the total shipping cost
   of their orders that have at least one line with a quantity above 2. An
   order counts once however many such lines it has.
@@ -11,6 +13,12 @@ given: |
     & order_items
     where order_items.quantity > 2
     group by orders.customer_id (sum(orders.shipping_cost) as shipping)
+given_sql: |
+  SELECT orders.customer_id, SUM(orders.shipping_cost) AS shipping
+  FROM orders
+  JOIN order_items ON order_items.order_id = orders.id
+  WHERE order_items.quantity > 2
+  GROUP BY orders.customer
 expect_diagnostics: [ERR-FANOUT-UNPROTECTED]
 reference:
   sql: |
@@ -22,3 +30,11 @@ solution: |
   from orders
     where id in (from order_items where quantity > 2 select order_id)
     group by customer_id (sum(shipping_cost) as shipping)
+wrong:
+  mistake: joins the lines, so an order with two matching lines has its shipping counted twice
+  sql: |
+    SELECT o.customer_id, SUM(o.shipping_cost) AS shipping
+    FROM orders AS o
+    JOIN order_items AS i ON i.order_id = o.id
+    WHERE i.quantity > 2
+    GROUP BY o.customer_id

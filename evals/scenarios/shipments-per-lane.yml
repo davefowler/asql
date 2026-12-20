@@ -1,0 +1,32 @@
+id: shipments-per-lane
+category: multi-hop
+canary: asql-eval-canary-9c20034f1ad8
+tags: [multi-hop, role-playing-join, table-alias, group-by]
+dataset: freight
+task: >
+  The number of shipments and their total freight cost on each lane, a lane being
+  an origin city and a destination city. Columns: origin city, destination city,
+  shipments, freight cost.
+reference:
+  sql: |
+    SELECT o.city, d.city, COUNT(*) AS shipments, SUM(s.freight_cost) AS freight_cost
+    FROM shipments AS s
+    JOIN warehouses AS o ON o.id = s.origin_id
+    JOIN warehouses AS d ON d.id = s.destination_id
+    GROUP BY o.city, d.city
+solution: |
+  from shipments
+    & warehouses as origin on shipments.origin_id = origin.id
+    & warehouses as destination on shipments.destination_id = destination.id
+    group by origin.city as origin_city, destination.city as destination_city (
+      # as shipments,
+      sum(shipments.freight_cost) as freight_cost
+    )
+wrong:
+  mistake: joins the warehouses once, so the origin city stands in for the destination
+    too
+  sql: |
+    SELECT w.city, w.city, COUNT(*) AS shipments, SUM(s.freight_cost) AS freight_cost
+    FROM shipments AS s
+    JOIN warehouses AS w ON w.id = s.origin_id
+    GROUP BY w.city

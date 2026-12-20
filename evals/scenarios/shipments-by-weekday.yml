@@ -1,0 +1,25 @@
+id: shipments-by-weekday
+category: dates
+holdout: true
+canary: asql-eval-canary-233fe069e9c0
+tags: [dates, day-of-week, group-by]
+dataset: freight
+task: >
+  The number of shipments shipped on each day of the week, for the days of the week
+  on which any were shipped. Give the day as a number where Monday is 1 and Sunday
+  is 7. Columns: day of week, shipments.
+reference:
+  sql: |
+    SELECT ISODOW(shipped_on) AS weekday, COUNT(*) AS shipments
+    FROM shipments
+    GROUP BY 1
+solution: |
+  from shipments
+    group by (day_of_week(shipped_on) + 6) % 7 + 1 as weekday (# as shipments)
+wrong:
+  mistake: uses the day number that starts the week on Sunday with 0, so Sunday
+    is 0 and not 7
+  sql: |
+    SELECT DAYOFWEEK(shipped_on) AS weekday, COUNT(*) AS shipments
+    FROM shipments
+    GROUP BY 1

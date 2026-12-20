@@ -1,4 +1,6 @@
 id: filter-paid-shipping
+category: basics
+canary: asql-eval-canary-d49b96e4f2bb
 tags: [filter]
 task: >
   List the paid orders whose shipping cost is at least 8.
@@ -9,3 +11,7 @@ solution: |
   from orders
     where status = 'paid' and shipping_cost >= 8
     select id, shipping_cost
+wrong:
+  mistake: leaves out the status filter
+  sql: |
+    SELECT id, shipping_cost FROM orders WHERE shipping_cost >= 8

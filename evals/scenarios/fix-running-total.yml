@@ -1,7 +1,9 @@
 id: fix-running-total
+category: fix-query
+canary: asql-eval-canary-c269c6a4252c
 tags: [diagnostic, fix-query, window, running-total]
 task: >
-  The query in given.asql does not compile. Fix it so that it returns the
+  The query in {given} is rejected with an error. Fix it so that it returns the
   paid orders from the earliest order date to the latest, each with the
   shipping cost charged so far (up to and including that order).
   Columns: order id, order date, shipping so far. The row order matters.
@@ -11,6 +13,11 @@ given: |
   from orders
     where status = 'paid'
     select id, order_date, running_sum(shipping_cost) as shipped_so_far
+given_sql: |
+  SELECT id, order_date, RUNNING_SUM(shipping_cost) AS shipped_so_far
+  FROM orders
+  WHERE status = 'paid'
+  ORDER BY order_date
 expect_diagnostics: [ERR-WINDOW-NEEDS-ORDER]
 requires: ['\brunning_sum\s*\(']
 reference:
@@ -24,3 +31,13 @@ solution: |
     where status = 'paid'
     order by order_date
     select id, order_date, running_sum(shipping_cost) as shipped_so_far
+wrong:
+  mistake: computes the running total before the status filter, so unpaid orders are in it
+  sql: |
+    SELECT id, order_date, shipped_so_far
+    FROM (
+      SELECT *, SUM(shipping_cost) OVER (ORDER BY order_date) AS shipped_so_far
+      FROM orders
+    )
+    WHERE status = 'paid'
+    ORDER BY order_date

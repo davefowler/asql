@@ -1,4 +1,6 @@
 id: top-salaries-per-department
+category: latest-per-group
+canary: asql-eval-canary-f95a3ef88ab1
 tags: [window, rank, per]
 task: >
   In each department, the employees whose salary is among the two highest
@@ -19,3 +21,12 @@ solution: |
     per department rank by -salary
     where rank <= 2
     select department, name, salary, rank
+wrong:
+  mistake: numbers the rows, so equal salaries do not share a rank
+  sql: |
+    SELECT department, name, salary, rnk
+    FROM (
+      SELECT *, ROW_NUMBER() OVER (PARTITION BY department ORDER BY salary DESC) AS rnk
+      FROM employees
+    )
+    WHERE rnk <= 2

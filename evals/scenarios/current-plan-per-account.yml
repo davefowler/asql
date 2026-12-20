@@ -1,0 +1,42 @@
+id: current-plan-per-account
+category: latest-per-group
+canary: asql-eval-canary-49206aff4bd3
+tags: [per-first, deduplicate, join, tie-break]
+dataset: billing
+task: >
+  For each account that has a subscription: the plan of its most recently started
+  subscription. When two of an account's subscriptions started on the same day,
+  take the one with the higher subscription id. Columns: account name, plan name,
+  started on.
+reference:
+  sql: |
+    SELECT a.name, p.name AS plan, s.started_on
+    FROM subscriptions AS s
+    JOIN accounts AS a ON a.id = s.account_id
+    JOIN plans AS p ON p.id = s.plan_id
+    QUALIFY ROW_NUMBER() OVER (
+      PARTITION BY s.account_id ORDER BY s.started_on DESC, s.id DESC
+    ) = 1
+solution: |
+  from subscriptions
+    & accounts
+    & plans
+    select
+      accounts.name as account,
+      plans.name as plan,
+      subscriptions.started_on,
+      subscriptions.id as subscription_id,
+      subscriptions.account_id
+    per account_id first by -started_on, -subscription_id
+    select account, plan, started_on
+wrong:
+  mistake: joins back on the latest start date, so an account with two subscriptions
+    started that day has two rows
+  sql: |
+    SELECT a.name, p.name AS plan, s.started_on
+    FROM subscriptions AS s
+    JOIN accounts AS a ON a.id = s.account_id
+    JOIN plans AS p ON p.id = s.plan_id
+    JOIN (
+      SELECT account_id, MAX(started_on) AS latest FROM subscriptions GROUP BY account_id
+    ) AS m ON m.account_id = s.account_id AND m.latest = s.started_on

@@ -1,0 +1,45 @@
+id: invoiced-month-over-month
+category: period-over-period
+holdout: true
+canary: asql-eval-canary-bc8397b26a10
+tags: [window, prior, spine, dates]
+dataset: billing
+task: >
+  The amount invoiced in each calendar month from January 2025 to May 2025, leaving
+  out void invoices, with the change from the calendar month before. A month without
+  invoices counts as 0 and still has a row; the change is null for January. Give
+  the month as its first day, earliest first. Columns: month, invoiced, change.
+  The row order matters.
+compare:
+  ordered: true
+reference:
+  sql: |
+    WITH monthly AS (
+      SELECT CAST(m.month AS DATE) AS month, COALESCE(SUM(i.amount_due), 0) AS invoiced
+      FROM generate_series(DATE '2025-01-01', DATE '2025-05-01', INTERVAL 1 MONTH) AS m(month)
+      LEFT JOIN invoices AS i
+        ON DATE_TRUNC('month', i.issued_on) = m.month AND i.status <> 'void'
+      GROUP BY m.month
+    )
+    SELECT month, invoiced, invoiced - LAG(invoiced) OVER (ORDER BY month) AS change
+    FROM monthly
+    ORDER BY month
+solution: |
+  from invoices
+    where status != 'void' and issued_on >= @2025-01-01 and issued_on < @2025-06-01
+    spine by month(issued_on) as month (sum(amount_due) ?? 0 as invoiced)
+    order by month
+    select month, invoiced, invoiced - prior(invoiced) as change
+wrong:
+  mistake: compares each month that has invoices with the previous such month, so
+    the empty month is skipped
+  sql: |
+    WITH monthly AS (
+      SELECT CAST(DATE_TRUNC('month', issued_on) AS DATE) AS month, SUM(amount_due) AS invoiced
+      FROM invoices
+      WHERE status <> 'void' AND issued_on >= DATE '2025-01-01' AND issued_on < DATE '2025-06-01'
+      GROUP BY 1
+    )
+    SELECT month, invoiced, invoiced - LAG(invoiced) OVER (ORDER BY month) AS change
+    FROM monthly
+    ORDER BY month
