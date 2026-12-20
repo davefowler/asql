@@ -232,6 +232,11 @@ _ARG_MAX_ALONE = (
 )
 
 CHANGED_HERE: dict[tuple[str, str], tuple[str | None, str]] = {
+    ("IsAscii", "sqlite"): (
+        "SELECT (NOT a GLOB CAST(3052136531624942890 AS TEXT)) AS x FROM t",
+        "the same query without the parentheses the printer put around the "
+        "number in `x'...'::TEXT`; SQLite's hex literal is still read as a number",
+    ),
     **{
         (name, dialect): ("ERR-PICK-OUTSIDE-GROUP", _ARG_MAX_ALONE)
         for name in ("ArgMax", "ArgMin")

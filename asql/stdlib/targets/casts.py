@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from sqlglot import exp
 
-from asql.dialect.generator import cast_operand_sql
+from asql.dialect.precedence import parenthesise
 from asql.errors import ASQLDialectError
 from asql.stdlib.diagnostics.targets import TARGET_NO_TRY_CAST
 
@@ -18,10 +18,11 @@ def reject_try_cast(stmt: exp.Expr, dialect: str) -> exp.Expr:
     node = stmt.find(exp.TryCast)
     if node is None:
         return stmt
-    # The ASQL printer parenthesizes an operand `::` would not cover: `(a + 1)::INT`.
-    cast = exp.Cast(this=node.this.copy(), to=node.to.copy()).sql(dialect="asql")
-    # The argument where it stands alone, parenthesized by the same rule.
-    value = cast_operand_sql(node.this, node.this.sql(dialect="asql"))
+    # An operand `::` would not cover is parenthesised: `(a + 1)::INT`.
+    plain = parenthesise(exp.Cast(this=node.this.copy(), to=node.to.copy()))
+    cast = plain.sql(dialect="asql")
+    # The argument where it stands alone, in the same parentheses.
+    value = plain.this.sql(dialect="asql")
     integer = node.to.is_type(*exp.DataType.INTEGER_TYPES)
     test = "<a test that the value converts>"
     kept = ""
