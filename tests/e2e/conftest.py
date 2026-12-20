@@ -46,21 +46,29 @@ def check_playwright_browsers_installed() -> bool:
         return False
 
 
-# Skip all E2E tests if Playwright browsers aren't installed
 def pytest_collection_modifyitems(
     config: pytest.Config, items: list[pytest.Item]
 ) -> None:
-    """Mark every test here `e2e` (so `just test` deselects them) and skip
-    them when no Playwright browser is available."""
-    browsers = check_playwright_browsers_installed()
-    skip_marker = pytest.mark.skip(
-        reason="Playwright browsers not installed. Run 'playwright install' to enable E2E tests."
-    )
+    """Mark every test here `e2e` (so `just test` deselects them)."""
     for item in items:
         if "e2e" in str(item.fspath):
             item.add_marker(pytest.mark.e2e)
-            if not browsers:
-                item.add_marker(skip_marker)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _a_browser_to_run_in() -> None:
+    """These tests run in a browser, or fail: a run that skipped them all
+    would look green having checked nothing. `ASQL_E2E_SKIP_WITHOUT_BROWSER=1`
+    asks for the skip."""
+    if check_playwright_browsers_installed():
+        return
+    why = (
+        "No Chromium for the e2e tests: run `uv run --all-extras --locked "
+        "playwright install chromium`, or point ASQL_E2E_CHROMIUM at one."
+    )
+    if os.environ.get("ASQL_E2E_SKIP_WITHOUT_BROWSER") == "1":
+        pytest.skip(why)
+    pytest.fail(why + " (ASQL_E2E_SKIP_WITHOUT_BROWSER=1 skips them.)")
 
 
 @pytest.fixture(scope="session")
@@ -151,3 +159,12 @@ def page(playwright_server: str, browser: Browser) -> Iterator[Page]:
 def pytest_configure(config: pytest.Config) -> None:
     """Add custom markers for E2E tests."""
     config.addinivalue_line("markers", "e2e: mark test as end-to-end test")
+
+
+@pytest.fixture
+def playground_page(page: Page, server_url: str) -> Page:
+    """Navigate to the playground and wait for it to load."""
+    page.goto(server_url)
+    # Wait for the playground to initialize
+    page.wait_for_selector("#from-dialect", timeout=10000)
+    return page

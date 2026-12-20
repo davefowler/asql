@@ -768,7 +768,6 @@ For these, the preferred ASQL pattern is:
 ASQL may add Python-style list comprehensions for transforming array columns.
 
 **Tracking**: [Issue #82](https://github.com/davefowler/asql/issues/82)
-**Research**: See [ai_notes/archive/research/list-comprehensions-research.md](../ai_notes/archive/research/list-comprehensions-research.md) for detailed analysis.
 
 ### Proposed Syntax
 
@@ -885,7 +884,6 @@ Or use `select *` and filter in downstream processing.
 ASQL may adopt compatibility with the emerging SQL pipe syntax standard used by BigQuery, Spark/Databricks, and (with variation) Snowflake. This would position ASQL as a **multi-dialect transpiler for pipe syntax**, allowing users to write the emerging standard and deploy anywhere.
 
 **Tracking**: Not yet tracked
-**Research**: See [ai_notes/archive/research/pipe-syntax-adoption-analysis.md](../ai_notes/archive/research/pipe-syntax-adoption-analysis.md)
 
 ### Background
 

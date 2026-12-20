@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 
 try:
-    from asql import compile as asql_compile
+    from asql import transpile as asql_transpile
 except ImportError as e:
     raise ImportError(
         "Failed to import the asql package. Please install it with: pip install asql"
@@ -46,7 +46,8 @@ def compile_asql_model(
     remaining_code, jinja_placeholders = _extract_jinja(remaining_code)
 
     # Step 3: Compile ASQL to SQL
-    sql = asql_compile(remaining_code, dialect=dialect)
+    # A model is one statement; a file with several keeps them all.
+    sql = ";\n".join(asql_transpile(remaining_code, write=dialect))
 
     # Step 4: Restore Jinja blocks
     sql = _restore_jinja(sql, jinja_placeholders)

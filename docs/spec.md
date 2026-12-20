@@ -1,20 +1,12 @@
 # ASQL: Analytic SQL — Language Specification
 
-**Version:** 0.3
-**Status:** Draft
-**Last Updated:** December 2025
+**Version:** 0.3.0
 
----
-
-<div style="background: #fff3cd; border: 2px solid #ffc107; border-radius: 8px; padding: 20px; margin: 20px 0; font-size: 16px; line-height: 1.6;">
-
-
-⚠️ <b>This language specification and implementation are a heavy work-in-progress (WIP).</b>
-
-This project is in active development and contains many known issues, bugs, and incomplete features.  Much of the specification is just brainstorming and prototyping.  Do not rely on this for anything yet.
-
-
-</div>
+This page describes what the compiler of that version does. Every `asql`
+example on it is compiled by `tests/test_spec_examples.py`, and all but the
+marked ones are run on DuckDB. What the language is meant to have and the
+compiler does not is under a **Planned / not implemented** heading at the end
+of its section, and all of it is listed in [section 23](#23-planned-not-implemented).
 
 ---
 
@@ -24,19 +16,16 @@ ASQL (Analytic SQL, pronounced "Ask-el") is a modern, pipeline-based query langu
 
 **Key Philosophy**: ASQL should feel like asking a natural question, not writing cryptic code. It reads like natural language while maintaining the power and precision of SQL.
 
-**⚠️ Note**: This specification is an extensive list of brainstormed improvements to SQL. Not all features should necessarily be implemented. It's meant to be open-minded and aggressive to start, with features refined based on real-world usage and feedback.
-
 ### Design Philosophy
 
 - **Natural language feel**: Queries read like questions you'd ask a colleague
 - **Convention over configuration**: ASQL assumes good modeling standards and makes smart inferences based on conventions. If you follow standards (like dbt's naming conventions), ASQL works seamlessly. Everything is configurable, but we have strong opinions.
 - **Pipeline semantics**: Every query is a sequence of tabular transformations
 - **Familiarity over novelty**: Keeps SQL's nouns and functions, simplifies verbs and ordering
-- **Standards-based inference**: Smart behaviors are convention-driven, not magical. We assume standardized naming (e.g., `created_at` for timestamps), proper foreign keys, and good modeling practices.
+- **Standards-based inference**: Smart behaviors are convention-driven, not magical. We assume standardized naming (e.g., `user_id` for a key to `users`), proper foreign keys, and good modeling practices.
 - **Readable and composable**: Short, expressive, indentation-based pipelines
-- **Case-safe**: Works seamlessly with camelCase, snake_case, PascalCase, and any naming convention
-- **Portable**: Transpiles to ANSI SQL or specific dialects via SQLGlot
-- **Inspectable**: Every ASQL query can show its generated SQL, plan, and metrics
+- **Portable**: Transpiles to specific SQL dialects via SQLGlot, with the same result rows on each
+- **Inspectable**: Every ASQL query can show its generated SQL
 
 ---
 
@@ -76,7 +65,7 @@ Both styles are equivalent. Choose based on preference or context.
 - ✅ Easier to parse visually in complex queries
 - ✅ Can help with debugging (see exactly where each transformation happens)
 
-**Recommendation**: Support both. Indentation-based is the default and recommended style, but the pipe operator is available for those who prefer explicit flow markers or are coming from other pipeline-based languages.
+Both are supported. Indentation-based is the default and recommended style; the pipe operator is there for those who prefer explicit flow markers or are coming from other pipeline-based languages.
 
 ### 2.2 Entry Point: `from`
 
@@ -88,25 +77,52 @@ from sales
 from opportunities
 ```
 
-**Smart inference**: When referencing columns, the table can be inferred:
-- `Users.name` → explicit table reference
-- `User.name` → smart plural handling (inferred as `Users.name`)
+A column can name its table: `users.name`.
+
+### Planned / not implemented (section 2)
+
+**Planned: a singular table name.** `user.name` for a column of `users` is
+not resolved; the name is written to the SQL as it stands, and the database
+refuses it.
+
+<!-- spec: planned singular-table-name -->
+```asql
+from users
+  select user.name
+```
 
 ---
 
 ## 3. Pipeline Operators
 
-Operators are applied in logical order using the pipe (`|`) symbol:
+Each step reads the result of the one before it, one step to a line or after a pipe (`|`):
 
 | Operator | Meaning | SQL Equivalent | Example |
 |----------|---------|----------------|---------|
 | `where` | Filter rows | `WHERE` | `where status = "active"` |
 | `group by` | Group and aggregate | `GROUP BY` | `group by country ( # as total_users )` |
 | `&`, `&?`, `?&`, `*` | Join datasets | `JOIN` | `& owners on owner_id = owners.id` |
-| `select` / `project` | Choose final columns | `SELECT` | `select country, users, avg_age` |
+| `select` | Choose final columns | `SELECT` | `select country, users, avg_age` |
 | `order by` | Sort rows | `ORDER BY` | `order by -users` (descending) |
 | `limit` | Limit rows | `LIMIT` | `limit 10` |
 | `stash as` | Define reusable CTE | `WITH ... AS` | `stash as active_users` |
+
+The steps SQL has no clause for are in sections 5.7 (`per`), 6.4 (`spine
+by`) and 13 (`except`, `rename`, `replace`, `deduplicate`, `pivot`,
+`unpivot`, `explode`); `sample` is in [Sampling](syntax/sampling.md), and
+[Keywords](reference/keywords.md) lists every step the compiler has, `extend`
+among them.
+
+### Planned / not implemented (section 3)
+
+**Planned: `project`** as another word for `select`. Today it is
+`ERR-UNKNOWN-STEP`.
+
+<!-- spec: planned project -->
+```asql
+from users
+  project name, email
+```
 
 ---
 
@@ -139,11 +155,17 @@ Operators are applied in logical order using the pipe (`|`) symbol:
 
 ### 4.4 String & Date Literals
 
-- Strings: `'active'` (single quotes are standard SQL and recommended)
+- Strings: `"active"` or `'active'`; both quotes make a string
 - Dates: `@2025-01-10`, `@2025-11-10`
 - Numbers: `42`, `3.14`
 
-> **Note**: Use single quotes for string literals. Double quotes (`"column"`) are reserved for quoted identifiers (column/table names with spaces or special characters), following SQL standard conventions.
+> **Note**: A double-quoted word is a string in ASQL, not an identifier as in standard SQL. A column or table name that needs quoting (a space, a reserved word) goes in backticks: `` `order date` ``. It is written to the SQL in the target's own identifier quotes.
+
+```asql
+from users
+  where status = "active" and country = 'US'
+  select `name`, "name" as a_string
+```
 
 ### 4.5 String Matching Operators
 
@@ -168,7 +190,7 @@ from users where domain starts with "https://"
 **Ends with (suffix match):**
 ```asql
 from users where email ends with ".com"
-from users where filename ends with ".pdf"
+from users where domain ends with ".io"
 ```
 
 #### Case-Insensitive Operators
@@ -189,7 +211,7 @@ from users where name istarts with "john"
 
 **Case-insensitive ends with:**
 ```asql
-from users where filename iends with ".pdf"
+from users where domain iends with ".IO"
 from users where email iends with ".com"
 ```
 
@@ -257,15 +279,16 @@ from users where users.email contains "@gmail.com"
 ASQL uses the `??` operator for COALESCE (nullish coalescing), providing a cleaner syntax than the function call.
 
 **Syntax:**
+<!-- spec: expressions from products -->
 ```asql
 -- Operator form (preferred)
-column ?? default_value
+sale_price ?? price
 
 -- Chained (multiple fallbacks)
-column ?? fallback1 ?? fallback2 ?? "default"
+sale_price ?? price ?? msrp ?? 0
 
 -- Function form (also accepted)
-coalesce(column, default_value)
+coalesce(sale_price, price)
 ```
 
 **Examples:**
@@ -277,7 +300,7 @@ from users select name ?? "Unknown" as display_name
 from products select price ?? sale_price ?? 0 as final_price
 
 -- In WHERE clauses
-from users where not (is_deleted ?? false)
+from users where not (is_active ?? false)
 
 -- With boolean logic
 from orders where (status ?? "pending") = "completed"
@@ -290,7 +313,7 @@ from orders where (status ?? "pending") = "completed"
 - Chains naturally: `a ?? b ?? c` reads as "a, or if null b, or if null c"
 
 **Precedence:**
-The `??` operator has higher precedence than logical operators (`and`, `or`, `not`) but lower than comparison operators (`=`, `!=`, etc.). Use parentheses for clarity in complex expressions.
+`??` binds tighter than the comparison operators (`=`, `!=`, `<`, ...) and the logical ones (`and`, `or`, `not`), and looser than arithmetic: `a ?? b = c` is `COALESCE(a, b) = c`, and `a ?? b + 1` is `COALESCE(a, b + 1)`. Use parentheses for clarity in complex expressions.
 
 ### 4.7 Conditional Expressions
 
@@ -300,10 +323,7 @@ ASQL provides two syntaxes for conditional expressions: ternary (`? :`) for simp
 
 For simple binary conditions, ASQL supports a concise ternary syntax:
 
-**Syntax:**
-```asql
-condition ? true_value : false_value
-```
+**Syntax:** `condition ? true_value : false_value`
 
 **Examples:**
 ```asql
@@ -313,9 +333,9 @@ from orders
     status = "active" ? 1 : 0 as is_active
 
 -- With expressions
-from users
+from leads
   select
-    age >= 18 ? "adult" : "minor" as age_group,
+    status = "converted" ? "won" : "open" as outcome,
     (score ?? 0) > 80 ? "pass" : "fail" as result
 ```
 
@@ -342,11 +362,13 @@ from users
 ```
 
 **Inline form (single line):**
+<!-- spec: expression from users -->
 ```asql
 when status is "active" then 1, is "pending" then 0, otherwise -1
 ```
 
 **Comparison operators:**
+<!-- spec: expression from users -->
 ```asql
 when age
   < 4 then "infant",
@@ -356,11 +378,13 @@ when age
 ```
 
 **Inequality with `is not`:**
+<!-- spec: expression from users -->
 ```asql
 when status is not "deleted" then 1, otherwise 0
 ```
 
 **Multiple values with `in`:**
+<!-- spec: expression from users -->
 ```asql
 when status
   in ("active", "pending") then "open",
@@ -369,6 +393,7 @@ when status
 ```
 
 **Searched when (complex conditions):**
+<!-- spec: expression from users -->
 ```asql
 when
   age < 18 and country = "US" then "US Minor",
@@ -378,14 +403,14 @@ when
 
 **Complex business logic:**
 ```asql
-from opportunity
+from opportunities
   select
     when
-      is_won then "Won",
-      not is_won and is_closed then "Lost",
-      not is_closed and lower(forecast_category) in ("pipeline", "forecast", "bestcase") then "Pipeline",
+      stage = "closed_won" then "Won",
+      stage = "closed_lost" then "Lost",
+      probability >= 50 and lower(status) in ("open", "pending") then "Pipeline",
       otherwise "Other"
-    as status
+    as outcome
 ```
 
 **In aggregations:**
@@ -414,16 +439,13 @@ All forms compile to standard SQL `CASE WHEN ... THEN ... ELSE ... END`.
 
 ASQL uses PostgreSQL-style double colon (`::`) syntax for type casting, which is more concise and readable than SQL's `CAST(... AS ...)` syntax.
 
-**Syntax:**
-```asql
-expression::type_name
-```
+**Syntax:** `expression::type_name`
 
 **Examples:**
 ```asql
 -- Cast to timestamp
-from fields
-  select _fivetran_synced::TIMESTAMP as _fivetran_synced
+from orders
+  select order_date::TIMESTAMP as ordered_at
 
 -- Cast to date
 from events
@@ -462,7 +484,7 @@ The `::` operator has high precedence (same as function calls), so it binds tigh
 
 **Reverse Translation:**
 When converting SQL to ASQL, `CAST(... AS ...)` expressions are automatically converted to `::` syntax:
-- SQL: `CAST(_fivetran_synced AS TIMESTAMP)` → ASQL: `_fivetran_synced::TIMESTAMP`
+- SQL: `CAST(order_date AS TIMESTAMP)` → ASQL: `order_date::TIMESTAMP`
 - SQL: `CAST(created_at AS DATE)` → ASQL: `created_at::DATE`
 
 **Supported Types:**
@@ -487,7 +509,7 @@ ASQL uses SQL-standard comment syntax:
 
 #### Comment Settings
 
-ASQL provides two settings to control comment behavior:
+ASQL provides two settings to control comments in the generated SQL:
 
 **`passthrough_comments`** (default: `true`): Controls whether source ASQL comments are preserved in the generated SQL. Set to `false` to strip all source comments:
 
@@ -497,29 +519,21 @@ SET passthrough_comments = false;
 from users limit 10
 ```
 
-**`include_transpilation_comments`** (default: `false`): When enabled, ASQL adds explanatory comments about complex transformations like spine:
+**`include_transpilation_comments`** (default: `true`): ASQL adds a comment where it generated SQL the query does not spell out, such as the CTE a spine reads its periods from (`/* Date spine for month(order_date) - ensures all months in range appear */`). Set it to `false` to leave them out:
 
 ```asql
-SET include_transpilation_comments = true;
+SET include_transpilation_comments = false;
 from orders
   where order_date >= @2024-01-01 and order_date < @2024-02-01
   spine by month(order_date) ( sum(amount) as revenue )
 ```
 
-Output includes helpful explanation:
-```sql
-/* ASQL spine: Gap-filling CTEs were generated to ensure all
-   expected time periods appear (even with zero/null aggregates). */
-WITH month_order_date_spine AS (...)
-...
-```
-
-This is especially useful when learning how ASQL transformations work or when debugging generated SQL.
-
 **`fanout_protection`** (default: `true`): When schema metadata proves a one-to-many join, ASQL rewrites supported grouped queries so metrics aggregate at their home grain - this is the language default, not an opt-in. Disable it per query when the fanned-out result is intentional:
 
 ```asql
 SET fanout_protection = false;
+from orders & order_items on orders.id = order_items.order_id
+  group by orders.status ( sum(orders.amount) as joined_amount )
 ```
 
 This works best when the grouped step aggregates columns that belong to a single table.
@@ -546,15 +560,15 @@ Use `concat()` for joining strings:
 
 ```asql
 from users
-  select concat(first_name, " ", last_name) as full_name
+  select concat(city, ", ", country) as place
 ```
 
 For concatenating values across rows in a GROUP BY, use `string_agg()`:
 
 ```asql
-from orders
-  group by customer_id (
-    string_agg(product_name, ", ") as products
+from products
+  group by category (
+    string_agg(name, ", ") as products
   )
 ```
 
@@ -581,7 +595,10 @@ from users
 
 `email[-5:]` is `RIGHT(email, 5)` and `email[:5]` is `LEFT(email, 5)`; SQLite, Oracle and Trino (Presto, Athena), which have neither, get `SUBSTR`, from a start that is never before the text, so a text shorter than the count is the whole text there too. `left(s, n)` and `right(s, n)` written as functions are SQL's and the database's own.
 
+An array subscript with an integer literal counts from zero on every target: `a[0]` is the first element (`a[1]` on DuckDB and PostgreSQL, `a[OFFSET(0)]` on BigQuery), at every level of `a[0][1]`. A negative subscript (`a[-1]`) and a computed one (`a[i]`) are passed to the database as written and mean what its own subscript means; a text key (`m['k']`) is a key. Slices, above, count from one.
+
 The traditional `substring()` function is also supported:
+<!-- spec: expressions from users -->
 ```asql
 substring(email, 1, 5) as email_prefix
 ```
@@ -618,8 +635,8 @@ Use `min()` and `max()` with multiple arguments to find the smallest or largest 
 ```asql
 from products
   select
-    max(price1, price2, price3) as highest_price,
-    min(start_date, end_date) as earliest_date
+    max(price, sale_price, msrp) as highest_price,
+    min(created_at, updated_at) as earliest_date
 ```
 
 With one argument, `max(x)` and `min(x)` are the aggregates.
@@ -658,42 +675,56 @@ SELECT NULLIF(amount, 0) AS safe_amount
 
 ASQL supports shorthand/normalization rules that make queries read more naturally.
 
-#### Implemented today
-
 - **Natural-language aggregate calls** (space + optional `of`) are normalized to function calls:
 
+<!-- spec: expressions from orders -->
 ```asql
 sum amount        -- → sum(amount)
 sum of amount     -- → sum(amount)
-avg price         -- → avg(price)
+avg amount        -- → avg(amount)
 ```
 
-- **Certain multi-word functions** can be written with spaces and are normalized to underscored function names:
+- **The date parts** are written with spaces or with underscores:
 
+<!-- spec: expressions from orders -->
 ```asql
 day of week created_at     -- → day_of_week(created_at)
 week of year created_at    -- → week_of_year(created_at)
-string agg(name, ", ")     -- → string_agg(name, ", ")
+month created_at           -- → month(created_at)
 ```
 
 - **Date “since/until” patterns** are supported as special forms:
 
+<!-- spec: expressions from orders -->
 ```asql
 -- All three syntaxes work:
 days_since(created_at)     -- Function call (recommended)
 days since created_at      -- Space notation
 days_since_created_at      -- Underscore alias
 
-days_until(due_date)       -- → DATEDIFF('day', CURRENT_TIMESTAMP, due_date)
+days_until(estimated_delivery)   -- whole days from now to the date
 ```
 
 #### Underscore shorthand
 
-In function contexts, underscores are interchangeable with spaces. For example:
+A function's name and its one column can be joined by an underscore:
 
+<!-- spec: expressions from orders -->
 ```asql
 sum_amount        -- → sum(amount)
 month_created_at  -- → month(created_at)
+```
+
+### Planned / not implemented (section 4)
+
+**Planned: `string agg` with a space.** Only the date parts and the
+aggregates above take the space form. `string agg(name, ", ")` is
+`ERR-UNCLOSED` inside a `group by` block; write `string_agg(name, ", ")`.
+
+<!-- spec: planned string-agg-with-a-space -->
+```asql
+from products
+  group by category ( string agg(name, ", ") as products )
 ```
 
 ---
@@ -725,44 +756,48 @@ ASQL automatically generates meaningful column names when functions are used wit
 | `avg(price)` | `avg(price) as avg_price` → column: `avg_price` | `avg_price` |
 | `count(*)` / `#` | `# as total` → column: `total` | `num` |
 | `count(email)` | `count(email) as emails` → column: `emails` | `num_email` |
-| `count(distinct user_id)` | `count(distinct user_id) as unique_users` → column: `unique_users` | `num_distinct_user_id` |
+| `count(distinct user_id)` | `count(distinct user_id) as unique_users` → column: `unique_users` | `num_user_id` |
 | `month(created_at)` | `month(created_at) as month` → column: `month` | `month_created_at` |
-| `first(col order by ...)` | `first(order_id order by -date) as latest` → column: `latest` | `first_order_id` |
+| `round(amount, 2)` | `round(amount, 2) as rounded` → column: `rounded` | `round_amount` |
 
 **Pattern rules**:
-- Single-arg functions: `func(col)` → `func_col`
-- Multi-arg functions: `func(a, b)` → `func_a_b`
-- Special cases: `count(*)` → `num`, `row_number()` → `row_num`
+- A function of a column: `func(col)` → `func_col`; of several arguments, the name comes from one column of them (`round(amount, 2)` → `round_amount`)
+- `count` is `num`: `count(*)` → `num`, `count(email)` → `num_email`
+- An expression that is not a function call (`amount + 1`) and a window function (`row_number() over (...)`) get no name: give them one with `as`
 
-**Explicit aliases always win**: If you provide an `as` alias, it overrides the auto-generated name.
+**Explicit aliases always win**: If you provide an `as` alias, it overrides the auto-generated name. A later step reads the column by the name it got, so name with `as` what you refer to again.
 
-**Configuration**: Auto-aliasing is configurable via `asql.config.yaml` or `SET` statements. See the [Auto-Aliasing Reference](reference/auto-aliasing.md) for the complete mapping table, template system, and configuration options.
+**Configuration**: Auto-aliasing is configurable via `asql.config.yaml` or `SET` statements (`alias_template`, `alias_prefixes`, `alias_templates`; section 11.1). See the [Auto-Aliasing Reference](reference/auto-aliasing.md) for the template system.
 
-**Default return behavior**: If no `select` clause is specified, the query returns all grouping columns followed by all aggregations in the order they're listed. `select *` has the same behavior.
+**Default return behavior**: If no `select` clause is specified, the query returns all grouping columns followed by all aggregations in the order they're listed.
 
 ### 5.2 Count Aggregation (`#`, `##`, `uniq`)
 
 The `#` symbol is a shortcut for counting. Use `##` (double hash) or `uniq()` for distinct counts.
 
+<!-- spec: expressions from orders -->
 ```asql
 -- Basic count syntaxes
 #                    -- COUNT(*)
 #*                   -- COUNT(*) (explicit)
-#col                 -- COUNT(col)
-# col                -- COUNT(col) (with space)
-#(col)               -- COUNT(col) (with parens)
+#amount              -- COUNT(amount)
+# amount             -- COUNT(amount) (with space)
+#(amount)            -- COUNT(amount) (with parens)
 
 -- Distinct count syntaxes (double hash or uniq)
-##col                -- COUNT(DISTINCT col)
-## col               -- COUNT(DISTINCT col) (with space)
-#(distinct col)      -- COUNT(DISTINCT col) (explicit)
-uniq(col)            -- COUNT(DISTINCT col)
-uniq col             -- COUNT(DISTINCT col) (space notation)
+##user_id            -- COUNT(DISTINCT user_id)
+## user_id           -- COUNT(DISTINCT user_id) (with space)
+#(distinct user_id)  -- COUNT(DISTINCT user_id) (explicit)
+uniq(user_id)        -- COUNT(DISTINCT user_id)
+uniq user_id         -- COUNT(DISTINCT user_id) (space notation)
+```
 
--- In select statements
+In a `select`:
+
+```asql
 from orders
   select #, ##user_id as unique_customers
-  -- Returns: COUNT(*), COUNT(DISTINCT user_id) AS unique_customers
+  -- Returns: COUNT(*) AS num, COUNT(DISTINCT user_id) AS unique_customers
 ```
 
 **Count shorthand reference**:
@@ -777,6 +812,7 @@ from orders
 
 `sum` and `total` are interchangeable (both compile to `SUM()`):
 
+<!-- spec: expressions from sales -->
 ```asql
 -- Standard syntax
 sum(amount) as revenue
@@ -787,8 +823,11 @@ Sum of amount as revenue
 Total of amount as revenue
 Sum amount as revenue
 Total amount as revenue
+```
 
--- In group by
+In a `group by`:
+
+```asql
 from sales
   group by region (
     total amount as revenue
@@ -799,38 +838,37 @@ from sales
 
 Multiple natural language forms for averages:
 
+<!-- spec: expressions from users -->
 ```asql
 -- Standard syntax
-avg(Users.age) as avg_age
-average(Users.age) as avg_age
+avg(users.age) as avg_age
+average(users.age) as avg_age
 
 -- Natural language syntax
-Avg Users.age as avg_age
-Average of Users.age as avg_age
-Average Users.age as avg_age
-Avg of Users.age as avg_age
+Avg users.age as avg_age
+Average of users.age as avg_age
+Average users.age as avg_age
+Avg of users.age as avg_age
 
--- With expressions
-Avg(Users.age + 3) as adjusted_age
-Average of Users.age + 3 as adjusted_age
+-- With expressions: the space form takes one column
+Avg(users.age + 3) as adjusted_age        -- AVG(age + 3)
+Average of users.age + 3 as average_plus  -- AVG(age) + 3
 ```
 
 ### 5.5 Natural Language Philosophy
 
-ASQL encourages natural language expressions. The `of` keyword can replace parentheses, making queries read like questions:
+ASQL encourages natural language expressions. Inside a `select` or a `group by` block, the `of` keyword can replace the parentheses of an aggregate:
 
 ```asql
--- Instead of: count(*) from Users where country = 'US'
--- of Users where country = "US"
-
--- Instead of: sum(amount) from sales
--- Sum of amount from sales
-
--- Instead of: avg(age) from users group by country
--- Average of Users.age by country
+from users
+  group by country (
+    # as total_users,
+    average of age as avg_age,
+    total of age as combined_age
+  )
 ```
 
-This makes ASQL queries feel like asking questions rather than writing code.
+A whole query written as a question (`Sum of amount from sales`) is planned; see the end of this section.
 
 ### 5.6 Contextual Aggregates
 
@@ -857,7 +895,7 @@ The `per` command creates a window context for operations on partitions:
 per <partition_cols> <operation> by <order_cols> [as <alias>]
 ```
 
-Or without partition (whole table):
+`number`, `rank` and `dense rank` also work without a partition (the whole table); `first` and `last` need `per`:
 ```
 <operation> by <order_cols> [as <alias>]
 ```
@@ -885,7 +923,7 @@ from orders
 
 -- ADD RANK: Rank employees by salary within department
 from employees
-  per department rank by -salary
+  per department_id rank by -salary
 -- Result: adds `rank` column
 
 -- NO PARTITION: Number all rows
@@ -896,7 +934,7 @@ from events
 
 **Reading the syntax naturally:**
 - `per customer_id first by -order_date` → "Per customer, get the first by order date descending"
-- `per department rank by -salary` → "Per department, rank by salary descending"
+- `per department_id rank by -salary` → "Per department, rank by salary descending"
 
 #### first() / last() in GROUP BY
 
@@ -930,40 +968,38 @@ from orders
 #### prior() / next() (Simplified LAG/LEAD)
 
 ```asql
-from monthly_sales
-  order by month
+from sales
+  order by sale_date
   select
-    month,
+    sale_date,
     revenue,
-    prior(revenue) as prior_revenue,       # LAG(revenue, 1)
-    prior(revenue, 3) as three_months_ago,
-    next(revenue) as next_revenue          # LEAD(revenue, 1)
+    prior(revenue) as prior_revenue,       -- LAG(revenue, 1)
+    prior(revenue, 3) as three_sales_ago,
+    next(revenue) as next_revenue          -- LEAD(revenue, 1)
 ```
 
 #### Running Aggregates (Cumulative)
 
 ```asql
 from transactions
-  order by date
+  order by transaction_date
   select
-    date,
+    transaction_date,
     amount,
     running_sum(amount) as cumulative_amount,
     running_avg(amount) as avg_to_date,
     running_count(*) as transaction_number
 ```
 
-**Shorthand:** `running amount` is equivalent to `running_sum(amount)`.
-
 #### Rolling Window Aggregates
 
 Moving window with specified size:
 
 ```asql
-from daily_sales
-  order by date
+from sales
+  order by sale_date
   select
-    date,
+    sale_date,
     revenue,
     rolling_avg(revenue, 7) as seven_day_avg,
     rolling_sum(revenue, 30) as monthly_total
@@ -986,6 +1022,54 @@ from daily_sales
 | 7-day moving average | `rolling_avg(col, 7)` |
 | First value in group | `first(col order by ...)` |
 
+### Planned / not implemented (section 5)
+
+**Planned: auto-aliases that say more.** `count(distinct user_id)` is meant
+to be `num_distinct_user_id`, `first(order_id order by ...)` to be
+`first_order_id` and a bare `row_number()` to be `row_num`. Today the first
+is `num_user_id` (the name `count(user_id)` gets too), the second is named
+for the function it compiles to (`arg_max_order_id`) and the third has no
+name, so a later step that reads the planned name is refused by the
+database. Name these with `as`.
+
+<!-- spec: planned auto-alias-names -->
+```asql
+from orders
+  group by customer_id ( first(order_id order by -order_date) )
+  select first_order_id
+```
+
+**Planned: a query written as a question.** `# of users`, `Sum of amount
+from sales` and `Average of users.age by country` as whole queries or as the
+count of a table are not parsed (`ERR-UNEXPECTED-TOKEN`). Write the `from`
+first and the aggregate in a `select` or `group by`.
+
+<!-- spec: planned count-of-table -->
+```asql
+from users
+  select country, # of users as total_users
+```
+
+**Planned: `running amount`** as a shorthand for `running_sum(amount)`.
+Today the two words are read as a column `running` named `amount`, and the
+database refuses the column. Write `running_sum(amount)`.
+
+<!-- spec: planned running-shorthand -->
+```asql
+from transactions
+  order by transaction_date
+  select transaction_date, running amount
+```
+
+**Planned: `first by` and `last by` without `per`** (the one first row of
+the whole table). Today it is `ERR-SYNTAX`; write `order by ... limit 1`.
+
+<!-- spec: planned first-without-per -->
+```asql
+from orders
+  first by -order_date
+```
+
 ---
 
 ## 6. Grouping
@@ -999,18 +1083,11 @@ from users
 
 **Note**: The parentheses syntax for grouping aggregates is inspired by PRQL, which uses a similar block structure for clarity and readability.
 
-**Alternative names**: While `group by` is standard SQL and recommended, alternatives that may be more intuitive to newcomers include:
-- `rollup by` - emphasizes aggregation
-- `bucket by` - emphasizes grouping into buckets
-- `aggregate by` - explicit about aggregation
-
-These are syntactic alternatives - all compile to SQL `GROUP BY`. `group by` remains the primary syntax for familiarity and SQL compatibility.
-
 ### 6.2 Multiple Grouping Columns
 
 ```asql
 from sales
-  group by region, month (
+  group by region, month(sale_date) (
     sum(amount) as revenue,
     count() as orders
   )
@@ -1018,15 +1095,7 @@ from sales
 
 ### 6.3 Natural Language Grouping
 
-For very simple queries, natural language syntax can be used:
-
-```asql
--- of Users by country
-Sum of revenue by region, month
-Avg Users.age by country
-```
-
-**Note**: These are syntactic shortcuts. For complex queries, the explicit `group by` syntax with parentheses (Section 6.1) is recommended for clarity and consistency.
+Not implemented; see the end of this section.
 
 ### 6.4 Spine (Gap-Filling)
 
@@ -1061,21 +1130,6 @@ from orders
 - **Non-date columns**: Uses DISTINCT values from the source data
 - **Cross-joins multiple columns**: All combinations of dimension values are guaranteed
 
-#### Explicit Values with guarantee() *(Planned)*
-
-> **Note:** `guarantee()` is a planned feature not yet implemented. For now, use categorical columns directly with `spine by`.
-
-Use `guarantee()` to specify exactly which values should appear:
-
-```asql
-from orders
-  spine by guarantee(status, ['pending', 'shipped', 'delivered', 'cancelled']) (
-    # ?? 0 as order_count
-  )
-```
-
-This ensures all four statuses appear in results, even if some have zero orders.
-
 #### When NOT to Use Spine
 
 **Use regular `group by` instead of `spine by`** when you don't want gap-filling:
@@ -1089,6 +1143,50 @@ from orders
 from orders
   spine by month(order_date) ( sum(amount) as revenue )
   where revenue > 0
+```
+
+### Planned / not implemented (section 6)
+
+**Planned: other words for `group by`** (`rollup by`, `bucket by`,
+`aggregate by`). Today each is `ERR-SYNTAX`.
+
+<!-- spec: planned group-by-synonyms -->
+```asql
+from users
+  bucket by country ( # as total_users )
+```
+
+**Planned: natural language grouping**, a query that is one aggregate and
+its keys (`Sum of revenue by region, month`, `Avg users.age by country`).
+Today it is `ERR-SYNTAX`: a query starts with `from`.
+
+<!-- spec: planned natural-language-grouping -->
+```asql
+Sum of revenue by region
+```
+
+**Planned: `rollup(...)` and `cube(...)` as grouping keys.** Today the word
+is read as a column and the SQL that comes out is not valid on any database
+(no error from the compiler). Write one `group by` per level and combine
+them.
+
+<!-- spec: planned rollup-and-cube -->
+```asql
+from sales
+  group by rollup(region, category) ( sum(amount) as revenue )
+```
+
+**Planned: explicit values with `guarantee()`**, to say exactly which values
+a spine has. Today the call is passed to the database as a function it does
+not have (no error from the compiler). Use the column itself with `spine
+by`: it takes the distinct values the data has.
+
+<!-- spec: planned guarantee -->
+```asql
+from orders
+  spine by guarantee(status, ['pending', 'shipped', 'delivered', 'cancelled']) (
+    # ?? 0 as order_count
+  )
 ```
 
 ---
@@ -1245,112 +1343,47 @@ from opportunities &? users as owner on opportunities.owner_id = owner.id
   select opportunities.amount, owner.name
 
 -- Complex conditions
-from orders & users on orders.customer_id = users.id and users.active = true
+from orders & users on orders.customer_id = users.id and users.is_active = true
 ```
 
 ### 7.5 Dot Notation for FK Traversal
 
-**This works WITHOUT a model file** - ASQL recognizes FK naming conventions.
-
-If a column follows the pattern `{name}_id`, you can traverse it using `.{name}.`:
-
-```asql
--- opportunities has owner_id column (FK to users table)
-from opportunities
-  select
-    opportunities.amount,
-    opportunities.owner.name,      -- Auto-joins via owner_id
-    opportunities.owner.email      -- Same join, different column
-```
-
-Compiles to:
-```sql
-SELECT
-  opportunities.amount,
-  owner_1.name,
-  owner_1.email
-FROM opportunities
-LEFT JOIN users AS owner_1 ON opportunities.owner_id = owner_1.id
-```
-
-**Key points:**
-- The FK column `owner_id` enables `.owner.` traversal
-- ASQL finds the target table by checking: `owners` table, then `users` table (singularization)
-- Dot traversal defaults to LEFT JOIN (the FK might be NULL)
-- Multiple references to same FK reuse the same join (no duplicate joins)
+Not implemented; see the end of this section.
 
 ### 7.6 Chained FK Traversal
 
-Navigate through multiple relationships:
-
-```asql
--- order_items.order_id → orders.user_id → users
-from order_items
-  select
-    order_items.quantity,
-    order_items.order.total,           -- → orders
-    order_items.order.user.name        -- → orders → users
-```
+Not implemented; see the end of this section.
 
 ### 7.7 Multiple FKs to Same Table
 
-When a table has multiple FKs to the same table, use the `<alias>_<table>_id` convention:
+When a table has several keys to the same table, join it once per role, each under an alias:
 
 ```asql
--- accounts has owner_user_id, manager_user_id, support_rep_user_id all → users
 from accounts
-  select
-    accounts.owner.name as owner_name,           -- via owner_user_id
-    accounts.manager.name as manager_name,       -- via manager_user_id
-    accounts.support_rep.name as support_name    -- via support_rep_user_id
-```
-
-The FK naming pattern `<alias>_user_id` enables `.alias.` dot traversal to the `users` table.
-
-Or with explicit joins:
-```asql
-from accounts
-  &? users as owner on accounts.owner_user_id = owner.id
-  &? users as manager on accounts.manager_user_id = manager.id
-  select owner.name, manager.name
+  &? users as owner on accounts.owner_id = owner.id
+  &? users as creator on accounts.created_by_id = creator.id
+  select owner.name as owner_name, creator.name as creator_name
 ```
 
 ### 7.8 Convention-Based Inference
 
-ASQL uses naming conventions to auto-detect joins:
+A join written without `on` gets its condition from, in this order:
 
-**FK Naming Patterns:**
+1. **A relationship the schema declares** between the two tables (section 7.10).
+2. **The naming convention**: a column named for the joined table, `<table>_id`
+   (`orders.user_id` for `users`), or for the alias it is joined under
+   (`owner_id` for `users as owner`). It is used when the schema lists the
+   column, or, with no schema, under the `infer_join_keys` setting.
+3. **An error** that names the candidates when there are several, or none.
 
-| FK Column | Alias | Target Table | Dot Traversal |
-|-----------|-------|--------------|---------------|
-| `user_id` | `user` | `users` | `.user.` |
-| `account_id` | `account` | `accounts` | `.account.` |
-| `owner_user_id` | `owner` | `users` | `.owner.` |
-| `manager_user_id` | `manager` | `users` | `.manager.` |
-| `parent_account_id` | `parent_account` | `accounts` | `.parent_account.` |
-
-**Pattern**: `<alias>_<table_name>_id` → alias is `<alias>`, traverses to `<table_name>` table
-
-**Inference priority:**
-1. **Explicit `on` clause** - Always wins
-2. **Model metadata** - If relationships are explicitly defined in model files
-3. **Naming convention inference** - `{name}_id` enables `.{name}.` traversal
-4. **Single FK check** - If only one FK exists between tables, auto-join
-5. **Error with suggestions** - If ambiguous or no match found
+Section 7.3 has the rules in full.
 
 ### 7.9 Self-Joins (Hierarchies)
 
 ```asql
--- Employees and their managers (explicit)
+-- Employees and their managers
 from employees &? employees as manager on employees.manager_id = manager.id
   select employees.name, manager.name as manager_name
-
--- Or with dot notation (uses manager_id FK automatically)
-from employees
-  select
-    employees.name,
-    employees.manager.name as manager_name,
-    employees.manager.manager.name as skip_level_manager
 ```
 
 ### 7.10 Optional Model Metadata
@@ -1397,14 +1430,40 @@ tables:
 |---------|--------|---------|
 | Aliasing | `as` | `&? users as owner` |
 | Explicit condition | `on` | `&? users on orders.user_id = users.id` |
-| FK traversal | `.fk.` | `orders.user.name` (via `user_id`) |
 
 **Key principles:**
 1. **`?` marks the optional/nullable side**: Easy to remember
-2. **FK inference via naming convention**: `{name}_id` enables `.{name}.` traversal
-3. **No model file required**: Convention-based inference works out of the box
+2. **Key inference via naming convention**: a `{table}_id` column joins its table without `on`
+3. **No model file required**: with `infer_join_keys`, the convention works without a schema
 4. **Explicit always works**: Full `on` clause syntax never fails
-5. **Smart deduplication**: Dot traversal reuses explicit joins when FK matches
+
+### Planned / not implemented (section 7)
+
+**Planned: dot notation for foreign-key traversal** (sections 7.5, 7.6 and
+the dotted forms of 7.7 and 7.9). A column named `{name}_id` is meant to let
+`.{name}.` reach the row it refers to, with the join added for you:
+`opportunities.owner.name` through `owner_id`, chained
+(`order_items.order.user.name`), through a role key
+(`accounts.manager.name` for `manager_user_id`) and to the same table
+(`employees.manager.manager.name`), as a `LEFT JOIN` that is reused by every
+reference. Today no join is added: the dotted name is written to the SQL as
+it stands and the database refuses it (no error from the compiler). Write
+the join.
+
+<!-- spec: planned dot-traversal -->
+```asql
+from opportunities
+  select
+    opportunities.amount,
+    opportunities.owner.name,
+    opportunities.owner.email
+```
+
+<!-- spec: planned dot-traversal -->
+```asql
+from opportunities
+  group by owner.name ( sum(amount) as total_pipeline )
+```
 
 ---
 
@@ -1430,6 +1489,7 @@ The `@` prefix distinguishes dates from strings and is clean and unambiguous.
 
 ASQL provides simple time truncation functions for grouping and time series:
 
+<!-- spec: expressions from orders -->
 ```asql
 year(created_at)      -- Truncate to year start: 2025-01-01
 month(created_at)     -- Truncate to month start: 2025-01-01
@@ -1439,7 +1499,7 @@ hour(created_at)      -- Truncate to hour: 2025-01-15 14:00:00
 quarter(created_at)   -- Truncate to quarter start
 ```
 
-**Current note**: Time truncation currently requires normal function-call syntax like `year(created_at)`. (The broader underscore/space shorthands are not implemented.)
+The space and underscore forms of section 4.13 work here too: `month created_at` and `month_created_at` are `month(created_at)`.
 
 SQLite has no `DATE_TRUNC`; there a truncation is `DATE(x, 'start of month')` and its kin (`STRFTIME` for the units finer than a day), which give the same dates as text.
 
@@ -1447,6 +1507,7 @@ SQLite has no `DATE_TRUNC`; there a truncation is `DATE(x, 'start of month')` an
 
 Extracting date parts (day of week, week of year, etc.) uses natural language phrases:
 
+<!-- spec: expressions from orders -->
 ```asql
 day of week created_at        -- 0-6 (0 = Sunday, 6 = Saturday)
 day of month created_at       -- 1-31 (which day of the month)
@@ -1457,6 +1518,7 @@ quarter of year created_at    -- 1-4 (which quarter)
 ```
 
 **Function equivalents** (same behavior):
+<!-- spec: expressions from orders -->
 ```asql
 day_of_week(created_at)
 day_of_month(created_at)
@@ -1491,6 +1553,7 @@ from sales
 
 Adding or subtracting from dates uses clean inline syntax:
 
+<!-- spec: expressions from orders -->
 ```asql
 order_date + 7 days
 order_date - 1 month
@@ -1500,41 +1563,41 @@ updated_at - 90 minutes
 ```
 
 **Singular/plural both work:**
+<!-- spec: expressions from orders -->
 ```asql
 order_date + 1 day           -- singular
 order_date + 7 days          -- plural
 ```
 
-**Compiles to** (dialect-specific):
+**Compiles to** the target's own interval:
 ```sql
 -- PostgreSQL, Snowflake, Redshift
 order_date + INTERVAL '7 DAY'
 
--- BigQuery, MySQL, DuckDB, Databricks, Trino
+-- DuckDB, BigQuery, MySQL
 order_date + INTERVAL '7' DAY
-
--- MySQL
-DATE_ADD(order_date, INTERVAL 7 DAY)
 ```
 
 ### 8.5 Date Difference
 
 The whole units between two dates, written as their difference:
 
+<!-- spec: expressions from orders -->
 ```asql
-days(end_date - start_date)      -- whole days from start_date to end_date
-months(end_date - start_date)
-years(end_date - start_date)
-hours(end_date - start_date)
-weeks(end_date - start_date)
+days(shipped_date - order_date)      -- whole days from order_date to shipped_date
+months(shipped_date - order_date)
+years(shipped_date - order_date)
+hours(shipped_date - order_date)
+weeks(shipped_date - order_date)
 ```
 
 Every unit has one: `seconds`, `minutes`, `hours`, `days`, `weeks`, `months`, `quarters`, `years`. The argument is one subtraction; anything else is `ERR-UNIT-OF-DIFFERENCE` (to truncate a date, the function is the singular: `day(d)`).
 
 **Alternative syntax**, the later date first:
+<!-- spec: expressions from orders -->
 ```asql
-days_between(end_date, start_date)
-months_between(end_date, start_date)
+days_between(shipped_date, order_date)
+months_between(shipped_date, order_date)
 ```
 
 All of these are `datediff(end, start, unit)`: the whole units elapsed, the same count on every database (see [What they count](#what-they-count)). `months_between` is not SQL's `MONTHS_BETWEEN`, which has a fraction.
@@ -1544,7 +1607,7 @@ All of these are `datediff(end, start, unit)`: the whole units elapsed, the same
 from orders
   select
     days(shipped_date - order_date) as fulfillment_days,
-    months(now() - customer_since) as customer_tenure_months
+    months(now() - created_at) as months_since_created
 ```
 
 ### 8.6 Relative Dates (`ago` and `from now`)
@@ -1565,8 +1628,8 @@ from orders
 from orders
   where estimated_delivery <= 3 days from now
 
-from reminders
-  where remind_at <= 1 hour from now
+from orders
+  where estimated_delivery <= 1 hour from now
 ```
 
 **Compiles to:**
@@ -1583,18 +1646,19 @@ The units are the ones every date function takes: seconds, minutes, hours, days,
 ASQL provides three equivalent syntaxes for calculating time differences:
 
 **Syntax variants (all equivalent):**
+<!-- spec: expressions from orders -->
 ```asql
 -- Function call syntax (recommended)
 days_since(created_at)
-months_until(due_date)
+months_until(estimated_delivery)
 
 -- Space notation (natural language)
 days since created_at
-months until due_date
+months until estimated_delivery
 
 -- Underscore alias (compact)
 days_since_created_at
-months_until_due_date
+months_until_estimated_delivery
 ```
 
 **Available functions:**
@@ -1634,27 +1698,21 @@ from users
     name,
     days_since(last_login),           -- Function call
     months since signup_date,          -- Space notation
-    years_since_birth_date as age      -- Underscore alias
+    years_since_created_at as tenure   -- Underscore alias
 
-from tasks
-  where days_until(due_date) < 7
-  -- or: where days until due_date < 7
-  -- or: where days_until_due_date < 7
+from orders
+  where days_until(estimated_delivery) < 7
+  -- or: where days until estimated_delivery < 7
+  -- or: where days_until_estimated_delivery < 7
 ```
 
-**Compiles to (PostgreSQL):**
-```sql
-SELECT name,
-       DATEDIFF('day', last_login, CURRENT_TIMESTAMP),
-       DATEDIFF('month', signup_date, CURRENT_TIMESTAMP),
-       DATEDIFF('year', birth_date, CURRENT_TIMESTAMP) AS age
-FROM users
-```
+The SQL is whatever gives the count described above on the target, which is rarely its `DATEDIFF`: on PostgreSQL `days_since(x)` is the elapsed seconds over 86400, truncated, and `months_since(x)` is read off `AGE(now, x)`.
 
 ### 8.8 Week Start Configuration
 
 **Default**: ISO 8601 standard (Monday = day 1)
 
+<!-- spec: expressions from orders -->
 ```asql
 week(created_at)              -- Default: ISO (Monday start)
 week_monday(created_at)       -- Explicit Monday start
@@ -1663,12 +1721,15 @@ week_sunday(created_at)       -- US-style Sunday start
 day of week created_at        -- 0 = Sunday, 6 = Saturday (not affected by week start)
 ```
 
+`SET week_start = 'sunday'` makes `week()` start on Sunday for the query.
+
 **Rationale**: ISO 8601 is the international standard. Most analytics/business contexts expect Monday start.
 
 ### 8.9 Timezone Handling
 
 Use cast-like syntax with `::` for timezone conversion:
 
+<!-- spec: expressions from orders -->
 ```asql
 -- Short timezone codes
 created_at::PST
@@ -1725,19 +1786,14 @@ from sales
 
 ### 8.12 Default Time Fields & Conventions
 
-ASQL follows a "convention over configuration" philosophy:
+Not implemented; see below.
 
-1. **Standard naming**: Timestamp columns named `created_at`, `updated_at` enable automatic inference
-2. **Smart defaults**: If a table has `created_at`, it's assumed to be the primary time field
-3. **Configurable**: Override defaults in model metadata when needed
+### Planned / not implemented (section 8)
 
-```yaml
-models:
-  users:
-    default_time: signup_date  # Override convention
-```
-
-**Best practice**: Follow dbt-style modeling standards, and ASQL's date features "just work."
+**Planned: a default time field.** A table's `created_at` is meant to be its
+primary time field, used when a query does not name one, with a
+`default_time:` entry in the model metadata to override it. Today nothing
+reads either: every date function is given its column.
 
 ---
 
@@ -1761,49 +1817,58 @@ Multiple conditions can be written in several ways:
 ```asql
 from opportunities
   where status = "open"
-  where owner.is_active
-  where org_type != "Non Profit"
+  where probability >= 50
+  where stage != "prospecting"
 ```
 
 **Using `and` on same line:**
 ```asql
 from opportunities
-  where status = "open" and owner.is_active and org_type != "Non Profit"
-```
-
-**Using `&` operator:**
-```asql
-from opportunities
-  where status = "open" & owner.is_active & org_type != "Non Profit"
+  where status = "open" and probability >= 50 and stage != "prospecting"
 ```
 
 **Tabbed indentation (multi-line):**
 ```asql
 from opportunities
   where status = "open"
-    and owner.is_active
-    and org_type != "Non Profit"
+    and probability >= 50
+    and stage != "prospecting"
 ```
 
 **Using `or` (with parentheses for grouping):**
 ```asql
 from opportunities
   where (status = "open" or status = "pending")
-    and owner.is_active
+    and probability >= 50
 ```
 
 All of these compile to SQL `WHERE` clauses. The pipeline approach makes complex conditions easier to read than nested SQL.
 
 ### 9.3 Alternative Syntax: `if`
 
+Not implemented; see below.
+
+### Planned / not implemented (section 9)
+
+**Planned: `&` between conditions as `and`.** Today `&` inside a condition
+is SQL's bitwise operator, written to the SQL as it stands (no error from
+the compiler): DuckDB refuses it, SQLite computes it. Write `and` (or `&&`).
+
+<!-- spec: planned ampersand-as-and -->
 ```asql
 from opportunities
-  group by owner.name ( total as sum(amount) )
-  if status = "open"
-  if owner.is_active
+  where status = "open" & probability >= 50 & stage != "prospecting"
 ```
 
-**Note**: `if` is syntactic sugar for `where` and can be used interchangeably. It makes queries read more naturally: "total pipeline by owner name if status is open".
+**Planned: `if` as another word for `where`**, so a query reads "total
+pipeline by stage if status is open". Today it is `ERR-UNKNOWN-STEP`.
+
+<!-- spec: planned if-as-where -->
+```asql
+from opportunities
+  group by stage ( sum(amount) as total )
+  if status = "open"
+```
 
 ---
 
@@ -1815,7 +1880,7 @@ The `order by` clause sorts rows by one or more columns:
 
 ```asql
 from users order by name
-from users order by -total_users
+from users order by -age
 ```
 
 **Descending order**: Use the `-` prefix for descending order:
@@ -1829,13 +1894,13 @@ You can order by function calls using the `-` prefix for descending order:
 ```asql
 from users order by month(created_at)
 from users order by -updated_at
-from events order by -year(created_at), name
+from events order by -year(created_at), event_name
 ```
 
 **Examples:**
 - `order by updated_at` → Sort by updated_at ascending
 - `order by -updated_at` → Sort by updated_at descending (newest first)
-- `order by -year(created_at), name` → Sort by year descending, then name ascending
+- `order by -year(created_at), event_name` → Sort by year descending, then name ascending
 
 This syntax makes it easy to order by computed values like date functions.
 
@@ -1844,8 +1909,8 @@ This syntax makes it easy to order by computed values like date functions.
 Multiple order columns are separated by commas:
 
 ```asql
-from users order by -total_users, name
-from sales order by -revenue, region, -date
+from users order by -age, name
+from sales order by -revenue, region, -sale_date
 ```
 
 The `-` prefix applies only to the column immediately following it.
@@ -1856,19 +1921,23 @@ The `-` prefix applies only to the column immediately following it.
 
 ### 11.1 Compile settings (`SET`)
 
-ASQL supports SQL-style `SET` statements for **compile settings** (not CTE variables). Supported settings:
+ASQL supports SQL-style `SET` statements for **compile settings** (not CTE variables). The settings a query can set:
 
-- `dialect` (string) — Target SQL dialect
-- `week_start` (string) — `"monday"` or `"sunday"`
-- `relative_date_type` (string) — `"timestamp"` or `"date"`
+- `week_start` (string) — `"monday"` (the default) or `"sunday"`
+- `relative_date_type` (string) — `"timestamp"` (the default) or `"date"`: what `7 days ago` counts from
+- `auto_spine` (boolean) — Fill gaps for grouped dates without `spine by`
+- `infer_join_keys` (boolean) — Join on the `{table}_id` convention when no schema is given
 - `fanout_protection` (boolean) — Pre-aggregate many-side tables in supported grouped joins
+- `alias_template` (string), `alias_prefixes` and `alias_templates` (mappings) — How auto-aliases are named
+- `ignore_diagnostics` (string) — Warning codes not to report, separated by commas
 - `include_transpilation_comments` (boolean) — Add explanatory comments about transformations
 - `passthrough_comments` (boolean) — Preserve source comments in output
+
+A name that is not a setting is `ERR-UNKNOWN-SETTING`. The target dialect is not one of them: it is the `write=` argument of `asql.transpile` (`--dialect` on the command line).
 
 Examples:
 
 ```asql
-SET dialect = 'postgres';
 SET week_start = 'sunday';
 
 from orders
@@ -1901,13 +1970,12 @@ be quoted (`SET alias_prefixes."sum" = 'total'`). `SET alias_prefixes = ...`
 (the mapping given one value) and a path into a setting that has no entries
 (`SET week_start.x = ...`) are errors.
 
-**Note**: `set name = <query>` (using `SET` to define a CTE variable) is **not implemented**.
-
 ### 11.2 CTEs via `stash as`
 
 ASQL can create reusable CTEs using `stash as`. This keeps CTEs close to where they’re defined and used.
 
 **Basic usage (at the end):**
+<!-- spec: whole -->
 ```asql
 from users
   where status = "active"
@@ -1930,10 +1998,53 @@ from users
 
 When `stash as` appears in the middle, it stashes everything before it as a CTE, then continues with the pipeline.
 
-**Multiple queries reusing a stashed CTE:**
+A `from` that follows a stash, after a blank line, continues the same statement and can read it (the first example). A stash lasts to the end of its statement: after a `;` it is gone.
+
+**Benefits of `stash as`:**
+- ✅ **Proximity**: CTEs are defined where they're used, often right before they're referenced
+- ✅ **Clear chaining**: You can see the data flow clearly at the end of pipelines
+- ✅ **Reusability**: A later `from` of the same statement can read the stashed CTE, more than once
+- ✅ **Natural flow**: Fits naturally into the pipe syntax
+- ✅ **Better readability**: You end with the name and use it right after, so your eyes don't have to jump around
+
+SQL's own `with name as (...)` in front of a query makes a CTE too:
+
+<!-- spec: whole -->
+```asql
+with active as (from users where status = "active")
+from active
+  group by country ( # as total_users )
+```
+
+**Reserved names.** The compiler names the stages it closes `__tmp1`,
+`__tmp2`, ..., and a column it adds to carry a sort key through a stage
+`_o`, `_o2`, ... or `__o`. It never takes a name the query writes, nor,
+given a `schema=`, a column of a table the query reads. Without a schema it
+cannot see a table column that only a `*` reads: don't give tables columns
+named `__tmpN`, `__o` or `_oN`.
+
+### Planned / not implemented (section 11)
+
+**Planned: `SET dialect`.** The target is meant to be settable from the
+query. Today `SET dialect = '...'` is accepted and does nothing: the SQL is
+written for the `write=` target, as if the line were not there.
+
+<!-- spec: planned set-dialect -->
+```asql
+SET dialect = 'postgres';
+from orders
+  where created_at >= 7 days ago
+```
+
+**Planned: a stash read by a later statement.** A CTE stashed in one
+statement is meant to be readable in the ones after its `;`. Today the later
+statement is compiled on its own, with no CTE, and the database does not
+find the table (no error from the compiler). Leave the `;` out, so the
+`from` continues the statement.
+
+<!-- spec: planned stash-across-statements -->
 ```asql
 from sales
-  where extract(year from date) = 2025
   group by region ( sum(amount) as revenue )
   stash as use_this_later
   order by -revenue
@@ -1944,29 +2055,31 @@ from use_this_later
   select region, revenue
 ```
 
-**Benefits of `stash as`:**
-- ✅ **Proximity**: CTEs are defined where they're used, often right before they're referenced
-- ✅ **Clear chaining**: You can see the data flow clearly at the end of pipelines
-- ✅ **Reusability**: Multiple queries can reference the same stashed CTE
-- ✅ **Natural flow**: Fits naturally into the pipe syntax
-- ✅ **Better readability**: You end with the name and use it right after, so your eyes don't have to jump around
-
-**Note**: `stash as` is currently the only ASQL syntax that creates CTEs.
-
-**Reserved names.** The compiler names the stages it closes `__tmp1`,
-`__tmp2`, ..., and a column it adds to carry a sort key through a stage
-`_o`, `_o2`, ... or `__o`. It never takes a name the query writes, nor,
-given a `schema=`, a column of a table the query reads. Without a schema it
-cannot see a table column that only a `*` reads: don't give tables columns
-named `__tmpN`, `__o` or `_oN`.
+**Planned: `set name = <query>`**, a query kept under a name. Not parsed;
+`stash as` is the way to name one.
 
 ---
 
 ## 12. Functions
 
-**Not implemented yet**: User-defined functions (`func ... = ...`) are not currently supported.
+A SQL function is called as in SQL (`sum(amount)`, `date_trunc(...)`,
+`substring(...)`), beside ASQL's own functions and shorthands described
+elsewhere in this document; [Functions](reference/functions.md) lists them.
 
-You can still use normal SQL/SQLGlot function calls in expressions (e.g. `sum(amount)`, `date_trunc(...)`, `substring(...)`) and ASQL’s implemented shorthands described elsewhere in this document.
+`def` gives a name to an expression, with or without parameters. It is
+expanded where the query is compiled and creates nothing in the database;
+see [Definitions](syntax/definitions.md).
+
+```asql
+def safe_divide(a, b) = a / nullif(b, 0)
+
+from orders
+  group by region (
+    sum(amount) as revenue,
+    sum(discount) as discounts
+  )
+  extend safe_divide(discounts, revenue) as discount_rate
+```
 
 ---
 
@@ -1985,15 +2098,15 @@ Exclude specific columns from the result:
 ```asql
 -- Exclude sensitive columns
 from users
-  except email, phone, ssn
+  except email, phone, password_hash
 
 -- After a join, exclude from specific tables
 from users
   & orders on users.id = orders.user_id
-  except users.password_hash, orders.internal_notes
+  except users.password_hash, orders.payment_method
 ```
 
-**Compiles to**: Explicit `SELECT` with all columns except those listed (uses schema metadata).
+**Compiles to**: `SELECT * EXCLUDE (email, phone, password_hash) FROM users` where the target can leave columns out of `*` (DuckDB, Snowflake, BigQuery's `EXCEPT`). For the others (PostgreSQL, MySQL, SQLite, ...) the columns are listed from the schema; without a schema that is `ERR-TARGET-STAR-NEEDS-SCHEMA`. The same holds for `rename` and `replace`.
 
 #### `rename` - Rename Columns
 
@@ -2001,15 +2114,15 @@ Rename columns inline:
 
 ```asql
 from users
-  rename id as user_id, name as user_name
+  rename name as user_name, email as contact_email
 
 -- Rename with table prefix after join
 from users
   & orders on users.id = orders.user_id
-  rename users.id as user_id
+  rename users.name as user_name
 ```
 
-**Compiles to**: `SELECT * EXCEPT(id, name), id AS user_id, name AS user_name FROM users`
+**Compiles to** (DuckDB): `SELECT * EXCLUDE (name, email), name AS user_name, email AS contact_email FROM users`
 
 #### `replace` - Replace Column Values
 
@@ -2020,7 +2133,7 @@ from users
   replace name with upper(name)
 
 -- Chained replacements (comma-separated)
-from users
+from employees
   replace name with upper(name), email with lower(email), salary with round(salary, 2)
 
 -- Or separate statements
@@ -2029,7 +2142,7 @@ from users
   replace email with lower(email)
 ```
 
-**Compiles to**: `SELECT * EXCEPT(name, email, salary), upper(name) AS name, lower(email) AS email, round(salary, 2) AS salary FROM users`
+**Compiles to** (DuckDB): `SELECT * EXCLUDE (name, email, salary), UPPER(name) AS name, LOWER(email) AS email, ROUND(salary, 2) AS salary FROM employees`
 
 After a join, `*` is one `table.*` per table, and what a step or a SQL
 star modifier names goes to the star of its table: `except users.ssn`,
@@ -2045,7 +2158,7 @@ star, `select users.* replace (upper(name) as name), orders.*`, or as the
 ```asql
 from users
   except password_hash, internal_notes
-  rename id as user_id
+  rename email as contact_email
   replace name with upper(name)
 ```
 
@@ -2087,7 +2200,7 @@ from sales
   pivot amount by category values ("A", "B", "C")
 ```
 
-**Note**: Pivot currently requires an explicit values list. “Dynamic pivot” (values from a subquery) is **not implemented**.
+Pivot is written with the target's `PIVOT`. A target that has none (PostgreSQL, MySQL, SQLite) is refused with `ERR-TARGET-NO-PIVOT`.
 
 #### `unpivot` - Columns to Rows
 
@@ -2098,7 +2211,7 @@ from monthly_metrics
   unpivot jan, feb, mar, apr into month, value
 ```
 
-**Compiles to**: `UNION ALL` subquery that works across all dialects.
+**Compiles to**: the target's `UNPIVOT(value FOR month IN (jan, feb, mar, apr))` (DuckDB, Snowflake, BigQuery). A target that has none (PostgreSQL, MySQL, SQLite, Trino) is refused with `ERR-TARGET-UNSUPPORTED`.
 
 #### `explode` - Array to Rows
 
@@ -2111,23 +2224,23 @@ from posts
 
 -- Split string and explode
 from posts
-  explode split(tags_csv, ',') as tag
+  explode split(title, ' ') as word
 ```
 
 **Compiles to**:
-- **Postgres/DuckDB**: `UNNEST(array) AS alias`
-- **BigQuery**: `CROSS JOIN UNNEST(array) AS alias`
-- **Snowflake**: `CROSS JOIN (SELECT value AS alias FROM TABLE(FLATTEN(...)))`
+- **PostgreSQL/DuckDB**: `CROSS JOIN UNNEST(tags) AS tag(tag)`
+- **BigQuery**: `CROSS JOIN UNNEST(tags) AS tag`
+- **Snowflake**: `CROSS JOIN TABLE(FLATTEN(INPUT => tags)) AS tag(seq, key, path, index, tag, this)`
 
-This is the inverse of `array_agg()` / `array agg`.
+This is the inverse of `array_agg()`.
 
 ### 13.4 Date Spine / Series
 
-**Not implemented yet**: `date_spine(...)` and `series(...)` as table sources are not currently supported (see `docs/spec_future.md`).
+Not implemented; see the end of this section.
 
 ### 13.5 Union with Schema Alignment
 
-**Not implemented yet**: `union(...)` with schema alignment is not currently supported (see `docs/spec_future.md`).
+Not implemented; see the end of this section.
 
 ### 13.6 Surrogate Keys
 
@@ -2143,8 +2256,8 @@ from orders
 - Consistent NULL handling (NULLs become empty strings before hashing)
 - Type normalization (values are cast to strings before concatenation)
 
-**Compiles to** (conceptually):
-`MD5(CONCAT(COALESCE(CAST(col1 AS VARCHAR), ''), '||', COALESCE(CAST(col2 AS VARCHAR), ''), ...))`
+**Compiles to** (DuckDB):
+`MD5(COALESCE(CAST(user_id AS TEXT), '') || '||' || COALESCE(CAST(order_id AS TEXT), ''))`
 
 ### 13.7 Operator Quick Reference
 
@@ -2156,6 +2269,27 @@ from orders
 | `pivot ... by ... values` | Rows to columns | `pivot sum(amount) by category values ('A', 'B')` |
 | `unpivot ... into` | Columns to rows | `unpivot jan, feb into month, value` |
 | `explode ... as` | Array to rows | `explode tags as tag` |
+
+### Planned / not implemented (section 13)
+
+**Planned: a dynamic pivot**, whose columns are the values the data has.
+Today `pivot` needs its `values (...)` list; without one the SQL has a
+`PIVOT` with no list, which the database refuses (no error from the
+compiler).
+
+<!-- spec: planned dynamic-pivot -->
+```asql
+from sales
+  pivot sum(amount) by category
+```
+
+**Planned: `unpivot` on every dialect**, written as a `UNION ALL` where the
+target has no `UNPIVOT`. Today such a target is refused
+(`ERR-TARGET-UNSUPPORTED` on PostgreSQL, MySQL, SQLite and Trino).
+
+**Planned: `date_spine(...)` and `series(...)` as table sources** (section
+13.4) and **`union(...)` with schema alignment** (section 13.5). Neither is
+parsed; `docs/spec_future.md` in the repository has the designs.
 
 ---
 
@@ -2174,7 +2308,7 @@ group by
   month(users.signup_date) as cohort,
   months_between(events.event_date, users.signup_date) as period
 (
-  count(distinct user_id) as active
+  count(distinct events.user_id) as active
 )
 order by cohort, period
 ```
@@ -2211,7 +2345,7 @@ group by
   month(users.signup_date) as cohort,
   months_between(events.event_date, users.signup_date) as period
 (
-  count(distinct user_id) as active
+  count(distinct events.user_id) as active
 )
 order by cohort, period
 ```
@@ -2224,12 +2358,12 @@ group by
   month(customers.first_order_date) as cohort,
   months_between(orders.order_date, customers.first_order_date) as period
 (
-  sum(total) as revenue,
-  count(distinct customer_id) as customers
+  sum(orders.total) as revenue,
+  count(distinct orders.customer_id) as customers
 )
 select *,
-  first(customers) over cohort as cohort_size,
-  running_sum(revenue) over cohort / cohort_size as ltv
+  first_value(customers) over (partition by cohort order by period) as cohort_size,
+  sum(revenue) over (partition by cohort order by period) / cohort_size as ltv
 order by cohort, period
 ```
 
@@ -2241,10 +2375,10 @@ group by
   month(users.signup_date) as cohort,
   months_between(events.event_date, users.signup_date) as period
 (
-  count(distinct user_id) as active
+  count(distinct events.user_id) as active
 )
 select *,
-  first(active) over cohort as cohort_size,
+  first_value(active) over (partition by cohort order by period) as cohort_size,
   round(active::numeric / cohort_size * 100, 1) as retention_pct
 where period between 0 and 12
 order by cohort, period
@@ -2259,7 +2393,7 @@ group by
   month(users.signup_date) as cohort,
   months_between(events.event_date, users.signup_date) as period
 (
-  count(distinct user_id) as active
+  count(distinct events.user_id) as active
 )
 order by channel, cohort, period
 ```
@@ -2287,19 +2421,41 @@ spine by
   month(users.signup_date) as cohort,
   months_between(events.event_date, users.signup_date) as period
 (
-  count(distinct user_id) as active
+  count(distinct events.user_id) as active
 )
 order by cohort, period
+```
+
+### Planned / not implemented (section 14)
+
+**Planned: a window over a group column**, `first(active) over cohort` and
+`running_sum(revenue) over cohort`, for "within each cohort, in period
+order". Today `first(` outside a `group by` block is `ERR-MISSING-KEYWORD`.
+Write SQL's window, as the examples above do: `first_value(active) over
+(partition by cohort order by period)`.
+
+<!-- spec: planned window-over-a-group-column -->
+```asql
+from events
+join users
+group by
+  month(users.signup_date) as cohort,
+  months_between(events.event_date, users.signup_date) as period
+(
+  count(distinct events.user_id) as active
+)
+select *,
+  first(active) over cohort as cohort_size
 ```
 
 ---
 
 ## 15. Models (Optional Metadata)
 
-**Philosophy**: Ideally, ASQL doesn't create its own model format. It should:
-1. Use dbt's existing `schema.yml` files when available
-2. Infer from database schema metadata and conventions
-3. Only create custom models when neither of the above are available
+**Philosophy**: ASQL does not need a model format of its own. A schema comes from:
+1. dbt's `schema.yml` files or `manifest.json` (`Schema.from_dbt(path)`)
+2. An `asql_schema.yml` that lists tables and relationships (`Schema.from_yaml(path)`, section 7.10)
+3. Naming conventions, where neither says how two tables relate
 
 If relationships are defined in dbt's `schema.yml`:
 
@@ -2314,46 +2470,39 @@ models:
               field: id
 ```
 
-Then ASQL can use those relationships automatically:
+Then a join of the two tables needs no `on`:
 
 ```asql
-from opportunities
-  group by owner.name ( sum(amount) as total_pipeline )
+from opportunities & owners
+  group by owners.name ( sum(amount) as total_pipeline )
 ```
 
-**Custom model format** (only if dbt/schema metadata unavailable):
-```yaml
-model users:
-  default_time: created_at
-  links:
-    orders: orders.user_id
+### Planned / not implemented (section 15)
 
-model opportunities:
-  links:
-    owner: owners.id
-  default_time: created_at
-```
-
-Usage:
-
-```asql
-from users
-  group by country ( # as total_users, average of age as avg_age )
-```
+**Planned: a model format with `default_time` and `links`** (`model users:
+default_time: created_at, links: ...`). Nothing reads it; relationships go
+in the `relationships:` list of `asql_schema.yml` (section 7.10), and there
+is no default time field (section 8.12).
 
 ---
 
 ## 16. Nested Results (Optional)
 
-**Not implemented yet**: Nested result shapes (EdgeQL-style `select { ... }`) are not currently supported.
+Not implemented.
 
+### Planned / not implemented (section 16)
+
+**Planned: nested result shapes** (EdgeQL-style `select { ... }`). Today the
+braces are `ERR-SYNTAX`.
+
+<!-- spec: planned nested-results -->
 ```asql
-from countries
+from customers
 | select {
     name,
-    users = from users
-      | filter users.country = countries.code
-      | select name, age
+    orders = from orders
+      | where orders.customer_id = customers.id
+      | select amount, status
   }
 ```
 
@@ -2374,86 +2523,34 @@ from users
 
 ### 17.2 Nested Selects
 
+A query in parentheses is a table: in `from`, in a join, or as a value.
+
 ```asql
-from users
-  -- Nested selects are not implemented yet; write as separate queries/joins for now.
+from (from users where status = "active") as active
+  group by country ( # as total_users )
 ```
 
 ---
 
 ## 18. Capitalization & Naming
 
-### 18.1 Case-Safe Design
+### 18.1 Names Are Written As They Stand
 
-**ASQL is case-safe by design.** This means you can use capital letters in column and table names without wrapping them in quotes obsessively. However, table/column names must still match the actual database names (case-insensitively).
-
-```asql
--- You can write queries using any case style
-from Users
-  select firstName, createdAt, user_id
-  where status = "active"
-
--- ASQL resolves case-insensitively to actual database names
--- If database has: users table, first_name column, created_at column
--- ASQL matches them correctly without requiring exact case
-```
-
-**Important clarification**:
-- `from Users` will query the `users` table (case-insensitive match)
-- `from USERS` will NOT query a different table - it matches `users` case-insensitively
-- You can use `firstName` in your query even if the database column is `first_name`
-- Aliases can be in any case: `select firstName as UserName` works fine
-
-**Why this matters**:
-- **Database best practices** often recommend snake_case (`created_at`, `user_id`)
-- **Frontend development** typically uses camelCase (`createdAt`, `userId`)
-- **APIs** might return PascalCase (`CreatedAt`, `UserId`)
-- **Legacy databases** might have inconsistent casing
-
-ASQL eliminates the friction of matching exact case, allowing you to write queries using whatever naming style feels natural while still matching the correct database objects.
+A table or column name is written to the SQL in the case the query has it:
+`from Users select Name` is `SELECT Name FROM Users`. Whether that finds the
+table `users` is the database's rule for unquoted names (most fold them to
+one case; a quoted or case-sensitive database does not). ASQL's own words
+(`from`, `select`, function names) are not case-sensitive.
 
 ### 18.2 Case Handling Strategy
 
-ASQL normalizes identifiers internally while preserving the original case for SQL generation:
-
-1. **Parse**: Accept any case variation
-2. **Normalize**: Convert to a canonical form for matching
-3. **Resolve**: Match against schema (case-insensitive)
-4. **Generate**: Use the database's preferred case (from schema metadata) or preserve original
-
-**Example:**
-```asql
--- You write:
-from Users
-  select firstName, createdAt
-
--- ASQL resolves (case-insensitive):
--- - Users → users (if that's the actual table name)
--- - firstName → first_name (if that's the actual column)
--- - createdAt → created_at (if that's the actual column)
-
--- Generated SQL uses actual database names:
-SELECT first_name, created_at FROM users
-```
+Not implemented; see the end of this section.
 
 ### 18.3 Column Name Conflicts
 
-ASQL helps reduce ambiguity in joined queries by **auto-qualifying unqualified column references** when it can.
-
-#### Before (Explicit Qualification Required)
-
-In traditional SQL, when joining tables with conflicting column names, you must explicitly qualify every column:
-
-```sql
--- SQL: Must explicitly qualify conflicting columns
-SELECT users.id AS user_id, orders.id AS order_id, users.name, orders.amount
-FROM users
-JOIN orders ON users.id = orders.user_id
-```
-
-#### After (Automatic Resolution)
-
-ASQL does **not** rewrite `SELECT *` into `table.*` lists. Instead, it focuses on qualifying ambiguous references (e.g., `id` → `users.id` or `orders.id`) in later clauses when possible.
+After a join with no `select`, the result is each table's columns, as one
+`table.*` per table, so two columns of the same name stay apart and can be
+named with their table in later steps.
 
 **Examples**:
 
@@ -2483,13 +2580,7 @@ select users.name, orders.amount
 - ❌ `SELECT *` without joins → Kept as `SELECT *`
 - ❌ Explicit `SELECT` columns → No expansion (uses your columns)
 
-**Benefits**:
-- No ambiguous column errors
-- Columns remain accessible with table qualification
-- Works with all join types (INNER, LEFT, RIGHT, FULL OUTER, CROSS)
-- Respects table aliases
-
-**Note**: Without schema information, ASQL cannot automatically rename conflicting columns to `users_id` and `orders_id`. The expansion to `table.*` allows you to reference columns with table qualification (e.g., `users.id`, `orders.id`) to avoid conflicts. You can still add explicit aliases if you want renamed columns:
+The columns keep their own names: both `id` columns are in the result. Give them names of their own where the result needs them:
 
 ```asql
 from users & orders on users.id = orders.user_id
@@ -2498,17 +2589,27 @@ select users.id as user_id, orders.id as order_id
 
 ### 18.4 Why Case-Safe is Good
 
-**Pros:**
-- ✅ Eliminates a common source of errors
-- ✅ Works seamlessly across different naming conventions
-- ✅ Reduces cognitive load (don't worry about case)
-- ✅ Better developer experience
+Not implemented; see below.
 
-**Potential Concerns:**
-- ⚠️ Might hide typos (but schema validation catches these)
-- ⚠️ Could be confusing if database has both `UserId` and `user_id` (but this is rare and would be caught during resolution)
+### Planned / not implemented (section 18)
 
-**Verdict**: Case-safety is a significant quality-of-life improvement that outweighs the minor risks. The compiler can warn about ambiguous cases during schema resolution.
+**Planned: case-safe names.** A query is meant to be writable in any naming
+style (`from Users select firstName, createdAt`) and resolved against the
+schema without regard to case or to the style of the name (`firstName` for
+`first_name`), with the SQL written in the database's own names. The case
+for it: databases use snake_case, frontends camelCase, APIs PascalCase, and
+matching them by hand is a common source of errors; the risk is a hidden
+typo, or a database that has both `UserId` and `user_id`. Today names are
+written as they stand (section 18.1), with or without a schema, and a name
+the database does not have is refused by the database (no error from the
+compiler).
+
+<!-- spec: planned case-safe-names -->
+```asql
+from Users
+  select firstName, createdAt, user_id
+  where status = "active"
+```
 
 ---
 
@@ -2518,20 +2619,19 @@ select users.id as user_id, orders.id as order_id
 
 ```asql
 from sales
-  where extract(year from date) = 2025
+  where extract(year from sale_date) = 2025
   group by region ( sum(amount) as revenue )
   order by -revenue
 ```
 
 **Generated SQL:**
+<!-- spec: output -->
 ```sql
-WITH step1 AS (
-  SELECT * FROM sales WHERE EXTRACT(YEAR FROM date) = 2025
-)
 SELECT region, SUM(amount) AS revenue
-FROM step1
+FROM sales
+WHERE EXTRACT(YEAR FROM sale_date) = 2025
 GROUP BY region
-ORDER BY revenue DESC;
+ORDER BY revenue DESC
 ```
 
 ### Example 2: Joins & Conditions
@@ -2547,8 +2647,8 @@ from opportunities
 ### Example 3: Time Series
 
 ```asql
-from sessions
-  group by week(start_time) (
+from events
+  group by week(created_at) (
     #(distinct user_id) as active_users
   )
 ```
@@ -2556,16 +2656,19 @@ from sessions
 ### Example 4: Natural Language Aggregates
 
 ```asql
--- of Users by country
-Sum of revenue by region
-Avg Users.age by country
+from sales
+  group by region (
+    total of amount as revenue,
+    average of amount as avg_sale
+  )
 ```
 
 ### Example 5: Variables and Reuse
 
+<!-- spec: whole -->
 ```asql
 from users
-  where plan = "premium"
+  where status = "premium"
   stash as premium_users
 
 from premium_users
@@ -2579,8 +2682,8 @@ from opportunities
   where status = "open"
   & owners
   where owners.is_active
-  where org_type != "Non Profit"
-  group by owner.name ( sum(amount) as total_pipeline )
+  where stage != "prospecting"
+  group by owners.name ( sum(amount) as total_pipeline )
   order by -total_pipeline
   limit 10
 ```
@@ -2590,28 +2693,19 @@ from opportunities
 ```asql
 from users
   group by month(created_at) ( # as signups )
-  select month, signups
+  select month_created_at, signups
 ```
 
-### Example 8: User-Defined Function
+### Example 8: A Definition
 
 ```asql
--- User-defined functions are not implemented yet.
--- Use inline expressions or SQL functions directly for now.
+def tenure_years(d) = years(now() - d)
+
 from users
-  group by country ( avg(years(now() - birthday)) as avg_age )
+  group by country ( avg(tenure_years(created_at)) as avg_tenure )
 ```
 
-### Example 9: Case-Safe Naming
-
-```asql
--- Works regardless of database naming convention
-from Users
-  select firstName, createdAt, user_id
-  where status = "active"
-```
-
-### Example 10: Natural Language with "of"
+### Example 9: Natural Language with "of"
 
 ```asql
 from sales
@@ -2624,28 +2718,21 @@ from sales
 
 **Note on "as" order**: Keep SQL's order - `expression as alias`. So `total amount as revenue` reads correctly: "total amount, aliased as revenue". The natural language function names like `total amount` make it sound like they're already aliases, but they're expressions that need aliasing. In group by blocks, always use `expression as alias` format: `sum(amount) as revenue`, `# as total_users`, etc.
 
-**Example with function:**
-```asql
--- User-defined functions are not implemented yet.
--- Inline expressions are the current workaround:
-from users
-  group by country ( avg(years(now() - birthday)) as avg_age )
-```
-
 ---
 
 ## 20. Compilation & Transpilation
 
 ### 20.1 Compilation Process
 
-1. **Parse**: ASQL → AST (Abstract Syntax Tree)
-2. **Resolve**: AST → Resolved AST (with type info, relationships)
-3. **Transform**: Resolved AST → SQL AST (via SQLGlot)
-4. **Generate**: SQL AST → Target SQL dialect
+1. **Parse**: the ASQL text becomes a SQLGlot syntax tree. There is no step before the parser that rewrites the text.
+2. **Rewrite**: passes over the tree do what SQL has no clause for (join conditions, auto-aliases, spines, fanout protection) and what one target needs written differently.
+3. **Generate**: SQLGlot writes the tree as SQL for the target dialect.
 
-### 20.2 Intermediate Representation
+[Architecture](architecture.md) describes the layers.
 
-Each pipeline step becomes a CTE:
+### 20.2 Steps and Stages
+
+Steps are folded into one `SELECT` as far as SQL's own clause order allows:
 
 ```asql
 from users
@@ -2655,38 +2742,52 @@ from users
 
 Becomes:
 
+<!-- spec: output -->
 ```sql
-WITH step1 AS (
-  SELECT * FROM users WHERE status = 'active'
+SELECT country, COUNT() AS count
+FROM users
+WHERE status = 'active'
+GROUP BY country
+```
+
+A step that cannot be part of the `SELECT` built so far (a `where` on the result of a `group by`, a `select` after a `select`) closes it as a CTE named `__tmp1`, `__tmp2`, ..., and reads from that:
+
+```asql
+from users
+  where status = "active"
+  group by country ( # as total )
+  where total > 10
+```
+
+Becomes:
+
+<!-- spec: output -->
+```sql
+WITH __tmp1 AS (
+  SELECT country, COUNT(*) AS total
+  FROM users
+  WHERE status = 'active'
+  GROUP BY country
 )
-SELECT country, COUNT(*) AS count
-FROM step1
-GROUP BY country;
+SELECT * FROM __tmp1 WHERE total > 10
 ```
 
 ### 20.3 Target Dialects
 
-Via SQLGlot, ASQL can transpile to:
-- ANSI SQL
-- PostgreSQL
-- MySQL
-- SQLite
-- BigQuery
-- Snowflake
-- Redshift
-- And more...
+The dialects ASQL gives its own meaning on (the ones the date and text
+functions have an entry for): DuckDB, PostgreSQL, Redshift, Snowflake,
+BigQuery, MySQL, SQLite, SQL Server, Oracle, ClickHouse, Trino (Presto,
+Athena), Spark and Databricks. Any other SQLGlot dialect can be named as the
+target; what ASQL cannot say there is refused with an `ERR-TARGET-...` code.
+[Dialect Limitations](dialect-limitations.md) lists what each target lacks.
 
 ---
 
 ## 21. Implementation Roadmap
 
-| Stage | Milestone | Description |
-|-------|-----------|-------------|
-| v0.1 | Parser + SQLGlot transpiler + CLI | Basic syntax parsing and SQL generation |
-| v0.2 | VSCode extension | Autocomplete, syntax highlighting, SQL preview |
-| v0.3 | Model layer + relationships | YAML model files, FK inference |
-| v0.4 | Functions, fragments, REPL | User-defined functions, query fragments, interactive REPL |
-| v1.0 | Optimizer, dialects, adapters | Query optimization, full dialect support, DuckDB adapter |
+There is no dated roadmap. What the language is meant to have and does not
+is in [section 23](#23-planned-not-implemented); `CHANGELOG.md` in the
+repository says what each version changed.
 
 ---
 
@@ -2694,7 +2795,7 @@ Via SQLGlot, ASQL can transpile to:
 
 ### 22.1 Why Remove SELECT?
 
-Traditional SQL requires `SELECT` at the start, but the columns you need often aren't known until the end of the query. ASQL's pipeline approach lets you build up the query naturally, with `select`/`project` appearing only when needed.
+Traditional SQL requires `SELECT` at the start, but the columns you need often aren't known until the end of the query. ASQL's pipeline approach lets you build up the query naturally, with `select` appearing only when needed.
 
 ### 22.2 Why Indentation-Based Syntax?
 
@@ -2702,11 +2803,11 @@ Indentation-based syntax (with optional pipe operators) is cleaner and more natu
 
 ### 22.3 Why Natural Language?
 
-ASQL is pronounced "Ask-el" - it should feel like asking a question. Natural language syntax (`# of Users`, `Sum of amount`, `Average of age`) makes queries readable to non-technical stakeholders while maintaining precision.
+ASQL is pronounced "Ask-el" - it should feel like asking a question. Natural language syntax (`sum of amount`, `average of age`, `7 days ago`) makes queries readable to non-technical stakeholders while maintaining precision.
 
 ### 22.4 Why Case-Safe?
 
-Database conventions (snake_case) conflict with frontend conventions (camelCase). ASQL eliminates this friction by being case-insensitive, allowing developers to write queries using whatever naming style feels natural.
+Database conventions (snake_case) conflict with frontend conventions (camelCase). Case-safe names (planned, section 18) are meant to remove that friction.
 
 ### 22.5 Why Convention Over Configuration?
 
@@ -2714,11 +2815,11 @@ ASQL follows a "convention over configuration" philosophy (inspired by framework
 
 - **Assumes good modeling**: If you follow standards (standardized column names like `created_at`, proper FK naming like `user_id`), ASQL infers relationships and defaults automatically
 - **Encourages best practices**: By making standard patterns easy and non-standard patterns explicit, ASQL encourages good modeling
-- **Reduces boilerplate**: Most queries don't need explicit joins or time field specifications when conventions are followed
+- **Reduces boilerplate**: Most joins don't need a condition when conventions are followed
 - **Configurable when needed**: Everything can be overridden, but defaults work for 80% of cases
 - **dbt-friendly**: Works seamlessly with dbt projects that follow dbt's modeling standards
 
-**Example**: If you have `Accounts.user_id` and a `Users` table, ASQL automatically infers the FK relationship. If you have `Accounts.ownerUserRef`, you'll need to configure it explicitly (encouraging you to rename it to `owner_id`).
+**Example**: If you have `accounts.user_id` and a `users` table, ASQL infers the join. If you have `accounts.ownerUserRef`, you write the `on` condition or declare the relationship in the schema (encouraging you to rename it to `owner_id`).
 
 ### 22.6 Why Not Replace SQL?
 
@@ -2726,9 +2827,46 @@ ASQL transpiles to SQL, ensuring compatibility with existing tools, databases, a
 
 ---
 
-## 23. Future Features
+## 23. Planned / not implemented
 
-For features that are planned, under consideration, or marked as "maybe" for v1.0, see `docs/spec_future.md`.
+Everything this page describes that the compiler does not do, with what a
+query that uses it gets today. "Refused" is an error from the compiler with
+that code; "passed through" means the compiler raises no error and writes
+SQL that the database then refuses or reads differently, which is the worse
+of the two. Each row with an example is checked by
+`tests/test_spec_examples.py`, so a row leaves this table when its feature
+arrives.
+
+| Feature | Section | Today |
+|---|---|---|
+| A singular table name, `user.name` for `users.name` <!-- singular-table-name --> | 2.2 | Passed through; the database refuses the name |
+| `project` for `select` <!-- project --> | 3 | Refused: `ERR-UNKNOWN-STEP` |
+| `string agg(...)` with a space <!-- string-agg-with-a-space --> | 4.13 | Refused: `ERR-UNCLOSED` |
+| Auto-aliases `num_distinct_<col>`, `first_<col>`, `row_num` <!-- auto-alias-names --> | 5.1 | Named `num_<col>`, `arg_max_<col>`, and not named |
+| A query as a question, `# of users`, `Sum of amount from sales` <!-- count-of-table --> | 5.5 | Refused: `ERR-UNEXPECTED-TOKEN` |
+| `running amount` for `running_sum(amount)` <!-- running-shorthand --> | 5.7 | Passed through as a column `running` named `amount` |
+| `first by` / `last by` without `per` <!-- first-without-per --> | 5.7 | Refused: `ERR-SYNTAX` |
+| `rollup by`, `bucket by`, `aggregate by` for `group by` <!-- group-by-synonyms --> | 6.1 | Refused: `ERR-SYNTAX` |
+| Natural language grouping, `Sum of revenue by region` <!-- natural-language-grouping --> | 6.3 | Refused: `ERR-SYNTAX` |
+| `rollup(...)` and `cube(...)` as grouping keys <!-- rollup-and-cube --> | 6 | Passed through as SQL no database accepts |
+| `guarantee(column, [values])` in a spine <!-- guarantee --> | 6.4 | Passed through as a function the database does not have |
+| Dot notation for foreign-key traversal, `orders.user.name` <!-- dot-traversal --> | 7.5–7.9 | Passed through; no join is added and the database refuses the name |
+| A default time field (`created_at`, or `default_time:`) | 8.12 | Nothing reads it |
+| `&` between conditions as `and` <!-- ampersand-as-and --> | 9.2 | Passed through as SQL's bitwise `&` |
+| `if` for `where` <!-- if-as-where --> | 9.3 | Refused: `ERR-UNKNOWN-STEP` |
+| `SET dialect = '...'` <!-- set-dialect --> | 11.1 | Accepted and ignored: the target is `write=` |
+| A stash read by a statement after its `;` <!-- stash-across-statements --> | 11.2 | The later statement has no CTE; the database does not find the table |
+| `set name = <query>` | 11.1 | Not parsed |
+| A dynamic pivot (no `values` list) <!-- dynamic-pivot --> | 13.3 | Passed through as a `PIVOT` with no list |
+| `unpivot` on a target without `UNPIVOT` | 13.3 | Refused: `ERR-TARGET-UNSUPPORTED` |
+| `date_spine(...)` and `series(...)` as table sources | 13.4 | Not parsed |
+| `union(...)` with schema alignment | 13.5 | Not parsed |
+| A window over a group column, `first(x) over cohort` <!-- window-over-a-group-column --> | 14.4 | Refused: `ERR-MISSING-KEYWORD` |
+| A model format with `default_time` and `links` | 15 | Nothing reads it |
+| Nested result shapes, `select { ... }` <!-- nested-results --> | 16 | Refused: `ERR-SYNTAX` |
+| Case-safe names, `firstName` for `first_name` <!-- case-safe-names --> | 18 | Passed through as written |
+
+Designs that never were part of this page are in `docs/spec_future.md` in the repository.
 
 ---
 
@@ -2773,17 +2911,17 @@ SELECT country, COUNT(*) as total_users, AVG(age) as avg_age
 
 **ASQL:**
 ```asql
-select country, # of Users as total_users, average of age
+from users
+  group by country ( # as total_users, average of age )
 ```
 
-The natural language makes columns self-documenting - `# of Users` is clearer than `count` or even `total_users`.
+The aggregate without an alias names its own column: `average of age` is `avg_age`.
 
 ### 24.3 Less Boilerplate
 
 - No need to write `SELECT` at the start when you don't know what columns you need yet
-- No need for explicit joins when FKs follow conventions
+- No need for join conditions when keys follow conventions
 - No need for verbose date extraction functions
-- No need to quote identifiers obsessively
 
 ### 24.4 Better for Analytics
 
@@ -2796,41 +2934,35 @@ The natural language makes columns self-documenting - `# of Users` is clearer th
 
 ## Appendix A: Grammar Sketch (Informal)
 
+A sketch of the steps this page describes, not the parser's grammar
+([Keywords](reference/keywords.md) is generated from the compiler and lists
+every step):
+
 ```
-query := from_clause pipeline*
+statement := setting* definition* query
 
-from_clause := 'from' table_name
+setting    := 'set' name ('.' name)* '=' literal ';'
+definition := 'def' name ('(' name_list ')')? '=' expression
 
-pipeline := operator  -- indentation-based, or '|' operator (optional)
+query := from_clause step*
 
-operator := filter_op
-          | group_by_op
-          | join_op
-          | select_op
-          | order_op
-          | limit_op
-          | set_op
+from_clause := 'from' source (join_op source ('as' name)? ('on' expression)?)*
+source      := table_name | '(' query ')'
+join_op     := '&' | '&?' | '?&' | '?&?' | '*' | 'join' | 'left join' | ...
 
-filter_op := 'where' expression
-           | 'if' expression
+step := '|'? ( 'where' expression
+             | 'group' 'by' expression_list ('(' aggregate_list ')')?
+             | 'spine' 'by' expression_list '(' aggregate_list ')'
+             | join_op source ('as' name)? ('on' expression)?
+             | 'select' column_list
+             | 'order' 'by' ('-'? expression)+
+             | 'limit' number
+             | 'stash' 'as' name
+             | sugar_step )          -- section 13, 'per', 'extend', 'sample'
 
-group_by_op := 'group' 'by' expression_list '(' aggregate_list ')'
-
-join_op := 'join' table_name ('on' expression)?
-
-select_op := 'select' column_list
-
-order_op := 'order' 'by' ('-'? (column_name | function_call))+
-
-limit_op := 'limit' number
-
-set_op := 'set' var_name '=' query
-
-aggregate := var_name 'as' aggregate_func '(' expression ')'
-           | natural_language_aggregate
-           | '#' | '#(' expression ')' | '# of' expression
-
-aggregate_func := 'count' | 'sum' | 'avg' | 'min' | 'max'
+aggregate := expression ('as' name)?
+           | '#' | '#' column | '##' column | '#(' expression ')'
+           | aggregate_func 'of'? column
 ```
 
 ---
@@ -2850,10 +2982,10 @@ aggregate_func := 'count' | 'sum' | 'avg' | 'min' | 'max'
 
 ## References & Inspiration
 
-- **PRQL**: Pipeline structure, group by blocks, func (note: PRQL uses `let` but ASQL uses `set` for SQL familiarity)
+- **PRQL**: Pipeline structure, group by blocks
 - **KQL**: Verb syntax (filter, project, summarize), pipeline operators
-- **Malloy**: Model layer, measures/dimensions, time bucketing concept (ASQL uses simpler `month()`, `year()` functions rather than Malloy's `time_bucket()` function), default_time concept
-- **EdgeQL**: Dot traversal for relationships, nested result shapes
+- **Malloy**: Model layer, measures/dimensions, time bucketing concept (ASQL uses simpler `month()`, `year()` functions rather than Malloy's `time_bucket()` function), default_time concept (planned)
+- **EdgeQL**: Dot traversal for relationships, nested result shapes (both planned)
 - **FunSQL**: Composable variables and reusable fragments
 - **Google Pipe-SQL**: Compatibility mindset, additive approach
 - **SQLGlot**: Transpilation engine and SQL parsing

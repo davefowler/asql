@@ -13,8 +13,6 @@ from asql.dialect.diagnostics import (
     NO_SPELLING_MESSAGE as NO_SPELLING_MESSAGE,
     SQL_JOIN_USING as SQL_JOIN_USING,
     SQL_SAFE_FUNCTION as SQL_SAFE_FUNCTION,
-    STEP_NOT_VERIFIED as STEP_NOT_VERIFIED,
-    STEP_NOT_WRITTEN as STEP_NOT_WRITTEN,
     STEP_PRINT_HOOK as STEP_PRINT_HOOK,
 )
 from asql.stdlib.diagnostics import plugin

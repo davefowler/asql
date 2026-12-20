@@ -20,6 +20,8 @@ CASES: dict[str, dict[str, object]] = {
     ),
     "ERR-SQL-SAFE-FUNCTION": _sql("SELECT TRY_TO_NUMBER(x) FROM t", read="snowflake"),
     "ERR-SQL-DISTINCT-ON": _sql("SELECT DISTINCT ON (1) a, b FROM t ORDER BY 1"),
-    "ERR-SQL-LIMIT-VARIANT": _sql("SELECT * FROM t LIMIT 10 PERCENT"),
+    "ERR-SQL-LIMIT-VARIANT": _sql(
+        "SELECT * FROM t ORDER BY a FETCH FIRST 3 ROWS WITH TIES", read="postgres"
+    ),
     "ERR-SQL-ALL-SHORTHAND": _sql("SELECT * FROM t GROUP BY ALL"),
 }

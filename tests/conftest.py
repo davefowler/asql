@@ -153,16 +153,8 @@ def get(path: str) -> t.Any:
 
 _SKIPPED_MODULES: list[str] = []
 
-# The one module allowed to skip itself, and why (2026-12-19).
-_MAY_SKIP = {
-    "tests/test_visual_api.py": "removed by the pipeline redesign, which "
-    "replaces the visual JSON format it tests",
-}
-
 
 def pytest_collectreport(report: pytest.CollectReport) -> None:
-    if report.nodeid in _MAY_SKIP:
-        return
     if report.skipped and report.nodeid.endswith(".py"):
         reason = report.longrepr[2] if isinstance(report.longrepr, tuple) else ""
         _SKIPPED_MODULES.append(f"{report.nodeid}: {reason}")
@@ -205,7 +197,7 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     modules = {item.getparent(pytest.Module) for item in session.items}
     for module in sorted(filter(None, modules), key=lambda each: each.nodeid):
         reason = _skips_by_mark(module)
-        if reason and module.nodeid not in _MAY_SKIP:
+        if reason:
             _SKIPPED_MODULES.append(f"{module.nodeid}: {reason}")
     if _SKIPPED_MODULES:
         skipped = "\n  ".join(_SKIPPED_MODULES)

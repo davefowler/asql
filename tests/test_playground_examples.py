@@ -353,15 +353,16 @@ class TestVisualModeWithSchema:
     def test_visual_parse_simple_query(self, schema: MappingSchema) -> None:
         """Test visual parsing with schema for type info."""
 
+        from asql.playground.app import with_columns
         from asql.visual_dialect import VisualASQLGenerator
 
         asql = 'from users where status = "active" select id, name, email'
         ast = sqlglot.parse(asql, dialect="asql")[0]
         assert ast is not None
 
-        generator = VisualASQLGenerator(schema=schema)
-        json_str = generator.generate(ast)
-        result = json.loads(json_str)
+        result = with_columns(
+            json.loads(VisualASQLGenerator().generate(ast)), schema.mapping
+        )
 
         # Should return array format
         assert isinstance(result, list)
@@ -383,6 +384,7 @@ class TestVisualModeWithSchema:
     def test_visual_parse_with_join(self, schema: MappingSchema) -> None:
         """Test visual parsing of join query with schema."""
 
+        from asql.playground.app import with_columns
         from asql.visual_dialect import VisualASQLGenerator
 
         # Use explicit select to avoid SELECT * qualification issues
@@ -392,9 +394,9 @@ class TestVisualModeWithSchema:
         ast = sqlglot.parse(asql, dialect="asql")[0]
         assert ast is not None
 
-        generator = VisualASQLGenerator(schema=schema)
-        json_str = generator.generate(ast)
-        result = json.loads(json_str)
+        result = with_columns(
+            json.loads(VisualASQLGenerator().generate(ast)), schema.mapping
+        )
 
         pipeline = result[0]
         assert pipeline["from"]["table"] == "orders"
@@ -410,11 +412,14 @@ class TestVisualModeWithSchema:
     ) -> None:
         """Test that examples can be parsed to visual JSON format."""
 
+        from asql.playground.app import with_columns
         from asql.visual_dialect import VisualASQLGenerator
 
         ast = sqlglot.parse(query, dialect="asql")[-1]
         assert ast is not None
-        result = json.loads(VisualASQLGenerator(schema=schema).generate(ast))
+        result = with_columns(
+            json.loads(VisualASQLGenerator().generate(ast)), schema.mapping
+        )
 
         assert isinstance(result, list)
         assert len(result) >= 1

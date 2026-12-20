@@ -221,8 +221,9 @@ def comes_back_otherwise() -> dict[tuple[str, str], str]:
 
 
 # What this change makes of a round trip, where the base branch made
-# something else of it: (function, dialect) → (the outcome now, why).
-CHANGED_HERE: dict[tuple[str, str], tuple[str, str]] = {
+# something else of it: (function, dialect) → (the outcome now, why). An
+# outcome of None is a round trip that now gives sqlglot's tree.
+CHANGED_HERE: dict[tuple[str, str], tuple[str | None, str]] = {
     ("ConvertTimezone", "sqlite"): (
         "ERR-TARGET-NO-TIME-ZONES",
         "sqlglot writes AT TIME ZONE for SQLite, which does not parse it",
@@ -287,6 +288,66 @@ CHANGED_HERE: dict[tuple[str, str], tuple[str, str]] = {
         "SELECT ((CAST(STRFTIME('%j', DATE(a, '-3 days', 'weekday 4')) AS INTEGER) - 1) / 7 + 1) AS x FROM t",
         "the ISO week by name, so `week of year d`, written as the target's ISO week",
     ),
+    ("ArrayContains", "postgres"): (
+        "SELECT CASE WHEN expression IS NULL THEN NULL ELSE COALESCE((expression = ANY(a)), FALSE) END AS x FROM t",
+        "`(x = ANY(a)) ?? FALSE` keeps its parentheses; before, COALESCE closed around `a` alone",
+    ),
+    ("ArraysZip", "duckdb"): (
+        "SELECT CASE WHEN expressions IS NULL THEN NULL WHEN LENGTH(expressions) = 0 THEN [{'$1': NULL}] ELSE LIST_TRANSFORM(GENERATE_SERIES(0, LENGTH(expressions)), LAMBDA __i : {'$1': (COALESCE(expressions, []))[__i + 1]}) END AS x FROM t",
+        "`(xs ?? ARRAY())[i]` keeps its parentheses; before, the subscript bound to the empty array",
+    ),
+    ("CountIf", "sqlite"): (
+        None,
+        "the IIF inside is printed as IF, which SQLite reads as IIF again",
+    ),
+    ("If", "bigquery"): (
+        None,
+        "`IF(c, a, b)` read from SQL is printed as the call it was, no longer as a CASE",
+    ),
+    ("If", "mysql"): (
+        None,
+        "`IF(c, a, b)` read from SQL is printed as the call it was, no longer as a CASE",
+    ),
+    ("If", "snowflake"): (
+        None,
+        "`IF(c, a, b)` read from SQL is printed as the call it was, no longer as a CASE",
+    ),
+    ("If", "sqlite"): (
+        None,
+        "`IF(c, a, b)` read from SQL is printed as the call it was, no longer as a CASE",
+    ),
+    ("RegexpInstr", "duckdb"): (
+        "SELECT CASE WHEN a IS NULL OR expression IS NULL THEN NULL WHEN expression = '' THEN 0 WHEN LENGTH(REGEXP_EXTRACT_ALL(a, expression)) < 1 THEN 0 ELSE 1 + (COALESCE(LIST_SUM(LIST_TRANSFORM(SUBSTRING(STR_SPLIT_REGEX(a, expression), 1, 1), LAMBDA x : LENGTH(x))), 0)) + (COALESCE(LIST_SUM(LIST_TRANSFORM(SUBSTRING(REGEXP_EXTRACT_ALL(a, expression), 1, 1 - 1 - 1 + 1), LAMBDA x : LENGTH(x))), 0)) + 0 END AS x FROM t",
+        "each `x ?? 0` keeps its parentheses; before, the sums nested inside one COALESCE",
+    ),
+    ("SafeDivide", "bigquery"): (
+        "SELECT IF(expression <> 0, a / expression, NULL) AS x FROM t",
+        "`IF(c, a, b)` read from SQL is printed as the call it was, no longer as a CASE",
+    ),
+    ("SafeDivide", "mysql"): (
+        "SELECT IF(expression <> 0, a / NULLIF(expression, 0), NULL) AS x FROM t",
+        "`IF(c, a, b)` read from SQL is printed as the call it was, no longer as a CASE",
+    ),
+    ("SafeDivide", "snowflake"): (
+        None,
+        "`IF(c, a, b)` read from SQL is printed as the call it was, no longer as a CASE",
+    ),
+    ("SafeDivide", "sqlite"): (
+        "SELECT IIF(expression <> 0, CAST(a AS REAL) / NULLIF(expression, 0), NULL) AS x FROM t",
+        "`IF(c, a, b)` read from SQL is printed as the call it was, no longer as a CASE",
+    ),
+    ("ToArray", "bigquery"): (
+        None,
+        "`IF(c, a, b)` read from SQL is printed as the call it was, no longer as a CASE",
+    ),
+    ("ToArray", "snowflake"): (
+        "SELECT IFF(a IS NULL, NULL, [a]) AS x FROM t",
+        "`IF(c, a, b)` read from SQL is printed as the call it was, no longer as a CASE",
+    ),
+    ("ToArray", "sqlite"): (
+        None,
+        "`IF(c, a, b)` read from SQL is printed as the call it was, no longer as a CASE",
+    ),
 }
 
 
@@ -297,10 +358,13 @@ def test_sql_read_into_asql_comes_back_the_same() -> None:
     (`ON_THE_BASE_BRANCH`: its SQL → ASQL printer's own differences), or
     the one `CHANGED_HERE` names with its reason. A pair that comes back
     another way than recorded fails, and so does one that now comes back
-    right: its entry is to be removed."""
+    right without `CHANGED_HERE` saying so."""
     from .passthrough_on_base import ON_THE_BASE_BRANCH
 
     expected = dict(ON_THE_BASE_BRANCH)
     for pair, (outcome, _why) in CHANGED_HERE.items():
-        expected[pair] = outcome
+        if outcome is None:
+            del expected[pair]
+        else:
+            expected[pair] = outcome
     assert comes_back_otherwise() == expected

@@ -2111,7 +2111,7 @@ function renderOutputVisual(query) {
         if (nameLabel) {
             const nameDiv = document.createElement('div');
             nameDiv.className = 'pipeline-name';
-            nameDiv.innerHTML = `<span class="value-operator">●</span> <span class="value-column">${escapeHtmlText(nameLabel)}</span>`;
+            nameDiv.innerHTML = `<span class="value-operator">●</span> <span class="value-column">${escapeHtml(nameLabel)}</span>`;
             pipelineDiv.appendChild(nameDiv);
         }
 
@@ -2120,7 +2120,7 @@ function renderOutputVisual(query) {
         if (tableName) {
             const fromDiv = document.createElement('div');
             fromDiv.className = 'block from-block';
-            fromDiv.innerHTML = `<div class="block-body"><span class="value-operator">from</span> <span class="value-column">${escapeHtmlText(tableName)}</span></div>`;
+            fromDiv.innerHTML = `<div class="block-body"><span class="value-operator">from</span> <span class="value-column">${escapeHtml(tableName)}</span></div>`;
 
             // Add output columns for FROM if present
             if (pipeline.from?.output_columns && pipeline.from.output_columns.length > 0) {
@@ -2148,7 +2148,7 @@ function renderOutputVisual(query) {
             const opText = pipeline.set_operation.all
                 ? `${pipeline.set_operation.type.toUpperCase()} ALL`
                 : pipeline.set_operation.type.toUpperCase();
-            setOpDiv.innerHTML = `<span class="value-operator">${opText}</span>`;
+            setOpDiv.innerHTML = `<span class="value-operator">${escapeHtml(opText)}</span>`;
             pipelineDiv.appendChild(setOpDiv);
         }
 
@@ -2193,7 +2193,7 @@ function renderPipesView(query) {
             const opText = pipeline.set_operation.all
                 ? `${pipeline.set_operation.type.toUpperCase()} ALL`
                 : pipeline.set_operation.type.toUpperCase();
-            setOpDiv.innerHTML = `<span class="pipe-set-op-badge">${opText}</span>`;
+            setOpDiv.innerHTML = `<span class="pipe-set-op-badge">${escapeHtml(opText)}</span>`;
             pipesContainer.appendChild(setOpDiv);
         }
     });
@@ -2243,7 +2243,7 @@ function renderAccordionView(query) {
             const opText = pipeline.set_operation.all
                 ? `${pipeline.set_operation.type.toUpperCase()} ALL`
                 : pipeline.set_operation.type.toUpperCase();
-            setOpDiv.innerHTML = `<span class="accordion-set-op-badge">${opText}</span>`;
+            setOpDiv.innerHTML = `<span class="accordion-set-op-badge">${escapeHtml(opText)}</span>`;
             accordionContainer.appendChild(setOpDiv);
         }
     });
@@ -2261,7 +2261,7 @@ function createAccordionPipeline(pipeline, pipelineIdx) {
     if (pipeline.name) {
         const header = document.createElement('div');
         header.className = 'accordion-pipeline-header';
-        header.innerHTML = `<span class="accordion-cte-badge">CTE</span> <span class="accordion-cte-name">${escapeHtmlText(pipeline.name)}</span>`;
+        header.innerHTML = `<span class="accordion-cte-badge">CTE</span> <span class="accordion-cte-name">${escapeHtml(pipeline.name)}</span>`;
         pipelineDiv.appendChild(header);
     }
 
@@ -2462,7 +2462,7 @@ function createPipeNode(pipeline, idx, totalPipelines, cteNames) {
                 <span class="pipe-step-type select">FROM</span>
             </div>
             <div class="pipe-step-content">
-                <span class="value-column">${escapeHtmlText(tableName)}</span>
+                <span class="value-column">${escapeHtml(tableName)}</span>
             </div>
         `;
         body.appendChild(fromStep);
@@ -2543,31 +2543,23 @@ function createPipeStep(transform) {
 
 // Render the content of a pipe step based on transform type
 function renderPipeStepContent(transform) {
-    const escape = escapeHtmlText;
+    const escape = escapeHtml;
 
     switch (transform.type) {
         case 'where':
-            return `<span class="value-column">${escape(transform.condition || '')}</span>`;
+            return `<span class="value-column">${escape(expressionText(transform.condition))}</span>`;
 
         case 'select':
             if (transform.columns && transform.columns.length > 0) {
-                const cols = transform.columns.map(c => {
-                    const expr = typeof c === 'string' ? c : (c.expression || c.name || '');
-                    const alias = typeof c === 'object' && c.name !== c.expression ? c.name : null;
-                    if (alias && alias !== expr) {
-                        return `<span class="value-column">${escape(expr)}</span> <span class="value-operator">as</span> <span class="value-column">${escape(alias)}</span>`;
-                    }
-                    return `<span class="value-column">${escape(expr)}</span>`;
-                });
-                return cols.join(', ');
+                return transform.columns.map(c => `<span class="value-column">${escape(dimensionText(c))}</span>`).join(', ');
             }
             return '*';
 
         case 'join':
             const joinType = (transform.join_type || 'inner').toUpperCase();
             const joinTable = transform.table || '';
-            const joinCond = transform.condition || '';
-            return `<span class="value-operator">${joinType}</span> <span class="value-column">${escape(joinTable)}</span> <span class="value-operator">on</span> ${escape(joinCond)}`;
+            const joinCond = expressionText(transform.on);
+            return `<span class="value-operator">${escape(joinType)}</span> <span class="value-column">${escape(joinTable)}</span>${joinCond ? ` <span class="value-operator">on</span> ${escape(joinCond)}` : ''}`;
 
         case 'group_by':
             let groupContent = '';
@@ -2576,16 +2568,7 @@ function renderPipeStepContent(transform) {
                 groupContent += dims;
             }
             if (transform.aggregates && transform.aggregates.length > 0) {
-                const aggs = transform.aggregates.map(a => {
-                    const fn = a.function || 'count';
-                    const col = a.column || '*';
-                    const alias = a.alias ? ` <span class="value-operator">as</span> <span class="value-column">${escape(a.alias)}</span>` : '';
-                    if (a.expression) {
-                        return `<span class="value-column">${escape(a.expression)}</span>${alias}`;
-                    }
-                    const distinct = a.distinct ? 'distinct ' : '';
-                    return `<span class="value-function">${escape(fn)}</span>(${distinct}<span class="value-column">${escape(col)}</span>)${alias}`;
-                }).join(', ');
+                const aggs = transform.aggregates.map(a => `<span class="value-column">${escape(dimensionText(a))}</span>`).join(', ');
                 if (groupContent) groupContent += '<br>';
                 groupContent += aggs;
             }
@@ -2594,46 +2577,42 @@ function renderPipeStepContent(transform) {
         case 'order_by':
             if (transform.expressions && transform.expressions.length > 0) {
                 return transform.expressions.map(e => {
-                    const col = e.column || e.expression || '';
-                    const dir = (e.direction || 'asc').toUpperCase();
-                    return `<span class="value-column">${escape(col)}</span> <span class="value-operator">${dir}</span>`;
+                    const col = expressionText(e);
+                    const dir = ((e && e.direction) || 'asc').toUpperCase();
+                    return `<span class="value-column">${escape(col)}</span> <span class="value-operator">${escape(dir)}</span>`;
                 }).join(', ');
             }
             return '';
 
         case 'limit':
-            const count = transform.count || transform.limit || 0;
-            const offset = transform.offset;
-            let limitStr = `<span class="value-number">${count}</span>`;
+            let limitStr = `<span class="value-number">${escape(expressionText(transform.count))}</span>`;
             if (transform.percent) {
                 limitStr += ` <span class="value-operator">percent</span>`;
-            }
-            if (offset) {
-                limitStr += ` <span class="value-operator">offset</span> <span class="value-number">${offset}</span>`;
             }
             return limitStr;
 
         case 'extend':
             if (transform.columns && transform.columns.length > 0) {
-                return transform.columns.map(c => `<span class="value-column">${escape(typeof c === 'string' ? c : c.expression || '')}</span>`).join(', ');
+                return transform.columns.map(c => `<span class="value-column">${escape(dimensionText(c))}</span>`).join(', ');
             }
             return '';
 
         default:
             // Generic fallback - show any condition or expression
-            if (transform.condition) return escape(transform.condition);
-            if (transform.expression) return escape(transform.expression);
+            if (transform.condition) return escape(expressionText(transform.condition));
+            if (transform.expression) return escape(expressionText(transform.expression));
             if (transform.columns) {
                 return transform.columns.map(c => escape(typeof c === 'string' ? c : JSON.stringify(c))).join(', ');
             }
-            return JSON.stringify(transform);
+            return escape(JSON.stringify(transform));
     }
 }
 
-// Helper to escape HTML in text
-function escapeHtmlText(text) {
+// Text as HTML that shows it. Everything a page's innerHTML takes from the
+// server or from a share link goes through it.
+function escapeHtml(text) {
     const div = document.createElement('div');
-    div.textContent = text;
+    div.textContent = text === null || text === undefined ? '' : String(text);
     return div.innerHTML;
 }
 
@@ -2676,8 +2655,8 @@ function renderOutputColumnsTable(columns) {
     }
 
     const headers = columns.map(col => {
-        const name = escapeHtmlText(typeof col === 'string' ? col : col.name || '');
-        const type = typeof col === 'object' && col.type ? `<span class="col-type">${escapeHtmlText(col.type)}</span>` : '';
+        const name = escapeHtml(typeof col === 'string' ? col : col.name || '');
+        const type = typeof col === 'object' && col.type ? `<span class="col-type">${escapeHtml(col.type)}</span>` : '';
         return `<th>${name}${type}</th>`;
     }).join('');
 
@@ -2686,14 +2665,8 @@ function renderOutputColumnsTable(columns) {
 
 // Render the body of an output block - code-like inline format
 function renderOutputBlockBody(transform) {
-    const escapeHtml = (text) => {
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
-    };
-
     // Format as: keyword content
-    const keyword = (kw) => `<span class="value-operator">${kw}</span>`;
+    const keyword = (kw) => `<span class="value-operator">${escapeHtml(kw)}</span>`;
     const column = (col) => `<span class="value-column">${escapeHtml(col)}</span>`;
     const str = (s) => `<span class="value-string">'${escapeHtml(s)}'</span>`;
     const num = (n) => `<span class="value-number">${escapeHtml(String(n))}</span>`;
@@ -2706,35 +2679,30 @@ function renderOutputBlockBody(transform) {
         case 'join': {
             const joinType = transform.join_type || 'inner';
             const table = transform.table || '';
-            const on = transform.condition ? ` ${keyword('on')} ${formatConditionStyled(transform.condition)}` : '';
+            const on = transform.on ? ` ${keyword('on')} ${formatConditionStyled(transform.on)}` : '';
             return `${keyword(joinType + ' join')} ${column(table)}${on}`;
         }
         case 'select': {
-            const cols = (transform.columns || []).map(c => {
-                if (typeof c === 'string') return column(c);
-                return column(c.name || c.expression || JSON.stringify(c));
-            }).join(', ');
+            const cols = (transform.columns || []).map(c => column(dimensionText(c))).join(', ');
             return `${keyword('select')} ${cols || '*'}`;
         }
         case 'group_by': {
             const dims = (transform.dimensions || []).map(d => column(dimensionText(d))).join(', ');
-            const aggs = (transform.aggregates || []).map(a =>
-                a.expression ? column(a.expression) : `${keyword(a.function)}(${column(a.column)})`
-            ).join(', ');
+            const aggs = (transform.aggregates || []).map(a => column(dimensionText(a))).join(', ');
             let result = `${keyword('group by')} ${dims}`;
             if (aggs) result += ` (${aggs})`;
             return result;
         }
         case 'order_by': {
             const orders = (transform.expressions || []).map(e =>
-                `${column(e.column || e.expression || '')} ${keyword(e.direction || 'asc')}`
+                `${column(expressionText(e))} ${keyword((e && e.direction) || 'asc')}`
             ).join(', ');
             return `${keyword('order by')} ${orders}`;
         }
         case 'limit':
             return `${keyword('limit')} ${num(transform.count ?? 10)}${transform.percent ? ' ' + keyword('percent') : ''}`;
         case 'offset':
-            return `${keyword('offset')} ${num(transform.offset ?? 0)}`;
+            return `${keyword('offset')} ${num(transform.count ?? 0)}`;
         case 'distinct':
             return keyword('distinct');
         case 'except': {
@@ -2742,12 +2710,12 @@ function renderOutputBlockBody(transform) {
             return `${keyword('except')} ${cols}`;
         }
         case 'extend': {
-            const cols = (transform.columns || []).map(c => column(c)).join(', ');
+            const cols = (transform.columns || []).map(c => column(dimensionText(c))).join(', ');
             return `${keyword('extend')} ${cols}`;
         }
         case 'rename': {
-            const renames = Object.entries(transform.mapping || {}).map(([k, v]) =>
-                `${column(k)} → ${column(v)}`
+            const renames = (transform.columns || []).map(c =>
+                `${column(expressionText(c.column))} → ${column(expressionText(c.name))}`
             ).join(', ');
             return `${keyword('rename')} ${renames}`;
         }
@@ -2755,127 +2723,30 @@ function renderOutputBlockBody(transform) {
             // Fallback - show type and key info
             const entries = Object.entries(transform)
                 .filter(([k]) => k !== 'id' && k !== 'type' && k !== 'output_columns')
-                .map(([k, v]) => `${k}: ${typeof v === 'string' ? str(v) : JSON.stringify(v)}`)
+                .map(([k, v]) => `${escapeHtml(k)}: ${typeof v === 'string' ? str(v) : escapeHtml(JSON.stringify(v))}`)
                 .join(', ');
             return `${keyword(transform.type)} ${entries}`;
     }
 }
 
-// Format a condition object with syntax highlighting
-function formatConditionStyled(cond) {
-    if (!cond) return '';
-
-    const escapeHtml = (text) => {
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
-    };
-
-    const column = (col) => `<span class="value-column">${escapeHtml(col)}</span>`;
-    const str = (s) => `<span class="value-string">'${escapeHtml(s)}'</span>`;
-    const num = (n) => `<span class="value-number">${escapeHtml(String(n))}</span>`;
-    const op = (o) => `<span class="value-operator">${escapeHtml(o)}</span>`;
-
-    if (cond.type === 'column') {
-        const name = cond.table ? `${cond.table}.${cond.name}` : cond.name;
-        return column(name || '');
-    }
-    if (cond.type === 'literal') {
-        const v = cond.value;
-        if (typeof v === 'string') return str(v);
-        if (typeof v === 'number') return num(v);
-        if (v === null) return op('null');
-        if (typeof v === 'boolean') return op(v ? 'true' : 'false');
-        return escapeHtml(JSON.stringify(v));
-    }
-    if (cond.type === 'binary' || cond.type === 'binary_op' || (cond.operator && cond.left)) {
-        const left = formatConditionStyled(cond.left);
-        const right = formatConditionStyled(cond.right);
-        return `${left} ${op(cond.op || cond.operator)} ${right}`;
-    }
-    if (cond.type === 'paren') {
-        return `(${formatConditionStyled(cond.expression)})`;
-    }
-    if (cond.type === 'like' || cond.type === 'ilike') {
-        const operand = formatConditionStyled(cond.operand);
-        const pattern = formatConditionStyled(cond.pattern);
-        return `${operand} ${op(`${cond.negate ? 'not ' : ''}${cond.type}`)} ${pattern}`;
-    }
-    if (cond.type === 'matches') {
-        return `${formatConditionStyled(cond.operand)} ${op('matches')} ${formatConditionStyled(cond.pattern)}`;
-    }
-    if (['contains', 'icontains', 'starts_with', 'istarts_with', 'ends_with', 'iends_with'].includes(cond.type)) {
-        return `${formatConditionStyled(cond.operand)} ${op(cond.type.replace('_', ' '))} ${formatConditionStyled(cond.value)}`;
-    }
-    if (cond.type === 'null_check') {
-        return `${formatConditionStyled(cond.operand)} ${op(cond.operator || 'is null')}`;
-    }
-    if (cond.type === 'unary_op') {
-        return `${op(cond.operator)} ${formatConditionStyled(cond.operand)}`;
-    }
-    if (cond.type === 'not_in') {
-        const values = (cond.values || []).map(v => formatConditionStyled(v)).join(', ');
-        return `${formatConditionStyled(cond.operand)} ${op('not in')} (${values})`;
-    }
-    if (cond.type === 'star') {
-        return column('*');
-    }
-    if (cond.type === 'raw') {
-        return escapeHtml(cond.asql || '');
-    }
-    if (cond.type === 'and' || cond.type === 'or') {
-        const conditions = (cond.conditions || []).map(c => formatConditionStyled(c));
-        return conditions.join(` ${op(cond.type)} `);
-    }
-    if (cond.type === 'not') {
-        return `${op('not')} ${formatConditionStyled(cond.condition)}`;
-    }
-    if (cond.type === 'is_null') {
-        return `${formatConditionStyled(cond.operand)} ${op('is null')}`;
-    }
-    if (cond.type === 'is_not_null') {
-        return `${formatConditionStyled(cond.operand)} ${op('is not null')}`;
-    }
-    if (cond.type === 'in') {
-        const operand = formatConditionStyled(cond.operand);
-        const values = (cond.values || []).map(v => formatConditionStyled(v)).join(', ');
-        return `${operand} ${op('in')} (${values})`;
-    }
-    if (cond.type === 'between') {
-        const operand = formatConditionStyled(cond.operand);
-        const low = formatConditionStyled(cond.low);
-        const high = formatConditionStyled(cond.high);
-        return `${operand} ${op('between')} ${low} ${op('and')} ${high}`;
-    }
-    if (cond.type === 'function') {
-        const args = (cond.args || cond.arguments || []).map(a => formatConditionStyled(a)).join(', ');
-        return `${op(cond.name)}(${cond.distinct ? 'DISTINCT ' : ''}${args})`;
-    }
-
-    // Fallback
-    return escapeHtml(JSON.stringify(cond));
+// A field of the visual JSON that holds an expression is ASQL text, or an
+// object for the two forms an editor shows in parts: {expression, name}
+// (`x as name`) and {expression, direction, nulls} (a sort key).
+function expressionText(e) {
+    if (e === null || e === undefined) return '';
+    if (typeof e !== 'object') return String(e);
+    return e.expression || e.name || e.asql || '';
 }
 
-
-// A GROUP BY dimension is a column name or {expression, alias} for a computed key.
+// An expression with its name: `month(d) as m`.
 function dimensionText(d) {
-    if (d === null || d === undefined) return '';
-    if (typeof d !== 'object') return String(d);
-    const text = d.expression || d.name || '';
-    return d.alias ? `${text} as ${d.alias}` : text;
+    const text = expressionText(d);
+    return d && typeof d === 'object' && d.expression && d.name ? `${text} as ${d.name}` : text;
 }
 
-// Format a condition object to plain string (for input editor)
-function formatCondition(cond) {
-    if (!cond) return '';
-    if (cond.type === 'column') return cond.name || '';
-    if (cond.type === 'literal') return JSON.stringify(cond.value);
-    if (cond.type === 'binary_op') {
-        const left = formatCondition(cond.left);
-        const right = formatCondition(cond.right);
-        return `${left} ${cond.operator} ${right}`;
-    }
-    return cond.value || JSON.stringify(cond);
+// A condition, highlighted as one expression.
+function formatConditionStyled(cond) {
+    return `<span class="value-column">${escapeHtml(expressionText(cond))}</span>`;
 }
 
 // Handle visual editor changes - triggers translation when visual editor content changes
@@ -2884,6 +2755,8 @@ const onVisualEditorChange = debounce(async () => {
     if (isVisualDialect('from-dialect') && visualEditor) {
         const query = visualEditor.getQuery();
         if (!query) return;
+        // The pipelines the query was made of: the answer is about these.
+        const sent = visualEditor.sent();
 
         const toDialect = document.getElementById('to-dialect')?.value || 'duckdb';
 
@@ -2922,7 +2795,7 @@ const onVisualEditorChange = debounce(async () => {
 
                     // Merge output_columns into existing transforms
                     enrichedPipelines.forEach((enrichedPipeline, pIdx) => {
-                        const existingPipeline = visualEditor.pipelines[pIdx];
+                        const existingPipeline = sent[pIdx];
                         if (!existingPipeline) return;
 
                         // Merge from output_columns

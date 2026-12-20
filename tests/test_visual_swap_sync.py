@@ -172,9 +172,7 @@ VISUAL_EXAMPLES = [
                         "id": "t0",
                         "type": "group_by",
                         "dimensions": ["country"],
-                        "aggregates": [
-                            {"function": "count", "column": "*", "alias": "total"}
-                        ],
+                        "aggregates": [{"expression": "count(*)", "name": "total"}],
                     }
                 ],
             }
@@ -189,7 +187,7 @@ VISUAL_EXAMPLES = [
                     {
                         "id": "t0",
                         "type": "order_by",
-                        "expressions": [{"column": "name", "direction": "asc"}],
+                        "expressions": [{"expression": "name", "direction": "asc"}],
                     },
                     {"id": "t1", "type": "limit", "count": 10},
                 ],
@@ -207,7 +205,7 @@ VISUAL_EXAMPLES = [
                         "type": "join",
                         "join_type": "inner",
                         "table": "customers",
-                        "condition": "orders.customer_id = customers.id",
+                        "on": "orders.customer_id = customers.id",
                     },
                     {"id": "t1", "type": "where", "condition": "orders.total > 100"},
                 ],
@@ -225,7 +223,7 @@ VISUAL_EXAMPLES = [
                         "type": "join",
                         "join_type": "inner",
                         "table": "customers",
-                        "condition": "orders.customer_id = customers.id",
+                        "on": "orders.customer_id = customers.id",
                     },
                     {
                         "id": "t1",
@@ -237,22 +235,14 @@ VISUAL_EXAMPLES = [
                         "type": "group_by",
                         "dimensions": ["customers.country"],
                         "aggregates": [
-                            {
-                                "function": "count",
-                                "column": "*",
-                                "alias": "order_count",
-                            },
-                            {
-                                "function": "sum",
-                                "column": "orders.total",
-                                "alias": "revenue",
-                            },
+                            {"expression": "count(*)", "name": "order_count"},
+                            {"expression": "sum(orders.total)", "name": "revenue"},
                         ],
                     },
                     {
                         "id": "t3",
                         "type": "order_by",
-                        "expressions": [{"column": "revenue", "direction": "desc"}],
+                        "expressions": [{"expression": "revenue", "direction": "desc"}],
                     },
                     {"id": "t4", "type": "limit", "count": 10},
                 ],
@@ -501,20 +491,7 @@ class TestSqlSemanticPreservation:
                         "type": "join",
                         "join_type": "inner",
                         "table": "customers",
-                        "condition": {
-                            "type": "binary_op",
-                            "operator": "=",
-                            "left": {
-                                "type": "column",
-                                "name": "customer_id",
-                                "table": "orders",
-                            },
-                            "right": {
-                                "type": "column",
-                                "name": "id",
-                                "table": "customers",
-                            },
-                        },
+                        "on": "orders.customer_id = customers.id",
                     },
                     {"type": "where", "condition": "orders.status = 'completed'"},
                 ],
@@ -527,12 +504,8 @@ class TestSqlSemanticPreservation:
                         "type": "group_by",
                         "dimensions": ["country"],
                         "aggregates": [
-                            {
-                                "function": "count",
-                                "column": "*",
-                                "alias": "total_orders",
-                            },
-                            {"function": "sum", "column": "amount", "alias": "revenue"},
+                            {"expression": "count(*)", "name": "total_orders"},
+                            {"expression": "sum(amount)", "name": "revenue"},
                         ],
                     }
                 ],
@@ -544,7 +517,7 @@ class TestSqlSemanticPreservation:
                     {"type": "where", "condition": "total_orders > 10"},
                     {
                         "type": "order_by",
-                        "expressions": [{"column": "revenue", "direction": "desc"}],
+                        "expressions": [{"expression": "revenue", "direction": "desc"}],
                     },
                 ],
             },
@@ -575,20 +548,7 @@ class TestSqlSemanticPreservation:
                         "type": "join",
                         "join_type": "left",
                         "table": "products",
-                        "condition": {
-                            "type": "binary_op",
-                            "operator": "=",
-                            "left": {
-                                "type": "column",
-                                "name": "product_id",
-                                "table": "orders",
-                            },
-                            "right": {
-                                "type": "column",
-                                "name": "id",
-                                "table": "products",
-                            },
-                        },
+                        "on": "orders.product_id = products.id",
                     },
                     {"type": "where", "condition": "orders.total > 100"},
                 ],
@@ -622,31 +582,11 @@ class TestSqlSemanticPreservation:
                         "type": "group_by",
                         "dimensions": ["customer_id", "status"],
                         "aggregates": [
-                            {
-                                "function": "count",
-                                "column": "*",
-                                "alias": "order_count",
-                            },
-                            {
-                                "function": "sum",
-                                "column": "total",
-                                "alias": "total_amount",
-                            },
-                            {
-                                "function": "avg",
-                                "column": "total",
-                                "alias": "avg_amount",
-                            },
-                            {
-                                "function": "min",
-                                "column": "total",
-                                "alias": "min_amount",
-                            },
-                            {
-                                "function": "max",
-                                "column": "total",
-                                "alias": "max_amount",
-                            },
+                            {"expression": "count(*)", "name": "order_count"},
+                            {"expression": "sum(total)", "name": "total_amount"},
+                            {"expression": "avg(total)", "name": "avg_amount"},
+                            {"expression": "min(total)", "name": "min_amount"},
+                            {"expression": "max(total)", "name": "max_amount"},
                         ],
                     }
                 ],
@@ -678,8 +618,8 @@ class TestSqlSemanticPreservation:
                     {
                         "type": "order_by",
                         "expressions": [
-                            {"column": "name", "direction": "asc"},
-                            {"column": "created_at", "direction": "desc"},
+                            {"expression": "name", "direction": "asc"},
+                            {"expression": "created_at", "direction": "desc"},
                         ],
                     },
                     {"type": "limit", "count": 100},
@@ -756,8 +696,8 @@ class TestVisualAsqlSemanticRoundTrip:
                         "type": "group_by",
                         "dimensions": ["customer_id", "status"],
                         "aggregates": [
-                            {"function": "count", "column": "*", "alias": "total"},
-                            {"function": "sum", "column": "amount", "alias": "revenue"},
+                            {"expression": "#", "name": "total"},
+                            {"expression": "SUM(amount)", "name": "revenue"},
                         ],
                     }
                 ],
@@ -775,7 +715,7 @@ class TestVisualAsqlSemanticRoundTrip:
                         "type": "join",
                         "join_type": "inner",
                         "table": "customers",
-                        "condition": "orders.customer_id = customers.id",
+                        "on": "orders.customer_id = customers.id",
                     },
                     {"type": "where", "condition": "orders.total > 100"},
                 ],
@@ -792,11 +732,11 @@ class TestVisualAsqlSemanticRoundTrip:
                     {
                         "type": "order_by",
                         "expressions": [
-                            {"column": "name", "direction": "asc"},
-                            {"column": "created_at", "direction": "desc"},
+                            {"expression": "name", "direction": "asc"},
+                            {"expression": "created_at", "direction": "desc"},
                         ],
                     },
-                    {"type": "limit", "count": 50},
+                    {"type": "limit", "count": "50"},
                 ],
             }
         ]
@@ -816,9 +756,7 @@ class TestVisualAsqlSemanticRoundTrip:
                     {
                         "type": "group_by",
                         "dimensions": ["country"],
-                        "aggregates": [
-                            {"function": "count", "column": "*", "alias": "total"}
-                        ],
+                        "aggregates": [{"expression": "#", "name": "total"}],
                     }
                 ],
             },
@@ -839,26 +777,22 @@ class TestVisualAsqlSemanticRoundTrip:
                         "type": "join",
                         "join_type": "left",
                         "table": "customers",
-                        "condition": "orders.customer_id = customers.id",
+                        "on": "orders.customer_id = customers.id",
                     },
                     {"type": "where", "condition": "orders.status = 'completed'"},
                     {
                         "type": "group_by",
                         "dimensions": ["country"],
                         "aggregates": [
-                            {
-                                "function": "count",
-                                "column": "*",
-                                "alias": "order_count",
-                            },
-                            {"function": "sum", "column": "total", "alias": "revenue"},
+                            {"expression": "#", "name": "order_count"},
+                            {"expression": "SUM(total)", "name": "revenue"},
                         ],
                     },
                     {
                         "type": "order_by",
-                        "expressions": [{"column": "revenue", "direction": "desc"}],
+                        "expressions": [{"expression": "revenue", "direction": "desc"}],
                     },
-                    {"type": "limit", "count": 10},
+                    {"type": "limit", "count": "10"},
                 ],
             }
         ]
@@ -875,7 +809,7 @@ class TestVisualAsqlSemanticRoundTrip:
                         "type": "join",
                         "join_type": "inner",
                         "table": "customers",
-                        "condition": "orders.customer_id = customers.id",
+                        "on": "orders.customer_id = customers.id",
                     },
                     {"type": "where", "condition": "orders.status = 'completed'"},
                 ],
@@ -887,9 +821,7 @@ class TestVisualAsqlSemanticRoundTrip:
                     {
                         "type": "group_by",
                         "dimensions": ["country"],
-                        "aggregates": [
-                            {"function": "sum", "column": "total", "alias": "revenue"}
-                        ],
+                        "aggregates": [{"expression": "SUM(total)", "name": "revenue"}],
                     }
                 ],
             },
@@ -899,7 +831,7 @@ class TestVisualAsqlSemanticRoundTrip:
                     {"type": "where", "condition": "revenue > 1000"},
                     {
                         "type": "order_by",
-                        "expressions": [{"column": "revenue", "direction": "desc"}],
+                        "expressions": [{"expression": "revenue", "direction": "desc"}],
                     },
                 ],
             },
@@ -979,9 +911,7 @@ class TestSqlIdentityRoundTrip:
                     {
                         "type": "group_by",
                         "dimensions": ["country"],
-                        "aggregates": [
-                            {"function": "count", "column": "*", "alias": "total"}
-                        ],
+                        "aggregates": [{"expression": "count(*)", "name": "total"}],
                     }
                 ],
             }
@@ -998,7 +928,7 @@ class TestSqlIdentityRoundTrip:
                         "type": "join",
                         "join_type": "left",
                         "table": "customers",
-                        "condition": "orders.customer_id = customers.id",
+                        "on": "orders.customer_id = customers.id",
                     },
                     {"type": "where", "condition": "orders.total > 100"},
                 ],
@@ -1014,7 +944,7 @@ class TestSqlIdentityRoundTrip:
                 "transforms": [
                     {
                         "type": "order_by",
-                        "expressions": [{"column": "name", "direction": "desc"}],
+                        "expressions": [{"expression": "name", "direction": "desc"}],
                     },
                     {"type": "limit", "count": 10},
                 ],

@@ -16,8 +16,7 @@ import sqlglot
 from sqlglot import exp
 
 import asql
-from asql.errors import ASQLCompilationError
-from asql.json_schema import _expression_to_asql, json_to_asql
+from asql.json_schema import json_to_asql
 from asql.playground.schema import PLAYGROUND_SCHEMA
 from asql.schema import Schema
 
@@ -69,12 +68,10 @@ def test_count_entity_keeps_its_spelling_for_a_later_schema(query: str) -> None:
     assert asql.transpile(back, **settings)[0] == expected
 
 
-def test_count_of_a_column_is_still_structured() -> None:
-    """`#(col)` is never an entity count, so it stays `count(col)`."""
+def test_count_of_a_column_is_a_count() -> None:
+    """`#(col)` is never an entity count, so it is `count(col)`."""
     (group,) = _transforms("from orders group by status ( #(amount) as c )")
-    assert group["aggregates"] == [
-        {"function": "count", "column": "amount", "alias": "c"}
-    ]
+    assert group["aggregates"] == [{"expression": "COUNT(amount)", "name": "c"}]
 
 
 # --- V6: SET -------------------------------------------------------------
@@ -142,9 +139,9 @@ def test_fetch_with_ties_is_carried_as_text() -> None:
     assert "WITH TIES" in asql.transpile(back, write="postgres")[0]
 
 
-def test_limit_percent_is_structured() -> None:
+def test_limit_percent_is_a_field() -> None:
     (limit,) = _transforms("from t limit 10 percent")
-    assert (limit["count"], limit["percent"]) == (10, True)
+    assert (limit["count"], limit["percent"]) == ("10", True)
     (plain,) = _transforms("from t limit 10")
     assert "percent" not in plain
 
@@ -215,13 +212,13 @@ def test_comments_are_printed_and_survive() -> None:
     ]
 
 
-def test_comments_of_a_raw_pipeline_are_kept() -> None:
+def test_comments_of_a_sql_query_are_kept() -> None:
     query = "SELECT a, /* agg */ SUM(b) AS s FROM t JOIN u USING (id) /* tail */"
-    (pipeline,) = _visual(query)
-    assert pipeline["raw"]
-    assert sorted(pipeline["comments"]) == ["agg", "tail"]
+    (pipeline,) = _visual(query, read="duckdb")
+    assert _json_comments([pipeline]) == [("join", ["tail"]), ("select", ["agg"])]
     back = json_to_asql([pipeline])
-    assert _sql_comments(asql.transpile(back)[0]) == ["agg", "tail"]
+    assert "/* tail */" in back and "/* agg */" in back
+    assert _json_comments(_visual(back)) == _json_comments([pipeline])
 
 
 def test_comment_text_cannot_break_out() -> None:
@@ -232,22 +229,20 @@ def test_comment_text_cannot_break_out() -> None:
                 "from": {"table": "t", "comments": ["one", "two"]},
                 "comments": ["a\nb */ limit 1"],
                 "transforms": [
-                    {
-                        "type": "where",
-                        "condition": {"type": "column", "name": "x"},
-                        "comments": ["why"],
-                    },
-                    {"type": "select", "columns": [], "comments": ["nothing"]},
+                    {"type": "where", "condition": "x", "comments": ["why"]},
                 ],
             }
         ]
     )
-    assert asql.transpile(text)[0].startswith("/* a\nb * / limit 1 */ SELECT * FROM t")
-    assert text.splitlines()[2:] == [
-        "from t  /* one */ /* two */",
-        "  where x  -- why",
-        "-- nothing",
+    # Text no block comment can hold is line comments, a line each.
+    assert text.splitlines() == [
+        "-- a",
+        "-- b */ limit 1",
+        "from t /* one */ /* two */",
+        "  where x /* why */",
     ]
+    (tree,) = sqlglot.parse(asql.transpile(text)[0], read="duckdb")
+    assert tree is not None and tree.args.get("limit") is None
 
 
 def test_set_operation_comments_reach_a_pipeline() -> None:
@@ -264,12 +259,15 @@ def test_set_operation_comments_reach_a_pipeline() -> None:
 
 
 @pytest.mark.parametrize("clause", ["REPLACE (a + 1 AS a)", "RENAME (a AS b)"])
-def test_star_replace_raises_instead_of_changing_column_order(clause: str) -> None:
-    """ASQL reads `replace` / `rename` after `*` as its own steps, which move
-    the column to the end; there is no text that keeps its place."""
+def test_star_replace_keeps_its_column_order(clause: str) -> None:
+    """`replace` / `rename` after `*` in a `select` is the star's own: the
+    column keeps its place (the steps of those names move it to the end)."""
     read = "duckdb" if clause.startswith("REPLACE") else "snowflake"
-    with pytest.raises(ASQLCompilationError, match="has no ASQL spelling"):
-        sqlglot.transpile(f"SELECT * {clause} FROM t", read=read, write="visual_asql")
+    query = f"SELECT * {clause} FROM t"
+    back = json_to_asql(_visual(query, read=read))
+    assert asql.transpile(back, write=read) == sqlglot.transpile(
+        query, read=read, write=read
+    )
 
 
 def test_group_concat_from_another_dialect_reads_back() -> None:
@@ -285,39 +283,26 @@ def test_group_concat_from_another_dialect_reads_back() -> None:
 # --- V12: `--` -------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "operand",
-    [
-        {"type": "literal", "value": -1, "data_type": "number"},
-        {
-            "type": "unary_op",
-            "operator": "-",
-            "operand": {"type": "column", "name": "b"},
-        },
-        {"type": "raw", "asql": "-b"},
-    ],
-)
-def test_negated_negative_is_not_a_comment(operand: dict[str, t.Any]) -> None:
-    text = _expression_to_asql(
-        {"type": "unary_op", "operator": "-", "operand": operand}
-    )
-    assert "--" not in text
-    sql = asql.transpile(f"from t where a = {text} and c = 1")[0]
-    assert sql.endswith("AND c = 1")
+def test_negated_negative_is_not_a_comment() -> None:
+    back = json_to_asql(_visual("from t where a = -(-b) and c = 1"))
+    assert "--" not in back
+    assert asql.transpile(back)[0].endswith("AND c = 1")
 
 
 def test_descending_negative_order_key_is_not_a_comment() -> None:
     text = json_to_asql(
-        {
-            "from": {"table": "t"},
-            "transforms": [
-                {
-                    "type": "order_by",
-                    "expressions": [{"expression": "-y", "direction": "desc"}],
-                },
-                {"type": "limit", "count": 3},
-            ],
-        }
+        [
+            {
+                "from": {"table": "t"},
+                "transforms": [
+                    {
+                        "type": "order_by",
+                        "expressions": [{"expression": "-y", "direction": "desc"}],
+                    },
+                    {"type": "limit", "count": 3},
+                ],
+            }
+        ]
     )
     assert "--" not in text
     assert asql.transpile(text) == ["SELECT * FROM t ORDER BY (-y) DESC LIMIT 3"]
@@ -328,7 +313,7 @@ def test_descending_negative_order_key_is_not_a_comment() -> None:
 
 def test_two_explodes_are_two_transforms() -> None:
     transforms = _transforms("from posts explode tags as tag explode cats as cat")
-    assert [(tr["type"], tr["column"], tr["alias"]) for tr in transforms] == [
+    assert [(tr["type"], tr["array"], tr["name"]) for tr in transforms] == [
         ("explode", "tags", "tag"),
         ("explode", "cats", "cat"),
     ]
@@ -350,7 +335,7 @@ def test_explode_after_a_sql_join_is_not_dropped() -> None:
 
 def test_positional_parameter_is_not_quoted() -> None:
     (where,) = _transforms("from t where a = $1")
-    assert where["condition"]["right"] == {"type": "raw", "asql": "$1"}
+    assert where["condition"] == "a = $1"
 
 
 @pytest.mark.parametrize("dialect", ["snowflake", "postgres"])
@@ -366,11 +351,12 @@ def test_quoting_decides_case_sensitivity_and_is_kept(dialect: str) -> None:
 
 
 def test_tablesample_without_a_method_is_not_bernoulli() -> None:
-    (pipeline,) = _visual("SELECT * FROM t TABLESAMPLE (10 PERCENT)")
-    assert pipeline["transforms"] == []
-    assert pipeline["from"]["raw"] == "t TABLESAMPLE (10 PERCENT)"
+    query = "SELECT * FROM t TABLESAMPLE (10 PERCENT)"
+    back = json_to_asql(_visual(query))
+    assert "BERNOULLI" not in back.upper()
+    assert asql.transpile(back) == asql.transpile(query)
     (sample,) = _transforms("from t sample 10%")
-    assert (sample["type"], sample["size"]) == ("sample", "10%")
+    assert (sample["type"], sample["size"], sample["percent"]) == ("sample", "10", True)
 
 
 # --- found on the way --------------------------------------------------------
@@ -381,7 +367,9 @@ def test_with_recursive_keeps_its_cte() -> None:
         "WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 5) "
         "SELECT * FROM r"
     )
-    assert json_to_asql(_visual(query)).startswith("WITH RECURSIVE r AS (")
+    back = json_to_asql(_visual(query))
+    assert back.lower().startswith("with recursive r as (")
+    assert asql.transpile(back) == asql.transpile(query)
 
 
 def test_step_word_after_a_comma_is_a_function_call() -> None:

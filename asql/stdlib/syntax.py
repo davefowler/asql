@@ -564,6 +564,10 @@ def _is_constant(node: exp.Expr) -> bool:
     return node.is_number or node.is_string
 
 
+def _is_position(index: exp.Expr) -> bool:
+    return isinstance(index, exp.Literal) and index.is_int
+
+
 def brackets(
     p: ASQLParser, parse_next: Next, this: exp.Expr | None = None
 ) -> exp.Expr | None:
@@ -592,6 +596,15 @@ def brackets(
     parsed = parse_next(this)
     if not isinstance(parsed, exp.Bracket):
         return parsed
+
+    # `a[0]` is the first element on every target: said as a position from
+    # zero, sqlglot moves it to the target's base whether or not it knows
+    # that `a` is an array. `a[0][1]` arrives as one tree.
+    inner: exp.Expr = parsed
+    while isinstance(inner, exp.Bracket):
+        if len(inner.expressions) == 1 and _is_position(inner.expressions[0]):
+            inner.set("offset", 0)
+        inner = inner.this
 
     # Only handle single slice, e.g. email[1:5]
     if len(parsed.expressions) != 1:

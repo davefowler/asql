@@ -317,11 +317,12 @@ def _reraise_coded(error: ParseError | TokenError, sql: str) -> t.NoReturn:
     from sqlglot's own grammar, or from a `raise_error` site without a code,
     becomes `ERR-SYNTAX`: an `ASQLSyntaxError` (still a `ParseError`) with the
     original message, its line and column as the span, and the original as
-    `__cause__`.
+    `__cause__`. One that says sqlglot's parser ran out of stack becomes
+    `ERR-NESTED-TOO-DEEPLY`, an `ASQLCompilationError` and no `ParseError`.
     """
     from asql.stdlib.diagnostics.syntax import coded, coded_token_error
 
-    with_code = (
+    with_code: Exception = (
         coded_token_error(error, sql) if isinstance(error, TokenError) else coded(error)
     )
     if with_code is error:

@@ -89,11 +89,14 @@ class TestSecondLimit:
     def test_a_step_s_own_limit_is_kept(self, con):
         top = asql.Plugin("top")
 
-        @top.step("top", reads_output=False)
-        def _top(p, query):  # top 2 by x
+        def read_top(p):  # top 2 by x
             n = p._parse_number()
             p._match_text_seq("BY")
-            key = exp.Ordered(this=p._parse_column(), desc=True)
+            return n, exp.Ordered(this=p._parse_column(), desc=True)
+
+        @top.step("top", parse=read_top, writes=("order", "limit"))
+        def _top(lowering, query, operands):
+            n, key = operands
             return query.order_by(key, copy=False).limit(n, copy=False)
 
         assert _xs(con, "from n top 2 by x limit 10", plugins=[top]) == [20, 19]

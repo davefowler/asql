@@ -88,6 +88,29 @@ def test_json_to_asql() -> None:
         json_to_asql([_deep_json(3000)])
 
 
+@pytest.mark.parametrize("read", ["duckdb", "postgres"])
+@pytest.mark.parametrize("write", ["postgres", "asql"])
+def test_sql_read_with_another_dialect(read: str, write: str) -> None:
+    # sqlglot's own parser runs out of stack and says so as a ParseError.
+    with pytest.raises(ASQLCompilationError, match=SAYS) as raised:
+        asql.transpile(SQL_NESTED, read=read, write=write)
+    assert raised.value.diagnostic is not None
+    assert raised.value.diagnostic.code == "ERR-NESTED-TOO-DEEPLY"
+
+
+def test_an_endpoint_keeps_its_label() -> None:
+    """`/api/reverse-compile` says "Parse Error" for what its parser could
+    not read, a query nested too deeply included."""
+    for sql in (SQL_NESTED, "SELECT ("):
+        _, answer = call("POST", "/api/reverse-compile", {"sql": sql})
+        assert answer["error"].startswith("Parse Error: "), answer
+    _, answer = call("POST", "/api/reverse-compile", {"sql": SQL_NESTED})
+    assert answer["diagnostic"]["code"] == "ERR-NESTED-TOO-DEEPLY"
+    _, answer = call("POST", "/api/visual/parse-sql", {"sql": SQL_NESTED})
+    assert answer["error"].startswith("SQL Parse error: "), answer
+    assert answer["success"] is False
+
+
 def test_the_message_says_what_to_do() -> None:
     with pytest.raises(ASQLCompilationError, match=r"earlier step \(`extend"):
         asql.transpile(CHAIN)

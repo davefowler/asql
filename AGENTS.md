@@ -11,7 +11,7 @@ points here; keep this file the single source of truth.
 | `just test [args]` | pytest, excluding `slow` and `e2e` (`just test tests/test_x.py -k name`) |
 | `just slow [args]` | the tests marked `slow`: the whole step-folding matrix, of which `just test` runs one case in eight (CI's `matrix` job) |
 | `just coverage [args]` | `just test` with a line-coverage report for `asql/` (what CI's `test` job runs) |
-| `just e2e [args]` | Playwright tests of the playground in Chromium (`uv run --all-extras --locked playwright install chromium` once; `ASQL_E2E_CHROMIUM=/path/to/chrome` to use a browser you already have) |
+| `just e2e [args]` | Playwright tests of the playground in Chromium (`uv run --all-extras --locked playwright install chromium` once; `ASQL_E2E_CHROMIUM=/path/to/chrome` to use a browser you already have; without a browser the run fails, `ASQL_E2E_SKIP_WITHOUT_BROWSER=1` skips) |
 | `just lint` | ruff check, ruff format check, mypy (strict), ESLint |
 | `just fix` | ruff autofix + format |
 | `just check` | `lint` then `test`: everything CI's `test` and `lint` jobs run, minus `smoke` |
@@ -22,6 +22,7 @@ points here; keep this file the single source of truth.
 | `just smoke` | build the wheel, install it in a clean venv, compile a query as a library and with the `asql` command, check the skill is packaged |
 | `just pr-review <n> [--post]` | Independent review of PR `n` by a fresh agent; writes `.tmp/review/pr-<n>-<sha>.md`, `--post` comments it on the PR |
 | `just serve` | playground on :8011 and docs on :8012 with reload |
+| `just docs-build` | build the docs site into `./site` with `mkdocs build --strict`: a page outside the nav, or a link to a page or heading that does not exist, fails it (what `.github/workflows/docs.yml` runs) |
 
 CI (`.github/workflows/ci.yml`) runs `just coverage`, `just smoke`, `just lint`,
 `just slow`,
@@ -65,13 +66,18 @@ recipes pin the locked environment (`uv run --all-extras --locked`).
   `grouping.py` and `joins.py` for the two larger ones),
   `steps.py` (sugar steps), `operators.py` (word operators) and `passes.py`
   (which AST passes run, in what order, for which targets). A new function, step, operator, pass
-  or setting is a registration here, not a new parser table.
-- `asql/stdlib/writing/` holds how each step prints as ASQL and goes into
-  and out of the Visual ASQL JSON (`print`, `to_json`, `from_json`,
-  `recognise`), attached where the step is registered. The writers
+  or setting is a registration here, not a new parser table. A step is two
+  halves (`StepDef`): `parse(parser)` returns its operands and builds no
+  query, `apply(lowering, query, operands)` writes them onto the SELECT
+  when the pipeline is lowered.
+- A step's operands are declared once, on its registration: `shape=` for
+  words and operands in a fixed order, or `parse` with a `print(operands, w)`
+  (`asql/stdlib/operands.py`). Printing as ASQL and the Visual ASQL JSON,
+  both ways, follow from that. `asql/stdlib/writing/` holds the `recognise`
+  hooks, which find a step in a `SELECT` read from SQL. The writers
   (`asql/dialect/generator.py`, `asql/visual_dialect/generator.py`,
-  `asql/json_schema.py`) only dispatch on the registry: a new step is
-  written back by its registration, not by a branch in them.
+  `asql/json_schema.py`) walk the steps and only dispatch on the registry: a
+  new step is written back by its registration, not by a branch in them.
 - `asql/stdlib/rewrites/` holds the AST pass implementations, one module per
   feature (auto aliases, join inference, spine, alias reuse, fanout, ...);
   `asql/stdlib/targets/` holds the ones that exist for a single target
@@ -80,7 +86,10 @@ recipes pin the locked environment (`uv run --all-extras --locked`).
   and `asql/stdlib/spellings.py` how nodes print back as ASQL.
 - `asql/dialect/` is the sqlglot dialect: `tokenizer.py`, `parser.py` (the
   FROM-first pipeline skeleton and the dispatchers that consult the
-  registry), `staging.py` (what the parser and the steps share),
+  registry; it reads a pipeline, `asql/core/pipeline.py`: a source and
+  steps with their operands), `lowering.py` (the pipeline made into a
+  SELECT: where a stage starts, what it is called, what is known of the
+  SELECT being built), `staging.py` (the rules lowering and the steps share),
   `generator.py` (SQL → ASQL), `diagnostics.py` (the codes those raise) and
   `language.py` (the language installed in it: `asql/stdlib/__init__.py`
   builds the registry and calls `asql.dialect.dialect.install`; the skeleton
@@ -97,7 +106,7 @@ recipes pin the locked environment (`uv run --all-extras --locked`).
 - `asql/cli.py` is the `asql` command (`compile`, `check`, `skill`,
   `init skills`); `asql/skills/` renders the skill pages an AI agent reads.
 - `asql/playground/` is the FastAPI playground; its examples
-  (`examples/asql/*.json`) double as test corpora.
+  (`asql/playground/examples/asql/*.json`) double as test corpora.
 - `docs/` is the mkdocs site; `docs/spec.md` is the language reference and
   `docs/architecture.md` describes the layers above.
 
@@ -150,8 +159,13 @@ summary and add a scenario.
 6. `just check` before pushing; `just fix` for formatting. mypy is strict:
    type new functions fully.
 7. Add a line under `## [Unreleased]` in `CHANGELOG.md` (Added / Changed / Fixed).
-8. Docs: ` ```asql-play ` blocks must compile (the docs build runs them);
-   use ` ```asql ` for snippets. Follow `docs/style_guide.md` in examples.
+8. Docs: ` ```asql-play ` blocks must compile and run
+   (`tests/test_docs_examples.py`, `tests/test_docs_execute.py`); use
+   ` ```asql ` for snippets. In `docs/spec.md` every ` ```asql ` block is
+   checked (`tests/test_spec_examples.py`): what the compiler does not do
+   goes under a "Planned / not implemented" heading, marked as planned.
+   `just docs-build` is strict: a page outside the nav or a broken link
+   fails it. Follow `docs/style_guide.md` in examples.
 
 ## Docs for agents
 
@@ -165,8 +179,8 @@ cannot drift from the compiler:
 - `asql/skills/templates/*.j2` hold the hand-written prose of the skill; the
   names, descriptions and examples in them come from the registry, and a name
   the registry no longer has fails the render. `just skills` writes the
-  result to `asql/skills/asql/` (`SKILL.md`, `functions.md`,
-  `diagnostics.md`); commit it. `tests/test_skills.py` fails when the
+  result to `asql/skills/asql/` (`SKILL.md`, `functions.md`, `steps.md`,
+  `patterns.md`, `diagnostics.md`); commit it. `tests/test_skills.py` fails when the
   committed pages are stale, and when the core page leaves 1-2k tokens.
 - `asql skill` prints the same pages for the live registry (`--plugin` adds a
   user's own functions); `asql init skills` installs `asql/skills/stub/SKILL.md`,

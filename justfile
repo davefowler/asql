@@ -85,7 +85,7 @@ skills:
 
 # Build the docs site into ./site
 docs-build:
-    uv run --all-extras --locked mkdocs build -d site
+    uv run --all-extras --locked mkdocs build --strict -d site
 
 # Build the playground container image
 docker-build tag="asql-playground:local":
@@ -108,6 +108,9 @@ smoke:
     assert sql.strip(), "asql.transpile returned empty SQL"
     print(sql)
     '
+    # What the SQL means on the sqlglot this venv resolved: the newest the
+    # pin allows, which the lock (and so the test suite) may be behind
+    .smoke-venv/bin/python -I scripts/smoke_meaning.py
     # The installed command, from a directory that is not the checkout
     (cd .smoke-venv && echo "from users where active" | bin/asql compile - --to postgres)
     (cd .smoke-venv && echo "from users where active" | bin/asql check --json)
@@ -130,7 +133,14 @@ smoke:
     '
     (cd .smoke-venv && bin/asql skill | grep -q "^# ASQL")
     (cd .smoke-venv && bin/asql init skills --dir skills-check && test -f skills-check/asql/SKILL.md)
-    echo "smoke: package builds, installs, transpiles, the asql command runs, and the skill is packaged"
+    # The licence is named in the metadata and its text is in the wheel
+    .smoke-venv/bin/python -I -c '
+    from importlib import metadata
+    assert metadata.metadata("asql")["License-Expression"] == "Apache-2.0"
+    (text,) = [f for f in metadata.files("asql") if f.name == "LICENSE"]
+    assert "Apache License" in text.read_text()
+    '
+    echo "smoke: package builds, installs, transpiles, means what it should, the asql command runs, and the skill and the licence are packaged"
 
 # Start the playground and docs together
 serve playground_port="8011" docs_port="8012":

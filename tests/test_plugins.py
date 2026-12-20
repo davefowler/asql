@@ -200,18 +200,24 @@ class TestSteps:
     def _plugin() -> asql.Plugin:
         plugin = asql.Plugin("steps")
 
-        @plugin.step("top", reads_output=False)
-        def top(p, query):  # top 5 by revenue
+        def read_top(p):  # top 5 by revenue
             n = p._parse_number()
             p._match_text_seq("BY")
-            key = exp.Ordered(this=p._parse_column(), desc=True)
+            return n, exp.Ordered(this=p._parse_column(), desc=True)
+
+        @plugin.step("top", parse=read_top, writes=("order", "limit"))
+        def top(lowering, query, operands):
+            n, key = operands
             return query.order_by(key, copy=False).limit(n, copy=False)
 
-        @plugin.step("keep", writes=("where",))
-        def keep(p, query):  # keep positive amount  →  where amount > 0
+        def read_keep(p):  # keep positive amount  →  where amount > 0
             p._match_text_seq("POSITIVE")
+            return p._parse_column()
+
+        @plugin.step("keep", parse=read_keep, writes=("where",))
+        def keep(lowering, query, column):
             return query.where(
-                exp.GT(this=p._parse_column(), expression=exp.Literal.number(0)),
+                exp.GT(this=column, expression=exp.Literal.number(0)),
                 copy=False,
             )
 
@@ -226,7 +232,7 @@ class TestSteps:
         # Was a KeyError: 'wher' (or 'w') when a query used the step.
         plugin = asql.Plugin("typo")
         with pytest.raises(ValueError, match=r"writes.*'group'.*'where'"):
-            plugin.step("typo", writes=writes)(lambda p, query: query)
+            plugin.step("typo", writes=writes)(lambda lowering, query, operands: query)
 
     def test_the_names_writes_takes_are_the_table_s(self):
         from asql.core.hooks import WRITES
@@ -288,7 +294,7 @@ class TestSteps:
 
     def test_a_plugin_cannot_take_a_built_in_step(self):
         plugin = asql.Plugin("clash")
-        plugin.step("where")(lambda p, q: q)
+        plugin.step("where", writes=())(lambda lowering, q, operands: q)
         with pytest.raises(ValueError, match="step 'where' is registered by both"):
             asql.transpile("from t", plugins=[plugin])
 
@@ -492,15 +498,16 @@ class TestRoundTrip:
 
         plugins = [self._plugin()]
         _, pipelines = self._visual(self.QUERY)
-        back = json_to_asql(pipelines)
+        # (The text holds the plugin's operator: its registry reads it.)
+        back = json_to_asql(pipelines, asql.ASQL.with_plugins(plugins).REGISTRY)
         assert asql.transpile(back, plugins=plugins) == asql.transpile(
             self.QUERY, plugins=plugins
         )
 
-    def test_built_in_operators_keep_their_json_node_types(self):
+    def test_built_in_operators_are_spelled_as_written_in_the_json(self):
         _, pipelines = self._visual("from t where name contains 'x'")
         (where,) = pipelines[0]["transforms"]
-        assert where["condition"]["type"] == "contains"
+        assert where["condition"] == "name contains 'x'"
 
     def test_spelling_prints_a_node_type_in_sql_to_asql(self):
         import sqlglot
@@ -601,7 +608,7 @@ class TestNaturalFormOfAPluginFunction:
         (column,) = select["columns"]
         assert column["expression"] == "dbl(amount)"  # was "(amount * 2)"
         back = json_to_asql(json.loads(text))
-        assert "dbl(amount) as d" in back
+        assert "dbl(amount) AS d" in back
         assert asql.transpile(back, plugins=plugins) == asql.transpile(
             query, plugins=plugins
         )
@@ -878,27 +885,32 @@ def _word_steps() -> asql.Plugin:
     plugin = asql.Plugin("word-steps")
 
     # `score` is a column wherever `by` does not follow it.
-    @plugin.step("score", guard=followed_by("BY"), reads_output=False)
-    def score(p, query):
+    def read_score(p):
         p._match_text_seq("BY")
-        return query.order_by(
-            exp.Ordered(this=p._parse_column(), desc=True), copy=False
-        )
+        return exp.Ordered(this=p._parse_column(), desc=True)
+
+    @plugin.step("score", parse=read_score, guard=followed_by("BY"), writes=("order",))
+    def score(lowering, query, key):
+        return query.order_by(key, copy=False)
 
     # After a paren-free function `tail` is its column unless a number follows.
     @plugin.step(
         "tail",
         starts_with=lambda p: bool(p._next and p._next.token_type == TokenType.NUMBER),
-        reads_output=False,
+        parse=lambda p: p._parse_number(),
+        writes=("limit",),
     )
-    def tail(p, query):
-        return query.limit(p._parse_number(), copy=False)
+    def tail(lowering, query, n):
+        return query.limit(n, copy=False)
 
     # `export as csv`: after a function word that is also a column and its alias.
-    @plugin.step("export", starts_with=("AS",), reads_output=False)
-    def export(p, query):
+    def read_export(p):
         p._match(TokenType.ALIAS)
         p._advance()
+
+    # It writes nothing: the query is as it was.
+    @plugin.step("export", parse=read_export, starts_with=("AS",), writes=())
+    def export(lowering, query, operands):
         return query
 
     return plugin
@@ -1173,8 +1185,8 @@ class TestWordStepStarts:
         assert named == ["EXPLODE"]
 
 
-# What a step or a syntax layer may call on the parser besides sqlglot's own
-# methods: the documented surface (docs/learn-more/plugins.md).
+# What a step's `parse` half or a syntax layer may call on the parser besides
+# sqlglot's own methods: the documented surface (docs/learn-more/plugins.md).
 PARSER_SURFACE = (
     "raise_coded",
     "coded_error",
@@ -1182,8 +1194,6 @@ PARSER_SURFACE = (
     "expect_word",
     "unexpected",
     "setting",
-    "close_stage",
-    "stage_for",
     "pivots_as_steps",
     "aggregate_block",
     "in_aggregate_block",
@@ -1198,24 +1208,41 @@ PARSER_SURFACE = (
     "advance_past_count_star",
 )
 
+# What a step's `apply` half is given to stage the query, read a setting and
+# refuse: the documented surface of `asql.dialect.lowering.Lowering`.
+LOWERING_SURFACE = (
+    "close_stage",
+    "stage_for",
+    "setting",
+    "raise_coded",
+    "coded_error",
+    "step",
+    "pipeline",
+    "dialect",
+)
+
 
 def _surface_plugin() -> asql.Plugin:
     plugin = asql.Plugin("surface")
 
-    @plugin.step("top", reads_output=False)
-    def top(p, query):  # top 5 by amount
+    def read_top(p):  # top 5 by amount
         n = p.expect(p._parse_number(), "a number", after="top")
         p.expect_word("by", after=f"top {n.name}")
         key = p.expect(p._parse_column(), "a column", after="by")
-        return query.order_by(exp.Ordered(this=key, desc=True), copy=False).limit(
-            n, copy=False
-        )
+        return n, exp.Ordered(this=key, desc=True)
+
+    @plugin.step("top", parse=read_top, writes=("order", "limit"))
+    def top(lowering, query, operands):
+        n, key = operands
+        return query.order_by(key, copy=False).limit(n, copy=False)
+
+    def read_keep(p):  # keep <condition>: a `where` over the rows so far
+        return p.expect(p.parse_step_expression(), "a condition", after="keep")
 
     # Not staged by the framework: the step closes the query itself.
-    @plugin.step("keep", reads_output=False)
-    def keep(p, query):  # keep <condition>: a `where` over the rows so far
-        condition = p.expect(p.parse_step_expression(), "a condition", after="keep")
-        return p.close_stage(query).where(condition, copy=False)
+    @plugin.step("keep", parse=read_keep, writes=())
+    def keep(lowering, query, condition):
+        return lowering.close_stage(query).where(condition, copy=False)
 
     return plugin
 
@@ -1240,6 +1267,22 @@ class TestParserSurface:
             assert member.__doc__, name
         page = Path(__file__).parent.parent / "docs" / "learn-more" / "plugins.md"
         assert f"`p.{name}" in page.read_text(), name
+
+    @pytest.mark.parametrize("name", LOWERING_SURFACE)
+    def test_the_names_of_the_lowering_are_public_and_documented(self, name):
+        from pathlib import Path
+
+        from asql.dialect.lowering import Lowering
+        from asql.dialect.parser import ASQLParser
+
+        # Staging is the lowering's: the parser a `parse` half is given
+        # has no query to close.
+        assert not hasattr(ASQLParser, "close_stage")
+        assert not hasattr(ASQLParser, "stage_for")
+        # `pipeline` and `dialect` are set on the instance.
+        assert hasattr(Lowering, name) or name in ("pipeline", "dialect")
+        page = Path(__file__).parent.parent / "docs" / "learn-more" / "plugins.md"
+        assert f"`lowering.{name}" in page.read_text(), name
 
     def test_the_stdlib_calls_no_private_name_of_asql_s_own(self):
         import re
@@ -1580,7 +1623,7 @@ class TestAStepSaysWhetherItIsListed:
     def _plugin() -> Plugin:
         plugin = Plugin("spellings")
 
-        def same(parser: object, query: exp.Query) -> exp.Query:
+        def same(lowering: object, query: exp.Query) -> exp.Query:
             return query
 
         plugin.step("shown", writes=(), doc="A step.")(same)

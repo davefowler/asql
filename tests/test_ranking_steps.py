@@ -74,12 +74,21 @@ def test_ranking_step_refuses_a_direction_given_twice(step: str) -> None:
         ("from t number 5", "number"),
         ("from t rank x", "rank"),
         ("from t dense rank x", "dense rank"),
+        ("from orders rank where rank.a = 1", "rank"),
+        ("from orders rank", "rank"),
+        ("from orders dense rank where x = 1", "dense rank"),
+        ("from orders number", "number"),
     ],
 )
 def test_a_ranking_step_without_by_says_so(query: str, after: str) -> None:
-    """The step returned nothing, and a `TypeError` about a hook left
-    `asql.transpile`."""
+    """The step is the word where a step starts; `by` is what is missing."""
     with pytest.raises(ASQLError) as refused:
         asql.transpile(query)
     assert refused.value.code == "ERR-MISSING-KEYWORD"
     assert f"Expected `by` after `{after}`" in str(refused.value)
+
+
+def test_a_table_named_rank_is_still_a_table() -> None:
+    assert transpile("from rank where rank.a = 1") == (
+        "SELECT * FROM rank WHERE rank.a = 1"
+    )
