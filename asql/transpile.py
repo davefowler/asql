@@ -24,7 +24,7 @@ from asql.core.diagnostics import ignored_codes
 from asql.core.macros import nested_too_deeply
 from asql.core.passes import NO_TARGET, run_passes
 from asql.core.targets import TARGET_ALIASES
-from asql.date_differences import mark_source_differences
+from asql.date_differences import dialect_name, mark_source_differences
 from asql.errors import ASQLSyntaxError
 
 if t.TYPE_CHECKING:
@@ -202,7 +202,7 @@ def transpile_sql(
     ASQL, each date difference first gets a record of what it counts in the
     dialect it was read from (`asql.date_differences`), which the ASQL
     printer keeps. Any other output is sqlglot's own, untouched."""
-    from asql.dialect import ASQL
+    from asql.dialect import ASQL, division
     from asql.visual_dialect import VisualASQL
 
     # As sqlglot.transpile chooses it.
@@ -218,7 +218,13 @@ def transpile_sql(
             **opts,
         )
     return [
-        writer.generate(mark_source_differences(tree, read), copy=False, **opts)
+        writer.generate(
+            division.mark_source(
+                mark_source_differences(tree, read), dialect_name(read)
+            ),
+            copy=False,
+            **opts,
+        )
         if tree
         else ""
         for tree in sqlglot.parse(sql, read, error_level=error_level)
