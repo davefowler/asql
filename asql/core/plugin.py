@@ -1171,11 +1171,19 @@ class Registry:
             def owner(step: StepDef) -> Hook:
                 return self._hooks[id(step)]
 
+            # `order` starts `order by`; `from` starts the query.
+            first = {each.keyword.split()[0]: each for each in self.steps.values()}
             table: dict[str, tuple[StepDef, Foreign]] = {}
             for step in self.steps.values():
                 for foreign in step.foreign:
                     word = foreign.word
-                    keyword = self.steps.get(word.upper())
+                    if word == "from":
+                        raise ValueError(
+                            "`from` is a step, and cannot be another "
+                            f"language's word for `{step.keyword.lower()}` "
+                            f"({owner(step).plugin!r})"
+                        )
+                    keyword = first.get(word.upper())
                     if keyword is not None and keyword is not step:
                         if owner(step).own and not owner(keyword).own:
                             continue  # the plugin's step is what the word is

@@ -419,3 +419,81 @@ def test_an_aggregating_word_before_keys_and_a_block_is_group_by(
     assert error.code == CODE
     assert error.diagnostic.fix == f"Write `group by` in place of `{word}`."
     assert asql.transpile(query.replace(word, "group by"))
+
+
+# --- what was a misspelt step is one still --------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("query", "word", "step"),
+    [
+        # `distinct` is a step of ASQL, and the one after it is misspelt.
+        (
+            "from events select user_id distinct\n  oder by user_id\n  limt 5",
+            "oder by",
+            "order by",
+        ),
+        (
+            "from users select country distinct wher country is not null "
+            "oder by country",
+            "wher",
+            "where",
+        ),
+        ("from users select a distinct ordr by a,", "ordr by", "order by"),
+        ("from users distinct jion orders", "jion", "join"),
+        # A misspelt step before a step of two words.
+        ("from users oder by group by a", "oder by", "order by"),
+        ("from users gruop by order by a", "gruop by", "group by"),
+        # Of two misspelt steps, the first.
+        ("from users selct extnd a * 2 as d", "selct", "select"),
+    ],
+)
+def test_what_was_a_misspelt_step_is_one_still(
+    query: str, word: str, step: str
+) -> None:
+    error = _error(query)
+    assert error.code == "ERR-UNKNOWN-STEP"
+    assert error.diagnostic.fields == {"word": word, "step": step}
+
+
+@pytest.mark.parametrize(
+    ("query", "word"),
+    [
+        # A short operand before a step of two words is no misspelt step
+        # with the step's own words in it (`x group by`).
+        ("from users filter x group by x (count(*) as n)", "filter"),
+        ("from users filter ok order by id", "filter"),
+        ("from users arrange a order by -a", "arrange"),
+    ],
+)
+def test_a_short_operand_before_a_step_of_two_words(query: str, word: str) -> None:
+    error = _error(query)
+    assert (error.code, error.diagnostic.fields["word"]) == (CODE, word)
+    assert _at(error) == (1, query.index(word) + 1)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        # Before a comma or an operator the word is a name.
+        "from users head, orders",
+        "from users head + 1",
+        "from users top = 1",
+        "from users x filter.a > 1",
+        # ... and before a step.
+        "from t x top select a",
+        "from t x filter where a >> 1 2",
+    ],
+)
+def test_a_word_before_what_no_operand_starts_with_is_a_name(query: str) -> None:
+    with pytest.raises(ASQLError) as raised:
+        asql.compile(query)
+    assert raised.value.code == _base_code(query) != CODE
+
+
+@pytest.mark.parametrize("word", ["order", "group", "from", "limit"])
+def test_a_word_cannot_be_the_first_word_of_a_step(word: str) -> None:
+    plugin = asql.Plugin("acme")
+    _step(plugin, "tail", (word,))
+    with pytest.raises(ValueError, match=f"`{word}` is a step"):
+        asql.compile("from t", plugins=[plugin])

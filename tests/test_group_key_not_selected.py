@@ -135,3 +135,42 @@ def test_every_target_is_warned_the_same() -> None:
     query = "from users group by country select count(*) as n"
     for target in ("duckdb", "postgres", "bigquery", "snowflake", "tsql"):
         assert _codes(query, write=target) == [WARNING], target
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        # A branch of a union is rows of the result.
+        "from users group by country select count(*) as n "
+        "union all from users group by country select country, count(*) as n",
+        "from a union all (from users group by country select count(*) as n)",
+        # So is a side of a join.
+        "from y join (from users group by country select count(*) as n) as x "
+        "on x.n = y.n",
+        "with c as (from users group by country select count(*) as n) "
+        "from y join c on y.n = c.n",
+        "with c as (from users group by country select count(*) as n) "
+        "from a union all from c",
+    ],
+)
+def test_rows_that_reach_the_result_through_a_union_or_a_join(query: str) -> None:
+    assert _codes(query) == [WARNING]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        # Folded again, by any step that makes other rows of them.
+        "from users group by country select count(*) as n distinct",
+        "from users group by country select count(*) as n select n distinct",
+        "from users group by country select count(*) as n, 'x' as c "
+        "pivot sum(n) by c values ('x')",
+        # ... on the far side of a join or a union.
+        "from y join (from users group by country select count(*) as n) as x "
+        "on x.n = y.n select count(*) as rows",
+        "with c as (from users group by country select count(*) as n) "
+        "from users where id in (from a union all from c)",
+    ],
+)
+def test_rows_folded_again_wherever_they_are_read(query: str) -> None:
+    assert _codes(query) == []
