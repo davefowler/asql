@@ -1360,6 +1360,8 @@ def order_is_read(steps: Steps, form: str = "folded") -> bool:
     inside = steps[:-1] if form == "nested" else steps
     sorted_ = False
     for step in inside:
+        if step.known_as in _SHADOWING_SORTS:
+            return True  # sorts, changes the columns and keeps the first rows
         if step.known_as in ORDERING:
             sorted_ = True  # (again: the order before is replaced)
         elif sorted_ and _READS_IN_ORDER.search(step.known_as):
