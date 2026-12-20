@@ -1,445 +1,173 @@
 """
-VisualASQLGenerator - Generates JSON representation from SQLGlot AST.
+VisualASQLGenerator: a query as the Visual ASQL JSON.
 
-This generator outputs a structured JSON format suitable for visual query builders,
-with column tracking at each pipeline stage.
+The JSON is the query's pipelines (`asql.core.pipeline`), written down: an
+array of them, each a source and its steps in the order written.
 
-Output format is always an array of pipelines:
     [
         {"name": "cte_name", "from": {...}, "transforms": [...], "set_operation": {...}},
         {"name": null, "from": {...}, "transforms": [...]}
     ]
 
-Losslessness contract
----------------------
-``asql.json_schema.json_to_asql`` turns this JSON back into ASQL, and users
-toggle between the two freely, so the round trip must preserve meaning
-exactly. Everything the visual form can model is emitted as structured
-transforms and expression nodes; anything it cannot is emitted as an explicit
-``raw`` node holding ASQL text that ``json_to_asql`` reproduces verbatim:
+A step is a transform, `{"type": <the step>, ...its operands}`: the record
+the step's `parse` half returned, each expression in it as the ASQL text the
+ASQL generator prints. `asql.json_schema.json_to_asql` reads a transform
+back with the same `print` that writes the step as ASQL, so a step has no
+code of its own for the JSON, and the round trip keeps the query.
 
-- ``{"type": "raw", "asql": "..."}``: an expression or an order-by key.
-- ``{"from": {"table": "", "raw": "..."}}``: a FROM source that is not a table.
-- ``{"raw": "...", ...}`` on a pipeline: the whole pipeline body.
+A tree that has no pipelines (SQL read from another dialect, a tree that
+was changed after it was parsed) is first written as ASQL and read again:
+the JSON is that of the ASQL it prints as.
 
-Names (tables, columns, aliases) are emitted raw, without quotes;
-``json_to_asql`` backtick-quotes whatever is not a plain identifier.
-Expression text (``expression`` fields and ``raw`` nodes) is ASQL and is
-pasted verbatim.
+What the form does not model is ASQL text, which `json_to_asql` pastes as
+it is:
+
+- `{"type": "raw", "asql": "..."}`: a step that does not say how it prints
+  (a plugin's), or the call of a step `def`.
+- `{"from": {"table": "", "raw": "..."}}`: a source that is not a table.
+- `{"raw": "...", ...}` on a pipeline: the whole statement (a WITH clause,
+  a set operation with parentheses, a query SQL has no ASQL spelling for).
 """
 
 from __future__ import annotations
 
 import contextlib
-import itertools
 import json
 import typing as t
-from typing import TypeGuard
 
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 from sqlglot.generator import Generator
-from sqlglot.optimizer.annotate_types import annotate_types
-from sqlglot.schema import MappingSchema
 
-from asql import expressions as own
 from asql.core import Registry
-from asql.core.checked import Signal
+from asql.core.checked import Signal, is_hook_failure
 from asql.core.macros import nested_too_deeply
-from asql.core.provenance import DEFINITIONS_META, SETTINGS_META, origin_of
-from asql.core.steps import SOURCE_SLOTS, Stage, StepNotWritten
-from asql.dialect import ASQL, reads_back
-from asql.dialect.generator import (
-    ASQLGenerator,
-    continued_stage,
-    printed_lines,
-    reads_a_subquery_in_order,
-    step_not_written,
-    trunc_sql,
-)
-from asql.dialect.staging import (
-    CARRIED_HELPERS,
-    CARRIED_KEY,
-    HIDES_HELPERS_OF,
-    ORDER_BEFORE_PROJECTION,
-    PipelineStage,
-    stage_order,
-)
-from asql.errors import ASQLCompilationError
-from asql.expressions import Spine
-from asql.functions import (
-    ALIAS_FUNC_META,
-    OVER_META,
-    unit_function_arg,
-)
-from asql.json_schema import name_sql, quote_identifier
-from asql.stdlib import REGISTRY, operators as stdlib_operators
-from asql.stdlib.diagnostics.visual import STAR_MODIFIER
-from asql.stdlib.rewrites.carried_order import written_out
+from asql.core.pipeline import PIPELINE_META, Pipeline, Step, comments_in
+from asql.core.provenance import DEFINITIONS_META, SETTINGS_META, written
+from asql.core.shapes import record
+from asql.core.steps import RAW_TRANSFORM
+from asql.dialect import ASQL
+from asql.dialect.generator import ASQLGenerator
+from asql.dialect.staging import PipelineStage
+from asql.errors import ASQLError
+from asql.expressions import Definition
+from asql.json_schema import _READER, WrongValue, _Fields, name_sql
+from asql.stdlib import REGISTRY
 
-# Spellings for the ASQL text carried in the JSON. Function style keeps every
-# spelling a call the ASQL parser reads back to the same node (`COALESCE(a, b)`
-# rather than `a ?? b`, `COUNT(*)` rather than `#`).
-_TEXT_DIALECT = ASQL(
-    coalesce="function", count="function", cast="function", equality="single"
-)
-
-# The text matches (`name contains 'x'`) and their JSON node types.
-_TEXT_MATCHES: dict[type[exp.Expr], str] = {
-    own.TextContains: "contains",
-    own.TextStartsWith: "starts_with",
-    own.TextEndsWith: "ends_with",
+_SET_OPERATIONS: dict[type[exp.Expr], str] = {
+    exp.Union: "union",
+    exp.Intersect: "intersect",
+    exp.Except: "except",
 }
 
-# Word operators the JSON models with node types of its own; any other
-# operator origin is carried as raw ASQL text.
-_JSON_OPERATORS = frozenset(op.spelling for op in stdlib_operators.plugin.operators)
 
-# Select args the pipeline model understands; a SELECT with anything else set
-# (named windows, laterals, hints, ...) becomes a raw pipeline.
-_SUPPORTED_SELECT_ARGS = frozenset(
-    {
-        "with_",
-        "expressions",
-        "from_",
-        "joins",
-        "where",
-        "group",
-        "having",
-        "qualify",
-        "order",
-        "limit",
-        "offset",
-        "distinct",
-    }
-)
+def reading_dialect(writer: t.Any) -> t.Any:
+    """A dialect to read written text with: the writer's ASQL, with the
+    settings the query was read with where `asql.compile` gave them
+    (`reads_with`), else the writer's own. A new instance: a `SET` or a
+    warning of the reading stays out of the caller's. A writer made with
+    no dialect of ASQL (a generator built by hand) is read with ASQL."""
+    kind: t.Any = getattr(type(writer), "ASQL_DIALECT", type(writer))
+    if not issubclass(kind, ASQL):
+        kind = ASQL
+    settings = getattr(writer, "reads_with", None) or getattr(writer, "settings", {})
+    reader = kind()
+    reader.settings.update(settings)
+    return reader
 
 
-def _backticked(name: str) -> str:
-    return "`" + name.replace("`", "``") + "`"
+class _SqlShaped(ASQLGenerator):
+    """A statement in SQL's shape (SELECT, WITH, JOIN) with ASQL's
+    expressions: the text for a query ASQL's steps have no spelling for.
+    ASQL reads it."""
 
-
-def _name_part(identifier: exp.Identifier) -> str | None:
-    """An identifier for a name slot, or None when no name slot can hold it.
-
-    json_to_asql quotes a name exactly when it is not a plain identifier, and
-    splits name slots on dots. A name it would get wrong (a quoted name that
-    looks plain, or holds a dot, a backtick or an operator character) is
-    pre-quoted here, which json_to_asql pastes as written. An unquoted name it
-    would quote (`$1`) has no spelling in a name slot: the caller carries the
-    expression as text instead.
-    """
-    name = identifier.name
-    plain = quote_identifier(name) == name
-    if not identifier.args.get("quoted"):
-        return name if plain else None
-    if plain or name_sql(name) != quote_identifier(name):
-        return _backticked(name)
-    return name
-
-
-class _TextGenerator(ASQLGenerator):
-    """ASQL spelling for the text the JSON carries (expressions, raw nodes).
-
-    Expressions use ASQL spellings (`month(x)`, `week(x)`, backticked names)
-    so the ASQL parser reads them back to the same nodes. Statement shapes
-    (SELECT, WITH, FROM, JOIN) use plain SQL, which ASQL also accepts and
-    which nests inside parentheses where the pipeline form does not.
-    """
-
-    # The JSON it is part of is what is read back.
-    READS_BACK = False
-
+    select_sql = Generator.select_sql
     with_sql = Generator.with_sql
-    # `* EXCLUDE (...)`, which the ASQL parser reads (not BigQuery's EXCEPT)
-    STAR_EXCEPT = "EXCLUDE"
-
-    def select_sql(self, expression: exp.Select) -> str:
-        # An `order by` written before the projection reads the input
-        # columns; after SQL's SELECT a name reads the alias first
-        # (`SELECT -x AS x ... ORDER BY x`), so it is qualified.
-        order = expression.args.get("order")
-        if order is not None and order.meta.get(ORDER_BEFORE_PROJECTION):
-            expression = _order_reads_input(expression)
-        return Generator.select_sql(self, expression)
-
-    def group_sql(self, expression: exp.Group) -> str:
-        # `group by month(d) as m` holds its alias until a pass resolves it
-        # (to `GROUP BY m`, the SELECT's column): SQL's GROUP BY has no AS.
-        if any(isinstance(each, exp.Alias) for each in expression.expressions):
-            expression = expression.copy()
-            for each in list(expression.expressions):
-                if isinstance(each, exp.Alias):
-                    each.replace(exp.column(each.args["alias"].copy()))
-        return Generator.group_sql(self, expression)
-
     from_sql = Generator.from_sql
     join_sql = Generator.join_sql
-
-    def ordered_sql(self, expression: exp.Ordered) -> str:
-        # SQL's `key [DESC]`. ASQL reads a leading `-` on a key as
-        # descending, in the SQL it reads too.
-        if self.sql(expression, "this").startswith("-"):
-            expression = expression.copy()
-            expression.set("this", exp.Paren(this=expression.this))
-        return Generator.ordered_sql(self, expression)
-
-    def if_sql(self, expression: exp.If) -> str:
-        # IF(c, a, b) parses back to exp.If; CASE WHEN would come back as exp.Case,
-        # which some dialects (Snowflake IFF) print differently.
-        return self.func(
-            "IF",
-            expression.this,
-            expression.args.get("true"),
-            expression.args.get("false"),
-        )
-
-    def trycast_sql(self, expression: exp.TryCast) -> str:
-        # ASQL's own printer drops the TRY_; this text is read back.
-        this = self.sql(expression, "this")
-        return f"TRY_CAST({this} AS {self.sql(expression, 'to')})"
-
-    def groupconcat_sql(self, expression: exp.GroupConcat) -> str:
-        """`STRING_AGG(x, sep ORDER BY k)`, the spelling the ASQL parser reads
-        back; the default (`GROUP_CONCAT(x ORDER BY k, sep)`) comes back with
-        the separator as a second sort key."""
-        extras = {
-            key
-            for key, value in expression.args.items()
-            if value and key not in ("this", "separator")
-        }
-        if extras:
-            return self.function_fallback_sql(expression)
-        value = expression.this
-        order = ""
-        if isinstance(value, exp.Order):
-            order = f" ORDER BY {self.expressions(value, flat=True)}"
-            value = value.this
-        separator = self.sql(expression, "separator")
-        separator = f", {separator}" if separator else ""
-        return f"STRING_AGG({self.sql(value)}{separator}{order})"
-
-    def star_sql(self, expression: exp.Star) -> str:
-        for key in ("replace", "rename"):
-            if expression.args.get(key):
-                # ASQL reads `replace` / `rename` after a star as its own
-                # steps, which move the column to the end without a schema.
-                raise ASQLCompilationError.from_code(
-                    STAR_MODIFIER, node=expression, modifier=key.upper()
-                )
-        return super().star_sql(expression)
-
-    def sql(
-        self,
-        expression: str | exp.Expr | None,
-        key: str | None = None,
-        comment: bool = True,
-    ) -> str:
-        # An ASQL-only function (`days_since(x)`, `slugify(x)`) is spelled as
-        # written, not as the SQL it expanded to.
-        if key is None and isinstance(expression, exp.Expr):
-            origin = origin_of(expression)
-            if origin and (origin.kind == "call" or origin.name not in _JSON_OPERATORS):
-                text = origin.spell(self.sql)
-                over = expression.meta.get(OVER_META)
-                if over:
-                    text += f" over {self.sql(exp.column(over))}"
-                return text
-        return super().sql(expression, key, comment)
-
-    TRANSFORMS: t.ClassVar[dict[type[exp.Expr], t.Callable[..., str]]] = {}
-
-
-def _inside_a_query(node: exp.Expr, top: exp.Expr) -> bool:
-    """Whether a query below `top` holds `node`."""
-    parent = node.parent
-    while parent is not None and parent is not top:
-        if isinstance(parent, exp.Query):
-            return True
-        parent = parent.parent
-    return False
+    query_modifiers = Generator.query_modifiers
+    STAR_EXCEPT = "EXCLUDE"
 
 
 class _WholeStatement(Signal):
-    """The statement is carried as one piece of text (see `_raw_pipeline`)."""
+    """The statement is carried as one piece of text."""
 
 
-def _reads_a_column_added(tree: exp.Expr) -> bool:
-    """Whether a SELECT in `tree` sorts by a column the compiler added to the
-    stage it reads (`carried_order`)."""
-    return any(
-        isinstance(order := select.args.get("order"), exp.Order)
-        and bool(order.meta.get(CARRIED_HELPERS))
-        for select in tree.find_all(exp.Select)
-    )
-
-
-def _adds_a_column(tree: exp.Expr) -> bool:
-    """Whether a SELECT in `tree` returns a column the compiler added for a
-    stage that reads it in order (`staging.carried_key`)."""
-    return any(
-        projection.meta.get(CARRIED_KEY)
-        for select in tree.find_all(exp.Select)
-        for projection in select.expressions
-    )
-
-
-def _order_reads_input(select: exp.Select) -> exp.Select:
-    """A copy of `select` whose ORDER BY keys that name one of its aliases
-    (other than the column itself) read the FROM relation's column."""
-    source = select.args.get("from_")
-    relation = source.this.alias_or_name if source is not None else ""
-    shadowed = {
-        projection.alias
-        for projection in select.expressions
-        if isinstance(projection, exp.Alias)
-        and not (
-            isinstance(projection.this, exp.Column)
-            and projection.this.name == projection.alias
-        )
+def _text_pipeline(text: str) -> dict[str, t.Any]:
+    """A pipeline that is ASQL text."""
+    return {
+        "name": None,
+        "from": {"table": "", "raw": text},
+        "transforms": [],
+        "raw": text,
     }
-    if not relation or not shadowed:
-        return select
-    select = select.copy()
-    for column in select.args["order"].find_all(exp.Column):
-        if not column.table and column.name in shadowed:
-            column.set("table", exp.to_identifier(relation))
-    return select
-
-
-def _visual_trunc_sql(generator: Generator, expression: exp.DateTrunc) -> str:
-    """`month(x)` only when that is what was written; SQL DATE_TRUNC stays
-    DATE_TRUNC so its auto alias (`date_trunc_x`) survives the round trip."""
-    unit = expression.args.get("unit")
-    if expression.meta.get(ALIAS_FUNC_META) or isinstance(unit, exp.WeekStart):
-        return trunc_sql(expression, generator)
-    return generator.func("DATE_TRUNC", unit, expression.this)
-
-
-# What the JSON's text spells its own way, on top of the registry's spellings.
-# Spine is not a sqlglot class, so it is dispatched through TRANSFORMS.
-_TEXT_TRANSFORMS: dict[type[exp.Expr], t.Callable[..., str]] = {
-    Spine: lambda self, e: f"spine({self.sql(e, 'this')})",
-    exp.DateTrunc: lambda self, e: _visual_trunc_sql(self, e),
-}
-_TextGenerator.TRANSFORMS = {**ASQLGenerator.TRANSFORMS, **_TEXT_TRANSFORMS}
 
 
 class VisualASQLGenerator(Generator):
-    """Generator that outputs JSON array of pipelines with column tracking."""
+    """Generator that outputs the JSON array of pipelines."""
 
-    # The steps, and how each is written as transforms (`to_json` hooks).
     REGISTRY: t.ClassVar[Registry] = REGISTRY
-    # An identifier as a name slot holds it: what the hooks spell names with.
-    name_part = staticmethod(_name_part)
-
-    # Prints the ASQL text the JSON carries; a plugin-aware subclass swaps it.
-    TEXT_GENERATOR: t.ClassVar[type[ASQLGenerator]] = _TextGenerator
+    # Prints the ASQL text the JSON carries.
+    ASQL_GENERATOR: t.ClassVar[type[ASQLGenerator]] = ASQLGenerator.for_registry(
+        REGISTRY
+    )
 
     @classmethod
     def for_registry(cls, registry: Registry) -> type[VisualASQLGenerator]:
-        """A JSON generator whose ASQL text uses `registry`'s spellings."""
-        spellings = ASQLGenerator.for_registry(registry).TRANSFORMS
-        text_generator = type(
-            "_TextGenerator",
-            (_TextGenerator,),
-            {
-                "TRANSFORMS": {**spellings, **_TEXT_TRANSFORMS},
-                "REGISTRY": registry,
-            },
-        )
+        """A JSON generator for `registry`'s steps and spellings."""
         return type(
             cls.__name__,
             (cls,),
-            {"TEXT_GENERATOR": text_generator, "REGISTRY": registry},
+            {
+                "REGISTRY": registry,
+                "ASQL_GENERATOR": ASQLGenerator.for_registry(registry),
+            },
         )
 
-    _BINARY_OP_MAP: t.ClassVar[dict[type[exp.Expr], str]] = {
-        exp.EQ: "=",
-        exp.NEQ: "!=",
-        exp.LT: "<",
-        exp.GT: ">",
-        exp.LTE: "<=",
-        exp.GTE: ">=",
-        exp.And: "AND",
-        exp.Or: "OR",
-        exp.Add: "+",
-        exp.Sub: "-",
-        exp.Mul: "*",
-        exp.Div: "/",
-        exp.Mod: "%",
-        exp.DPipe: "||",
-    }
-
-    _SET_OP_MAP: t.ClassVar[dict[type[exp.Expr], str]] = {
-        exp.Union: "union",
-        exp.Intersect: "intersect",
-        exp.Except: "except",
-    }
-
-    def __init__(self, *, schema: MappingSchema | None = None, **kwargs: t.Any) -> None:
-        # `schema` is keyword-only: a positional argument is sqlglot's `pretty`.
+    def __init__(self, **kwargs: t.Any) -> None:
         super().__init__(**kwargs)
-        self._schema = schema
-        # ids of the nodes whose comments a transform already carries
-        self._commented: set[int] = set()
-        # table → the columns the pipeline being written reads from it
-        self._inferred: dict[str, list[dict[str, t.Any]]] = {}
-        # each node as the compiler writes it out (`carried_order.written_out`)
-        self._written_out: dict[int, exp.Expr] = {}
-        self._text_generator = self.TEXT_GENERATOR(
-            dialect=_TEXT_DIALECT, comments=False
-        )
-        # What was written by a step's spelling (`asql.dialect.reads_back`).
-        self._spelled = reads_back.Spelled()
+        # The ASQL the text is read back as: the writer's, in ASQL's own style.
+        self._reader = reading_dialect(self.dialect)
+        self._asql = self.ASQL_GENERATOR(dialect=self._reader)
 
     def generate(self, expression: exp.Expr, copy: bool = True) -> str:
-        """Generate JSON string from AST - always outputs array format."""
+        """The JSON for `expression`: always an array."""
         try:
-            return self._generate(expression, copy)
+            return json.dumps(self._statement(expression), indent=2)
         except RecursionError:
             # The tree is walked, and its text printed, on the Python stack.
             raise nested_too_deeply() from None
 
-    def _generate(self, expression: exp.Expr, copy: bool) -> str:
-        """The JSON for `expression`. Where a step is written by its
-        spelling, the JSON is read back as ASQL and compared with
-        `expression` before it is returned (`asql.dialect.reads_back`)."""
-        from asql.json_schema import json_to_asql
-
-        if copy:
-            expression = expression.copy()
-        return reads_back.checked(
-            expression,
-            lambda: self._written(expression),
-            lambda written: json_to_asql(json.loads(written), self.REGISTRY),
-            self._spelled,
-            self.dialect,
-            self.REGISTRY,
-            with_settings=False,
-        )
-
-    def _written(self, expression: exp.Expr) -> str:
+    def _statement(self, expression: exp.Expr) -> list[dict[str, t.Any]]:
+        if isinstance(expression, exp.Semicolon):
+            return []  # an empty statement (`;` with only comments)
         definitions = expression.meta.get(DEFINITIONS_META)
         settings = expression.meta.get(SETTINGS_META)
-
-        # Build JSON structure (always an array)
-        self._commented = set()
-        # What each node is with the carried orders written out: the SQL
-        # text the JSON carries has no stage to go on from (`_written_out`).
-        self._written_out = written_out(expression, self._schema)[1]
+        self._asql._recorded = True
         try:
-            result = self._build_pipelines(expression)
+            try:
+                if written(expression) is None:
+                    raise _WholeStatement
+                result = self._pipelines_of(expression)
+            except _WholeStatement:
+                # No pipelines of its own (SQL, a tree that was changed
+                # after it was parsed): those of the ASQL it prints as.
+                result = self._pipelines_of(self._as_read(expression))
         except _WholeStatement:
-            result = [self._raw_pipeline(expression, with_emitted=False)]
-        if result and (leftover := self._take_comments(expression)):
-            # On a node no transform stands for (the set operation itself).
-            result[-1].setdefault("comments", []).extend(leftover)
-        if definitions and result:
+            result = [_text_pipeline(self._text_of(expression))]
+        finally:
+            self._asql._recorded = False
+        for pipeline in result:
+            # id first keeps the JSON readable
+            pipeline["transforms"] = [
+                {"id": f"t{index}", **transform}
+                for index, transform in enumerate(pipeline["transforms"])
+            ]
+        if definitions:
             # `def` lines in scope, as ASQL text: the pipelines spell calls to
             # them (`safe_divide(a, b)`), so the text has to travel along.
             result[0]["definitions"] = list(definitions)
-        if settings and result:
+        if settings:
             # `SET` statements in effect, as written: they change how the
             # text is read (`week_start`) and compiled (`auto_spine`).
             # `after_definitions` places one among the `def` lines, whose
@@ -448,994 +176,254 @@ class VisualASQLGenerator(Generator):
                 {"asql": text, **({"after_definitions": after} if after else {})}
                 for after, text in settings
             ]
+        return result
 
-        return json.dumps(result, indent=2)
+    def _text_of(self, expression: exp.Expr) -> str:
+        """`expression` as ASQL text that reads: as ASQL's steps, or, where
+        they have no spelling for it, in SQL's shape."""
+        self._asql._recorded = written(expression) is not None
+        try:
+            text = Generator.generate(self._asql, expression)
+            if self._read(text) is not None:
+                return text
+        except (ASQLError, SqlglotError) as error:
+            if is_hook_failure(error):
+                raise  # a bug in a hook, not a query ASQL has no steps for
+        finally:
+            self._asql._recorded = True
+        shaped = type("_Shaped", (_SqlShaped,), {"TRANSFORMS": self._asql.TRANSFORMS})
+        return Generator.generate(shaped(dialect=self._reader), expression)
 
-    # ------------------------------------------------------------------
-    # Text helpers
-    # ------------------------------------------------------------------
-
-    def _queries_written(self, expr: exp.Expr) -> exp.Expr:
-        """`expr` with each query in it as the compiler writes it out; the
-        rest (a modelled pipeline's own `s.*`) as it is."""
-        if isinstance(expr, exp.Query):
-            return self._written_out.get(id(expr), expr)
-        copy = expr.copy()
-        outermost = [
-            (copied, written)
-            for original, copied in zip(expr.walk(), copy.walk(), strict=True)
-            if isinstance(original, exp.Query)
-            and (written := self._written_out.get(id(original))) is not None
-            and not _inside_a_query(original, expr)
+    def _read(self, text: str) -> exp.Expr | None:
+        statements = [
+            statement
+            for statement in self._reader.parse(text)
+            if statement is not None and not isinstance(statement, Definition)
         ]
-        for copied, written in outermost:
-            copied.replace(written.copy())
-        return copy
+        return statements[0] if len(statements) == 1 else None
 
-    def text(self, expr: exp.Expr) -> str:
-        """ASQL text for a node, as pasted verbatim by json_to_asql: with
-        the carried orders in it written out (`_written_out`)."""
-        if self._written_out and expr.find(exp.Query) is not None:
-            expr = self._queries_written(expr)
-        return self._text_generator.generate(expr, copy=False).strip()
-
-    def raw(self, expr: exp.Expr) -> dict[str, t.Any]:
-        return {"type": "raw", "asql": self.text(expr)}
-
-    @staticmethod
-    def is_plain_column(expr: exp.Expr) -> TypeGuard[exp.Column]:
-        """A column reference json_to_asql can emit from its name alone."""
-        if not (
-            isinstance(expr, exp.Column)
-            and isinstance(expr.this, exp.Identifier)
-            and not expr.args.get("db")
-            and not expr.args.get("catalog")
-        ):
-            return False
-        table = expr.args.get("table")
-        return _name_part(expr.this) is not None and (
-            table is None or _name_part(table) is not None
-        )
-
-    @staticmethod
-    def column_name(column: exp.Column) -> str:
-        """Name-slot spelling of a plain column: `col` or `t.col`."""
-        name = _name_part(column.this) or column.name
-        table = column.args.get("table")
-        return f"{_name_part(table) or table.name}.{name}" if table else name
-
-    @staticmethod
-    def alias_name(node: exp.Expr) -> str:
-        """Name-slot spelling of a node's alias: quoted here when it was
-        written quoted and json_to_asql would not quote it by itself."""
-        alias = node.args.get("alias")
-        if isinstance(alias, exp.TableAlias):
-            alias = alias.this
-        if isinstance(alias, exp.Identifier):
-            return _name_part(alias) or alias.name
-        return str(node.alias)
-
-    def name_or_text(self, expr: exp.Expr) -> str:
-        """Raw name for a plain column, ASQL text for anything else."""
-        if self.is_plain_column(expr):
-            return self.column_name(expr)
-        return self.text(expr)
+    def _as_read(self, expression: exp.Expr) -> exp.Expr:
+        """`expression` written as ASQL and read again: the tree the parser
+        makes of that text, with the pipelines it read."""
+        read = self._read(self._text_of(expression))
+        if read is None or written(read) is None:
+            raise _WholeStatement
+        return read
 
     # ------------------------------------------------------------------
     # Pipelines
     # ------------------------------------------------------------------
 
-    def _build_pipelines(self, expression: exp.Expr) -> list[dict[str, t.Any]]:
-        """Build array of pipeline representations."""
-        pipelines: list[dict[str, t.Any]] = []
-        if isinstance(expression, exp.Semicolon):
-            return pipelines  # an empty statement (`;` with only comments)
-
-        # Handle CTEs (WITH clause) - note: SQLGlot uses 'with_' not 'with'
-        with_clause = (
-            expression.args.get("with_")
-            if isinstance(expression, (exp.Select, exp.SetOperation))
-            else None
-        )
-        if with_clause and with_clause.args.get("recursive"):
-            # `recurse` / WITH RECURSIVE has no pipeline form.
-            return [self._raw_pipeline(expression, with_emitted=False)]
-        known_ctes: set[str] = set()
-        # A stage read on under the name a `stash as` gave its rows
-        # (`_names_the_rows`): stage name → that name.
-        renamed: dict[str, str] = {}
-        selects: list[exp.Expr | None] = []
-        if with_clause:
-            for cte in with_clause.expressions:
-                cte_name = cte.alias
-                cte_query = cte.this
-                previous = pipelines[-1] if pipelines else None
-                if previous is not None and self._names_the_rows(cte, previous):
-                    # `... stash as s` of rows sorted by a key they do not
-                    # have: one pipeline, `s`, which the steps after it go on
-                    # from (the compiler's stage is made again when the
-                    # text is read).
-                    stage = str(previous.get("_cte"))
-                    previous["name"] = self.alias_name(cte)
-                    renamed[stage] = str(previous["name"])
-                    known_ctes.add(cte_name)
-                    continue
-                if isinstance(cte_query, exp.Select):
-                    pipeline = self._build_single_pipeline(
-                        cte_query,
-                        cte_name,
-                        frozenset(known_ctes),
-                        self._continues(cte_query, pipelines),
-                    )
-                else:
-                    pipeline = self._raw_pipeline(cte_query)
-                pipeline["name"] = self.alias_name(cte)
-                pipeline["_cte"] = cte_name
-                self._add_pipeline(pipelines, selects, pipeline, cte_query)
-                known_ctes.add(cte_name)
-
-        # Handle set operations (UNION, INTERSECT, EXCEPT)
-        if isinstance(expression, exp.SetOperation):
-            self._build_set_operation_pipelines(
-                expression, pipelines, frozenset(known_ctes)
-            )
-        elif isinstance(expression, exp.Select):
-            if self._schema:
-                # Types only. The tree is the user's query and is printed
-                # back as such: qualifying it (or expanding its stars) would
-                # hand them a different query than they wrote.
-                with contextlib.suppress(SqlglotError):
-                    expression = annotate_types(expression, schema=self._schema)
-
-            pipeline = self._build_single_pipeline(
-                expression,
-                None,
-                frozenset(known_ctes),
-                self._continues(expression, pipelines),
-            )
-            pipeline["name"] = None  # Final output pipeline
-            self._add_pipeline(pipelines, selects, pipeline, expression)
-        else:
-            pipelines.append(self._raw_pipeline(expression))
-            selects.append(None)
-
-        self._mark_continuations(pipelines, selects, renamed)
-        if any(
-            pipeline.get("raw") and not previous.get("set_operation")
-            for previous, pipeline in itertools.pairwise(pipelines)
-        ):
-            # SQL text after a pipeline is read as its steps (`select ...`):
-            # the whole statement is the text then.
-            raise _WholeStatement
-        for pipeline in pipelines:
-            pipeline.pop("_cte", None)
-        return pipelines
-
-    def _continues(self, select: exp.Select, pipelines: list[dict[str, t.Any]]) -> bool:
-        """Whether `select` is more steps of the last pipeline: the step
-        that wrote it closed that stage itself (`continued_stage`), and the
-        pipeline has transforms to add to."""
-        return bool(
-            pipelines
-            and not pipelines[-1].get("raw")
-            and continued_stage(select, self.REGISTRY) is not None
-        )
-
-    @staticmethod
-    def _add_pipeline(
-        pipelines: list[dict[str, t.Any]],
-        selects: list[exp.Expr | None],
-        pipeline: dict[str, t.Any],
-        select: exp.Expr,
-    ) -> None:
-        """Add `pipeline`, or its transforms to the one it continues.
-        `selects` holds the query each pipeline ends with."""
-        if not pipeline.pop("_continues", False):
-            pipelines.append(pipeline)
-            selects.append(select)
-            return
-        last = pipelines[-1]
-        selects[-1] = select
-        if "_cte" in pipeline:
-            last["_cte"] = pipeline["_cte"]
-        else:
-            last.pop("_cte", None)
-        for transform in pipeline["transforms"]:
-            last["transforms"].append(
-                {**transform, "id": f"t{len(last['transforms'])}"}
-            )
-        last["name"] = pipeline["name"]
-        if pipeline.get("comments"):
-            last["comments"] = [*last.get("comments", []), *pipeline["comments"]]
-
-    @staticmethod
-    def _names_the_rows(cte: exp.CTE, previous: dict[str, t.Any]) -> bool:
-        """`cte` is what `stash as s` names when the rows were sorted by a
-        key they do not have (`staging.HIDES_HELPERS_OF`): the rows of the
-        stage `previous` is the pipeline of."""
-        return (
-            isinstance(cte.this, exp.Select)
-            and previous.get("_cte") is not None
-            and cte.this.meta.get(HIDES_HELPERS_OF) == previous.get("_cte")
-        )
-
-    @staticmethod
-    def _mark_continuations(
-        pipelines: list[dict[str, t.Any]],
-        selects: list[exp.Expr | None],
-        renamed: dict[str, str],
-    ) -> None:
-        """Say which pipelines are the steps after the one before them.
-
-        A pipeline that reads the stage just before it is printed as more
-        steps of that pipeline (`json_to_asql`), which reads its rows in the
-        order they were sorted in. One that reads them as a table, in no
-        order (`stash as s`, then `from s ...`), is marked `"continues":
-        false`: printed as the steps after `stash as s`, it would be sorted.
-        """
-        for index in range(1, min(len(pipelines), len(selects))):
-            select = selects[index]
-            pipeline = pipelines[index]
-            from_ = pipeline.get("from")
-            if not isinstance(select, exp.Select) or not isinstance(from_, dict):
-                continue
-            table = from_.get("table")
-            if table in renamed:
-                from_["table"] = table = renamed[table]
-                if from_.get("alias") == table:
-                    # `FROM __tmp1 AS s`: the stage read as the name the
-                    # stash gave its rows, which `s` now is.
-                    from_["alias"] = None
-            previous = pipelines[index - 1]
-            if not previous.get("name") or table != previous.get("name"):
-                continue
-            stage = selects[index - 1]
-            sorted_stage = isinstance(stage, exp.Select) and (
-                stage.args.get("order") is not None or stage_order(stage) is not None
-            )
-            order = stage_order(select)
-            if sorted_stage and (order is None or renamed.get(order, order) != table):
-                pipeline["continues"] = False
-
-    def _raw_pipeline(
-        self, expression: exp.Expr, with_emitted: bool = True
-    ) -> dict[str, t.Any]:
-        """A pipeline the visual form cannot model: its body is ASQL text.
-
-        ``with_emitted`` is False when the statement's CTEs were not turned
-        into pipelines of their own, so the text has to keep its WITH.
-        """
-        # A SELECT that reads a stage in its order says so in the text, which
-        # is read on its own: as the compiler writes it (`... ORDER BY
-        # __tmp1.x`, with any column the key needs).
-        body = self._written_out.get(id(expression), expression)
-        with_ = None
-        if (
-            with_emitted
-            and isinstance(expression, (exp.Select, exp.SetOperation))
-            and expression.args.get("with_")
-        ):
-            # The CTEs were already emitted as their own pipelines.
-            with_ = expression.args["with_"]
-            body = body.copy()
-            body.set("with_", None)
-        if (
-            with_emitted
-            and body is not expression
-            and (_reads_a_column_added(body) or _adds_a_column(body))
-        ):
-            # A column added to a stage, or read from one, that another
-            # pipeline of the JSON stands for without it.
-            raise _WholeStatement
-        text = self.text(body)
-        pipeline: dict[str, t.Any] = {
-            "name": None,
-            "from": {"table": "", "raw": text, "output_columns": []},
-            "transforms": [],
-            "raw": text,
-        }
-        # The text is printed without comments. All of the body's are listed,
-        # including those a transform had taken before the pipeline went raw.
-        if comments := self._take_comments(expression, again=True, skip=with_):
-            pipeline["comments"] = comments
-        return pipeline
-
-    def _build_set_operation_pipelines(
-        self,
-        expression: exp.Expr,
-        pipelines: list[dict[str, t.Any]],
-        known_ctes: frozenset[str] = frozenset(),
-    ) -> None:
-        """Recursively build pipelines for set operations.
-
-        Only a flat chain is modeled (`a union b union all c`). Anything on
-        the operation itself (ORDER BY, LIMIT, BY NAME), a nested operation
-        on the right, or a branch with CTEs of its own is emitted as text.
-        """
-        if isinstance(expression, exp.SetOperation):
-            modeled = {"this", "expression", "distinct", "with_"}
+    def _pipelines_of(self, expression: exp.Expr) -> list[dict[str, t.Any]]:
+        """The pipelines of a statement: of its one pipeline, or of the
+        branches of a flat chain of set operations."""
+        record = expression.meta.get(PIPELINE_META)
+        if isinstance(record, Pipeline) and record.source is not expression:
+            return self._pipelines(record)
+        branches: list[tuple[exp.Expr, dict[str, t.Any] | None]] = []
+        node = expression
+        while isinstance(node, exp.SetOperation):
             extra = [
                 key
-                for key, value in expression.args.items()
-                if key not in modeled and value not in (None, False, [])
+                for key, value in node.args.items()
+                if key not in ("this", "expression", "distinct", *exp.QUERY_MODIFIERS)
+                and value not in (None, False, [])
             ]
-            branches = (expression.this, expression.expression)
-            if (
-                extra
-                or isinstance(expression.expression, exp.SetOperation)
-                or any(
-                    isinstance(branch, exp.Select) and branch.args.get("with_")
-                    for branch in branches
-                )
-            ):
-                pipelines.append(self._raw_pipeline(expression))
-                return
-            op_type = self._SET_OP_MAP.get(type(expression), "union")
-            is_all = expression.args.get("distinct") is False
-            # Process left side
-            left = expression.this
-            if isinstance(left, exp.SetOperation):
-                self._build_set_operation_pipelines(left, pipelines, known_ctes)
-                # The chain so far continues with this operation.
-                if "set_operation" in pipelines[-1] or pipelines[-1].get("raw"):
-                    pipelines[-1] = self._raw_pipeline(expression)
-                    return
-                pipelines[-1]["set_operation"] = {"type": op_type, "all": is_all}
-            else:
-                pipeline = (
-                    self._build_single_pipeline(left, None, known_ctes)
-                    if isinstance(left, exp.Select)
-                    else self._raw_pipeline(left)
-                )
-                pipeline["name"] = None
+            record = node.meta.get(PIPELINE_META)
+            if extra or (isinstance(record, Pipeline) and record.with_ is not None):
+                raise _WholeStatement
+            operation = {
+                "type": _SET_OPERATIONS.get(type(node), "union"),
+                "all": node.args.get("distinct") is False,
+            }
+            branches.insert(0, (node.expression, operation))
+            node = node.this
+        branches.insert(0, (node, None))
+        pipelines: list[dict[str, t.Any]] = []
+        for branch, joined in branches:
+            record = branch.meta.get(PIPELINE_META)
+            if not isinstance(record, Pipeline):
+                raise _WholeStatement
+            found = self._pipelines(record)
+            if joined is not None and len(found) != 1:
+                # A `stash as` after an operation names its result.
+                raise _WholeStatement
+            if joined is not None:
+                pipelines[-1]["set_operation"] = joined
+            pipelines += found
+        return pipelines
 
-                # Add set operation info
-                op_type = self._SET_OP_MAP.get(type(expression), "union")
-                is_all = expression.args.get("distinct") is False
-                pipeline["set_operation"] = {"type": op_type, "all": is_all}
-
-                pipelines.append(pipeline)
-
-            # Process right side
-            right = expression.expression
-            if isinstance(right, exp.SetOperation):
-                self._build_set_operation_pipelines(right, pipelines, known_ctes)
-            else:
-                pipeline = (
-                    self._build_single_pipeline(right, None, known_ctes)
-                    if isinstance(right, exp.Select)
-                    else self._raw_pipeline(right)
-                )
-                pipeline["name"] = None
-                pipelines.append(pipeline)
-
-    def _build_single_pipeline(
-        self,
-        expression: exp.Select,
-        cte_name: str | None = None,
-        known_ctes: frozenset[str] = frozenset(),
-        continues: bool = False,
-    ) -> dict[str, t.Any]:
-        """Build JSON representation of a single SELECT query.
-
-        ``cte_name`` is the CTE this SELECT is the body of, if any; a parser
-        generated name (`__tmpN`) marks a stage the pipeline closed itself.
-        ``known_ctes`` are the CTEs defined before it in the statement.
-        ``continues``: its transforms go on the pipeline before it
-        (`_continues`); the result says so under "_continues".
-        """
-        if reads_a_subquery_in_order(expression):
-            # The rows of a subquery (a plugin's step), read in its order:
-            # the text, with the ORDER BY the compiler writes.
-            return self._raw_pipeline(expression)
-        if any(
-            value and key not in _SUPPORTED_SELECT_ARGS
-            for key, value in expression.args.items()
+    def _pipelines(self, record: Pipeline) -> list[dict[str, t.Any]]:
+        """A pipeline, from its source and its steps in the order written:
+        one pipeline of the JSON up to each `stash as`, named by it, after
+        those of the pipeline a `stash as` ended before this one's `from`."""
+        source = record.source
+        if (
+            record.with_ is not None
+            or not isinstance(source, exp.Select)
+            or source.args.get("from_") is None
+            or (source.args.get("with_") and not record.from_first)
         ):
-            return self._raw_pipeline(expression)
-        from_clause = expression.args.get("from_")
-        if from_clause is None:
-            # SELECT without FROM (`SELECT 1 AS a`): nothing to pipeline from.
-            return self._raw_pipeline(expression)
-
-        stage = PipelineStage(
-            expression, self.REGISTRY, name=cte_name, known=known_ctes
-        )
-        stage.continues = continues
-        stage.skip = self._spelled.skip(stage.id)
-        stage.as_built = self._spelled.as_built
-        # Column references in the query: the columns of a table no schema has.
-        self._inferred = self._extract_columns_from_query(expression)
-
-        # Comments on the SELECT itself head the pipeline; each step takes
-        # its own below, and what is left over joins these at the end. A
-        # join on the source is inside the FROM clause, so its comments are
-        # taken first.
-        pipeline_comments = self._take_comments(expression, own=True)
-        pieces = stage.pieces()
-        join_comments = {
-            id(node): self._take_comments(node)
-            for slot, node in pieces
-            if slot == "joins"
-        }
-
-        # A step found on the source (a pivot over a subquery) says what
-        # the source is, so those are read before it is written.
-        on_source: list[dict[str, t.Any]] = []
-        for slot, node in pieces:
-            if slot in SOURCE_SLOTS:
-                on_source += self._step_transforms(stage, slot, node) or []
-        source = stage.source_left()
-        has_joins = any(slot == "joins" for slot, _ in pieces)
-        result: dict[str, t.Any] = {"name": None, "from": None, "transforms": []}
-        if continues:
-            result["_continues"] = True
-        current_columns: list[dict[str, t.Any]] = []
-        if source is not None and self.is_plain_table(source):
-            table_name = self.table_name(source)
-            table_alias = self.table_alias(source)
-            # Qualified only with joins, where a name alone may be ambiguous.
-            current_columns = self.columns_of(table_name, table_alias, has_joins)
-            result["from"] = {
-                "table": table_name,
-                "alias": table_alias if table_alias != table_name else None,
-                "output_columns": current_columns.copy(),
-            }
-        else:
-            # Subquery, table function, a sample no step spells, ...: the
-            # source stays text.
-            result["from"] = {
-                "table": "",
-                "raw": self.text(source) if source is not None else "",
-                "alias": None,
-                "output_columns": [],
-            }
-        if from_comments := self._take_comments(from_clause):
-            result["from"]["comments"] = from_comments
-
-        transforms: list[dict[str, t.Any]] = result["transforms"]
-        for transform in on_source:
-            transform["output_columns"] = current_columns.copy()
-            transforms.append(transform)
-
-        for slot, node in pieces:
-            if slot in SOURCE_SLOTS or stage.is_taken(node):
-                continue
-            stage.touched = []
-            found = self._step_transforms(stage, slot, node)
-            if found is None:
-                return self._raw_pipeline(expression)
-            for transform in found:
-                if "_columns" in transform:
-                    current_columns = transform.pop("_columns")
-                current_columns = current_columns + transform.pop("_more_columns", [])
-                transform["output_columns"] = current_columns.copy()
-                transforms.append(transform)
-            # One step in the text, however many nodes it was read from.
-            comments = join_comments.get(id(node)) or self._take_comments(
-                *stage.touched
-            )
-            if found and comments:
-                found[0]["comments"] = comments
-
-        for index, transform in enumerate(transforms):
-            # id first keeps the JSON readable
-            transforms[index] = {"id": f"t{index}", **transform}
-
-        # Comments on nodes no transform printed (a clause folded into
-        # `sample`, the select list of a bare `group by`) stay with the pipeline.
-        pipeline_comments += self._take_comments(expression)
-        if pipeline_comments:
-            result["comments"] = pipeline_comments
-
-        return result
-
-    def _step_transforms(
-        self, stage: Stage, slot: str, node: exp.Expr
-    ) -> list[dict[str, t.Any]] | None:
-        """The step that `node`, in `slot` of `stage`, is, as transforms.
-
-        The registry says which step (`asql.core.steps`), and the step's
-        `to_json` hook how it is written. A step without one is carried as
-        the ASQL its `print` hook writes, or as the text it was parsed
-        from, in a `raw` transform. None: the pipeline form has nothing
-        for what is there.
-        """
-        origin = stage.unwritten(slot, node)
-        if origin is not None:
-            try:
-                text = stage.replay(origin, self._text_generator)
-            except StepNotWritten as error:
-                raise step_not_written(error, node) from None
-            step = self.REGISTRY.steps.get(origin.keyword)
-            self._spelled.note(stage.id, step, origin.keyword)
-            if step is None or step.shape is None or origin.args is None:
-                return [{"type": "raw", "asql": text}]
-            # A step with a shape: a transform of its own, operands as text.
-            operands = step.shape.texts(origin.args, self._text_generator)
-            return [{"type": step.json, **operands}]
-        stage.take_node(node)
-        for step in stage.steps_for(slot, node):
-            written: t.Any
-            if step.to_json is not None:
-                hook = self.REGISTRY.hook(step).of("`to_json` hook")
-                written = hook.call(step.to_json, stage, node, self)
-            elif step.print is not None:
-                printed = self._text_generator.step_print(step, stage, node)
-                written = None
-                if printed is not None:
-                    text = "\n".join(printed_lines(step, printed, node))
-                    written = {"type": "raw", "asql": text}
-            else:
-                continue
-            if written is not None:
-                self._spelled.note(stage.id, step, step.keyword)
-                return [written] if isinstance(written, dict) else list(written)
-        if slot in SOURCE_SLOTS:
-            stage.release(node)  # stays on the source, as text
-            return []
-        return None
-
-    # ------------------------------------------------------------------
-    # FROM / JOIN
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def is_plain_table(table_expr: exp.Expr) -> bool:
-        """A table reference `from.table` + `alias` can carry."""
-        if not isinstance(table_expr, exp.Table):
-            return False
-        parts = [
-            table_expr.this,
-            table_expr.args.get("db"),
-            table_expr.args.get("catalog"),
+            raise _WholeStatement
+        pipelines = self._pipelines(record.before) if record.before else []
+        stage = PipelineStage(source, self.REGISTRY)
+        # What the steps follow: the joins of the FROM, or the clauses of a
+        # SQL query.
+        steps = [
+            step
+            for slot, node in stage.pieces()
+            if not stage.is_taken(node)
+            for step in self._raised(stage, slot, node)
         ]
-        if not all(
-            part is None
-            or (isinstance(part, exp.Identifier) and _name_part(part) is not None)
-            for part in parts
-        ) or not isinstance(table_expr.this, exp.Identifier):
-            return False
-        extras = {
-            key
-            for key, value in table_expr.args.items()
-            if value and key not in ("this", "db", "catalog", "alias")
+        left = stage.source_left()
+        pipeline: dict[str, t.Any] = {
+            "name": None,
+            "from": self.commented(
+                self._from(left), [left] if left is not None else []
+            ),
+            "transforms": [],
         }
-        if extras:
-            return False
-        alias = table_expr.args.get("alias")
-        return not (alias and alias.args.get("columns"))
-
-    def table_name(self, table_expr: exp.Expr) -> str:
-        """Fully qualified table name (`catalog.schema.table`) for a name slot."""
-        if isinstance(table_expr, exp.Table):
-            parts = [
-                part
-                for part in (
-                    table_expr.args.get("catalog"),
-                    table_expr.args.get("db"),
-                    table_expr.this,
-                )
-                if part is not None
-            ]
-            names = [
-                (isinstance(part, exp.Identifier) and _name_part(part)) or part.name
-                for part in parts
-            ]
-            if any("`" in name for name in names):
-                # One part is written quoted, and json_to_asql pastes a name
-                # with a backtick in it as it is: the others are quoted here
-                # too where they need it (`my db`.`b`, not my db.`b`).
-                names = [
-                    name if "`" in name else quote_identifier(name) for name in names
-                ]
-            return ".".join(names)
-        if hasattr(table_expr, "name"):
-            return str(table_expr.name)
-        return str(table_expr)
-
-    def table_alias(self, table_expr: exp.Expr) -> str | None:
-        """Extract alias from table expression."""
-        if isinstance(table_expr, exp.Table) and table_expr.alias:
-            return self.alias_name(table_expr)
-        return None
-
-    def columns_of(
-        self, table_name: str, table_alias: str | None, qualify: bool = True
-    ) -> list[dict[str, t.Any]]:
-        """A table's columns: the schema's, or without one those the query
-        reads from it (by name or alias)."""
-        known = self._get_table_columns(table_name, qualify=qualify)
-        if known:
-            return known
-        cols = list(self._inferred.get(table_name, []))
-        if table_alias and table_alias != table_name:
-            cols = cols + self._inferred.get(table_alias, [])
-        seen: set[str] = set()
-        unique_cols = []
-        for col in cols:
-            if col["name"] not in seen:
-                seen.add(col["name"])
-                unique_cols.append(col)
-        return unique_cols
-
-    def _take_comments(
-        self,
-        *nodes: exp.Expr | None,
-        again: bool = False,
-        skip: exp.Expr | None = None,
-        own: bool = False,
-    ) -> list[str]:
-        """The comments in these subtrees that no transform carries yet.
-
-        Every comment of a statement ends up on exactly one transform, source
-        or pipeline: the clause it sits in takes it, and the pipeline takes
-        what is left. `own` looks at the nodes themselves only, `again` also
-        returns comments already taken, `skip` leaves a subtree out.
-        """
-        comments: list[str] = []
-        for root in nodes:
-            if root is None:
-                continue
-            walk = [root] if own else root.walk(prune=lambda node: node is skip)
-            for node in walk:
-                if node is skip or not node.comments:
-                    continue
-                if id(node) in self._commented and not again:
-                    continue
-                self._commented.add(id(node))
-                comments.extend(c.strip() for c in node.comments if c and c.strip())
-        return comments
-
-    def _get_table_columns(
-        self, table_name: str, qualify: bool = True
-    ) -> list[dict[str, t.Any]]:
-        """Get columns for a table from schema.
-
-        Args:
-            table_name: The table name to look up
-            qualify: If True, include qualified name (table.column) for disambiguation
-        """
-        if not self._schema:
-            return []
-
-        try:
-            table_expr = exp.to_table(table_name)
-            cols = self._schema.column_names(table_expr)
-            result = []
-            for col in cols:
-                col_type = self._schema.get_column_type(table_expr, exp.column(col))
-                type_str = str(col_type)
-                # Use qualified name (table.column) for clarity after JOINs
-                qualified_name = f"{table_name}.{col}" if qualify else col
-                result.append(
-                    {
-                        "name": qualified_name,
-                        "type": type_str,
-                        "source": table_name,
-                    }
-                )
-            return result
-        except (KeyError, AttributeError, TypeError, ValueError):
-            # Schema lookup can fail for missing tables, invalid column refs, etc.
-            return []
-
-    def _extract_columns_from_query(
-        self, expression: exp.Select
-    ) -> dict[str, list[dict[str, t.Any]]]:
-        """Extract all column references from a query, grouped by table.
-
-        Uses SQLGlot's find_all() to locate all Column nodes in the AST.
-        Provides fallback column info when no schema is available.
-        """
-        columns_by_table: dict[str, list[dict[str, t.Any]]] = {}
-        seen: set[str] = set()
-
-        # Get FROM table name for unqualified columns in single-table queries
-        from_table_name: str | None = None
-        if from_clause := expression.args.get("from_"):
-            if table_expr := from_clause.this:
-                from_table_name = self.table_name(table_expr)
-
-        # Count tables to determine if single or multi-table query
-        table_count = 1 if from_table_name else 0
-        table_count += len(expression.args.get("joins") or [])
-
-        # Use SQLGlot's find_all to get all Column nodes
-        for col in expression.find_all(exp.Column):
-            table = col.table
-            name = col.name
-            if not name or name == "*":
-                continue
-
-            # For single-table queries, unqualified columns belong to FROM table
-            if not table and table_count == 1 and from_table_name:
-                table = from_table_name
-
-            # Build qualified key for deduplication
-            qualified_key = f"{table}.{name}" if table else name
-            if qualified_key in seen:
-                continue
-            seen.add(qualified_key)
-
-            # Group by table (or "_unqualified_" if no table)
-            source = table or "_unqualified_"
-            if source not in columns_by_table:
-                columns_by_table[source] = []
-            columns_by_table[source].append(
-                {
-                    "name": name,  # Use just the column name, not qualified
-                    "source": table,
-                }
-            )
-
-        return columns_by_table
-
-    # ------------------------------------------------------------------
-    # Expressions
-    # ------------------------------------------------------------------
-
-    def expression(self, expr: exp.Expr | None) -> dict[str, t.Any]:
-        """Convert SQLGlot expression to JSON representation."""
-        if expr is None:
-            return {"type": "null"}
-        written = expr.meta.get(ALIAS_FUNC_META)
-        if written:
-            return {
-                "type": "function",
-                "name": written,
-                "args": [self.expression(unit_function_arg(expr))],
-            }
-        origin = origin_of(expr)
-        if origin and origin.kind == "call":
-            node: dict[str, t.Any] = {
-                "type": "function",
-                "name": origin.name,
-                "args": [self.expression(arg) for arg in origin.args],
-            }
-            if expr.meta.get(OVER_META):
-                node["over"] = {"type": "column", "name": expr.meta[OVER_META]}
-            return node
-        if origin and origin.name not in _JSON_OPERATORS:
-            # A word operator the JSON has no node type for (a plugin's):
-            # carried as the ASQL text that was written.
-            return self.raw(expr)
-        if isinstance(expr, exp.Column):
-            if not self.is_plain_column(expr):
-                return self.raw(expr)
-            result: dict[str, t.Any] = {
-                "type": "column",
-                "name": _name_part(expr.this) or expr.name,
-            }
-            if table := expr.args.get("table"):
-                result["table"] = _name_part(table) or table.name
-            if hasattr(expr, "type") and expr.type:
-                result["data_type"] = str(expr.type)
-            return result
-
-        if isinstance(expr, exp.Literal):
-            value = expr.this
-            if expr.is_number:
-                data_type = "number"
-                try:
-                    typed_value: t.Any = (
-                        int(value) if "." not in str(value) else float(value)
+        if own := [text for c in source.comments or () if (text := c.strip())]:
+            pipeline["comments"] = own
+        if pipelines and pipeline["from"].get("table") == pipelines[-1]["name"]:
+            pipeline["continues"] = False  # it starts at a `from` of its own
+        # Whether the pipeline being filled starts at a `from`, and so is
+        # one even with no step.
+        fresh = True
+        calls: set[int] = set()
+        for step in [*steps, *record.steps]:
+            if step.call is not None:
+                # A step `def` is one step, its call, as it was written.
+                if id(step.call) not in calls:
+                    calls.add(id(step.call))
+                    pipeline["transforms"].append(
+                        {"type": RAW_TRANSFORM, "asql": step.call.text}
                     )
-                except (ValueError, TypeError):
-                    typed_value = value
-                if str(typed_value) != str(value):
-                    # 1e5, 007, ...: keep the written form rather than a value
-                    # whose spelling would change the SQL.
-                    return self.raw(expr)
-            else:
-                data_type = "string"
-                typed_value = value
-
-            return {"type": "literal", "value": typed_value, "data_type": data_type}
-
-        if isinstance(expr, exp.Boolean):
-            return {"type": "literal", "value": expr.this, "data_type": "boolean"}
-
-        if isinstance(expr, exp.Null):
-            return {"type": "literal", "value": None, "data_type": "null"}
-
-        if isinstance(expr, exp.Star) and not expr.args.get("except_"):
-            return {"type": "star"}
-
-        if isinstance(expr, exp.Paren):
-            return {"type": "paren", "expression": self.expression(expr.this)}
-
-        if isinstance(expr, exp.Neg):
-            return {
-                "type": "unary_op",
-                "operator": "-",
-                "operand": self.expression(expr.this),
-            }
-
-        # Comparison, logical and arithmetic operators
-        op = self._BINARY_OP_MAP.get(type(expr))
-        if op is not None and type(expr) in self._BINARY_OP_MAP:
-            return {
-                "type": "binary",
-                "op": op,
-                "left": self.expression(expr.this),
-                "right": self.expression(expr.expression),
-            }
-
-        if isinstance(expr, exp.Not):
-            inner = expr.this
-            if isinstance(inner, exp.In) and self._in_values(inner) is not None:
-                return {
-                    "type": "not_in",
-                    "operand": self.expression(inner.this),
-                    "values": self._in_values(inner),
+            elif step.keyword == "STASH":
+                pipeline["name"] = self.text(step.operands.name)
+                # Its comments: a `stash as` is the pipeline's name here.
+                if said := step.said():
+                    pipeline["name_comments"] = said
+                pipelines.append(pipeline)
+                # The steps after it go on from the pipeline it named.
+                pipeline = {
+                    "name": None,
+                    "from": {"table": pipeline["name"], "alias": None},
+                    "transforms": [],
                 }
-            if isinstance(inner, exp.Is) and isinstance(inner.expression, exp.Null):
-                return self._null_check(inner, negate=not inner.args.get("negate"))
-            return {
-                "type": "unary_op",
-                "operator": "not",
-                "operand": self.expression(inner),
-            }
-
-        # IS NULL / IS NOT NULL
-        if isinstance(expr, exp.Is):
-            if isinstance(expr.expression, exp.Null):
-                return self._null_check(expr, negate=bool(expr.args.get("negate")))
-            return self.raw(expr)
-
-        # IN operator
-        if isinstance(expr, exp.In):
-            values = self._in_values(expr)
-            if values is None:
-                return self.raw(expr)
-            return {
-                "type": "in",
-                "operand": self.expression(expr.this),
-                "values": values,
-            }
-
-        if type(expr) in _TEXT_MATCHES:
-            return self._text_match_json(expr)
-
-        if isinstance(expr, (exp.Like, exp.ILike)):
-            return self._like_json(expr)
-
-        if isinstance(expr, own.Matches):
-            return {
-                "type": "matches",
-                "operand": self.expression(expr.this),
-                "pattern": self.expression(expr.expression),
-            }
-
-        # BETWEEN operator
-        if isinstance(expr, exp.Between) and not expr.args.get("symmetric"):
-            return {
-                "type": "between",
-                "operand": self.expression(expr.this),
-                "low": self.expression(expr.args.get("low")),
-                "high": self.expression(expr.args.get("high")),
-            }
-
-        # Function calls
-        if isinstance(expr, exp.Func):
-            function_json = self._function_json(expr)
-            if function_json is not None:
-                return function_json
-
-        # Fallback: ASQL text, reproduced verbatim by json_to_asql
-        return self.raw(expr)
-
-    def _null_check(self, expr: exp.Is, negate: bool) -> dict[str, t.Any]:
-        return {
-            "type": "null_check",
-            "operator": "is not null" if negate else "is null",
-            "operand": self.expression(expr.this),
-        }
-
-    def _in_values(self, expr: exp.In) -> list[dict[str, t.Any]] | None:
-        """Values of a plain `x in (a, b)`; None for subqueries and the like."""
-        extras = {
-            key
-            for key, value in expr.args.items()
-            if value and key not in ("this", "expressions")
-        }
-        if extras or not expr.expressions:
-            return None
-        return [self.expression(e) for e in expr.expressions]
-
-    def _text_match_json(self, expr: exp.Expr) -> dict[str, t.Any]:
-        """`a contains b`; `icontains` when both sides are lowered, which is
-        what it means."""
-        text, value = expr.this, expr.expression
-        insensitive = isinstance(text, exp.Lower) and isinstance(value, exp.Lower)
-        if insensitive:
-            text, value = text.this, value.this
-        return {
-            "type": ("i" if insensitive else "") + _TEXT_MATCHES[type(expr)],
-            "operand": self.expression(text),
-            "value": self.expression(value),
-        }
-
-    def _like_json(self, expr: exp.Like | exp.ILike) -> dict[str, t.Any]:
-        result: dict[str, t.Any] = {
-            "type": "ilike" if isinstance(expr, exp.ILike) else "like",
-            "operand": self.expression(expr.this),
-            "pattern": self.expression(expr.expression),
-        }
-        if expr.args.get("negate"):
-            result["negate"] = True
-        return result
-
-    def _function_json(self, expr: exp.Func) -> dict[str, t.Any] | None:
-        """Structured call for functions that spell as NAME(arg, ...), else None.
-
-        The candidate spelling is checked against the ASQL text of the node so
-        that functions with their own syntax (CAST ... AS, EXTRACT ... FROM,
-        DATE_TRUNC unit order, windows) fall through to a raw node instead of
-        being re-read with different arguments.
-        """
-        if isinstance(expr, exp.Count):
-            this = expr.this
-            if this is None or isinstance(this, exp.Star):
-                if not expr.expressions and not expr.args.get("big_int"):
-                    return {
-                        "type": "function",
-                        "name": "count",
-                        "args": [{"type": "star"}],
-                    }
-                return None
-            if (
-                isinstance(this, exp.Distinct)
-                and len(this.expressions) == 1
-                and not this.args.get("on")
-                and not expr.expressions
-            ):
-                return {
-                    "type": "function",
-                    "name": "count",
-                    "args": [self.expression(this.expressions[0])],
-                    "distinct": True,
-                }
-
-        args: list[exp.Expr] = []
-        for value in expr.args.values():
-            if value is None or value is False or value == []:
-                continue
-            if isinstance(value, list):
-                if not all(isinstance(item, exp.Expr) for item in value):
-                    return None
-                args.extend(value)
-            elif isinstance(value, exp.Expr):
-                args.append(value)
+                fresh = False
             else:
-                return None
+                pipeline["transforms"].append(self.transform(step))
+        if pipeline["transforms"] or fresh:
+            pipelines.append(pipeline)
+        return pipelines
 
-        name = expr.name if isinstance(expr, exp.Anonymous) else expr.sql_name()
-        if not name:
-            return None
-        candidate = f"{name}({', '.join(self.text(arg) for arg in args)})"
-        if candidate != self.text(expr):
-            return None
-        return {
-            "type": "function",
-            "name": name,
-            "args": [self.expression(arg) for arg in args],
-        }
+    def _raised(self, stage: PipelineStage, slot: str, node: exp.Expr) -> list[Step]:
+        stage.take_node(node)
+        steps = stage.raised(slot, node)
+        if steps is None:
+            raise _WholeStatement
+        return steps
+
+    def _from(self, source: exp.Expr | None) -> dict[str, t.Any]:
+        """A table by its name and alias; any other source as text."""
+        if isinstance(source, exp.Table) and not any(
+            value
+            for key, value in source.args.items()
+            if key not in ("this", "db", "catalog", "alias")
+        ):
+            alias = source.args.get("alias")
+            named = source.copy()
+            named.set("alias", None)
+            table = self.text(named)
+            columns = alias.args.get("columns") if alias is not None else None
+            if name_sql(table) == table and not columns:
+                return {
+                    "table": table,
+                    "alias": self.text(alias.this) if alias is not None else None,
+                }
+        return {"table": "", "raw": self.text(source) if source is not None else ""}
+
+    # ------------------------------------------------------------------
+    # Steps
+    # ------------------------------------------------------------------
+
+    def text(self, node: exp.Expr) -> str:
+        """ASQL text for a node, as `json_to_asql` pastes it. Its comments
+        are a field of their own, beside the text."""
+        return self._asql.commented((), lambda: [self._asql.sql(node).strip()])[0]
+
+    def transform(self, step: Step) -> dict[str, t.Any]:
+        """A step as a transform: its operands, or its text when its
+        registration does not say how it prints."""
+        definition = step.definition
+        if definition.json is None:
+            found = {"type": RAW_TRANSFORM, "asql": step.text}
+        else:
+            if wanted := definition.wrong(step.operands):
+                raise (
+                    self.REGISTRY.hook(definition)
+                    .of("operands")
+                    .wrong(step.operands, wanted)
+                )
+            found = {"type": definition.json, **self.fields(step.operands)}
+        return self.commented(found, (), step.said())
 
     @staticmethod
-    def alias_fits(alias: exp.Alias) -> bool:
-        """Can a name slot hold this alias? Not an unquoted keyword
-        (`a as case`): json_to_asql would quote it."""
-        identifier = alias.args.get("alias")
-        return not (
-            isinstance(identifier, exp.Identifier) and _name_part(identifier) is None
-        )
+    def commented(
+        holder: dict[str, t.Any], nodes: t.Iterable[exp.Expr], own: t.Iterable[str] = ()
+    ) -> t.Any:
+        """`holder` with the comments written on `nodes`."""
+        if comments := comments_in(nodes, own):
+            holder["comments"] = comments
+        return holder
 
-    def aliased_column(self, alias: exp.Alias) -> dict[str, t.Any]:
-        """Column entry for `expr as name`; an alias that does not fit a name
-        slot stays in the expression text."""
-        if not self.alias_fits(alias):
-            text = self.text(alias)
-            return {"name": text, "expression": text}
-        return {"name": self.alias_name(alias), "expression": self.text(alias.this)}
+    def fields(self, operands: t.Any) -> dict[str, t.Any]:
+        """A record of operands as the fields of a transform."""
+        if operands is None:
+            return {}  # a step that is its keyword
+        named = record(operands)
+        if named is None:
+            raise TypeError(
+                f"the operands of a step are a record (a dataclass, or "
+                f"`asql.core.shapes.Operands`), not {type(operands).__name__}"
+            )
+        return {
+            name: self.value(value)
+            for name, value in named.items()
+            if value is not None and value is not False
+        }
+
+    def value(self, value: t.Any) -> t.Any:
+        if isinstance(value, exp.Expr):
+            return self.expression(value)
+        if isinstance(value, (list, tuple)):
+            return [self.value(each) for each in value]
+        if isinstance(value, (str, int, float, bool)):
+            return value
+        return self.fields(value)
+
+    def expression(self, node: exp.Expr) -> t.Any:
+        """An expression: its ASQL text. `x as name` and a sort key are an
+        object, for an editor, where that reads back as the same text."""
+        text = self.text(node)
+        found: dict[str, t.Any] | None = None
+        if isinstance(node, exp.Alias) and isinstance(
+            node.args.get("alias"), exp.Identifier
+        ):
+            found = {
+                "expression": self.text(node.this),
+                "name": self.text(node.args["alias"]),
+            }
+        elif isinstance(node, exp.Ordered):
+            found = {
+                "expression": self.text(node.this),
+                "direction": "desc" if node.args.get("desc") else "asc",
+            }
+            nulls = node.args.get("nulls_first")
+            if nulls is not None and bool(nulls) is bool(node.args.get("desc")):
+                found["nulls"] = "first" if nulls else "last"
+        with contextlib.suppress(WrongValue):
+            if found is not None and _READER.sql(_Fields(found)) == text:
+                return found
+        return text

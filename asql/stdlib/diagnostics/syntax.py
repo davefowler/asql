@@ -31,6 +31,7 @@ from asql.dialect.diagnostics import (
     MISSING_EXPRESSION as MISSING_EXPRESSION,
     MISSING_KEYWORD as MISSING_KEYWORD,
     MISSING_NAME as MISSING_NAME,
+    MISSING_NUMBER as MISSING_NUMBER,
     MISSING_OPEN_PAREN as MISSING_OPEN_PAREN,
     ORDER_NOT_KEPT as ORDER_NOT_KEPT,
     SCHEMA_SET_INLINE as SCHEMA_SET_INLINE,
@@ -113,18 +114,6 @@ def coded_token_error(error: TokenError, sql: str) -> ASQLTokenError:
 
 
 # --- something is missing -------------------------------------------------------
-
-MISSING_NUMBER = plugin.diagnostic(
-    "ERR-MISSING-NUMBER",
-    title="A number is missing",
-    message="Expected a number after `{after}`",
-    fix="Write a number after `{after}`, for example `{after} 10`.",
-    doc=(
-        "`limit`, `offset` and `sample` take a literal number. They were "
-        "followed by something else, or by nothing. The depth in "
-        "`recurse(column, depth)` is a whole number."
-    ),
-)
 
 ORDER_DIRECTION_TWICE = plugin.diagnostic(
     "ERR-ORDER-DIRECTION-TWICE",

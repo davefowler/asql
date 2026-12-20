@@ -231,7 +231,7 @@ class TestVisualRoundTrip:
         (text,) = sqlglot.transpile(query, read="asql", write="visual_asql")
         back = json_to_asql(json.loads(text))
         assert back.startswith(definition + "\n")
-        assert f"select {call} as m" in back
+        assert f"select {call} AS m" in back
         assert asql.transpile(back) == asql.transpile(query)
 
 
@@ -536,7 +536,7 @@ class TestExpansionIsBounded:
         query = "def same(x) = x\nfrom t select same(days_since(same(month(d)))) as y"
         (text,) = sqlglot.transpile(query, read="asql", write="visual_asql")
         back = json_to_asql(json.loads(text))
-        assert "select same(days_since(same(month(d)))) as y" in back
+        assert "select same(days_since(same(month(d)))) AS y" in back
 
 
 def compile_(query: str, write: str = "duckdb", **settings: object) -> str:

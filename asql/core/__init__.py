@@ -19,12 +19,14 @@ from asql.core.hooks import (
 )
 from asql.core.plugin import Plugin, Registry
 from asql.core.settings import Setting
+from asql.core.shapes import Operands
 
 __all__ = [
     "Context",
     "Diagnostic",
     "DiagnosticDef",
     "FunctionDef",
+    "Operands",
     "OperatorDef",
     "PassDef",
     "REMOVE",

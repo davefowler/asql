@@ -1,5 +1,6 @@
 """ASQL Interactive Playground - FastAPI application."""
 
+import copy
 import json
 import os
 import re
@@ -16,6 +17,7 @@ from sqlglot.dialects import Dialects
 from sqlglot.schema import MappingSchema
 
 import asql
+from asql.column_tracking import get_output_columns_for_step
 from asql.core.diagnostics import DiagnosticDef
 from asql.core.macros import EXPANSION_LIMIT_SETTING, nested_too_deeply
 from asql.dialect import ASQL
@@ -184,7 +186,9 @@ class NormalizeRequest(BaseModel):
 
 
 Tables = dict[str, dict[str, t.Any]]  # {table: {column: type}}
-VisualQuery = dict[str, t.Any] | list[dict[str, t.Any]]
+# The list of pipelines. Any JSON is taken: `json_to_asql` refuses what is
+# not one with a code, where a model would answer 422.
+VisualQuery = t.Any
 
 
 class VisualParseRequest(BaseModel):
@@ -727,12 +731,9 @@ def parse_to_visual(request: VisualParseRequest) -> dict[str, t.Any]:
         schema, tables = schemas_for(request.tables)
         dialect = ASQL(**checked_settings(request.settings), schema=schema)
         ast = single_statement(sqlglot.parse(asql_text, dialect=dialect), "ASQL")
-        # dict() only re-types the mapping to sqlglot's invariant dict[str, object]
         # The dialect: what the generator wrote is read back with its settings.
-        generator = VisualASQLGenerator(
-            dialect=dialect, schema=MappingSchema(schema=dict(tables))
-        )
-        query_json = json.loads(generator.generate(ast))
+        generator = VisualASQLGenerator(dialect=dialect)
+        query_json = with_columns(json.loads(generator.generate(ast)), tables)
     except ASQLSyntaxError as e:
         return error_response(e, "Syntax error", success=False)
     except QUERY_ERRORS as e:
@@ -764,8 +765,9 @@ def parse_sql_to_visual(request: VisualParseSQLRequest) -> dict[str, t.Any]:
             sqlglot.parse(sql_text, read=checked_dialect(request.dialect) or None),
             "SQL",
         )
-        generator = VisualASQLGenerator(schema=MappingSchema(schema=dict(tables)))
-        query_json = json.loads(generator.generate(ast))
+        query_json = with_columns(
+            json.loads(VisualASQLGenerator().generate(ast)), tables
+        )
     except RecursionError:
         return error_response(nested_too_deeply(), success=False)
     except sqlglot.errors.ParseError as e:
@@ -781,7 +783,9 @@ def compile_from_visual(request: VisualCompileRequest) -> dict[str, t.Any]:
     Convert JSON representation from visual editor to ASQL text.
 
     Request body:
-        {"query": {"from": {"table": "users"}, "transforms": [...]}}
+        {"query": [{"from": {"table": "users"}, "transforms": [...]}]}
+
+    The query is a list of pipelines, also when there is one.
 
     Response:
         {"success": true, "asql": "from users\\n  where ..."} or {"success": false, "error": "..."}
@@ -808,7 +812,7 @@ def transpile_from_visual(request: VisualTranspileRequest) -> dict[str, t.Any]:
 
     Request body:
         {
-            "query": {"from": {"table": "orders"}, "transforms": [...]},
+            "query": [{"from": {"table": "orders"}, "transforms": [...]}],
             "target_dialect": "duckdb",  // optional, defaults to "duckdb"
             "settings": {...},           // optional compile settings
             "schema": {...}              // optional {table: {column: type}}
@@ -819,7 +823,7 @@ def transpile_from_visual(request: VisualTranspileRequest) -> dict[str, t.Any]:
             "success": true,
             "asql": "from orders...",
             "sql": "SELECT * FROM orders...",
-            "enriched_query": {...}  // query with output_columns populated
+            "enriched_query": [...]  // the pipelines, with output_columns populated
         }
     """
     query_json = request.query
@@ -844,100 +848,43 @@ def transpile_from_visual(request: VisualTranspileRequest) -> dict[str, t.Any]:
         "success": True,
         "asql": asql_text,
         "sql": join_statements(result.sql),
-        "enriched_query": enrich_query_with_columns(query_json, asql_text, tables),
+        "enriched_query": with_columns(query_json, tables),
     }
     if result.diagnostics:
         response["diagnostics"] = [d.to_dict() for d in result.diagnostics]
     return response
 
 
-def enrich_query_with_columns(
-    query_json: dict[str, t.Any] | list[t.Any], asql_text: str, schema: dict[str, t.Any]
-) -> dict[str, t.Any] | list[t.Any]:
+def with_columns(
+    pipelines: list[dict[str, t.Any]], schema: t.Mapping[str, t.Any]
+) -> list[dict[str, t.Any]]:
+    """The visual JSON with `output_columns` on each `from` and transform:
+    the columns of the rows at that point, which the editor offers in its
+    column dropdowns.
+
+    The one place they are worked out: the pipeline up to each step is
+    written as ASQL (`json_to_asql`) and qualified against the schema
+    (`asql.column_tracking`). A step whose columns cannot be told has
+    those of the step before it.
     """
-    Enrich visual JSON with output_columns at each step.
-
-    IMPORTANT: This is the source of truth for column dropdowns in the visual editor.
-    The frontend UI is intentionally "dumb" - it just renders what we tell it.
-    Column dropdowns show options from output_columns, populated here.
-
-    How it works:
-    1. For each pipeline, we build ASQL incrementally (FROM, then each transform)
-    2. We call SQLGlot's qualify() on each partial query with the schema
-    3. qualify() resolves which columns are available after each step
-    4. We store these as output_columns on each transform
-
-    If column dropdowns aren't showing options in the UI, check:
-    - Is the schema correct? (PLAYGROUND_SCHEMA in playground/schema.py)
-    - Is json_to_asql producing valid ASQL?
-    - Is get_output_columns_for_step returning columns?
-    """
-    import copy
-
-    from sqlglot.schema import MappingSchema
-
-    from asql.column_tracking import get_output_columns_for_step
-    from asql.json_schema import json_to_asql
-
-    enriched = copy.deepcopy(query_json)
-
-    # Convert dict schema to MappingSchema for SQLGlot
-    mapping_schema = MappingSchema(schema)
-
-    # Handle array of pipelines
-    pipelines = enriched if isinstance(enriched, list) else [enriched]
-
-    for pipeline in pipelines:
-        if not pipeline.get("from", {}).get("table"):
+    mapping = MappingSchema(dict(schema))
+    enriched = copy.deepcopy(pipelines)
+    for index, pipeline in enumerate(enriched):
+        source = pipeline.get("from")
+        if pipeline.get("raw") or not isinstance(source, dict):
             continue
-
-        table_name = pipeline["from"]["table"]
-
-        # Build ASQL incrementally and get columns at each step
-        # Start with just the FROM
-        partial_pipeline = {
-            "name": pipeline.get("name"),
-            "from": pipeline["from"],
-            "transforms": [],
-        }
-
-        # Get initial columns from the FROM table
-        try:
-            partial_asql = json_to_asql(
-                [partial_pipeline] if pipeline.get("name") else partial_pipeline
-            )
-            from_columns = get_output_columns_for_step(partial_asql, mapping_schema)
-            pipeline["from"]["output_columns"] = from_columns
-        except Exception:  # noqa: BLE001
-            # If it fails, get columns directly from schema
-            table_cols = schema.get(table_name, {})
-            pipeline["from"]["output_columns"] = [
-                {"name": col, "type": str(typ), "table": table_name}
-                for col, typ in table_cols.items()
-            ]
-
-        # Now add each transform and get its output columns
-        for i, transform in enumerate(pipeline.get("transforms", [])):
-            partial_pipeline["transforms"] = pipeline["transforms"][: i + 1]
-
+        transforms = pipeline.get("transforms") or []
+        columns: list[dict[str, t.Any]] = []
+        for upto, holder in enumerate([source, *transforms]):
+            partial = {**pipeline, "name": None, "transforms": transforms[:upto]}
+            partial.pop("set_operation", None)
             try:
-                partial_asql = json_to_asql(
-                    [partial_pipeline] if pipeline.get("name") else partial_pipeline
-                )
-                columns = get_output_columns_for_step(partial_asql, mapping_schema)
-                transform["output_columns"] = columns
-            except Exception:  # noqa: BLE001
-                # If qualification fails, inherit from previous step
-                if i > 0 and pipeline["transforms"][i - 1].get("output_columns"):
-                    transform["output_columns"] = pipeline["transforms"][i - 1][
-                        "output_columns"
-                    ].copy()
-                else:
-                    transform["output_columns"] = (
-                        pipeline["from"].get("output_columns", []).copy()
-                    )
-
-    return enriched if isinstance(query_json, list) else pipelines[0]
+                text = json_to_asql([*pipelines[:index], partial])
+                columns = get_output_columns_for_step(text, mapping)
+            except Exception:  # noqa: BLE001, S110 (columns are a convenience)
+                pass
+            holder["output_columns"] = list(columns)
+    return enriched
 
 
 @app.get("/api/visual/operations")

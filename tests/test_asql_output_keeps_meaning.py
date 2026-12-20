@@ -44,15 +44,6 @@ ORDER_BEFORE_SELECT = (
 )
 
 
-# Examples the ASQL generator does not print back as a query that parses.
-# None is about ordering; each is older than this test (issue 47).
-NOT_PRINTED_BACK_YET = {
-    "cohort: Revenue Cohort with Running Total": (
-        "`running_sum(x) over (...)` is printed with two OVER clauses"
-    ),
-}
-
-
 def _examples() -> list[tuple[str, str]]:
     return [
         (f"{category}: {name}", query)
@@ -138,10 +129,6 @@ def test_playground_examples_mean_the_same_printed_back(name, query):
         asql.transpile(query, write="duckdb", schema=PLAYGROUND_SCHEMA)
     except ASQLError:
         pytest.skip("the example does not compile to DuckDB with the schema")
-    if name in NOT_PRINTED_BACK_YET:
-        with pytest.raises((ASQLError, sqlglot.errors.SqlglotError, AssertionError)):
-            _check(query, schema=PLAYGROUND_SCHEMA)
-        pytest.xfail(NOT_PRINTED_BACK_YET[name])
     _check(query, schema=PLAYGROUND_SCHEMA)
 
 
@@ -184,75 +171,47 @@ class TestDiagnosticsWhenWritingASQL:
 # visual JSON is `test_round_trip_preserves_meaning`.)
 
 # Printed back as something else, or as text that does not compile, by why.
-# Each is older than this test (issue 47). Strict: an entry that passes fails
-# the test.
+# Each is older than this test (issue 47). SQL is written as the visual
+# JSON by way of the ASQL it prints as, so what is wrong one way is wrong
+# the other. Strict: an entry that passes fails the test.
 _WRONG: dict[str, list[tuple[str, str]]] = {
-    "COALESCE under an operator is printed `a ?? b / c` without parentheses, which reads as `a ?? (b / c)`": [
-        ("docs:coming-from/dbt.md#2", "sql_as_asql"),
-        ("docs:coming-from/dbt.md#8", "sql_as_asql"),
-        ("docs:examples.md#37", "asql_as_asql"),
-        ("docs:examples.md#37", "sql_as_asql"),
-    ],
     "the SQL of a spine (a nested WITH and GENERATE_SERIES) read as SQL: the nested WITH is not printed as it was": [
         ("docs:concepts/guaranteed-groups.md#1", "sql_as_asql"),
         ("docs:concepts/guaranteed-groups.md#1", "sql_as_json"),
         ("docs:concepts/guaranteed-groups.md#2", "sql_as_asql"),
+        ("docs:concepts/guaranteed-groups.md#2", "sql_as_json"),
         ("docs:concepts/guaranteed-groups.md#3", "sql_as_asql"),
+        ("docs:concepts/guaranteed-groups.md#3", "sql_as_json"),
         ("docs:group_by.md#4", "sql_as_asql"),
         ("docs:group_by.md#4", "sql_as_json"),
         ("docs:index.md#14", "sql_as_asql"),
         ("docs:index.md#14", "sql_as_json"),
         ("playground:spine:Date Spine", "sql_as_asql"),
-        ("playground:spine:Spine with Filters", "sql_as_json"),
+        ("playground:spine:Date Spine", "sql_as_json"),
         ("playground:spine:Spine with Multiple Dimensions", "sql_as_asql"),
+        ("playground:spine:Spine with Multiple Dimensions", "sql_as_json"),
         ("playground:spine:Weekly Spine", "sql_as_asql"),
+        ("playground:spine:Weekly Spine", "sql_as_json"),
         ("spine", "sql_as_asql"),
         ("spine", "sql_as_json"),
     ],
-    "`running_sum(x) over (...)` is printed with two OVER clauses": [
-        ("docs:concepts/pipe-semantics.md#7", "asql_as_asql"),
-        ("playground:cohort:Revenue Cohort with Running Total", "asql_as_asql"),
-    ],
-    "a DATE_TRUNC group key read as SQL gets another automatic alias through the JSON": [
-        ("docs:quick_start.md#12", "sql_as_json"),
-        ("sql_date_trunc", "sql_as_json"),
-        ("week_group", "sql_as_json"),
-    ],
     "`per k first by` under a matching `order by` compiles to DISTINCT ON; printed back it is the QUALIFY ROW_NUMBER() form: the same rows, another query": [
-        ("docs:quick_start.md#15", "asql_as_asql"),
         ("docs:quick_start.md#15", "sql_as_asql"),
-        ("docs:reference/keywords.md#16", "asql_as_asql"),
+        ("docs:quick_start.md#15", "sql_as_json"),
         ("docs:reference/keywords.md#16", "sql_as_asql"),
-        ("docs:syntax/window-functions.md#5", "asql_as_asql"),
+        ("docs:reference/keywords.md#16", "sql_as_json"),
         ("docs:syntax/window-functions.md#5", "sql_as_asql"),
-        ("docs:window_functions.md#1", "asql_as_asql"),
+        ("docs:syntax/window-functions.md#5", "sql_as_json"),
         ("docs:window_functions.md#1", "sql_as_asql"),
-        # A DISTINCT ON over rows sorted by a carried key, read as SQL.
+        ("docs:window_functions.md#1", "sql_as_json"),
         ("carried_order_distinct_on", "sql_as_asql"),
+        ("carried_order_distinct_on", "sql_as_json"),
     ],
     "`first(x order by y)` compiles to ARG_MAX; ARG_MAX read back is printed as a call that compiles to FIRST_VALUE() OVER": [
-        ("docs:syntax/window-functions.md#3", "asql_as_asql"),
         ("docs:syntax/window-functions.md#3", "sql_as_asql"),
-        ("docs:syntax/window-functions.md#4", "asql_as_asql"),
+        ("docs:syntax/window-functions.md#3", "sql_as_json"),
         ("docs:syntax/window-functions.md#4", "sql_as_asql"),
-    ],
-    "PIVOT read as SQL is printed in a form ASQL does not parse back": [
-        ("pivot_after_join", "sql_as_asql"),
-        ("pivot_after_limit", "sql_as_asql"),
-        ("pivot_parenthesized_source", "sql_as_asql"),
-        ("pivot_then_steps", "sql_as_asql"),
-    ],
-    "a positional parameter (`$1`) is not printed back as one": [
-        ("positional_parameter_names", "sql_as_asql"),
-        ("positional_parameter_names", "sql_as_json"),
-        ("positional_parameter", "sql_as_asql"),
-        ("positional_parameter", "sql_as_json"),
-    ],
-    "a `SET` is not printed, so `week(d)` printed back starts the week on the default day": [
-        ("set_after_def", "asql_as_asql"),
-        ("set_before_def", "asql_as_asql"),
-        ("set_before_query", "asql_as_asql"),
-        ("set_between_statements", "asql_as_asql"),
+        ("docs:syntax/window-functions.md#4", "sql_as_json"),
     ],
     "the week-start arithmetic read as SQL is printed as a group key with nothing after `group by`": [
         ("set_after_def", "sql_as_asql"),
@@ -260,15 +219,11 @@ _WRONG: dict[str, list[tuple[str, str]]] = {
         ("set_before_query", "sql_as_asql"),
         ("set_between_statements", "sql_as_asql"),
     ],
-    "the week-start arithmetic read as SQL loses its alias in the JSON's group key": [
-        ("set_after_def", "sql_as_json"),
-        ("set_before_def", "sql_as_json"),
-        ("set_before_query", "sql_as_json"),
-        ("set_between_statements", "sql_as_json"),
-    ],
-    "JOIN ... USING is printed as ON (issue 47): the same rows where the key is not selected twice, another query": [
-        ("sql_join_using", "asql_as_asql"),
-        ("sql_join_using", "sql_as_asql"),
+    "a positional parameter (`$1`) is not printed back as one": [
+        ("positional_parameter_names", "sql_as_asql"),
+        ("positional_parameter_names", "sql_as_json"),
+        ("positional_parameter", "sql_as_asql"),
+        ("positional_parameter", "sql_as_json"),
     ],
     # DuckDB's DATE_DIFF counts unit boundaries; read as SQL
     # it is printed as the difference of the truncated values, which ASQL
@@ -279,6 +234,7 @@ _WRONG: dict[str, list[tuple[str, str]]] = {
         ("datediff", "sql_as_json"),
         ("docs:examples.md#36", "sql_as_asql"),
         ("docs:examples.md#36", "sql_as_json"),
+        ("docs:examples.md#37", "sql_as_asql"),
         ("docs:examples.md#37", "sql_as_json"),
         ("docs:examples.md#38", "sql_as_asql"),
         ("docs:examples.md#38", "sql_as_json"),
@@ -292,12 +248,6 @@ _WRONG: dict[str, list[tuple[str, str]]] = {
         ("playground:cohort:Retention with Period Filter", "sql_as_json"),
         ("playground:cohort:Segmented Cohorts", "sql_as_asql"),
         ("playground:cohort:Segmented Cohorts", "sql_as_json"),
-    ],
-    "`string_agg(a, ',' order by b)` is printed with the separator after the ORDER BY, which reads it as a second sort key": [
-        ("string_agg_forms", "asql_as_asql"),
-        ("string_agg_forms", "sql_as_asql"),
-        ("string_agg_order", "asql_as_asql"),
-        ("string_agg_order", "sql_as_asql"),
     ],
 }
 PRINTED_BACK_WRONG: dict[tuple[str, str], str] = {
@@ -339,10 +289,6 @@ class _Refused(Exception):
 # it gives: a query that starts to be refused, or is refused with another
 # code, fails.
 REFUSED: dict[tuple[str, str], str] = {
-    ("limit_percent", "asql_as_asql"): "ERR-SQL-LIMIT-VARIANT",
-    ("limit_percent", "sql_as_asql"): "ERR-SQL-LIMIT-VARIANT",
-    ("limit_percent_sql", "asql_as_asql"): "ERR-SQL-LIMIT-VARIANT",
-    ("limit_percent_sql", "sql_as_asql"): "ERR-SQL-LIMIT-VARIANT",
     ("fetch_with_ties", "asql_as_asql"): "ERR-SQL-LIMIT-VARIANT",
     ("sql_extend_grouped", "asql_as_asql"): "ERR-SQL-ALL-SHORTHAND",
     ("sql_extend_grouped", "sql_as_asql"): "ERR-SQL-ALL-SHORTHAND",
@@ -423,6 +369,9 @@ def _printed_back(name: str, query: str, way: str) -> None:
     if found is None:
         pytest.skip("the query does not compile to DuckDB")
     printed, again, expected = found
+    if way == "asql_as_asql" and "__tmp" not in query:
+        # A stage the compiler closed is never a name in the text.
+        assert not any("__tmp" in text for text in printed), printed
     assert _trees(again) == _trees(expected), "\n".join(
         ["--- query ---", query, "--- printed ---", *printed]
         + ["--- compiles to ---", *again, "--- expected ---", *expected]
@@ -480,3 +429,73 @@ def test_a_boundary_count_printed_back_counts_the_same(unit):
     (text,) = sqlglot.transpile(sql, read="duckdb", write="asql")
     (again,) = asql.transpile(text, write="duckdb")
     assert con.sql(again).fetchall() == con.sql(sql).fetchall(), text
+
+
+# --- written as it was -------------------------------------------------------------
+
+
+def _through_json(query: str, **settings: object) -> list[str]:
+    documents = asql.transpile(query, write="visual_asql", **settings)
+    return [json_to_asql(json.loads(document)) for document in documents]
+
+
+def _both_ways(query: str) -> list[list[str]]:
+    return [asql.transpile(query, write="asql"), _through_json(query)]
+
+
+@pytest.mark.parametrize("name", ["month", "year", "day", "week"])
+def test_a_key_named_as_its_function_is_written_without_the_compilers_stage(name):
+    # `extend` after the `order by` closes a stage (`__tmp1`), which is the
+    # compiler's and was once printed as `stash as __tmp1`.
+    query = (
+        f"from orders group by {name}(order_date) as {name} (sum(amount) as total) "
+        f"order by {name} "
+        "extend running_sum(total) as so_far, total - prior(total) as change"
+    )
+    expected = asql.transpile(query, write="duckdb")
+    for printed in _both_ways(query):
+        assert not any("__tmp" in text for text in printed), printed
+        again = [sql for text in printed for sql in asql.transpile(text)]
+        assert _trees(again) == _trees(expected), printed
+
+
+def test_a_running_sum_is_written_as_text_that_reads_back():
+    # Once `SUM(...) OVER (...) ?? 0`, which does not parse.
+    query = "from orders order by id extend running_sum(amount) as so_far"
+    expected = asql.transpile(query, write="duckdb")
+    for printed in _both_ways(query):
+        again = [sql for text in printed for sql in asql.transpile(text)]
+        assert _trees(again) == _trees(expected), printed
+
+
+def test_arg_min_outside_a_group_is_written_as_the_call():
+    # Once its expansion, `FIRST_VALUE(...) OVER (ORDER BY d)`, whose nulls
+    # sort where ASQL's own `order by` puts them, not where the call's do.
+    query = "from orders select arg_min(id, d) as first, arg_max(id, d) as last"
+    expected = asql.transpile(query, write="duckdb")
+    for printed in _both_ways(query):
+        assert all("arg_min(id, d)" in text for text in printed), printed
+        again = [sql for text in printed for sql in asql.transpile(text)]
+        assert _trees(again) == _trees(expected), printed
+
+
+def test_the_comments_of_a_step_stay_in_the_order_written():
+    query = "from users\nwhere a = 1 -- one\n  and b > 2 -- two\n  and c < 3 -- three"
+    (printed,) = asql.transpile(query, write="asql")
+    assert printed.index("one") < printed.index("two") < printed.index("three")
+
+
+def test_a_set_line_is_written_with_its_statement():
+    query = (
+        "SET week_start = 'sunday'; "
+        "from orders group by week(order_date) as w (sum(amount) as total)"
+    )
+    expected = asql.transpile(query, write="duckdb")
+    assert _trees(expected) != _trees(asql.transpile(query.split(";")[1]))
+    (printed,) = asql.transpile(query, write="asql")
+    assert "SET week_start = 'sunday'" in printed
+    # Compiled with no setting given: the text carries it.
+    assert _trees(asql.transpile(printed)) == _trees(expected)
+    assert _trees([s for t in _through_json(query) for s in asql.transpile(t)]) == (
+        _trees(expected)
+    )

@@ -24,6 +24,7 @@ from asql.core.checked import PASSES_THROUGH, UNREGISTERED, Hook
 from asql.core.context import Context
 from asql.core.diagnostics import ARGUMENT_COUNT, ARGUMENTS_REFUSED, DiagnosticDef
 from asql.core.hooks import (
+    WRITES,
     Builder,
     FunctionDef,
     OperatorDef,
@@ -440,8 +441,7 @@ class Plugin:
         keyword: str,
         *,
         writes: t.Sequence[str] | None = None,
-        reads_output: bool = True,
-        after_limit: bool = False,
+        parse: t.Callable[[t.Any], t.Any] | None = None,
         trailing: bool = False,
         token: t.Any = None,
         guard: t.Callable[[t.Any], bool] | None = None,
@@ -450,37 +450,46 @@ class Plugin:
         doc: str | None = None,
         example: str = "",
         slot: str | t.Sequence[str] | None = None,
-        recognise: t.Callable[[t.Any, t.Any], bool] | None = None,
-        print: t.Callable[[t.Any, t.Any, t.Any], t.Any] | None = None,  # noqa: A002
+        recognise: t.Callable[[t.Any, t.Any], t.Any] | None = None,
+        print: t.Callable[[t.Any, t.Any], t.Any] | None = None,  # noqa: A002
         json: str | None = None,
-        to_json: t.Callable[[t.Any, t.Any, t.Any], t.Any] | None = None,
-        from_json: t.Callable[[dict[str, t.Any], t.Any], t.Any] | None = None,
         shape: str | None = None,
     ) -> t.Callable[[F], F]:
-        """Register a pipeline step (see `StepDef` for the staging flags, for
-        `guard` and `starts_with`, which say where the keyword is the step
-        and where a column of that name, and for the hooks that write the
-        step back: `print`, `to_json` / `from_json`, `slot`, `recognise`).
-
-        @plugin.step("top", reads_output=False)
-        def top(p, query):          # top 5 by revenue
-            n = p.expect(p._parse_number(), "a number", after="top")
-            p.expect_word("by", after=f"top {n.name}")
-            key = p.expect(p._parse_column(), "a column", after="by")
-            key = exp.Ordered(this=key, desc=True)
-            return query.order_by(key, copy=False).limit(n, copy=False)
-
-        `p` is the parser: sqlglot's methods (underscored), and ASQL's own
-        without an underscore (`expect`, `close_stage`, `step_end`,
-        `parse_step_expression`, ...; see `ASQLParser`).
+        """Register a pipeline step: the function decorated is its `apply`
+        half, and `parse` (or `shape`) its `parse` half. See `StepDef` for
+        the two halves, for `writes`, for `guard` and `starts_with`, which
+        say where the keyword is the step and where a column of that name,
+        and for how the step is written back.
 
         A step that is words and operands in a fixed order says so in
         `shape` (`asql.core.shapes`), and is parsed, printed back and kept
         in the visual JSON from that:
 
-        @plugin.step("top", shape="<n:number> by <key:ordered>", reads_output=False)
-        def top(p, query, n, key):
-            return query.order_by(key, copy=False).limit(n, copy=False)
+        @plugin.step("top", shape="<n:number> by <key:ordered>",
+                     writes=("order", "limit"))
+        def top(lowering, query, operands):
+            return query.order_by(operands.key, copy=False).limit(
+                operands.n, copy=False
+            )
+
+        Any other step reads its tokens itself (`parse`) and says how its
+        operands print (`print`):
+
+        def read_top(p):            # top 5 by revenue
+            n = p.expect(p._parse_number(), "a number", after="top")
+            p.expect_word("by", after=f"top {n.name}")
+            key = p.expect(p._parse_column(), "a column", after="by")
+            return Operands(n=n, key=exp.Ordered(this=key, desc=True))
+
+        @plugin.step("top", parse=read_top, writes=("order", "limit"),
+                     print=lambda o, w: f"top {w.sql(o.n)} by {w.sql(o.key.this)}")
+        def top(lowering, query, operands): ...
+
+        `p` is the parser: sqlglot's methods (underscored), and ASQL's own
+        without an underscore (`expect`, `step_end`,
+        `parse_step_expression`, ...; see `ASQLParser`). It has no query:
+        what `parse` returns is kept in the pipeline, and `apply` is called
+        with it when the pipeline is lowered to SQL.
         """
 
         _needs_argument("step", keyword, "the step's keyword", '"top"')
@@ -489,20 +498,19 @@ class Plugin:
                 f"a step keyword is one word, not {keyword!r}: the rest of the "
                 "phrase is for the step's parser to match"
             )
-        described = Shape(shape) if shape is not None else None
-        if described is not None and print is None and to_json is None:
-            # Kept in the JSON as a transform named after the step, its
-            # operands as text.
-            name = keyword.lower()
-            json = json or name
-            from_json = from_json or (
-                lambda transform, reader: described.spell(name, transform)
-            )
-        if (json is None) != (from_json is None):
+        if writes is None or isinstance(writes, str):
+            names = ", ".join(repr(name) for name in sorted(WRITES))
             raise ValueError(
-                f"step {keyword.lower()!r}: `json` names the transform type "
-                "`from_json` reads back; give both or neither"
+                f"step {keyword.lower()!r}: writes={writes!r} is not a tuple of "
+                f"the parts of a SELECT the step writes ({names}); give "
+                "writes=() for a step that writes none, or that stages the "
+                "query itself"
             )
+        described = Shape(shape) if shape is not None else None
+        if json is None and (
+            described is not None or print is not None or parse is None
+        ):
+            json = keyword.lower().replace(" ", "_")
         if json == RAW_TRANSFORM:
             raise ValueError(
                 f"step {keyword.lower()!r}: `raw` is the transform that holds "
@@ -518,36 +526,27 @@ class Plugin:
             else tuple(word.upper() for word in starts_with)
         )
 
+        # (Built now: an argument that makes no step is refused here.)
+        definition = StepDef(
+            keyword=keyword.upper(),
+            apply=_not_yet,
+            parse=parse,
+            writes=tuple(writes),
+            trailing=trailing,
+            token=token,
+            example=example,
+            listed=listed,
+            guard=guard,
+            starts_with=starts,
+            slot=slot if slot is None or isinstance(slot, str) else tuple(slot),
+            recognise=recognise,
+            print=print,
+            json=json,
+            shape=described,
+        )
+
         def register(func: F) -> F:
-            self.steps.append(
-                StepDef(
-                    keyword=keyword.upper(),
-                    parse=func,
-                    # A str is passed on as it is, for StepDef to refuse.
-                    writes=t.cast(
-                        "tuple[str, ...] | None",
-                        writes
-                        if writes is None or isinstance(writes, str)
-                        else tuple(writes),
-                    ),
-                    reads_output=reads_output,
-                    after_limit=after_limit,
-                    trailing=trailing,
-                    token=token,
-                    doc=summary(func, doc),
-                    example=example,
-                    listed=listed,
-                    guard=guard,
-                    starts_with=starts,
-                    slot=slot if slot is None or isinstance(slot, str) else tuple(slot),
-                    recognise=recognise,
-                    print=print,
-                    json=json,
-                    to_json=to_json,
-                    from_json=from_json,
-                    shape=described,
-                )
-            )
+            self.steps.append(replace(definition, apply=func, doc=summary(func, doc)))
             return func
 
         return register
@@ -736,6 +735,10 @@ class Plugin:
 
     # A pass that only raises reads better under this name.
     check = rewrite
+
+
+def _not_yet(*_: object) -> None:
+    """The `apply` of a step whose function has not been decorated yet."""
 
 
 def _needs_argument(decorator: str, given: object, what: str, example: str) -> None:
@@ -1105,23 +1108,10 @@ class Registry:
 
         def build() -> dict[str, tuple[StepDef, ...]]:
             recognisers: dict[str, list[StepDef]] = {}
-            owners: dict[str, StepDef] = {}
             for step in self.steps.values():
                 for at in step.slots:
-                    if step.recognise is not None:
-                        recognisers.setdefault(at, []).insert(0, step)
-                    elif at in owners:
-                        raise ValueError(
-                            f"steps {owners[at].keyword.lower()!r} and "
-                            f"{step.keyword.lower()!r} both write the {at!r} "
-                            "slot; give one a `recognise` hook"
-                        )
-                    else:
-                        owners[at] = step
-            return {
-                at: (*recognisers.get(at, []), *([owners[at]] if at in owners else []))
-                for at in {*recognisers, *owners}
-            }
+                    recognisers.setdefault(at, []).insert(0, step)
+            return {at: tuple(steps) for at, steps in recognisers.items()}
 
         return self._table("steps_at", build).get(slot, ())
 
@@ -1134,7 +1124,10 @@ class Registry:
                 if step.json is None:
                     continue
                 holder = table.get(step.json)
-                if holder is not None and holder.from_json is not step.from_json:
+                if holder is not None and (holder.print, holder.shape) != (
+                    step.print,
+                    step.shape,
+                ):
                     raise ValueError(
                         f"steps {holder.keyword.lower()!r} and "
                         f"{step.keyword.lower()!r} both read the JSON "

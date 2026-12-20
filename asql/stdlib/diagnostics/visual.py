@@ -66,21 +66,6 @@ JSON_MISSING_OPERAND = plugin.diagnostic(
     ),
 )
 
-STAR_MODIFIER = plugin.diagnostic(
-    "ERR-STAR-MODIFIER",
-    title="`* REPLACE` or `* RENAME` in SQL read into the visual form",
-    message=(
-        "`* {modifier} (...)` has no ASQL spelling that keeps the column where it was"
-    ),
-    fix="List the columns in the select, or use the `replace` or `rename` step.",
-    doc=(
-        "SQL's `SELECT * REPLACE (expr AS a)` changes column `a` in place. "
-        "ASQL reads `replace` and `rename` after a star as steps of their "
-        "own, which without a schema put the column last, so the text would "
-        "not mean what the SQL did."
-    ),
-)
-
 JSON_WRONG_VALUE = plugin.diagnostic(
     "ERR-JSON-WRONG-VALUE",
     title="A value of the wrong kind in the visual JSON",

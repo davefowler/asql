@@ -16,6 +16,7 @@ fails.
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 from pathlib import Path
@@ -25,7 +26,9 @@ import sqlglot
 from sqlglot import exp
 
 import asql
+from asql import expressions as own
 from asql.dialect import ASQL
+from asql.dialect.generator import using_to_on
 from asql.errors import ASQLDialectError, ASQLError, ASQLResolutionError
 from asql.json_schema import json_to_asql
 from asql.playground.examples import get_all_examples_flat
@@ -569,6 +572,12 @@ CASES += [
     ("sql_exclude_and_read", "SELECT * EXCLUDE (a, b), f(a) AS b FROM t"),
     ("sql_rename_and_read", "SELECT * EXCLUDE (a, c), a AS z, a + 1 AS c FROM t"),
     ("sql_replace_and_read", "SELECT * EXCLUDE (a, c), a + 1 AS c, c AS z FROM t"),
+    # Outside a group the call is a window; it is written back as the call.
+    (
+        "arg_min_outside_group",
+        "from orders select customer_id, arg_min(id, d) as first, "
+        "arg_max(id, d) as last",
+    ),
     (
         "sql_replace_twice_reading",
         "SELECT * EXCLUDE (a, c), c + 1 AS a, a + 1 AS c FROM t",
@@ -680,6 +689,67 @@ _REFUSED_AFTER_THE_JSON = [
     ),
     ("exclude_over_left_join", "SELECT * EXCLUDE (a) FROM t LEFT JOIN u ON u.id = t.a"),
 ]
+
+
+# ASQL's own nodes (`asql/expressions.py`): every class there, built on a
+# column and on a parenthesised expression and printed by its spelling. A
+# class added to that module is a case here without being named.
+_NOT_AN_EXPRESSION = {
+    own.Definition: "a statement of `def` lines, not a part of a query",
+    own.Spine: "a `group by` key only; `spine_*` cases above",
+}
+
+
+def _own_nodes() -> list[tuple[str, exp.Expr]]:
+    classes = [
+        node
+        for _, node in inspect.getmembers(own, inspect.isclass)
+        if node.__module__ == own.__name__
+        and issubclass(node, exp.Expression)
+        and node not in _NOT_AN_EXPRESSION
+        and not any(sub.__module__ == own.__name__ for sub in node.__subclasses__())
+    ]
+    texts = {
+        name: sqlglot.parse_one(text, read=ASQL)
+        for name, text in (("column", "a"), ("expression", "(a || b)"))
+    }
+    return [
+        (
+            f"own_{node.__name__}_on_{name}",
+            node(
+                **{
+                    arg: text.copy()
+                    if arg == "this"
+                    else [exp.Literal.number(3)]
+                    if arg == "expressions"
+                    else exp.Literal.number(3)
+                    for arg in node.arg_types
+                }
+            ),
+        )
+        for node in classes
+        for name, text in texts.items()
+    ]
+
+
+_OWN_NODES = _own_nodes()
+CASES += [
+    (name, f"from t select {node.sql(dialect=ASQL)} as x") for name, node in _OWN_NODES
+]
+
+
+@pytest.mark.parametrize(("name", "node"), _OWN_NODES, ids=[n for n, _ in _OWN_NODES])
+def test_an_asql_node_is_read_back_as_itself(name: str, node: exp.Expr) -> None:
+    """The spelling of each of ASQL's nodes is read as that node again: from
+    the text, from the text ASQL writes, and from the text the JSON gives."""
+    query = f"from t select {node.sql(dialect=ASQL)} as x"
+    (written,) = asql.transpile(query, write="asql")
+    (visual,) = sqlglot.transpile(query, read="asql", write="visual_asql")
+    assert "raw" not in visual, visual
+    for text in (query, written, json_to_asql(json.loads(visual))):
+        (tree,) = sqlglot.parse(text, read=ASQL)
+        assert tree is not None
+        assert node in list(tree.find_all(type(node))), text
 
 
 def _through_the_json(query: str, read: str) -> list[str]:
@@ -859,6 +929,12 @@ def _cosmetic(node: exp.Expr) -> exp.Expr:
         and not (node.args.get("side"))
     ):
         node.set("kind", "INNER")  # JOIN  ≡  INNER JOIN
+    options = node.args.get("limit_options") if isinstance(node, exp.Fetch) else None
+    if isinstance(node, exp.Fetch) and not (
+        options and (options.args.get("percent") or options.args.get("with_ties"))
+    ):
+        # FETCH FIRST n ROWS ONLY  ≡  LIMIT n
+        return exp.Limit(expression=node.args.get("count"))
     return node
 
 
@@ -866,6 +942,10 @@ def _normalize(sql: str, dialect: str) -> exp.Expr:
     """Parse SQL and drop everything that carries no meaning."""
     tree = sqlglot.parse_one(sql, read=dialect)
     tree = tree.transform(_cosmetic)
+    for select in tree.find_all(exp.Select):
+        # USING (id) with every column qualified  ≡  ON a.id = b.id, which
+        # is how ASQL writes it.
+        using_to_on(select)
     for node in tree.walk():
         node.comments = None
     return tree
@@ -924,6 +1004,8 @@ def test_round_trip_preserves_meaning(name: str, query: str, dialect: str) -> No
             assert sqlglot.parse(expected_sql, read=dialect) in ([], [None])
             continue
         back = json_to_asql(pipelines)
+        # A stage the compiler closed is never a name in the text.
+        assert "__tmp" in query or "__tmp" not in back, back
         actual_sql = asql.transpile(back, write=dialect, **_settings(schema))[0]
         want = _normalize(expected_sql, dialect)
         got = _normalize(actual_sql, dialect)
@@ -959,19 +1041,50 @@ def test_unsupported_nodes_are_explicit(name: str, query: str) -> None:
             assert "error" not in pipeline["from"], pipeline
 
 
+_STAR_REPLACE = [
+    "SELECT * REPLACE (a + 1 AS a) FROM t",
+    "SELECT * REPLACE (a + 1 AS a) FROM t WHERE b",
+    "SELECT * EXCLUDE (x) REPLACE (a + 1 AS a), 2 AS k FROM t",
+]
+
+
+@pytest.mark.parametrize("dialect", DIALECTS)
+@pytest.mark.parametrize("sql", _STAR_REPLACE)
+def test_sql_star_replace_is_kept_in_the_select(sql: str, dialect: str) -> None:
+    """`SELECT * REPLACE (...)` read from SQL is one `select`, with the star
+    and its modifier as they are: in the ASQL text and through the JSON."""
+    (text,) = sqlglot.transpile(sql, read="duckdb", write="asql")
+    (js,) = sqlglot.transpile(sql, read="duckdb", write="visual_asql")
+    pipelines = json.loads(js)
+    assert [t["type"] for t in pipelines[0]["transforms"]][-1] == "select"
+    assert "raw" not in js
+    (expected,) = sqlglot.transpile(sql, read="duckdb", write=dialect)
+    want = _normalize(expected, dialect)
+    for back in (text, json_to_asql(pipelines)):
+        if dialect == "postgres":
+            # No `* REPLACE` there, and no schema to list the columns from.
+            with pytest.raises(ASQLDialectError):
+                asql.transpile(back, write=dialect)
+            continue
+        (actual,) = asql.transpile(back, write=dialect)
+        assert _normalize(actual, dialect) == want, back
+
+
 # What the user wrote must come back as written, not as what it expanded to:
 # (case name, text the regenerated ASQL has, text it must not have).
 _SPELLED = [
-    ("call_under_contains", 'slugify(name) contains "1"', "REGEXP_REPLACE"),
-    ("call_under_starts_with", 'slugify(name) starts with "a"', "REGEXP_REPLACE"),
+    ("call_under_contains", "slugify(name) contains '1'", "REGEXP_REPLACE"),
+    ("call_under_starts_with", "slugify(name) starts with 'a'", "REGEXP_REPLACE"),
     ("call_under_ends_with", "slugify(name)", "REGEXP_REPLACE"),
-    ("days_since_under_contains", 'days_since(d) contains "1"', "DATEDIFF"),
-    ("def_call_under_contains", 'f(a) contains "1"', "a * 2"),
-    ("def_call_under_starts_with", 'f(a) starts with "1"', "a * 2"),
-    ("def_call_under_starts_with", 'f(b) ends with "0"', "b * 2"),
+    ("days_since_under_contains", "days_since(d) contains '1'", "DATEDIFF"),
+    ("def_call_under_contains", "f(a) contains '1'", "a * 2"),
+    ("def_call_under_starts_with", "f(a) starts with '1'", "a * 2"),
+    ("def_call_under_starts_with", "f(b) ends with '0'", "b * 2"),
     ("def_around_over_shorthand", "same(running_sum(x) over cohort)", "COALESCE"),
     ("over_shorthand_on_a_call", "running_sum(x) over cohort", "COALESCE"),
     ("def_body_nested_calls", "f(d) as m, days_since(d) as s", "REGEXP_REPLACE"),
+    ("arg_min_outside_group", "arg_min(id, d) as first", "FIRST_VALUE"),
+    ("arg_min_outside_group", "arg_max(id, d) as last", "FIRST_VALUE"),
 ]
 
 
@@ -986,8 +1099,7 @@ def test_calls_come_back_as_written(name: str, written: str, expansion: str) -> 
 
 # --- steps -----------------------------------------------------------------
 #
-# A step is written back by its registration (`print`, `to_json`,
-# `from_json`), found by the origin the parser left on what the step built.
+# A step is written back by its registration, from its operands.
 
 # (name, query, the step as the regenerated ASQL must have it)
 _STEPS = [
@@ -1021,7 +1133,7 @@ _STEPS = [
     (
         "per_last",
         "from orders per customer_id last by created_at",
-        "per customer_id first by -created_at",
+        "per customer_id last by created_at",
     ),
     (
         "per_number",
@@ -1031,14 +1143,14 @@ _STEPS = [
     (
         "per_dense_rank",
         "from orders per region dense rank by -amount",
-        "per region dense rank by -amount as dense_rank",
+        "per region dense rank by -amount",
     ),
     (
         "number_by",
         "from orders number by -amount as position",
         "number by -amount as position",
     ),
-    ("rank_by", "from orders rank by -amount", "rank by -amount as rank"),
+    ("rank_by", "from orders rank by -amount", "rank by -amount"),
     (
         "dense_rank_by",
         "from orders dense rank by -amount as r",
@@ -1111,38 +1223,39 @@ class TestStepsComeBackAsWritten:
 
 
 def _plugin_steps() -> asql.Plugin:
-    """Three ways a plugin's step says how it is written back."""
+    """Three ways a plugin's step is written back."""
     plugin = asql.Plugin("roundtrip")
 
     # 1. A shape: parsing, printing and the JSON from one description.
-    @plugin.step("top", shape="<n:number> by <key:ordering>", reads_output=False)
-    def top(p, query, n, key):
-        return query.order_by(*key, copy=False).limit(n, copy=False)
+    @plugin.step("top", shape="<n:number> by <key:ordering>", writes=("order", "limit"))
+    def top(lowering, query, operands):
+        return query.order_by(*operands.key, copy=False).limit(operands.n, copy=False)
 
-    # 2. Hooks: `print` for ASQL, `to_json` / `from_json` for a transform.
-    def days_of(where: exp.Expr) -> str:
-        interval = where.find(exp.Interval)
-        assert interval is not None
-        return interval.this.name
+    # 2. A `parse` half that returns a record, and a `print` of it.
+    def read_recent(p):
+        days = p.expect(p._parse_number(), "a number of days", after="recent")
+        return asql.Operands(days=days)
 
     @plugin.step(
         "recent",
-        recognise=lambda stage, node: stage.written_as("where", "recent"),
-        print=lambda stage, node, w: f"recent {days_of(node)}",
-        json="recent",
-        to_json=lambda stage, node, g: {"type": "recent", "days": days_of(node)},
-        from_json=lambda transform, r: f"recent {transform['days']}",
+        parse=read_recent,
+        print=lambda operands, w: f"recent {w.sql(operands.days)}",
+        writes=("where",),
     )
-    def recent(p, query):
-        days = p.expect(p._parse_number(), "a number of days", after="recent")
-        cutoff = exp.Interval(this=exp.Literal.string(days.name), unit=exp.var("DAY"))
+    def recent(lowering, query, operands):
+        cutoff = exp.Interval(
+            this=exp.Literal.string(operands.days.name), unit=exp.var("DAY")
+        )
         since = exp.Sub(this=exp.CurrentDate(), expression=cutoff)
         return query.where(exp.column("created_at") >= since, copy=False)
 
     # 3. Nothing: the step is written as the text it was parsed from.
-    @plugin.step("newest", reads_output=False)
-    def newest(p, query):
-        key = p.expect(p._parse_column(), "a column", after="newest")
+    @plugin.step(
+        "newest",
+        parse=lambda p: p.expect(p._parse_column(), "a column", after="newest"),
+        writes=("order",),
+    )
+    def newest(lowering, query, key):
         return query.order_by(exp.Ordered(this=key, desc=True), copy=False)
 
     return plugin
@@ -1205,6 +1318,10 @@ def test_a_plugin_transform_is_structured_in_the_json() -> None:
         for transform in pipeline["transforms"]
     ]
     assert transforms[0] == {"type": "recent", "days": "7"}
-    assert transforms[1] == {"type": "top", "n": "5", "key": ["revenue DESC"]}
+    assert transforms[1] == {
+        "type": "top",
+        "n": "5",
+        "key": [{"expression": "revenue", "direction": "desc"}],
+    }
     # No hook and no shape: the text, in a raw transform.
     assert transforms[-1] == {"type": "raw", "asql": "newest id"}
