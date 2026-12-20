@@ -54,3 +54,24 @@ def test_an_order_by_of_the_pipeline_orders_the_window() -> None:
         "select id, prior(id) as p",
         SETUP,
     ) == [(3, None), (2, 3), (1, 2)]
+
+
+def test_the_fix_is_the_order_by_after_the_parentheses() -> None:
+    inner = "from orders order by created_at select *, amount as other"
+    with pytest.raises(ASQLCompilationError) as refused:
+        asql.transpile(f"from ({inner}) select id, prior(id) as p")
+    fix = refused.value.diagnostic.fix
+    assert "(`from (...) order by created_at ...`)" in fix
+    # As the fix says, with the query that was in the parentheses in them.
+    # The rows are the ones the window had when it read the order through
+    # the parentheses: by created_at the ids run 2, 3, 1.
+    moved = "from (...) order by created_at".replace(
+        "...", inner.replace(" order by created_at", "")
+    )
+    compiled = asql.compile(f"{moved} select id, prior(id) as p")
+    assert compiled.warnings == []
+    assert rows(f"{moved} select id, prior(id) as p", SETUP) == [
+        (2, None),
+        (3, 2),
+        (1, 3),
+    ]

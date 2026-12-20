@@ -87,6 +87,9 @@ class Lowering:
         self._lost: staging.OrderNotKept | None = None
         # One for the pipeline: a step of a `def` used twice warns once.
         self._context = Context.from_dialect(parser.dialect)
+        # A step read the rows in the order they are in now (a `limit`, a
+        # window, a `distinct on` in a stage closed since the `order by`).
+        self._order_used = False
 
     @property
     def step(self) -> Step:
@@ -128,20 +131,50 @@ class Lowering:
         """Refuse the step with a coded error (see `coded_error`)."""
         raise self.coded_error(definition, token, error, **fields)
 
-    def no_order(self, query: exp.Query) -> exp.Query:
+    def no_order(self, query: exp.Query, replaced: bool = False) -> exp.Query:
         """The rows of `query` are in no order any more: a step sorts them
         again, groups them or draws a sample. An ORDER BY that sorted them
-        for the steps after it is taken off."""
+        for the steps after it is taken off, with a warning when nothing
+        read the rows in it (`WARN-ORDER-HAS-NO-EFFECT`); none when the
+        step sorts them again (`replaced`), which is what it says."""
+        if not replaced:
+            self._warn_of_an_order_without_effect(
+                query, f"`{self.word}` makes rows that have no order", f"`{self.word}`"
+            )
         self._lost = None
+        self._order_used = False
         self.built.carried = False
         staging.end_order(query)
         return query
+
+    def _warn_of_an_order_without_effect(
+        self, query: exp.Expr, ender: str, after: str
+    ) -> None:
+        """Say that the order `query` is in, which ends here, sorted the
+        rows for nothing: no step read them in it."""
+        order = query.args.get("order") if isinstance(query, exp.Select) else None
+        if order is not None:
+            if staging.uses_its_order(query) or order.find(exp.Rand):
+                return
+            key = order.expressions[0].this
+        elif self._lost is not None:
+            key = self._lost.key
+        else:
+            return
+        if not self._order_used:
+            if self.built.carried:
+                # Written for the stage's reader: named as the user wrote it.
+                key = key.copy()
+                for column in key.find_all(exp.Column):
+                    column.set("table", None)
+            warn_order_has_no_effect(self._context, key, ender, after)
 
     # -- the pipeline -----------------------------------------------------------
 
     def lower(self) -> exp.Query:
         """The query the pipeline's steps make of its source."""
         query = self.pipeline.source.copy()
+        self._tables_in_parentheses(query)
         for index in range(len(self.pipeline.steps)):
             self.index = index
             query = self._apply(query, self.step)
@@ -151,11 +184,18 @@ class Lowering:
             self.built.stashed is not None and self.built.stashed == self.index
         )
         following = t.cast("Token | None", self._parser._curr)
-        if self._lost is not None and not (
-            following is not None and following.token_type == TokenType.FROM
-        ):
+        if following is not None and following.token_type == TokenType.FROM:
+            if self.pipeline.stashed:
+                # Only the stash is read from here on, and as a table.
+                self._warn_of_an_order_without_effect(
+                    query,
+                    "a stash read by `from` is a table, which has no order",
+                    "the `from` that reads the stash",
+                )
+        elif self._lost is not None:
             # The rows the statement returns, sorted by what they lack.
             self._refuse(self._lost)
+        self.pipeline.order_used = self._order_used or staging.uses_its_order(query)
         query.meta[PIPELINE_META] = self.pipeline
         return query
 
@@ -193,7 +233,7 @@ class Lowering:
         # (`limit 2 group by ...`), and then it stays in the stage.
         ends_order = bool(staging.ENDS_ORDER.intersection(definition.writes))
         if ends_order:
-            self.no_order(query)
+            self.no_order(query, replaced="order" in definition.writes)
         blocking = staging.stage_before(query, definition.writes)
         # A `group by k` without a block awaits its `select`. (Not after a
         # pivot: the pivot makes the columns, so the grouped rows are
@@ -235,6 +275,7 @@ class Lowering:
         given = self._closed[-1] if self._closed else query
         if result is not given:
             self._order_of_another_query(given, result)
+        self._tables_in_parentheses(result)
         if lost is not None and self._lost is lost:
             self._refuse(lost)  # the step read rows a `stash as` left unsorted
         if result is not query and not any(result is each for each in self._closed):
@@ -297,6 +338,7 @@ class Lowering:
         self._complete_bare_group(query)
         kept = lost = None
         if isinstance(query, exp.Select) and query.args.get("order") is not None:
+            self._order_used = self._order_used or staging.uses_its_order(query)
             if ordered:
                 try:
                     kept = staging.order_of_stage(query, self.setting("schema"))
@@ -325,7 +367,7 @@ class Lowering:
         """
         ends_order = bool(staging.ENDS_ORDER.intersection(writes))
         if ends_order:
-            self.no_order(query)
+            self.no_order(query, replaced="order" in writes)
         if staging.stage_before(query, writes):
             query = self.close_stage(query, ordered=not ends_order)
         return query
@@ -377,6 +419,28 @@ class Lowering:
             remedy=refused.remedy.format(key=key, step=self.word),
         )
 
+    def _tables_in_parentheses(self, query: exp.Query) -> None:
+        """Warn of each pipeline in parentheses that `query` reads as a
+        table (its FROM, a join) and that sorts its rows for nothing."""
+        from_ = query.args.get("from_")
+        read = [from_, *(query.args.get("joins") or [])] if from_ is not None else []
+        for table in (each.this for each in read):
+            inner = table.this if isinstance(table, exp.Subquery) else None
+            pipeline = inner.meta.get(PIPELINE_META) if inner is not None else None
+            order = inner.args.get("order") if isinstance(inner, exp.Select) else None
+            if (
+                isinstance(pipeline, Pipeline)
+                and order is not None
+                and not pipeline.order_used
+                and not order.find(exp.Rand)
+            ):
+                warn_order_has_no_effect(
+                    self._context,
+                    order.expressions[0].this,
+                    "a query in parentheses is read as a table, which has no order",
+                    "the parentheses",
+                )
+
     def _order_of_another_query(self, given: exp.Select, result: exp.Query) -> None:
         """What becomes of the order of `given`, the rows a step read, when
         the step returned a query of its own making.
@@ -391,13 +455,17 @@ class Lowering:
         order = given.args.get("order")
         if order is None:
             return
+        made = f"`{self.word}` makes rows that have no order", f"`{self.word}`"
         if not isinstance(result, exp.Select):
-            staging.end_order_of_sides(result)
+            end_order_of_sides(result, self._context)
+            self._warn_of_an_order_without_effect(given, *made)
             staging.end_order(given)
             return
         # `given` itself, or the copy of it the step put in its FROM.
         read = staging.query_read(result, given)
         if result.args.get("order") is not None or staging.makes_groups(result):
+            if result.args.get("order") is None:
+                self._warn_of_an_order_without_effect(given, *made)
             staging.end_order(read if read is not None else given)
             return
         try:
@@ -416,6 +484,7 @@ class Lowering:
             kept = staging.order_of_stage(read, self.setting("schema"))
         except staging.OrderNotKept as refused:
             self._refuse(refused)
+        self._order_used = self._order_used or staging.uses_its_order(read)
         staging.end_order(read)
         if kept is None:
             return
@@ -458,3 +527,43 @@ class Lowering:
                     aggregate=aggregates[0].unalias().sql(dialect=self.dialect),
                     column=column.sql(dialect=self.dialect),
                 )
+
+
+def warn_order_has_no_effect(
+    context: Context, key: exp.Expr, ender: str, after: str
+) -> None:
+    """`WARN-ORDER-HAS-NO-EFFECT` for the `order by` whose first key is
+    `key`: `ender` says what ends it, `after` where to write it instead."""
+    written = key.copy()
+    for column in written.find_all(exp.Column):
+        if staging.AUTO_CTE_RE.fullmatch(column.table):
+            column.set("table", None)  # a stage's name is not the user's
+    context.warn(
+        dx.ORDER_HAS_NO_EFFECT,
+        node=key,
+        key=written.sql(dialect="asql"),
+        ender=ender,
+        after=after,
+    )
+
+
+def end_order_of_sides(operation: exp.Expr, context: Context) -> None:
+    """Take the ORDER BY off each side of a set operation whose order ends
+    at it (`staging.sides_in_no_order`), with a warning when the side
+    sorted its rows for nothing."""
+    for side in staging.sides_in_no_order(operation):
+        order = side.args.get("order") if isinstance(side, exp.Select) else None
+        pipeline = side.meta.get(PIPELINE_META)
+        if (
+            order is not None
+            and not staging.uses_its_order(side)
+            and not order.find(exp.Rand)
+            and not (isinstance(pipeline, Pipeline) and pipeline.order_used)
+        ):
+            warn_order_has_no_effect(
+                context,
+                order.expressions[0].this,
+                "the rows of a set operation have no order",
+                "the set operation",
+            )
+        staging.end_order(side)

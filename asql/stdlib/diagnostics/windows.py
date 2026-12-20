@@ -15,14 +15,22 @@ WINDOW_SPEC_CLASH = plugin.diagnostic(
     ),
 )
 
+NEEDS_AN_ORDER_BY = (
+    "Add an `order by` step before or after the step that holds the function"
+)
+ORDER_BY_OUTSIDE = (
+    "Move the `order by` out of the parentheses, to after them (`from (...) "
+    "order by {key} ...`): a query in parentheses is read as a table, which "
+    "has no order"
+)
+
 WINDOW_NEEDS_ORDER = plugin.diagnostic(
     "ERR-WINDOW-NEEDS-ORDER",
     title="A running, rolling or prior/next window has no ordering",
     message="{function} needs an ordering, and the query has no `order by`",
-    fix=(
-        "Add an `order by` step before or after the step that holds the "
-        "function, or write an explicit `over (order by ...)` on the function."
-    ),
+    # (`{remedy}` is NEEDS_AN_ORDER_BY, or for a sorted query in parentheses
+    # ORDER_BY_OUTSIDE.)
+    fix="{remedy}, or write an explicit `over (order by ...)` on the function.",
     doc=(
         "A running total, a rolling average and `prior()` / `next()` depend on "
         "the order of the rows. ASQL takes it from the `order by` of the step "

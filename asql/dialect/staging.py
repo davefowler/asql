@@ -466,16 +466,19 @@ def end_order(query: exp.Expr) -> None:
         query.set("order", None)
 
 
-def end_order_of_sides(operation: exp.Expr) -> None:
-    """The rows of a set operation have no order, and SQL takes no ORDER
-    BY on a side of one. (What is written after the last side is the
-    operation's, as SQL reads it.)"""
+def sides_in_no_order(operation: exp.Expr) -> list[exp.Expr]:
+    """The sides of a set operation whose order ends at it: the rows of a
+    set operation have no order, and SQL takes no ORDER BY on a side of
+    one. (What is written after the last side is the operation's, as SQL
+    reads it.)"""
+    sides = []
     while isinstance(operation, exp.SetOperation):
         if isinstance(operation.parent, exp.SetOperation):
-            end_order(operation.expression)
+            sides.append(operation.expression)
         if not isinstance(operation.this, exp.SetOperation):
-            end_order(operation.this)
+            sides.append(operation.this)
         operation = operation.this
+    return sides
 
 
 def distinct_keeps_order(order: exp.Order, projections: t.Sequence[exp.Expr]) -> bool:

@@ -895,7 +895,7 @@ A value where a `when` branch needs a test. A branch of `when` is one value, com
 A running, rolling or prior/next window has no ordering. A running total, a rolling average and `prior()` / `next()` depend on the order of the rows. ASQL takes it from the `order by` of the step the function is in, or of the rows that step reads (`group by ... order by month` and then `extend running_sum(revenue)`), unless the function has its own `over (order by ...)`. Without any of these the database may read the rows in any order, and the result would look plausible and change from run to run.
 
 - Message: {function} needs an ordering, and the query has no `order by`
-- Fix: Add an `order by` step before or after the step that holds the function, or write an explicit `over (order by ...)` on the function.
+- Fix: {remedy}, or write an explicit `over (order by ...)` on the function.
 
 ### ERR-WINDOW-ORDERED-BY-ITSELF
 
@@ -919,6 +919,13 @@ COUNT(*) beside a join that multiplies rows. `#` or `count(*)` in a query that j
 
 - Message: COUNT(*) counts joined rows at the current grain, and this join can multiply rows
 - Fix: Use COUNT(<table>.<column>) or COUNT(DISTINCT ...) to count entities; keep COUNT(*) if joined rows are what you mean to count.
+
+### WARN-ORDER-HAS-NO-EFFECT
+
+An `order by` sorts rows that are read in no order. An `order by` lasts through the steps after it until one that makes other rows (`group by`, `sample`, `recurse`, a `distinct` of rows without the keys, a set operation) or until the rows are read as a table (a query in parentheses, a stash that a later `from` reads). Those rows have no order, so the `ORDER BY` is not written in the SQL; when no `limit`, `distinct on` or window in between read the rows in it, the `order by` did nothing, and the compiler says so. `from orders order by amount group by status (# as n)` warns; `from orders order by amount limit 10 group by status (# as n)` does not, since the `limit` keeps the first ten. A second `order by` takes the place of the first without a warning: that is what writing it means.
+
+- Message: `order by {key}` has no effect: {ender}, and no step between the `order by` and {after} reads the rows in that order
+- Fix: Write the `order by` after {after}, or take it out.
 
 ### WARN-ORDER-READS-INPUT-COLUMN
 

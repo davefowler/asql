@@ -172,6 +172,30 @@ ORDER_KEY_NEEDS_TABLE = skeleton.diagnostic(
     ),
 )
 
+ORDER_HAS_NO_EFFECT = skeleton.diagnostic(
+    "WARN-ORDER-HAS-NO-EFFECT",
+    title="An `order by` sorts rows that are read in no order",
+    message=(
+        "`order by {key}` has no effect: {ender}, and no step between the "
+        "`order by` and {after} reads the rows in that order"
+    ),
+    fix="Write the `order by` after {after}, or take it out.",
+    doc=(
+        "An `order by` lasts through the steps after it until one that makes "
+        "other rows (`group by`, `sample`, `recurse`, a `distinct` of rows "
+        "without the keys, a set operation) or until the rows are read as a "
+        "table (a query in parentheses, a stash that a later `from` reads). "
+        "Those rows have no order, so the `ORDER BY` is not written in the "
+        "SQL; when no `limit`, `distinct on` or window in between read the "
+        "rows in it, the `order by` did nothing, and the compiler says so. "
+        "`from orders order by amount group by status (# as n)` warns; "
+        "`from orders order by amount limit 10 group by status (# as n)` "
+        "does not, since the `limit` keeps the first ten. A second `order "
+        "by` takes the place of the first without a warning: that is what "
+        "writing it means."
+    ),
+)
+
 ORDER_READS_INPUT_COLUMN = skeleton.diagnostic(
     "WARN-ORDER-READS-INPUT-COLUMN",
     title="An `order by` before a `select` reads the input column, not the output of that name",

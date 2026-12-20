@@ -66,7 +66,7 @@ from asql.core.provenance import (
 from asql.core.settings import SettingError
 from asql.core.targets import building
 from asql.dialect import diagnostics as dx, staging, step_words
-from asql.dialect.lowering import Lowering
+from asql.dialect.lowering import Lowering, end_order_of_sides
 from asql.dialect.staging import (
     folded,
     select_all,
@@ -719,7 +719,7 @@ class ASQLParser(Parser):
 
         # The rows of a set operation have no order, and SQL takes no ORDER
         # BY on a side of one: the order of a side ends here.
-        staging.end_order_of_sides(combined)
+        end_order_of_sides(combined, Context.from_dialect(self.dialect))
         withs = [
             side_query.args["with_"].pop()
             for side_query in (combined.this, combined.expression)

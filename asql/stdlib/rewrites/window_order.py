@@ -13,6 +13,8 @@ from sqlglot import exp
 from asql.core.provenance import origin_of
 from asql.errors import ASQLCompilationError
 from asql.stdlib.diagnostics.windows import (
+    NEEDS_AN_ORDER_BY,
+    ORDER_BY_OUTSIDE,
     ORDER_POSITION_AFTER_STAR,
     ORDER_POSITION_OUT_OF_RANGE,
     WINDOW_NEEDS_ORDER,
@@ -107,8 +109,18 @@ def _query_order(select: exp.Select | None, node: exp.Expr, function: str) -> ex
     back in the order the window ran in."""
     order = select.args.get("order") if select is not None else None
     if order is None:
+        from_ = select.args.get("from_") if select is not None else None
+        table = from_.this if from_ is not None else None
+        inside = (
+            table.this.args.get("order") if isinstance(table, exp.Subquery) else None
+        )
         raise ASQLCompilationError.from_code(
-            WINDOW_NEEDS_ORDER, node=node, function=function
+            WINDOW_NEEDS_ORDER,
+            node=node,
+            function=function,
+            remedy=NEEDS_AN_ORDER_BY
+            if inside is None
+            else ORDER_BY_OUTSIDE.format(key=inside.sql(dialect="asql")[9:]),
         )
     return t.cast(exp.Order, order)
 

@@ -1924,7 +1924,16 @@ from orders
 ```
 
 A query in parentheses is a table, which has no order: `from (from t order
-by x) select prior(id)` gives `prior` no order to read (`ERR-WINDOW-NEEDS-ORDER`).
+by x) select prior(id)` gives `prior` no order to read
+(`ERR-WINDOW-NEEDS-ORDER`); write the `order by` after the parentheses.
+
+An `order by` that ends before any step read the rows in it did nothing:
+`from orders order by amount group by status (# as n)`, an `order by` on a
+side of a set operation, in a query in parentheses, or before a `stash as`
+that a later `from` reads. The compiler warns (`WARN-ORDER-HAS-NO-EFFECT`)
+and says where to write it instead. A `limit`, an `offset`, a `distinct on`
+or a window in between reads the rows in the order, and then nothing is
+said; a second `order by` takes the place of the first without a warning.
 
 ### 10.3 Multiple Order Columns
 
