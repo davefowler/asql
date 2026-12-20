@@ -445,17 +445,37 @@ ENTITY = {
 
 
 @pytest.mark.parametrize("target", ["mysql", "clickhouse", "postgres", "duckdb"])
-def test_an_entity_count_reads_tables_before_there_is_a_target(target: str) -> None:
+@pytest.mark.parametrize("table", ["orders", "Orders", "`Orders`"])
+def test_an_entity_count_reads_tables_before_there_is_a_target(
+    target: str, table: str
+) -> None:
     """`# orders` is resolved while the query is parsed, which is before a
-    target is chosen: `Orders` is the schema's `orders` on every target
-    (its key is counted), and a quoted `Orders` is not."""
-    query = "from {table} group by user_id (# orders as n)"
-    counted = tree(compiled(query.format(table="Orders"), ENTITY, write=target), target)
+    target is chosen: the table is the schema's `orders` in any case,
+    quoted or not, on every target, and its key is counted."""
+    query = f"from {table} group by user_id (# orders as n)"
+    counted = tree(compiled(query, ENTITY, write=target), target)
     assert counted.find(exp.Distinct) is not None
-    quoted = tree(
-        compiled(query.format(table="`Orders`"), ENTITY, write=target), target
-    )
-    assert quoted.find(exp.Distinct) is None
+
+
+def test_an_entity_count_does_not_pick_one_of_two_tables_of_a_name() -> None:
+    """`s.orders` is neither the schema's `orders` nor its `old.orders`."""
+    two = {"tables": {**ENTITY["tables"], "old.orders": ENTITY["tables"]["orders"]}}
+    query = "from s.orders group by user_id (# orders as n)"
+    assert tree(compiled(query, two, write="duckdb")).find(exp.Distinct) is None
+
+
+@pytest.mark.parametrize("table", ["orders", "Orders", "`Orders`"])
+def test_a_shorthand_reads_tables_before_there_is_a_target(table: str) -> None:
+    has_not = {"tables": {"orders": {"columns": ["amount"]}}}
+    query = f"from {table} select sum_amount"
+    assert tree(compiled(query, has_not, write="duckdb")).find(exp.Sum) is not None
+
+
+def test_a_table_is_the_schema_s_in_any_case_before_there_is_a_target() -> None:
+    schema = Schema.from_dict(ORDERS)
+    quoted = exp.Table(this=exp.to_identifier("Orders", quoted=True))
+    assert table_in(schema, quoted) is not None
+    assert table_in(schema, exp.to_table("ORDERS")) is not None
 
 
 def test_a_quoted_table_of_a_star_modifier_is_another_name() -> None:

@@ -24,12 +24,17 @@ on the kind of name:
   for MySQL, which reads a column or an alias without its case whatever
   the table rule of the server (sqlglot calls MySQL case-sensitive for its
   tables' sake).
-- no target (the stage before one is chosen): two unquoted names that
-  differ only in case are one, and a quoted name is itself alone.
+- no target (the passes that run while the query is parsed, before one
+  is chosen): two unquoted names of the statement that differ only in
+  case are one, and a quoted name is itself alone.
 
 Which table of a schema a query's table is (`table_in`) follows the
 `"table"` rule, so no pass takes the columns of `orders` for `Orders` on a
-target that tells them apart.
+target that tells them apart. With no target the table is found without
+regard to case, quoted or not: before a target is chosen that is the only
+reading that is not wrong on one that takes no name's case into account,
+DuckDB among them, and where a target keeps the case the passes that run
+for it apply its rule.
 
 A name the compiler makes up (`fresh_name`) differs from every name of the
 statement without regard to case or kind, so it is new on every target.
@@ -132,19 +137,24 @@ def table_in(
     `old.orders`) are not told apart, and neither is it.
 
     A schema spells a name without saying whether the database has it
-    quoted: the name is matched as it reads unquoted and as written.
+    quoted: the name is matched as it reads unquoted and as written. With
+    no target it is matched without its case, quoted or not (the module
+    docstring says why).
     """
     want = [name_key(part, target, "table") for part in table.parts]
 
     def named(listed: SchemaTable, last: int) -> bool:
         parts = listed.spelling.split(".")[-last:]
-        return len(parts) == last and all(
-            key
-            in {
-                name_key(exp.to_identifier(part, quoted=q), target, "table")
-                for q in (False, True)
-            }
-            for part, key in zip(parts, want[-last:], strict=True)
+        return len(parts) == last and (
+            not target
+            or all(
+                key
+                in {
+                    name_key(exp.to_identifier(part, quoted=q), target, "table")
+                    for q in (False, True)
+                }
+                for part, key in zip(parts, want[-last:], strict=True)
+            )
         )
 
     whole = schema.tables.get(".".join(part.name.lower() for part in table.parts))
