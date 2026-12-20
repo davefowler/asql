@@ -22,7 +22,7 @@ from sqlglot import exp
 from asql.core.settings import CompileSettings
 from asql.errors import ASQLResolutionError
 from asql.inflection import singular_forms
-from asql.relations import sources
+from asql.relations import sources, table_in
 from asql.schema import Schema, Table
 from asql.stdlib.diagnostics.steps import (
     COUNT_ENTITY_AMBIGUOUS,
@@ -48,7 +48,7 @@ def resolve_count_entities(stmt: exp.Expr, settings: CompileSettings) -> exp.Exp
             (each.alias_or_name, tbl)
             for each in read
             if isinstance(each, exp.Table)
-            and (tbl := schema.table_of(each)) is not None
+            and (tbl := table_in(schema, each)) is not None
         ]
         has_unknown = len(known) < len(read)
 

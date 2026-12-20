@@ -215,7 +215,7 @@ def _series_template(trunc_unit: str, dialect: str, end: str, source: str = "") 
     the bounds from, for the dialects that can.
     """
     unit = BY_KEY[trunc_unit.upper()]
-    interval = f"{unit.months} months" if unit.months > 1 else f"1 {unit.name}"
+    interval = "3 months" if unit.key == "QUARTER" else f"1 {unit.name}"
     # Sub-day periods need a timestamp series; a date series has no hours.
     t = "timestamp" if unit.clock else "date"
 

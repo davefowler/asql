@@ -15,7 +15,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from sqlglot import exp
 from sqlglot.schema import MappingSchema
 
 from asql.inflection import plural_forms, pluralize, singular_forms, singularize
@@ -178,9 +177,13 @@ class Table:
 
     name: str
     columns: dict[str, Column] = field(default_factory=dict)
+    # The name as the schema spells it (`Orders`, `raw.orders`): what tells
+    # it from `orders` on a target that keeps the case of a table's name.
+    spelling: str = ""
 
     def __post_init__(self) -> None:
         # Normalize table name to lowercase for case-insensitive matching
+        self.spelling = self.spelling or self.name
         self.name = self.name.lower()
 
     def has_column(self, name: str) -> bool:
@@ -332,23 +335,6 @@ class Schema:
     def get_table(self, name: str) -> Table | None:
         """Get a table by name (case-insensitive)."""
         return self.tables.get(name.lower())
-
-    def table_of(self, table: exp.Table) -> Table | None:
-        """The table a query's `table` node names: the one the schema lists
-        under its dotted name (`raw.orders`); else, for a qualified name,
-        the one table the schema lists with its last name (`orders`). Two
-        of that name (`orders` and `old.orders`) are not told apart, and
-        neither is it."""
-        parts = [part.name.lower() for part in table.parts]
-        found = self.tables.get(".".join(parts))
-        if found is not None or len(parts) < 2:
-            return found
-        named = [
-            each
-            for name, each in self.tables.items()
-            if name.split(".")[-1] == parts[-1]
-        ]
-        return named[0] if len(named) == 1 else None
 
     def mapping(self, dialect: str | None = None) -> MappingSchema:
         """The tables and column types as sqlglot's own schema, for its

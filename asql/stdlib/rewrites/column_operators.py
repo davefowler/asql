@@ -101,13 +101,7 @@ def _spell_as_the_columns(stars: list[exp.Star], relations: Relations) -> None:
         spelled: dict[str, str] = {}
         table = projection.args.get("table")
         for source in relations.star_sources(select, table) or []:
-            known = (
-                relations.schema.table_of(source)
-                if relations.schema is not None
-                and isinstance(source, exp.Table)
-                and relations.stage(source) is None
-                else None
-            )
+            known = relations.table(source)
             if known is not None:
                 keys = [relations.key(column.name) for column in known.columns.values()]
                 found = dict(zip(keys, keys, strict=True))

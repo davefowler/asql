@@ -27,6 +27,10 @@ on the kind of name:
 - no target (the stage before one is chosen): two unquoted names that
   differ only in case are one, and a quoted name is itself alone.
 
+Which table of a schema a query's table is (`table_in`) follows the
+`"table"` rule, so no pass takes the columns of `orders` for `Orders` on a
+target that tells them apart.
+
 A name the compiler makes up (`fresh_name`) differs from every name of the
 statement without regard to case or kind, so it is new on every target.
 """
@@ -45,9 +49,10 @@ from sqlglot.errors import OptimizeError
 from sqlglot.optimizer.scope import Scope, build_scope
 
 if t.TYPE_CHECKING:
-    from asql.schema import Schema
+    from asql.schema import Schema, Table as SchemaTable
 
 STAR_MODIFIERS = ("except_", "rename", "replace")
+_Node = t.TypeVar("_Node", bound=exp.Expr)
 
 
 @lru_cache(maxsize=64)
@@ -69,13 +74,15 @@ def name_key(
 
     `name` is an identifier, a string (an unquoted name), or a column,
     table or alias, for the name it has."""
-    identifier: t.Any = name
+    held: object = name
     if isinstance(name, exp.Alias):
-        identifier = name.args.get("alias")
+        held = name.args.get("alias")
     elif isinstance(name, exp.Expr) and not isinstance(name, exp.Identifier):
-        identifier = name.this
-    if not isinstance(identifier, exp.Identifier):
-        text = identifier.name if isinstance(identifier, exp.Expr) else str(identifier)
+        held = name.this
+    if isinstance(held, exp.Identifier):
+        identifier = held
+    else:
+        text = held.name if isinstance(held, exp.Expr) else str(held)
         identifier = exp.Identifier(this=text, quoted=False)
     dialect = _dialect(target) if target else None
     if dialect is None:
@@ -115,6 +122,44 @@ def fresh_name(tree: exp.Expr, base: str, schema: Schema | None = None) -> str:
     )
 
 
+def table_in(
+    schema: Schema, table: exp.Table, target: str | None = None
+) -> SchemaTable | None:
+    """The table of `schema` that a query's `table` names, as `target`
+    reads the names of tables: the one the schema lists under its dotted
+    name (`raw.orders`); else, for a dotted name, the one table it lists
+    with the last name (`orders`). Two of that name (`orders` and
+    `old.orders`) are not told apart, and neither is it.
+
+    A schema spells a name without saying whether the database has it
+    quoted: the name is matched as it reads unquoted and as written.
+    """
+    want = [name_key(part, target, "table") for part in table.parts]
+
+    def named(listed: SchemaTable, last: int) -> bool:
+        parts = listed.spelling.split(".")[-last:]
+        return len(parts) == last and all(
+            key
+            in {
+                name_key(exp.to_identifier(part, quoted=q), target, "table")
+                for q in (False, True)
+            }
+            for part, key in zip(parts, want[-last:], strict=True)
+        )
+
+    whole = schema.tables.get(".".join(part.name.lower() for part in table.parts))
+    if whole is not None and named(whole, len(want)):
+        return whole
+    if len(want) < 2:
+        return None
+    last = [
+        each
+        for name, each in schema.tables.items()
+        if name.split(".")[-1] == table.name.lower() and named(each, 1)
+    ]
+    return last[0] if len(last) == 1 else None
+
+
 def sources(select: exp.Expr) -> list[exp.Expr]:
     """What `select`'s FROM and joins read, in order."""
     from_ = select.args.get("from_")
@@ -122,7 +167,7 @@ def sources(select: exp.Expr) -> list[exp.Expr]:
     return found + [join.this for join in select.args.get("joins") or []]
 
 
-def innermost_first(tree: exp.Expr, kind: type[exp.Expr]) -> t.Iterator[t.Any]:
+def innermost_first(tree: exp.Expr, kind: type[_Node]) -> t.Iterator[_Node]:
     """Every `kind` node of `tree` in source order, a nested one before the
     node that holds it: what a pass that rewrites each one walks."""
     for child in tree.iter_expressions():
@@ -195,6 +240,17 @@ class Relations:
     def key(self, name: exp.Expr | str, kind: Kind = "column") -> str:
         return name_key(name, self.target, kind)
 
+    def table(self, source: exp.Expr) -> SchemaTable | None:
+        """The schema's table a source of a FROM or a join reads; None for
+        a stage, a subquery, or a table the schema does not list."""
+        if (
+            self.schema is None
+            or not isinstance(source, exp.Table)
+            or self.stage(source) is not None
+        ):
+            return None
+        return table_in(self.schema, source, self.target)
+
     def scope(self, query: exp.Expr) -> Scope | None:
         """sqlglot's scope of `query`; the statement's are built once."""
         if self._scopes is None:
@@ -260,7 +316,7 @@ class Relations:
         stage = self.stage(source)
         if stage is not None:
             return None if stage.args["alias"].columns else self.outputs(stage.this)
-        known = self.schema.table_of(source) if self.schema is not None else None
+        known = self.table(source)
         if known is None:
             return None
         written = self._written(source) if as_written else {}
@@ -358,8 +414,8 @@ class Relations:
         the name its source is read by. None where they are not known: an
         unknown source, a source with two columns of one name, or a star
         with a `REPLACE` or a `RENAME`."""
-        star = t.cast(exp.Star, star_of(projection))
-        if star.args.get("replace") or star.args.get("rename"):
+        star = star_of(projection)
+        if star is None or star.args.get("replace") or star.args.get("rename"):
             return None
         table = projection.args.get("table")
         found = self.star_sources(select, table)
