@@ -131,17 +131,18 @@ _AFTER_A_NAME = frozenset(
         TokenType.OR,
     }
 )
-# After a word, what says it is an operand and no step: those, and the
-# words between two operands. (A star only before what it multiplies:
-# `selct *` is every column.)
-_AFTER_AN_OPERAND = (_AFTER_A_NAME - {TokenType.STAR}) | {
-    TokenType.IS,
-    TokenType.IN,
-    TokenType.NOT,
-    TokenType.LIKE,
-    TokenType.ILIKE,
-    TokenType.BETWEEN,
-}
+# After a word, what says it is an operand and no step: those, the words
+# between two operands, and a sort direction. (A star only before what it
+# multiplies: `selct *` is every column. `not` only before one of the words:
+# `wher not a` is a condition.)
+_BETWEEN_OPERANDS = frozenset(
+    {TokenType.IN, TokenType.LIKE, TokenType.ILIKE, TokenType.BETWEEN}
+)
+_AFTER_AN_OPERAND = (
+    (_AFTER_A_NAME - {TokenType.STAR})
+    | _BETWEEN_OPERANDS
+    | {TokenType.IS, TokenType.ASC, TokenType.DESC}
+)
 _MULTIPLIED = frozenset(
     {TokenType.VAR, TokenType.NUMBER, TokenType.L_PAREN, TokenType.IDENTIFIER}
 )
@@ -154,6 +155,11 @@ def _is_operand(parser: ASQLParser, index: int) -> bool:
     if index + 1 >= len(tokens):
         return False
     following = tokens[index + 1].token_type
+    if following == TokenType.NOT:
+        return (
+            index + 2 < len(tokens)
+            and tokens[index + 2].token_type in _BETWEEN_OPERANDS
+        )
     if following != TokenType.STAR:
         return following in _AFTER_AN_OPERAND
     return (

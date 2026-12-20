@@ -509,6 +509,10 @@ def test_a_word_cannot_be_the_first_word_of_a_step(word: str) -> None:
         ("from users filter havings > 1", "filter"),
         ("from users filter excerpt is null", "filter"),
         ("from users filter orders in (1, 2)", "filter"),
+        ("from users filter orders not in (1, 2)", "filter"),
+        # A sort direction after the word: it is what is sorted by.
+        ("from users sort orders desc", "sort"),
+        ("from users arrange grouped asc, name", "arrange"),
         ("from users filter orders.total > 5", "filter"),
         ("from users derive extent = 1", "derive"),
         ("from users mutate extent = 1", "mutate"),
@@ -531,6 +535,8 @@ def test_a_column_near_a_step_word_before_an_operator_is_an_operand(
     ("query", "word"),
     [
         ("from users top wher a > 1", "wher"),
+        # `not` alone starts a condition; it stands between no operands.
+        ("from users top wher not a", "wher"),
         # A star, and a sign, start what a step takes.
         ("from users top selct *", "selct"),
         ("from users top selct -a", "selct"),
