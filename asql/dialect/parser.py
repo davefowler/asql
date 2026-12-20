@@ -1852,6 +1852,13 @@ class ASQLParser(Parser):
                 )
             record.with_ = written
         if inner := this.args.get("with_"):
+            written_names = {cte.alias.lower() for cte in with_.expressions}
+            for cte in inner.expressions:
+                # A stage the pipeline named with `stash as`.
+                if cte.alias.lower() in written_names:
+                    raise ASQLCompilationError.from_code(
+                        dx.STASH_NAME_TAKEN, node=cte.args["alias"], name=cte.alias
+                    )
             with_.set("expressions", with_.expressions + inner.expressions)
             if inner.args.get("recursive"):
                 with_.set("recursive", True)

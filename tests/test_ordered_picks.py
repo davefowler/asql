@@ -125,3 +125,44 @@ def test_a_pick_before_over_in_a_grouped_select_stays_a_window() -> None:
         "SELECT g, arg_max(x, k) over (partition by g) AS v FROM t GROUP BY g, x, k"
     )
     assert _run("duckdb", sql) == _rows("arg_max", "over")
+
+
+def test_a_pick_in_an_order_by_step_after_group_by_reads_the_grouped_rows() -> None:
+    """The step is the grouped SELECT's ORDER BY: `s` is a column of the
+    rows it sorts, so the pick is a window over them, not an aggregate over
+    the rows that were grouped."""
+    (sql,) = asql.transpile(
+        "from t group by g (sum(x) as s) order by first(g order by s), g"
+    )
+    order = sqlglot.parse_one(sql, read="duckdb").args["order"]
+    assert order.find(exp.Window) is not None, sql
+    assert order.find(exp.ArgMin, exp.ArgMax) is None, sql
+    assert _run("duckdb", sql) == [("a", 6), ("b", 9)]
+
+
+def test_arg_max_in_an_order_by_step_after_group_by_is_refused() -> None:
+    with pytest.raises(ASQLError) as refused:
+        asql.transpile("from t group by g (sum(x) as s) order by arg_max(g, s)")
+    assert refused.value.code == "ERR-PICK-OUTSIDE-GROUP"
+
+
+@pytest.mark.parametrize(
+    ("query", "written"),
+    [
+        ("SELECT g, arg_max(x, k) AS v FROM t GROUP BY g", "arg_max(x, k)"),
+        ("from t group by g (arg_min(x, k) as v)", "arg_min(x, k)"),
+        ("from t group by g (first(x order by k) as v)", "first(x order by k)"),
+        ("from t group by g (last(x order by k desc) as v)", "last(x order by k desc)"),
+        (
+            "SELECT g, first(x order by k desc) AS v FROM t GROUP BY g",
+            "first(x order by k desc)",
+        ),
+    ],
+)
+def test_a_target_with_no_such_aggregate_names_the_pick_as_written(
+    query: str, written: str
+) -> None:
+    with pytest.raises(ASQLError) as refused:
+        asql.transpile(query, write="sqlite")
+    assert refused.value.code == "ERR-TARGET-NO-ARG-MAX"
+    assert f"`{written}`" in refused.value.message

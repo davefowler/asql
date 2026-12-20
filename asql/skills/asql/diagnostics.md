@@ -696,7 +696,7 @@ A TRY_ or SAFE function. `TRY_TO_NUMBER(x)` and BigQuery's `SAFE.` prefix return
 
 ### ERR-STASH-NAME-TAKEN
 
-Two stashes of one name. `stash as name` names the rows so far as a CTE. Two CTEs of one query cannot share a name: the database refuses the WITH clause, or reads one of them where the other was meant.
+A stash named as a CTE the query has. `stash as name` names the rows so far as a CTE. Two CTEs of one query cannot share a name: the database refuses the WITH clause, or reads one of them where the other was meant.
 
 - Message: `stash as {name}`: the query already has a CTE named `{name}`
 - Fix: Give this stash another name, for example `stash as {name}2`.
@@ -775,7 +775,7 @@ Date differences inside one another, on a target that spells them out. Where the
 
 The target dialect has no arg_max / arg_min. `first(x order by k)` and `last(...)` in an aggregate block are `ARG_MIN` / `ARG_MAX`: the value of one column on the row where another is smallest or largest. Dialects without the function and without an ordered `ARRAY_AGG` to take the first element of have no aggregate that does this.
 
-- Message: {target} has no {function}(): `first(x order by k)` inside an aggregate block cannot be compiled for it
+- Message: {target} has no {function}(): `{written}`, one value for each group, cannot be compiled for it
 - Fix: Use a window (`first(x order by k) over g`) or a correlated subquery instead.
 
 ### ERR-TARGET-NO-COMPREHENSION

@@ -39,6 +39,7 @@ from asql.dialect.diagnostics import (
     SCHEMA_SET_INLINE as SCHEMA_SET_INLINE,
     SETTING_NOT_INLINE as SETTING_NOT_INLINE,
     SETTING_VALUE as SETTING_VALUE,
+    STASH_NAME_TAKEN as STASH_NAME_TAKEN,
     STEP_AFTER_BARE_GROUP as STEP_AFTER_BARE_GROUP,
     STEP_AFTER_LIMIT as STEP_AFTER_LIMIT,
     STEP_WORD_OR_COLUMN as STEP_WORD_OR_COLUMN,
@@ -240,18 +241,6 @@ GROUP_KEY_OR_CALL = plugin.diagnostic(
         "the database's function `region` called on `median_of(amount)`. "
         "An alias decides: inside the parentheses it makes them a block, "
         "after them a key."
-    ),
-)
-
-STASH_NAME_TAKEN = plugin.diagnostic(
-    "ERR-STASH-NAME-TAKEN",
-    title="Two stashes of one name",
-    message="`stash as {name}`: the query already has a CTE named `{name}`",
-    fix="Give this stash another name, for example `stash as {name}2`.",
-    doc=(
-        "`stash as name` names the rows so far as a CTE. Two CTEs of one "
-        "query cannot share a name: the database refuses the WITH clause, "
-        "or reads one of them where the other was meant."
     ),
 )
 

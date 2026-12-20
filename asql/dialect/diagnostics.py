@@ -409,6 +409,18 @@ NOT_IMPLEMENTED = skeleton.diagnostic(
     ),
 )
 
+STASH_NAME_TAKEN = skeleton.diagnostic(
+    "ERR-STASH-NAME-TAKEN",
+    title="A stash named as a CTE the query has",
+    message="`stash as {name}`: the query already has a CTE named `{name}`",
+    fix="Give this stash another name, for example `stash as {name}2`.",
+    doc=(
+        "`stash as name` names the rows so far as a CTE. Two CTEs of one "
+        "query cannot share a name: the database refuses the WITH clause, "
+        "or reads one of them where the other was meant."
+    ),
+)
+
 # =============================================================================
 # SQL → ASQL: what the generator has no way to write
 # =============================================================================

@@ -490,7 +490,7 @@ def _arg_extreme(is_max: bool) -> t.Callable[[t.Any], exp.Expr]:
         if not value or not key:
             return exp.Anonymous(this=name, expressions=args)
         if p.in_aggregate_block:
-            return (exp.ArgMax if is_max else exp.ArgMin)(this=value, expression=key)
+            return grouping.pick_aggregate(name, value, key, is_max)
         # Outside a block it is a window until the whole query is read
         # (`settle_picks`): what it is depends on the `over` or the GROUP
         # BY that may follow.

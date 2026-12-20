@@ -133,6 +133,11 @@ REFUSED: dict[str, tuple[str, str, str]] = {
         "ERR-STASH-NAME-TAKEN",
         "from orders stash as s where amount > 10 stash as s2",
     ),
+    "a stash named as a `with` CTE": (
+        "with s as (from users) from orders stash as s select id",
+        "ERR-STASH-NAME-TAKEN",
+        "with s as (from users) from orders stash as s2 select id",
+    ),
     "set dialect": (
         "SET dialect = 'postgres'; from orders select id",
         "ERR-NOT-IMPLEMENTED",
@@ -265,6 +270,10 @@ MEANS: dict[str, tuple[str, str]] = {
         "from orders group by user_id, (amount % 20) (# as n)",
         "select * from (values (1, 10, 1), (1, 0, 1), (2, 10, 1), (2, 0, 1), "
         "(3, 10, 1), (3, 0, 1))",
+    ),
+    "a key in parentheses after another, and no block": (
+        "from orders group by user_id, (amount % 20)",
+        "select * from (values (1, 10), (1, 0), (2, 10), (2, 0), (3, 10), (3, 0))",
     ),
 }
 
