@@ -286,7 +286,7 @@ In dplyr you usually start with a data frame; in ASQL you start with a table:
     from monthly_data
     unpivot jan, feb, mar into month, value
 
-    -- Pivot wider
+    -- Pivot wider: the values that become columns are listed
     from sales
-    pivot amount by category
+    pivot sum(amount) by category values ('books', 'games')
     ```

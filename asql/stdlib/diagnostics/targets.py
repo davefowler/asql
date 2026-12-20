@@ -134,8 +134,8 @@ TARGET_NO_ARG_MAX = plugin.diagnostic(
     "ERR-TARGET-NO-ARG-MAX",
     title="The target dialect has no arg_max / arg_min",
     message=(
-        "{target} has no {function}(): `first(x order by k)` inside an "
-        "aggregate block cannot be compiled for it"
+        "{target} has no {function}(): `{written}`, one value for each group, "
+        "cannot be compiled for it"
     ),
     fix=(
         "Use a window (`first(x order by k) over g`) or a correlated subquery instead."

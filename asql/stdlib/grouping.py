@@ -23,7 +23,7 @@ from asql.dialect.staging import (
     has_aggregate,
     unwrap_spine,
 )
-from asql.errors import ASQLError, ASQLSyntaxError
+from asql.errors import ASQLCompilationError, ASQLError, ASQLSyntaxError
 from asql.stdlib.diagnostics import syntax as dx
 from asql.stdlib.operands import Grouping
 
@@ -64,7 +64,20 @@ def read_keys_and_block(p: ASQLParser, after: str) -> Grouping:
     ordinary expressions read by the ordinary parser: `left(name, 2)`,
     `created_at::date`, `month(d) as cohort`, `bucket(total, [0, 50, 100])`.
     """
-    return Grouping(*_keys_and_block(p, after))
+    keys, block = _keys_and_block(p, after)
+    for key in keys:
+        # `(a, b)` is a row of two values, not two keys: SQL's composite
+        # key, a STRUCT on DuckDB and an error on Snowflake and BigQuery.
+        if isinstance(key, exp.Tuple):
+            raise ASQLSyntaxError.at_node(
+                dx.MISSING_EXPRESSION,
+                key,
+                p.sql,
+                what="a column or expression (keys are written without "
+                "parentheses around the list)",
+                after=after,
+            )
+    return Grouping(keys, block)
 
 
 def _keys_and_block(
@@ -74,15 +87,20 @@ def _keys_and_block(
     if block is None:
         _reject_unclosed(p, after)
         keys = expression_list(p, after)
+        _reject_key_or_call(p, keys[-1], after)
         return keys, None
 
-    keys = (
-        p.parse_within(block, lambda: expression_list(p, after))
-        if block > p._index
-        else []
-    )
-    if not keys:
-        p.raise_coded(dx.MISSING_EXPRESSION, what="a column or expression", after=after)
+    if block == p._index:
+        # One parenthesis is the whole step: a key written in parentheses,
+        # `group by (a + b)`. What does not read as one is a block with no
+        # keys before it.
+        keys = p._try_parse(lambda: expression_list(p, after)) or []
+        if not keys:
+            p.raise_coded(
+                dx.MISSING_EXPRESSION, what="a column or expression", after=after
+            )
+        return keys, None
+    keys = p.parse_within(block, lambda: expression_list(p, after))
     if p._index != block:
         p.unexpected("a comma or the aggregate block")
     p._match(TokenType.L_PAREN)
@@ -96,6 +114,28 @@ def _keys_and_block(
             dx.UNCLOSED, closer=")", opened=f"the aggregate block of `{after}`"
         )
     return keys, aggregates
+
+
+def _reject_key_or_call(p: ASQLParser, key: exp.Expr, after: str) -> None:
+    """`region (nosuch(amount))` was read as a call to `region`. With an
+    argument that is a call to another function ASQL does not know, it may
+    as well be the key `region` and a block with the database's own
+    aggregate: the query has to say which."""
+    if not isinstance(key, exp.Anonymous):
+        return  # a function ASQL knows, a name under an alias, a qualified call
+    inner = next(
+        (arg for arg in key.expressions if isinstance(arg, exp.Anonymous)), None
+    )
+    if inner is not None:
+        raise ASQLCompilationError.at_node(
+            dx.GROUP_KEY_OR_CALL,
+            key,
+            p.sql,
+            name=key.name,
+            inner=inner.name,
+            inside=", ".join(arg.sql(dialect=p.dialect) for arg in key.expressions),
+            after=after,
+        )
 
 
 def _reject_unclosed(p: ASQLParser, after: str) -> None:
@@ -155,6 +195,8 @@ def _block_start(p: ASQLParser) -> int | None:
     if start == p._index:
         return start  # a block with no keys; the caller reports it
     before = tokens[start - 1]
+    if before.token_type == TokenType.COMMA:
+        return None  # `a, (b + c)`: a key in parentheses
     word = before.token_type in _WORD or (
         before.text.replace("_", "").isalnum()
         and not before.text[0].isdigit()
@@ -331,8 +373,84 @@ def ordered_pick(
     if not isinstance(ordered, exp.Ordered):
         return None
     descending = bool(ordered.args.get("desc")) != last
-    picker = exp.ArgMax if descending else exp.ArgMin
-    return picker(this=value, expression=ordered.this)
+    return pick_aggregate("last" if last else "first", value, ordered.this, descending)
+
+
+# The name a pick was written with (`first`, `arg_max`), on its node.
+PICK_META = "asql_pick"
+
+
+def pick_window(name: str, value: exp.Expr, keys: t.Sequence[exp.Expr]) -> exp.Window:
+    """`FIRST_VALUE(value) OVER (ORDER BY keys)`, for `first(x order by k)`,
+    `last(...)`, `arg_min(x, k)` and `arg_max(x, k)` written outside an
+    aggregate block."""
+    window = exp.Window(
+        this=exp.FirstValue(this=value), order=exp.Order(expressions=list(keys))
+    )
+    window.meta[PICK_META] = name
+    return window
+
+
+def pick_aggregate(
+    name: str, value: exp.Expr, key: exp.Expr, largest: bool
+) -> exp.ArgMax | exp.ArgMin:
+    """`value` on the row of the group where `key` is largest or smallest,
+    for the pick written as `name`."""
+    node = (exp.ArgMax if largest else exp.ArgMin)(this=value, expression=key)
+    node.meta[PICK_META] = name
+    return node
+
+
+def pick_text(node: exp.Expr) -> str:
+    """The aggregate as its query wrote it: `last(x order by k)`."""
+    largest = isinstance(node, exp.ArgMax)
+    name = node.meta.get(PICK_META) or ("arg_max" if largest else "arg_min")
+    value, key = node.this.sql("asql"), node.expression.sql("asql")
+    if name not in ("first", "last"):
+        return f"{name}({value}, {key})"
+    descending = largest == (name == "first")
+    return f"{name}({value} order by {key}{' desc' if descending else ''})"
+
+
+def settle_picks(statement: exp.Expr) -> exp.Expr:
+    """What a pick written outside an aggregate block is, now that the
+    query around it is read. Before `over` it is the window, with that
+    `over` (the pass that follows merges the two). In the list of a SELECT
+    with a GROUP BY (SQL's `select g, arg_max(x, k) from t group by g`) it
+    is the aggregate, as in a block. With neither, `first` and `last` are the
+    window over every row, as the reference says; `arg_max` and `arg_min`,
+    aggregates by name, are refused: a value on every row is one reading
+    and one row for the table the other."""
+    for window in list(statement.find_all(exp.Window)):
+        name = window.meta.get(PICK_META)
+        if name is None or isinstance(window.parent, exp.Window):
+            continue
+        select = window.find_ancestor(exp.Select)
+        keys = window.args["order"].expressions
+        # In the SELECT list: an `order by` step after `group by` is the
+        # same SELECT's ORDER BY, and reads the grouped rows.
+        listed: exp.Expr = window
+        while listed.parent is not select and listed.parent is not None:
+            listed = listed.parent
+        if (
+            select is not None
+            and select.args.get("group")
+            and listed.arg_key == "expressions"
+        ):
+            if len(keys) != 1:
+                raise ASQLCompilationError.from_code(
+                    dx.ORDERED_PICK_KEYS, node=keys[1], function=name, count=len(keys)
+                )
+            largest = bool(keys[0].args.get("desc"))
+            window.replace(
+                pick_aggregate(name, window.this.this, keys[0].this, largest)
+            )
+        elif name in ("arg_max", "arg_min"):
+            call = f"{name}({window.this.this.sql('asql')}, {keys[0].this.sql('asql')})"
+            raise ASQLCompilationError.from_code(
+                dx.PICK_OUTSIDE_GROUP, node=window, call=call
+            )
+    return statement
 
 
 def pipe_group_by(p: ASQLParser, query: exp.Query) -> exp.Query:

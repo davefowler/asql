@@ -612,7 +612,7 @@ where created_at >= "2025-01-10"
 -- Preferred (ASQL functions)
 select prior(revenue) as prev_revenue
 select running_sum(amount) as cumulative
-select arg_max(order_id, order_date) as latest_order_id
+select arg_max(order_id, order_date) over (partition by customer_id) as latest_order_id
 
 -- Also works (SQL window functions)
 select lag(revenue, 1) over (order by date) as prev_revenue

@@ -83,13 +83,14 @@ spine by rollup(year(date), month(date)) (
 
 **Current behavior**: Spine attempts to handle ROLLUP/CUBE by including NULL in spines and filtering invalid patterns, but this is not fully tested with all edge cases.
 
-**Workaround**: Use regular `group by` (not `spine by`) for queries using GROUPING SETS:
+**Workaround**: `rollup(...)` and `cube(...)` are not grouping keys of a
+`group by` step (`ERR-NOT-IMPLEMENTED`). Write the query SELECT-first, where
+SQL's own `GROUP BY` is read:
 
 ```asql
+select year(date) as year, month(date) as month, sum(amount) as revenue
 from sales
-group by rollup(year(date), month(date)) (
-  sum(amount) as revenue
-)
+group by rollup (year(date), month(date))
 ```
 
 ---

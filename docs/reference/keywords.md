@@ -274,7 +274,6 @@ The result includes a `_level` column indicating the depth from the starting row
 Set compiler options (not CTE variables):
 
 ```asql
-SET dialect = 'postgres';
 SET week_start = 'sunday';
 
 from orders

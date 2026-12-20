@@ -120,15 +120,16 @@ class TestInlineSetStatements:
 
         assert asql.settings.get("extend_dialect") == "snowflake"
 
-    def test_inline_set_dialect_alias(self):
-        """Test SET dialect = '...' is aliased to extend_dialect."""
+    def test_inline_set_dialect_is_refused(self):
+        """`SET dialect` was read as `extend_dialect` and left the target as
+        it was; the reference describes it as setting the target."""
+        from asql.errors import ASQLCompilationError
+
         asql = ASQL()
-
         query = "SET dialect = 'bigquery'; from orders"
-        sqlglot.transpile(query, read=asql, write="postgres")
-
-        # "dialect" is aliased to "extend_dialect"
-        assert asql.settings.get("extend_dialect") == "bigquery"
+        with pytest.raises(ASQLCompilationError, match="ERR-NOT-IMPLEMENTED"):
+            sqlglot.transpile(query, read=asql, write="postgres")
+        assert asql.settings.get("extend_dialect") != "bigquery"
 
     def test_inline_set_multiple(self):
         """Test multiple SET statements."""
