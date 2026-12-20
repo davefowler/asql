@@ -32,7 +32,7 @@ Sum numeric values.
 
 ```asql
 sum(amount)                 -- Sum of amount
-sum_amount                  -- Shorthand (same as above)
+sum_amount                  -- Shorthand, in a group by (same as above)
 total(amount)               -- Alias for sum
 total amount                -- Natural language style
 ```
@@ -44,7 +44,7 @@ Calculate average.
 ```asql
 avg(price)                  -- Average price
 average(price)              -- Alias
-avg_price                   -- Shorthand
+avg_price                   -- Shorthand, in a group by
 average of price            -- Natural language
 ```
 
@@ -55,7 +55,7 @@ Find minimum value.
 ```asql
 min(date)                   -- Earliest date
 minimum(amount)             -- Smallest amount
-min_created_at              -- Shorthand
+min_created_at              -- Shorthand, in a group by
 ```
 
 ### max / maximum
@@ -65,7 +65,7 @@ Find maximum value.
 ```asql
 max(amount)                 -- Largest amount
 maximum(amount)             -- Alias
-max_created_at              -- Shorthand
+max_created_at              -- Shorthand, in a group by
 ```
 
 ---

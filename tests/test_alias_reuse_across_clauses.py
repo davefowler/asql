@@ -310,10 +310,27 @@ class TestAutoNamedColumnInALaterStage:
 
     def test_shorthand_over_an_auto_named_column_still_expands(self) -> None:
         sql = compile_(
-            "from orders group by region (sum(amount), #) select max_sum_amount, num",
+            "from orders group by region (sum(amount), #) "
+            "group by num (max_sum_amount)",
             write="duckdb",
         )
         assert "MAX(sum_amount) AS max_sum_amount" in sql
+
+    def test_shorthand_over_an_auto_named_column_with_no_group(self) -> None:
+        """The stage read names its columns, and `max_sum_amount` is none of
+        them: outside a group that is said, with the call to write."""
+        with pytest.raises(ASQLCompilationError) as raised:
+            compile_(
+                "from orders group by region (sum(amount) as sum_amount, # as num) "
+                "select max_sum_amount, num"
+            )
+        diagnostic = raised.value.diagnostic
+        assert diagnostic is not None
+        assert diagnostic.code == "ERR-SHORTHAND-OUTSIDE-GROUP"
+        assert (
+            diagnostic.fix is not None
+            and "`max(sum_amount) as max_sum_amount`" in diagnostic.fix
+        )
 
     def test_subquery_source(self) -> None:
         sql = compile_(
