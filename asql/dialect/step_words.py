@@ -12,6 +12,11 @@ that can be written there.
 
 The step words are the registry's (`parser.STEPS`): a plugin's steps are
 offered like the standard library's.
+
+Another language's word for a step (`filter` for `where`) is found the same
+way, and by the same rule. It is near no step word, so the steps say which
+words they are meant by (`StepDef.foreign`); such a word may be a keyword of
+SQL (`filter`, `distinct`) that was read as a name, or as a step of its own.
 """
 
 from __future__ import annotations
@@ -57,9 +62,11 @@ def nearest_step(
     word = token.text.lower()
     if word in words:
         return None
-    if index + 1 < len(tokens):
+    following = tokens[index + 1].text.lower() if index + 1 < len(tokens) else ""
+    # (`x group by`: the step after the word, spelt as it is.)
+    if following and following not in words:
         # `gruop by`: both words against the steps of two.
-        pair = f"{word} {tokens[index + 1].text.lower()}"
+        pair = f"{word} {following}"
         found = difflib.get_close_matches(
             pair, [each for each in words if " " in each], 1, 0.8
         )
@@ -94,6 +101,135 @@ def unknown_step(
     return t.cast(
         ASQLSyntaxError,
         parser.coded_error(dx.UNKNOWN_STEP, token=wrong, word=written, step=step),
+    )
+
+
+def _written(parser: ASQLParser, index: int) -> str:
+    """The token at `index` as the query has it: a quoted `filter` with its
+    quotes, `sort by` (one token) with the spaces between its words."""
+    token = parser._tokens[index]
+    return parser.sql[token.start : token.end + 1]
+
+
+# After another language's step word, what no operand of a step starts
+# with: there the word is a name (`users head, orders`, `head + 1`).
+_AFTER_A_NAME = frozenset(
+    {
+        TokenType.COMMA,
+        TokenType.DOT,
+        TokenType.PLUS,
+        TokenType.STAR,
+        TokenType.SLASH,
+        TokenType.EQ,
+        TokenType.NEQ,
+        TokenType.LT,
+        TokenType.LTE,
+        TokenType.GT,
+        TokenType.GTE,
+        TokenType.DPIPE,
+        TokenType.AND,
+        TokenType.OR,
+    }
+)
+# After a word, what says it is an operand and no step: those, the words
+# between two operands, and a sort direction. (A star only before what it
+# multiplies: `selct *` is every column. `not` only before one of the words:
+# `wher not a` is a condition.)
+_BETWEEN_OPERANDS = frozenset(
+    {TokenType.IN, TokenType.LIKE, TokenType.ILIKE, TokenType.BETWEEN}
+)
+_AFTER_AN_OPERAND = (
+    (_AFTER_A_NAME - {TokenType.STAR})
+    | _BETWEEN_OPERANDS
+    | {TokenType.IS, TokenType.ASC, TokenType.DESC}
+)
+_MULTIPLIED = frozenset(
+    {TokenType.VAR, TokenType.NUMBER, TokenType.L_PAREN, TokenType.IDENTIFIER}
+)
+
+
+def _is_operand(parser: ASQLParser, index: int) -> bool:
+    """Whether what follows the word at token `index` makes it one side of
+    an operator: `orders > 5`, `extent * 2`."""
+    tokens = parser._tokens
+    if index + 1 >= len(tokens):
+        return False
+    following = tokens[index + 1].token_type
+    if following == TokenType.NOT:
+        return (
+            index + 2 < len(tokens)
+            and tokens[index + 2].token_type in _BETWEEN_OPERANDS
+        )
+    if following != TokenType.STAR:
+        return following in _AFTER_AN_OPERAND
+    return (
+        index + 2 < len(tokens)
+        and tokens[index + 2].token_type in _MULTIPLIED
+        and not _starts_step(parser, index + 2)
+    )
+
+
+def _starts_step(parser: ASQLParser, index: int) -> bool:
+    """Whether the token at `index` is a step's keyword."""
+    token = parser._tokens[index]
+    return (
+        token.token_type in parser.TOKEN_STEPS
+        or token.text.upper() in parser.WORD_STEPS
+    )
+
+
+def _foreign_step(
+    parser: ASQLParser, index: int, stopped: int
+) -> ASQLSyntaxError | None:
+    """ERR-FOREIGN-STEP for the word at token `index`, when it is another
+    language's word for a step and stands where that step can: not where
+    a step, a comma or an operator follows it, which is where it is a
+    name, and only where the step written there is read."""
+    tokens = parser._tokens
+    # (`sort\n by`: one token, reported on one line.)
+    word = " ".join(_written(parser, index).split())
+    # A quoted `filter` is a name. `sort by` is one token to SQL.
+    first, *rest = word.lower().split() or [""]
+    found = parser.REGISTRY.foreign_step_words().get(first)
+    if found is None:
+        return None
+    step, foreign = found
+    write = foreign.write or step.keyword.lower()
+    count = 1
+    if rest and rest != write.split()[1:]:
+        return None
+    if (
+        not rest
+        and " " in write
+        and index + 1 < len(tokens)
+        and _written(parser, index + 1).lower() == write.split()[-1] != first
+    ):
+        # `sort by name`, where the two are two tokens: the `by` is the
+        # step's own too.
+        count = 2
+        word = f"{word} {_written(parser, index + 1)}"
+    after = index + count
+    if after < len(tokens) and (
+        tokens[after].token_type in _AFTER_A_NAME or _starts_step(parser, after)
+    ):
+        return None
+    read = _reads_on(parser, index, count, write, stopped, placed=True)
+    if read == _NOT_READ:
+        return None
+    replaced = f"Write `{write}` in place of `{word}`."
+    # The step's keyword in the word's place is the fix where that is a
+    # query (`summarize by k (...)`), whatever the step says of the word
+    # for where it is not.
+    fix = replaced if read == _PARSES and not foreign.write else foreign.fix
+    return t.cast(
+        ASQLSyntaxError,
+        parser.coded_error(
+            dx.FOREIGN_STEP,
+            token=tokens[index],
+            word=word,
+            step=write,
+            fix=fix or replaced,
+        ),
     )
 
 
@@ -149,12 +285,21 @@ def _offset(parser: ASQLParser, sql: str, error: Exception) -> int | None:
     return None
 
 
-# What writing the step in place of a word comes to.
-_NOT_READ, _PARSES = 0, 2
+# What writing the step in place of a word comes to: the step is not read;
+# it is, and does not take what follows it (`stash` for `status` in
+# `status = 1`, `rename` for a last `name`): the syntax is refused at the
+# step or at the token after it; it is, and takes what follows; the query
+# parses.
+_NOT_READ, _NOT_TAKEN, _READS, _PARSES = 0, 1, 2, 3
 
 
 def _reads_on(
-    parser: ASQLParser, index: int, count: int, step: str, stopped: int
+    parser: ASQLParser,
+    index: int,
+    count: int,
+    step: str,
+    stopped: int,
+    placed: bool = False,
 ) -> int:
     """With `step` in place of the `count` words from token `index`, whether
     the parser, which had stopped at token `stopped`, reads the step. The
@@ -162,7 +307,13 @@ def _reads_on(
     stops further on, or the step itself says what is wrong where it stands
     (`where` after a bare `group by`). In a slot for a name (`name as
     select age`) the word is not read as a step, wherever the error then
-    falls."""
+    falls.
+
+    `placed`: the word is the step's without a doubt (another language's
+    word for it), so the step read where the word stands, and refusing
+    something of its own, is enough, wherever it refuses it: `summarize
+    count(*)` is no `group by count(*)` either, and what to write is the
+    fix's to say."""
     tokens = parser._tokens
     sql = parser.sql
     start, end = tokens[index].start, tokens[index + count - 1].end + 1
@@ -180,25 +331,60 @@ def _reads_on(
         again.parse(dialect.tokenize(corrected), corrected)
     except (ParseError, ASQLError) as error:
         offset = _offset(again, corrected, error)
-        # `from` starts the query and is no step of the pipeline.
-        if step != _FROM and start + len(step) - 1 not in read:
+        # `from` starts the query and is no step of the pipeline. (Of
+        # `select distinct` the step's word is the first.)
+        if step != _FROM and not any(start <= at < start + len(step) for at in read):
             return _NOT_READ
         if offset is None:
             return _NOT_READ
-        if offset == start:
-            return int(getattr(error, "code", None) not in _UNPLACED)
-        reached = max(tokens[stopped].start, end - 1) + len(step) - (end - start)
-        return int(offset > reached)
+        coded = getattr(error, "code", None) not in _UNPLACED
+        moved = len(step) - (end - start)
+        reached = max(tokens[stopped].start, end - 1) + moved
+        if not (coded if offset == start else offset > reached or (placed and coded)):
+            return _NOT_READ
+        if not isinstance(error, ParseError):
+            return _READS  # read whole: it is the meaning that is refused
+        after = index + count
+        at_next = after < len(tokens) and offset == tokens[after].start + moved
+        return _NOT_TAKEN if offset == start or at_next else _READS
     # Parsed whole: the word was what was wrong. (`pivot`, `unpivot` and
     # `explode` after a table are read with the table, not as a step of
     # the pipeline, so they are in no record.)
     return _PARSES
 
 
+def _misspelt(
+    parser: ASQLParser, index: int, among: list[str] | None, stopped: int
+) -> tuple[int, ASQLSyntaxError] | None:
+    """ERR-UNKNOWN-STEP for the word at token `index`, when it is a letter
+    or two from a step that is read there, with what writing the step
+    comes to."""
+    step = nearest_step(parser, index, among)
+    if step is None:
+        return None
+    read = {
+        count: _reads_on(parser, index, count, step, stopped)
+        for count in _counts(parser, index, step)
+    }
+    # The words that make a query of it; else the first that are read.
+    best = max(read, key=lambda count: (read[count] == _PARSES, read[count] > 0))
+    if read[best] == _NOT_READ:
+        return None
+    return read[best], unknown_step(parser, index, step, best)
+
+
 def misspelt_step(parser: ASQLParser, error: ParseError) -> ASQLSyntaxError | None:
-    """`error` as the error of a misspelt step word, when it is one: the
-    word the parser stopped at, the word before it that was read as a name,
-    or the word the statement starts with in place of `from`."""
+    """`error` as the error of a misspelt step word, or of another
+    language's word for a step, when it is one: the word before the one
+    the parser stopped at, which was read as a name, then the word it
+    stopped at, then the word the statement starts with in place of
+    `from`. The first of them that is one is the error.
+
+    Another language's word may be a name, and the word after it the
+    misspelt step (`users top wher a > 1`): it is, where that word's step
+    takes what follows it. Where it does not (`filter status = 1`, and
+    `stash` for `status`), or an operator follows the word (`filter orders
+    > 5`), the word after is the operand it looks like."""
     if getattr(error, "code", None) not in _UNPLACED:
         return None
     stopped = _position(parser, error)
@@ -208,20 +394,22 @@ def misspelt_step(parser: ASQLParser, error: ParseError) -> ASQLSyntaxError | No
     start = stopped
     while start > 0 and tokens[start - 1].token_type != TokenType.SEMICOLON:
         start -= 1
-    candidates: list[tuple[int, list[str] | None]] = [(stopped, None)]
-    if stopped - 1 > start:
-        candidates.insert(0, (stopped - 1, None))
-    if start < stopped:
-        candidates.append((start, [_FROM]))
-    for index, among in candidates:
-        step = nearest_step(parser, index, among)
-        if step is None:
+    for index in (stopped - 1, stopped):
+        # The word after `from` is the table, whatever it is called.
+        if index <= start or tokens[index - 1].token_type == TokenType.FROM:
             continue
-        read = {
-            count: _reads_on(parser, index, count, step, stopped)
-            for count in _counts(parser, index, step)
-        }
-        best = max(read, key=lambda count: read[count])
-        if read[best] != _NOT_READ:
-            return unknown_step(parser, index, step, best)
+        if foreign := _foreign_step(parser, index, stopped):
+            # `filter orders > 5`: before an operator, the word after is
+            # an operand, however near a step word it is.
+            operand = index == stopped or _is_operand(parser, stopped)
+            after = None if operand else _misspelt(parser, stopped, None, stopped)
+            # (`distinct` is a step of ASQL too: what follows it is none
+            # of its own.)
+            if after and (after[0] != _NOT_TAKEN or _starts_step(parser, index)):
+                return after[1]
+            return foreign
+        if misspelt := _misspelt(parser, index, None, stopped):
+            return misspelt[1]
+    if start < stopped and (misspelt := _misspelt(parser, start, [_FROM], stopped)):
+        return misspelt[1]
     return None

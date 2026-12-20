@@ -14,6 +14,7 @@ import re
 import typing as t
 from pathlib import Path
 
+import pytest
 from sqlglot import exp
 
 import asql
@@ -31,6 +32,9 @@ USES = {
     "newest": "from orders newest 3 by created_at",
     "only": "from orders only amount > 1",
 }
+# For a step the page gives another language's words: one of them in a
+# query, and the fix it is refused with.
+FOREIGN = {"tail": ("from orders last 5", "Write `tail` in place of `last`.")}
 
 
 def test_the_examples_of_the_plugin_guide_run() -> None:
@@ -38,6 +42,7 @@ def test_the_examples_of_the_plugin_guide_run() -> None:
     assert len(blocks) > 20
     names: dict[str, t.Any] = {"asql": asql, "exp": exp, "query": "from orders"}
     used: set[str] = set()
+    foreign: set[str] = set()
     for block in blocks:
         declared = {word.lower() for word in re.findall(r'step\(\s*"(\w+)"', block)}
         if re.search(r"^@?mine\.\w+", block, re.M):
@@ -47,4 +52,13 @@ def test_the_examples_of_the_plugin_guide_run() -> None:
             assert keyword in USES, f"no query in USES for `{keyword}`"
             check_plugin(names["mine"], [USES[keyword]])
             used.add(keyword)
+            if keyword in FOREIGN and "foreign=" in block:
+                query, fix = FOREIGN[keyword]
+                with pytest.raises(asql.errors.ASQLError) as refused:
+                    asql.compile(query, plugins=[names["mine"]])
+                assert refused.value.code == "ERR-FOREIGN-STEP"
+                assert refused.value.diagnostic is not None
+                assert refused.value.diagnostic.fix == fix
+                foreign.add(keyword)
     assert used == set(USES)
+    assert foreign == set(FOREIGN)

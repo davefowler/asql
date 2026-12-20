@@ -8,6 +8,7 @@ from asql.core.context import Context
 from asql.core.diagnostics import Diagnostic, DiagnosticDef, Span
 from asql.core.hooks import (
     REMOVE,
+    Foreign,
     FunctionDef,
     OperatorDef,
     PassDef,
@@ -25,6 +26,7 @@ __all__ = [
     "Context",
     "Diagnostic",
     "DiagnosticDef",
+    "Foreign",
     "FunctionDef",
     "Operands",
     "OperatorDef",

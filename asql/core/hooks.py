@@ -226,6 +226,32 @@ STEP_SLOTS: t.Final = (*SLOTS, NAME_SLOT)
 
 
 @dataclass(frozen=True)
+class Foreign:
+    """Another language's word for a step: `filter` for `where`.
+
+    Written where the step can stand, the word is refused with the step
+    named (`ERR-FOREIGN-STEP`); anywhere else it is the name it always was.
+    `write` is what is offered for it when that is more than the step's
+    keyword (`select distinct` for `distinct`), and `fix` the whole fix
+    where writing the keyword in the word's place is not a query (the
+    block of a `group by` for `summarize count(*)`). A step may give its
+    own keyword: ASQL's `distinct` takes no columns, another language's
+    does.
+    """
+
+    word: str
+    write: str | None = None
+    fix: str | None = None
+
+    def __post_init__(self) -> None:
+        if len(self.word.split()) != 1 or self.word != self.word.lower():
+            raise ValueError(
+                f"another language's word for a step is one word, in lower "
+                f"case, not {self.word!r}"
+            )
+
+
+@dataclass(frozen=True)
 class StepDef:
     """A pipeline step: `keyword ...` after a source.
 
@@ -305,6 +331,9 @@ class StepDef:
       return other steps instead (`stage.step(keyword, operands)`, a list
       of them), and an empty list for a node that needs no step. Among the
       steps of a slot, the first that returns something is the step.
+
+    `foreign`: the words other languages write for the step (`Foreign`),
+    for the error of one written in its place. They stay names.
     """
 
     keyword: str
@@ -385,6 +414,7 @@ class StepDef:
     print: t.Callable[[t.Any, t.Any], str | t.Sequence[str]] | None = None
     json: str | None = None
     shape: Shape | None = None
+    foreign: tuple[Foreign, ...] = ()
 
     def read(self, parser: t.Any) -> t.Any:
         """The operands of the step the parser stands in, after its keyword."""

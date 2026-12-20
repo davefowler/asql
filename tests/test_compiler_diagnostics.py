@@ -315,6 +315,10 @@ def _fields(template: str) -> set[str]:
 # `from`. What lets the rows be read in their order again depends on why
 # they cannot be. A join with no relationship: the example condition and
 # whether `infer_join_keys` would help depend on why the convention gave none.
+# (ERR-FOREIGN-STEP: the fix is `{step}` in place of `{word}` where that is
+# a query, and what the step registered for the word where it is not, e.g.
+# the block of a `group by` for `summarize count(*)`. One sentence or the
+# other, so the whole fix is a field.)
 # A spelling that is not implemented has its own replacement; a comparison
 # chain is two conditions or a value in parentheses, by what was chained.
 _FIX_HAS_ITS_OWN_FIELDS = {
@@ -326,6 +330,7 @@ _FIX_HAS_ITS_OWN_FIELDS = {
     "ERR-AGGREGATE-IN-GROUP-BY",
     "ERR-FANOUT-UNPROTECTED",
     "ERR-CLOSED-STAGE-REFERENCE",
+    "ERR-FOREIGN-STEP",
     "ERR-NO-ASQL-SPELLING",
     "ERR-SQL-ALL-SHORTHAND",
     "ERR-SQL-DISTINCT-ON",

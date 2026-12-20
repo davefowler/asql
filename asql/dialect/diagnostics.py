@@ -183,6 +183,29 @@ UNKNOWN_STEP = skeleton.diagnostic(
     ),
 )
 
+FOREIGN_STEP = skeleton.diagnostic(
+    "ERR-FOREIGN-STEP",
+    title="Another language's word for a pipeline step",
+    message="`{word}` is another language's word for this step; ASQL's is `{step}`",
+    # `{step}` in place of `{word}`, or what the step says of the word
+    # (`Foreign.fix`) where that is not the whole of it.
+    fix="{fix}",
+    doc=(
+        "The word is how PRQL, dplyr, pandas, polars or a SQL dialect starts "
+        "the step, and ASQL has one word for each step: `where` for "
+        "`filter`; `extend` for `derive`, `mutate` and `with_columns`; "
+        "`limit` for `take`, `head` and `top`; `order by` for `sort` and "
+        "`arrange`; `group by keys ( aggregates )` for `aggregate`, "
+        "`summarize` and `summarise`; `select distinct` or `deduplicate by` "
+        "for a `distinct` with columns. The words are not reserved: a table "
+        "or a column called `filter` or `top` is read as that name. The "
+        "error is given where the word stands in a step's place, which is "
+        "where the query with ASQL's step written there reads on, and "
+        "never for the table after `from`. A plugin's steps name such "
+        "words of their own, and a word a plugin names is its step's."
+    ),
+)
+
 TRAILING_COMMA = skeleton.diagnostic(
     "ERR-TRAILING-COMMA",
     title="A list ends with a comma",
