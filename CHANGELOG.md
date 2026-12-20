@@ -57,6 +57,7 @@ Queries that compiled and are now refused:
 - **Breaking:** `pivot` on PostgreSQL, MySQL and SQLite is `ERR-TARGET-NO-PIVOT`, and `unpivot` there `ERR-TARGET-UNSUPPORTED`. Both compiled to `SELECT * FROM t`, the pivot dropped without an error
 - **Breaking:** `try_cast` on PostgreSQL, MySQL and SQLite is `ERR-TARGET-NO-TRY-CAST`. It compiled to a plain `CAST`, which fails on the value `try_cast` is there for
 - **Breaking:** `having` with no `group by` on the query it filters is `ERR-HAVING-WITHOUT-GROUP`
+- **Breaking:** SQL read into ASQL (`write="asql"`) from PostgreSQL, SQLite, SQL Server, Trino or another database that truncates a division of two integers is refused (`ERR-NO-ASQL-SPELLING`) for an `a / b` whose operands do not say whether it is whole or fractional: ASQL's `/` never truncates, and the SQL was printed with it. Where an operand is a fraction whatever the columns hold (a decimal literal, a cast to a floating-point or decimal type, arithmetic on one: `a * 1.0 / b`, `a / (b + 0.5)`) it is `/`; between two integer casts or literals it is `div`. Each link of a chain is decided on its own (`a / 2 / 2.0` is refused: `a / 2` truncates). From Trino only a floating-point operand makes it `/`: a decimal there divides to the scale of its operands
 - **Breaking:** SQL read into ASQL (`write="asql"`) is refused where no ASQL spelling means the same (`ERR-NO-ASQL-SPELLING`): a date difference whose count the source dialect does not decide, for one. It was printed as a call that meant something else when compiled
 
 SQL and ASQL that are written differently (the same rows):
@@ -272,6 +273,9 @@ SQL and ASQL that are written differently (the same rows):
 - The auto-alias template variables `{order_by}` and `{partition_by}`: no function node carries an `over` or a `within_group`, so they were always empty; a template that names them still renders them empty
 
 ### Fixed
+
+- ASQL printed from SQL or from the visual JSON is parenthesised by the precedence the parser reads with, for every operator: `(a ?? b) + 1`, `not (a = b)`, `(a || b) contains c`, `-(a + b)` and `(a = b) is null` came back as another expression or did not parse. One rule (`asql/dialect/precedence.py`) replaces the one for `??` and the one for the operand of `::`
+- `count(*) over (...)`, `count(*) * 2` and `count(*) contains x` read from SQL are printed with `count(*)`; `# over (...)` did not parse and `# * 2` was another count
 - `when`: `and` binds tighter than `or` across the whole of a condition. `when a > 1 and b = 2 or c then …` and `when a > 1 or b = 0 then x, a = 0 or c then y` were refused with "Required keyword: 'this' missing for Or"; a condition after a bare column or a call (`when flag or n = 40 then …`) the same
 - **Breaking:** `when then 1` (no condition) is `ERR-MISSING-EXPRESSION`; it compiled to `CASE WHEN  THEN 1 END`
 - **Breaking:** `when`: a number or a string joined by `and`, `or` or `not` is refused with the new `ERR-WHEN-BARE-VALUE`, whose fix is the condition with each of them compared. `when n = 1 or 2 then …` compiled to `n = 1 OR 2`, true for every row, and `when status is 'a' then 1, 'b' and 'c' then 2` to `WHEN 'b' AND 'c'`; write `n = 1 or n = 2`, or `in (2, 3)`. A column there is still the boolean it holds (`not is_won and is_closed then …`)

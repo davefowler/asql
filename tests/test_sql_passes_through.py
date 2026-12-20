@@ -224,6 +224,11 @@ def comes_back_otherwise() -> dict[tuple[str, str], str]:
 # something else of it: (function, dialect) → (the outcome now, why). An
 # outcome of None is a round trip that now gives sqlglot's tree.
 CHANGED_HERE: dict[tuple[str, str], tuple[str | None, str]] = {
+    ("IsAscii", "sqlite"): (
+        "SELECT (NOT a GLOB CAST(3052136531624942890 AS TEXT)) AS x FROM t",
+        "the same query without the parentheses the printer put around the "
+        "number in `x'...'::TEXT`; SQLite's hex literal is still read as a number",
+    ),
     ("ConvertTimezone", "sqlite"): (
         "ERR-TARGET-NO-TIME-ZONES",
         "sqlglot writes AT TIME ZONE for SQLite, which does not parse it",
