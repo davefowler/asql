@@ -200,8 +200,9 @@ FOREIGN_STEP = skeleton.diagnostic(
         "for a `distinct` with columns. The words are not reserved: a table "
         "or a column called `filter` or `top` is read as that name. The "
         "error is given where the word stands in a step's place, which is "
-        "where the query with ASQL's step written there reads on. A "
-        "plugin's steps name such words of their own."
+        "where the query with ASQL's step written there reads on, and "
+        "never for the table after `from`. A plugin's steps name such "
+        "words of their own, and a word a plugin names is its step's."
     ),
 )
 

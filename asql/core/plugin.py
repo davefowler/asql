@@ -488,10 +488,13 @@ class Plugin:
         def top(lowering, query, operands): ...
 
         `foreign` names the words other languages write for the step
-        (`foreign=("head", "take")`): one of them written where the step
+        (`foreign=("last", "bottom")`): one of them written where the step
         can stand is refused with the step named, and is a name anywhere
         else. `asql.Foreign(word, write=..., fix=...)` for a word whose fix
-        is more than the keyword in its place.
+        is more than the keyword in its place. A word the standard library
+        gives to one of its steps (`head`, to `limit`) becomes this step's;
+        one another plugin claims, or that is a step, is refused when the
+        plugins are loaded.
 
         `p` is the parser: sqlglot's methods (underscored), and ASQL's own
         without an underscore (`expect`, `step_end`,
@@ -514,6 +517,8 @@ class Plugin:
                 "writes=() for a step that writes none, or that stages the "
                 "query itself"
             )
+        if isinstance(foreign, str):
+            foreign = foreign.split()  # its words, not its letters
         described = Shape(shape) if shape is not None else None
         if json is None and (
             described is not None or print is not None or parse is None
@@ -1152,20 +1157,45 @@ class Registry:
 
     def foreign_step_words(self) -> t.Mapping[str, tuple[StepDef, Foreign]]:
         """Another language's word for a step → the step, and what the step
-        says of the word."""
+        says of the word.
+
+        A word has one meaning. What a plugin registers comes after the
+        standard library and says what the word means with it loaded: its
+        step called `top` is a step, and its `foreign=("head",)` takes
+        `head` from `limit`. Two plugins that claim one word, one that
+        claims it for two steps, and a word that is the keyword of another
+        step are refused.
+        """
 
         def build() -> dict[str, tuple[StepDef, Foreign]]:
+            def owner(step: StepDef) -> Hook:
+                return self._hooks[id(step)]
+
             table: dict[str, tuple[StepDef, Foreign]] = {}
             for step in self.steps.values():
                 for foreign in step.foreign:
-                    holder = table.get(foreign.word)
-                    if holder is not None and holder[0].keyword != step.keyword:
+                    word = foreign.word
+                    keyword = self.steps.get(word.upper())
+                    if keyword is not None and keyword is not step:
+                        if owner(step).own and not owner(keyword).own:
+                            continue  # the plugin's step is what the word is
                         raise ValueError(
-                            f"`{foreign.word}` is given as another language's "
-                            f"word for two steps, `{holder[0].keyword.lower()}` "
-                            f"and `{step.keyword.lower()}`"
+                            f"`{word}` is a step, and cannot be another "
+                            f"language's word for `{step.keyword.lower()}` "
+                            f"({owner(step).plugin!r})"
                         )
-                    table[foreign.word] = (step, foreign)
+                    holder = table.get(word)
+                    if holder is None or (owner(holder[0]).own and not owner(step).own):
+                        table[word] = (step, foreign)
+                    elif owner(step).own and not owner(holder[0]).own:
+                        continue
+                    elif holder[0] is not step:
+                        raise ValueError(
+                            f"`{word}` is given as another language's word "
+                            f"for two steps: `{holder[0].keyword.lower()}` "
+                            f"({owner(holder[0]).plugin!r}) and "
+                            f"`{step.keyword.lower()}` ({owner(step).plugin!r})"
+                        )
             return table
 
         return self._table("foreign_step_words", build)

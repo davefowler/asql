@@ -387,7 +387,7 @@ _FOREIGN: dict[str, tuple[str | Foreign, ...]] = {
         for word in ("aggregate", "summarize", "summarise")
     ),
     # ASQL's `distinct` is of whole rows; another language's takes columns.
-    "SELECT": (
+    "DISTINCT": (
         Foreign(
             "distinct",
             write="select distinct",

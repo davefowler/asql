@@ -233,8 +233,10 @@ class Foreign:
     named (`ERR-FOREIGN-STEP`); anywhere else it is the name it always was.
     `write` is what is offered for it when that is more than the step's
     keyword (`select distinct` for `distinct`), and `fix` the whole fix
-    when it is more than writing that in the word's place (the block of a
-    `group by` for `summarize`).
+    where writing the keyword in the word's place is not a query (the
+    block of a `group by` for `summarize count(*)`). A step may give its
+    own keyword: ASQL's `distinct` takes no columns, another language's
+    does.
     """
 
     word: str
@@ -244,7 +246,7 @@ class Foreign:
     def __post_init__(self) -> None:
         if len(self.word.split()) != 1 or self.word != self.word.lower():
             raise ValueError(
-                f"another language's word for a step is one word in lower "
+                f"another language's word for a step is one word, in lower "
                 f"case, not {self.word!r}"
             )
 

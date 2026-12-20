@@ -111,11 +111,13 @@ def _written(parser: ASQLParser, index: int) -> str:
 
 def _foreign_step(
     parser: ASQLParser, index: int, stopped: int
-) -> ASQLSyntaxError | None:
+) -> tuple[int, ASQLSyntaxError] | None:
     """ERR-FOREIGN-STEP for the word at token `index`, when it is another
-    language's word for a step and stands where that step can."""
+    language's word for a step and stands where that step can, with what
+    writing the step there comes to (`_reads_on`)."""
     tokens = parser._tokens
-    word = _written(parser, index)
+    # (`sort\n by`: one token, reported on one line.)
+    word = " ".join(_written(parser, index).split())
     # A quoted `filter` is a name. `sort by` is one token to SQL.
     first, *rest = word.lower().split() or [""]
     found = parser.REGISTRY.foreign_step_words().get(first)
@@ -136,18 +138,25 @@ def _foreign_step(
         # step's own too.
         count = 2
         word = f"{word} {_written(parser, index + 1)}"
-    if _reads_on(parser, index, count, write, stopped, placed=True) == _NOT_READ:
+    read = _reads_on(parser, index, count, write, stopped, placed=True)
+    if read == _NOT_READ:
         return None
-    return t.cast(
+    replaced = f"Write `{write}` in place of `{word}`."
+    # The step's keyword in the word's place is the fix where that is a
+    # query (`summarize by k (...)`), whatever the step says of the word
+    # for where it is not.
+    fix = replaced if read == _PARSES and not foreign.write else foreign.fix
+    error = t.cast(
         ASQLSyntaxError,
         parser.coded_error(
             dx.FOREIGN_STEP,
             token=tokens[index],
             word=word,
             step=write,
-            fix=foreign.fix or f"Write `{write}` in place of `{word}`.",
+            fix=fix or replaced,
         ),
     )
+    return read, error
 
 
 def misspelt_from(parser: ASQLParser, index: int) -> ASQLSyntaxError | None:
@@ -202,8 +211,11 @@ def _offset(parser: ASQLParser, sql: str, error: Exception) -> int | None:
     return None
 
 
-# What writing the step in place of a word comes to.
-_NOT_READ, _PARSES = 0, 2
+# What writing the step in place of a word comes to, the surer the later:
+# the step is not read; it is, and the parser stops further on; the step
+# is read and says itself that it cannot stand there (`where` after a bare
+# `group by`); the query parses.
+_NOT_READ, _READS_ON, _REFUSED_THERE, _PARSES = 0, 1, 2, 3
 
 
 def _reads_on(
@@ -223,9 +235,10 @@ def _reads_on(
     falls.
 
     `placed`: the word is the step's without a doubt (another language's
-    word for it), so the step read where the word stands is enough,
-    whatever it then refuses and where: `summarize count(*)` is no `group
-    by count(*)` either, and what to write is the fix's to say."""
+    word for it), so the step read where the word stands, and refusing
+    something of its own, is enough, wherever it refuses it: `summarize
+    count(*)` is no `group by count(*)` either, and what to write is the
+    fix's to say."""
     tokens = parser._tokens
     sql = parser.sql
     start, end = tokens[index].start, tokens[index + count - 1].end + 1
@@ -251,11 +264,9 @@ def _reads_on(
             return _NOT_READ
         coded = getattr(error, "code", None) not in _UNPLACED
         if offset == start:
-            return int(coded)
-        if placed and coded:
-            return 1
+            return _REFUSED_THERE if coded else _NOT_READ
         reached = max(tokens[stopped].start, end - 1) + len(step) - (end - start)
-        return int(offset > reached)
+        return _READS_ON if offset > reached or (placed and coded) else _NOT_READ
     # Parsed whole: the word was what was wrong. (`pivot`, `unpivot` and
     # `explode` after a table are read with the table, not as a step of
     # the pipeline, so they are in no record.)
@@ -281,9 +292,13 @@ def misspelt_step(parser: ASQLParser, error: ParseError) -> ASQLSyntaxError | No
         candidates.insert(0, (stopped - 1, None))
     if start < stopped:
         candidates.append((start, [_FROM]))
+    found: list[tuple[int, ASQLSyntaxError]] = []
     for index, among in candidates:
+        # The word after `from` is the table, whatever it is called.
+        if among is None and tokens[index - 1].token_type == TokenType.FROM:
+            continue
         if among is None and (foreign := _foreign_step(parser, index, stopped)):
-            return foreign
+            found.append(foreign)
         step = nearest_step(parser, index, among)
         if step is None:
             continue
@@ -292,6 +307,13 @@ def misspelt_step(parser: ASQLParser, error: ParseError) -> ASQLSyntaxError | No
             for count in _counts(parser, index, step)
         }
         best = max(read, key=lambda count: read[count])
-        if read[best] != _NOT_READ:
+        if read[best] == _PARSES:
+            # A query with the step spelt right: whatever stands before
+            # it (`users top wher ...`) is the name it was read as.
             return unknown_step(parser, index, step, best)
-    return None
+        if read[best] != _NOT_READ:
+            found.append((read[best], unknown_step(parser, index, step, best)))
+    # Of the rest, the surest; of two alike, the first. (`group by d top
+    # wher x`: `where` says itself that it cannot follow, which a step
+    # does only where it is read as one; `limit wher` just stops later.)
+    return max(found, key=lambda each: each[0])[1] if found else None

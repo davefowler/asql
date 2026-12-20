@@ -120,6 +120,9 @@ GROUP_KEY_NOT_SELECTED = plugin.diagnostic(
         "is of. That is now and then what is wanted (the counts alone, to "
         "average them in the next step), so the query compiles as written. "
         "A key counts as returned when the `select` has it under any name, "
-        "reads it in an expression, or has `*`."
+        "reads it in an expression, or has `*`. Nothing is said of rows the "
+        "query does not return: counts a later step folds again, and a "
+        "grouped query inside `in (...)`, `exists (...)` or a scalar "
+        "subquery."
     ),
 )

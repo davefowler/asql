@@ -47,12 +47,18 @@ def test_a_key_the_select_leaves_out_is_warned_about() -> None:
         ("from o group by u.country select count(*) as n", "`u.country`"),
         # Another column of that name is not the key.
         ("from o group by upper(country) select lower(country), # as n", "`upper("),
-        # Each stage is looked at.
+        # The rows reach the result through steps that keep them rows.
         (
-            "from users group by country select count(*) as n "
-            "group by n (count(*) as countries)",
+            "from users group by country select count(*) as n where n > 1 order by -n",
             "`country`",
         ),
+        (
+            "from users group by country select count(*) as n limit 5 select n * 2 as m",
+            "`country`",
+        ),
+        ("from (from users group by country select count(*) as n)", "`country`"),
+        # A name in quotes is spelt as it is: another column than `country`.
+        ("from users group by `Country` select country, count(*) as n", "country"),
     ],
 )
 def test_the_keys_left_out_are_named(query: str, keys: str) -> None:
@@ -91,6 +97,23 @@ def test_the_keys_left_out_are_named(query: str, keys: str) -> None:
         "from users group by country, city",
         # A constant or a position is no column to miss.
         "from users group by 1 select count(*) as n",
+        "from users group by true select count(*) as n",
+        "from users group by null select count(*) as n",
+        "from users group by -1 select count(*) as n",
+        # Names are compared as the database compares them: without case.
+        "from users group by country select COUNTRY, count(*) as n",
+        "from users group by Country select country as c, count(*) as n",
+        "from o group by Upper(Country) select upper(country) as c, # as n",
+        "from o group by month(d) as M select m, # as n",
+        # The counts are folded again: no row of them is returned.
+        "from users group by country select count(*) as n select avg(n) as a",
+        "from users group by country select count(*) as n "
+        "group by n (count(*) as countries)",
+        "from users group by country select count(*) as n select distinct n",
+        # A value, a list or a test for another query.
+        "from users where id in (from orders group by user_id select max(id) as id)",
+        "from users where exists (from orders group by user_id select 1 as one)",
+        "from users select (from orders group by status select count(*) limit 1) as n",
         # A select with no grouping before it, or after a block.
         "from users select count(*) as n",
         "from users group by country (count(*) as n) select n",

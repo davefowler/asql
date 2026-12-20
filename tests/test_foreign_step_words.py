@@ -200,6 +200,17 @@ def test_a_word_where_the_step_cannot_stand_is_not_blamed(query: str) -> None:
     assert raised.value.code != CODE
 
 
+def test_a_foreign_word_before_a_word_near_a_step_is_the_one_named() -> None:
+    """`status` is two letters from `stash`, which says what it lacks when
+    it is written there; `where` for `filter` reads the whole step."""
+    query = "from orders\n  filter status = 'paid'\n  sort -shipping_cost\n  take 2"
+    error = _error(query)
+    assert (error.code, _at(error)) == (CODE, (2, 3))
+    assert error.diagnostic.fields["word"] == "filter"
+    error = _error("from users summarize status = count(*)")
+    assert (error.code, error.diagnostic.fields["word"]) == (CODE, "summarize")
+
+
 def test_a_misspelt_step_is_still_a_misspelt_step() -> None:
     assert _error("from users wher age > 30").code == "ERR-UNKNOWN-STEP"
     # Of the two, the first is named.
@@ -231,7 +242,7 @@ def test_every_word_of_the_table_is_a_steps_own() -> None:
         "aggregate": "group by",
         "summarize": "group by",
         "summarise": "group by",
-        "distinct": "select",
+        "distinct": "distinct",
     }
 
 
@@ -250,26 +261,161 @@ def test_a_plugins_step_says_its_own_foreign_words() -> None:
     error = _error("from users clip age > 3", plugins=[plugin])
     assert error.code == CODE
     assert error.diagnostic.fix == "Write `winsorize` in place of `clip`."
-    error = _error("from users clamp age > 3", plugins=[plugin])
+    # Its own fix, where the keyword in the word's place is no query.
+    error = _error("from users clamp age >", plugins=[plugin])
     assert error.diagnostic.fix == "Write `winsorize`, friend."
+    error = _error("from users clamp age > 3", plugins=[plugin])
+    assert error.diagnostic.fix == "Write `winsorize` in place of `clamp`."
     # Without the plugin the word is no step's.
     assert _error("from users clip age > 3").code == "ERR-SYNTAX"
     # A column of that name is a column.
     assert asql.transpile("from users select clip, clamp", plugins=[plugin])
 
 
-def test_a_word_cannot_be_foreign_for_two_steps_or_be_a_step() -> None:
-    def step(plugin: asql.Plugin, keyword: str, foreign: tuple[str, ...]) -> None:
-        @plugin.step(
-            keyword, writes=("where",), shape="<condition:condition>", foreign=foreign
-        )
-        def apply(lowering, query, operands):  # type: ignore[no-untyped-def]
-            return query
+def _step(
+    plugin: asql.Plugin, keyword: str, foreign: object, shape: str = "<n:number>"
+) -> None:
+    @plugin.step(keyword, writes=("limit",), shape=shape, foreign=foreign)  # type: ignore[arg-type]
+    def apply(lowering, query, operands):  # type: ignore[no-untyped-def]
+        return query.limit(operands.n, copy=False)
 
-    twice = asql.Plugin("acme")
-    step(twice, "keep", ("filter",))
-    with pytest.raises(ValueError, match="`filter`.*`where`.*`keep`"):
-        asql.compile("from t", plugins=[twice])
 
+def test_a_plugins_word_replaces_the_standard_librarys() -> None:
+    """`head` and `take` are `limit`'s, until a plugin says they are its
+    step's: what is loaded later says what the word means."""
+    plugin = asql.Plugin("acme")
+    _step(plugin, "tail", ("head", "take"))
+    error = _error("from users head 5", plugins=[plugin])
+    assert error.diagnostic.fix == "Write `tail` in place of `head`."
+    assert asql.transpile("from users tail 5", plugins=[plugin])
+    # The standard library's other words, and its own without the plugin.
+    assert _error("from users top 5", plugins=[plugin]).diagnostic.fields["step"] == (
+        "limit"
+    )
+    assert _error("from users head 5").diagnostic.fields["step"] == "limit"
+
+
+def test_a_plugins_step_takes_the_word_from_the_standard_library() -> None:
+    """A step called `top` is a step: the word is no longer another
+    language's for `limit`."""
+    plugin = asql.Plugin("acme")
+    _step(plugin, "top", ())
+    assert asql.transpile("from users top 5", plugins=[plugin]) == [
+        "SELECT * FROM users LIMIT 5"
+    ]
+    assert _error("from users top x", plugins=[plugin]).code != CODE
+    assert "top" not in ASQL.with_plugins([plugin]).Parser.REGISTRY.foreign_step_words()
+
+
+def test_two_plugins_cannot_claim_one_word() -> None:
+    one, two = asql.Plugin("acme"), asql.Plugin("zenith")
+    _step(one, "tail", ("last",))
+    _step(two, "bottom", ("last",))
+    with pytest.raises(ValueError, match="`last`.*'acme'.*'zenith'"):
+        asql.compile("from t", plugins=[one, two])
+    # Nor one plugin for two of its steps.
+    both = asql.Plugin("acme")
+    _step(both, "tail", ("last",))
+    _step(both, "bottom", ("last",))
+    with pytest.raises(ValueError, match="`last`.*`tail`.*`bottom`"):
+        asql.compile("from t", plugins=[both])
+
+
+def test_a_word_cannot_be_another_steps_keyword() -> None:
+    plugin = asql.Plugin("acme")
+    _step(plugin, "tail", ("limit",))
+    with pytest.raises(ValueError, match="`limit` is a step"):
+        asql.compile("from t", plugins=[plugin])
+    # A plugin's own step, too.
+    plugin = asql.Plugin("acme")
+    _step(plugin, "tail", ("bottom",))
+    _step(plugin, "bottom", ())
+    with pytest.raises(ValueError, match="`bottom` is a step"):
+        asql.compile("from t", plugins=[plugin])
+
+
+def test_the_words_are_a_list_or_one_text_of_them() -> None:
+    """As `starts_with`: a text is its words, not its letters."""
+    plugin = asql.Plugin("acme")
+    _step(plugin, "tail", "last bottom")
+    words = ASQL.with_plugins([plugin]).Parser.REGISTRY.foreign_step_words()
+    assert {"last", "bottom"} <= set(words) and "l" not in words
     with pytest.raises(ValueError, match="one word"):
-        step(asql.Plugin("acme"), "keep", ("only if",))
+        _step(asql.Plugin("acme"), "tail", (asql.Foreign("only if"),))
+    with pytest.raises(ValueError, match="lower case"):
+        _step(asql.Plugin("acme"), "tail", ("Last",))
+
+
+# --- a name before a misspelt step ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("query", "word", "step"),
+    [
+        ("from users top wher a > 1", "wher", "where"),
+        ("from orders sort selct id", "selct", "select"),
+        ("from users select name head wher age > 3", "wher", "where"),
+        ("from users take limt 5", "limt", "limit"),
+        ("from o group by d top wher total > 5", "wher", "where"),
+    ],
+)
+def test_a_name_before_a_misspelt_step_is_not_blamed(
+    query: str, word: str, step: str
+) -> None:
+    """`top`, `sort` and `head` name the table or the column, as the query
+    with the step spelt right shows: it is a query."""
+    error = _error(query)
+    assert error.code == "ERR-UNKNOWN-STEP"
+    assert error.diagnostic.fields == {"word": word, "step": step}
+    assert _at(error) == (1, query.index(word) + 1)
+
+
+@pytest.mark.parametrize(
+    "query", ["from distinct", "from distinct.users select a", "from filter x y"]
+)
+def test_a_word_right_after_from_is_the_table(query: str) -> None:
+    with pytest.raises(ASQLError) as raised:
+        asql.compile(query)
+    assert raised.value.code != CODE
+    assert raised.value.code == _base_code(query)
+
+
+def _base_code(query: str) -> str:
+    """What the parser says of `query` when no word is looked at again."""
+    from asql.dialect import ASQLParser
+
+    offers, ASQLParser.offers_steps = ASQLParser.offers_steps, False
+    try:
+        asql.compile(query)
+    except ASQLError as error:
+        return str(error.code)
+    finally:
+        ASQLParser.offers_steps = offers
+    raise AssertionError(query)
+
+
+def test_a_word_over_two_lines_is_reported_on_one() -> None:
+    error = _error("from users sort\n  by name")
+    assert error.diagnostic.fields["word"] == "sort by"
+    assert error.diagnostic.fix == "Write `order by` in place of `sort by`."
+    assert "\n" not in error.diagnostic.message
+    two = _error("from users summarize\n by a (count(*) as n)")
+    assert two.diagnostic.fields["word"] == "summarize by"
+
+
+@pytest.mark.parametrize(
+    ("query", "word"),
+    [
+        ("from users summarize by a (count(*) as n)", "summarize by"),
+        ("from users aggregate by a, b (count(*) as n)", "aggregate by"),
+        ("from users summarise a (count(*) as n)", "summarise"),
+    ],
+)
+def test_an_aggregating_word_before_keys_and_a_block_is_group_by(
+    query: str, word: str
+) -> None:
+    """Where `group by` in the word's place is the query, that is the fix."""
+    error = _error(query)
+    assert error.code == CODE
+    assert error.diagnostic.fix == f"Write `group by` in place of `{word}`."
+    assert asql.transpile(query.replace(word, "group by"))
