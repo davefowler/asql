@@ -27,7 +27,10 @@ def unwrap_spine(key: exp.Expr) -> exp.Expr:
     if isinstance(key, Spine):
         return key.this
     if isinstance(key, exp.Alias) and isinstance(key.this, Spine):
-        return exp.Alias(this=key.this.this, alias=key.args["alias"])
+        # Copies: a node given to a second parent no longer answers to
+        # the first, and a pass that replaces it (the week start of
+        # `week(d) as w`) would leave the GROUP BY key as it was.
+        return exp.Alias(this=key.this.this.copy(), alias=key.args["alias"].copy())
     return key
 
 

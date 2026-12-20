@@ -616,13 +616,16 @@ class TestAMappingSetting:
             asql.transpile(f"SET {path} = 'n';\n{QUERY}")
         assert f"Unknown setting '{path}'" in str(error.value)
 
-    def test_the_alias_of_a_setting_is_named_as_it_was_written(self):
+    def test_a_setting_with_no_entries_is_named(self):
         from asql.errors import ASQLSyntaxError
 
         with pytest.raises(ASQLSyntaxError, match="ERR-SETTING-VALUE") as error:
-            asql.transpile(f"SET dialect.x = 'postgres';\n{QUERY}")
-        assert "`dialect` has no entries: write `SET dialect = ...`" in str(error.value)
-        asql.transpile(f"SET dialect = 'postgres';\n{QUERY}")
+            asql.transpile(f"SET extend_dialect.x = 'postgres';\n{QUERY}")
+        assert (
+            "`extend_dialect` has no entries: write `SET extend_dialect = ...`"
+            in str(error.value)
+        )
+        asql.transpile(f"SET extend_dialect = 'postgres';\n{QUERY}")
 
 
 class TestAnUnknownSettingIsRefused:

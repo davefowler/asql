@@ -1,4 +1,4 @@
-"""Grouping: `spine`, and `group by` on a pivot."""
+"""Grouping: `spine`, `group by` on a pivot, and an aggregate shorthand with no group."""
 
 from asql.stdlib.diagnostics import plugin
 
@@ -116,5 +116,30 @@ PIVOT_GROUP_WITH_AGGREGATES = plugin.diagnostic(
         "computes one value per region and status. A second set of aggregates "
         "on the same `group by` would have to be computed over the pivoted "
         "rows, which is a different query."
+    ),
+)
+
+SHORTHAND_OUTSIDE_GROUP = plugin.diagnostic(
+    "ERR-SHORTHAND-OUTSIDE-GROUP",
+    title="An aggregate's underscore shorthand in a `select` with no `group by`",
+    message=(
+        "`{name}` is not a column of what this step reads, and it is an "
+        "aggregate only in a `group by`: write `{call}`"
+    ),
+    fix="Write `{call}` in place of `{name}`.",
+    doc=(
+        "`sum_amount` is `sum(amount)` in a grouped stage (`group by region "
+        "(sum_amount)`), where a column that is not a key could not stand. "
+        "In a `select` or `extend` with no `group by` a name is a column, "
+        "whatever it starts with: `total_amount` and `min_price` are ordinary "
+        "column names. So without a schema the name is passed to the database "
+        "as written. With a schema that lists every table the step reads, "
+        "ASQL can see that there is no such column and that its base "
+        "(`amount`) is one, and says what to write for the aggregate over "
+        "all rows: the call, `sum(amount)`, or the spaced form, `sum amount`. "
+        "The fix keeps the column's name (`total(amount) as total_amount`), "
+        "since the call alone is named `sum_amount`. A key of the group is "
+        "a column too: `group by status, total_amount (# as n)` groups by "
+        "the column `total_amount`."
     ),
 )
