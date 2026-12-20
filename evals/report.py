@@ -19,6 +19,7 @@ from __future__ import annotations
 import collections
 import itertools
 import json
+import math
 import random
 import statistics
 import sys
@@ -36,6 +37,12 @@ BOOTSTRAP_SAMPLES = 10_000
 # The arm the others are measured against, and the one the verdict is about.
 BASELINE_ARM = "sql"
 VERDICT_ARM = "asql-skill"
+# No verdict is given over fewer paired scenarios than this, or when an arm
+# lost more than this share of its sessions to agent or harness errors.
+MIN_PAIRED = 20
+MAX_LOST_SHARE = 0.02
+# The category reported apart: each language starts from its own broken query.
+APART = "fix-query"
 _SPLIT_TITLES = {"tuning": "Tuning set", "holdout": "Held-out set"}
 
 
@@ -435,6 +442,48 @@ def verdict(differences: t.Sequence[float]) -> str:
     return "ties"
 
 
+def sign_test(wins: int, losses: int) -> float:
+    """The exact two-sided sign test: the chance of a split at least this
+    uneven between `wins` and `losses` scenarios if either were as likely.
+    Scenarios on which the two arms are level say nothing and are left out."""
+    total = wins + losses
+    if total == 0:
+        return 1.0
+    tail = sum(math.comb(total, k) for k in range(min(wins, losses) + 1))
+    return min(1.0, 2 * tail / 2**total)
+
+
+def lost(result: Result) -> bool:
+    """Whether the session says nothing about the answer: the agent failed
+    (a timeout, a refused call, a crash of the agent) or the harness did."""
+    return bool(result.get("agent_error")) or result["outcome"] == "grader_error"
+
+
+def _scored(results: t.Sequence[Result]) -> list[Result]:
+    return [result for result in results if not lost(result)]
+
+
+def _result_word(differences: t.Sequence[float]) -> str:
+    found = verdict(differences)
+    return "no difference detected" if found == "ties" else found
+
+
+class ReportError(ValueError):
+    """The files given cannot be compared."""
+
+
+def _reported_models(report: Report) -> set[str]:
+    """The models the sessions reported; the one asked for when none did."""
+    models = {
+        str(result["usage"]["model"])
+        for result in report["results"]
+        if "model" in result.get("usage", {})
+    }
+    if not models and report["run"].get("model"):
+        models = {str(report["run"]["model"])}
+    return models
+
+
 def _pool(reports: t.Sequence[Report]) -> dict[str, list[Result]]:
     """The results of every file, by arm; files of one arm are further
     repetitions of it, renumbered so that no two share a repetition."""
@@ -448,22 +497,41 @@ def _pool(reports: t.Sequence[Report]) -> dict[str, list[Result]]:
     return pooled
 
 
+def _not_comparable(reports: t.Sequence[Report]) -> list[str]:
+    """Why the arms of these files were not run alike; empty when they were."""
+    problems: list[str] = []
+    by_arm: dict[str, set[str]] = collections.defaultdict(set)
+    versions: dict[str, set[str]] = collections.defaultdict(set)
+    for report in reports:
+        arm = report["run"].get("arm") or "asql-skill"
+        by_arm[arm] |= _reported_models(report)
+        versions[arm].add(str(report["run"].get("asql_version")))
+    if len({frozenset(models) for models in by_arm.values()}) > 1:
+        shown = "; ".join(
+            f"{arm}: {', '.join(sorted(models)) or 'not reported'}"
+            for arm, models in sorted(by_arm.items())
+        )
+        problems.append(f"the arms did not run on the same model ({shown})")
+    if len({frozenset(found) for found in versions.values()}) > 1:
+        shown = "; ".join(
+            f"{arm}: {', '.join(sorted(found))}"
+            for arm, found in sorted(versions.items())
+        )
+        problems.append(f"the arms did not run on the same ASQL version ({shown})")
+    return problems
+
+
 def compare_runs(reports: t.Sequence[Report]) -> str:
     """The comparison of several runs, one section per split present."""
+    for index, report in enumerate(reports):
+        if any(report == other for other in reports[:index]):
+            raise ReportError(
+                f"the run {report['run'].get('id')!r} was given twice: its "
+                "sessions would count as further repetitions of themselves"
+            )
     pooled = _pool(reports)
-    models = sorted(
-        {
-            str(r["usage"]["model"])
-            for results in pooled.values()
-            for r in results
-            if "model" in r.get("usage", {})
-        }
-        | {
-            str(report["run"]["model"])
-            for report in reports
-            if report["run"].get("model")
-        }
-    )
+    problems = _not_comparable(reports)
+    models = sorted(set().union(*(_reported_models(report) for report in reports)))
     versions = sorted({str(report["run"]["asql_version"]) for report in reports})
     lines = [
         "# ASQL agent eval: arms compared",
@@ -472,12 +540,22 @@ def compare_runs(reports: t.Sequence[Report]) -> str:
         f"- Models: {', '.join(models) or 'not reported'}",
         f"- ASQL: {', '.join(versions)}",
         "",
+    ]
+    for problem in problems:
+        lines += [f"**WARNING: {problem}.** No verdict is given.", ""]
+    lines += [
         "Every difference below is paired by scenario: a scenario's score in "
         "an arm is the share of its repetitions that were correct, and the "
         "difference between two arms is the mean over scenarios of one score "
         "minus the other, in percentage points. The interval is a 95% "
-        f"percentile bootstrap over scenarios ({BOOTSTRAP_SAMPLES} resamples, "
-        "fixed seed). An interval that holds 0 is a tie.",
+        f"percentile bootstrap ({BOOTSTRAP_SAMPLES} resamples, fixed seed) "
+        "that resamples scenarios, not repetitions: it says how the "
+        "difference would move with another draw of scenarios like these, "
+        "and nothing about another draw of repetitions (the noise floor is "
+        'for that). An interval that holds 0 is "no difference detected", '
+        'which is not the same as "the arms are equal". Sessions lost to an '
+        "agent or harness error are not wrong answers and are left out of "
+        "every score.",
         "",
     ]
     splits: dict[str, dict[str, list[Result]]] = {}
@@ -486,52 +564,140 @@ def compare_runs(reports: t.Sequence[Report]) -> str:
             splits.setdefault(name, {})[arm] = part
     for name in _SPLIT_TITLES:
         if name in splits:
-            lines += _compare_split(_SPLIT_TITLES[name], splits[name])
+            lines += _compare_split(_SPLIT_TITLES[name], splits[name], problems)
     return "\n".join(lines).rstrip() + "\n"
 
 
-def _compare_split(title: str, arms: dict[str, list[Result]]) -> list[str]:
-    names = sorted(arms, key=lambda arm: (arm == BASELINE_ARM, arm))
-    scores = {arm: _by_scenario(arms[arm], _correct) for arm in names}
-    lines = [f"## {title}", ""]
+def _statement(
+    first: dict[str, float], second: dict[str, float], subject: str = "ASQL"
+) -> str:
+    """One sentence: the paired difference, its interval, wins and losses."""
+    pairs = _paired(first, second)
+    differences = [difference for _, difference in pairs]
+    low, high = bootstrap_interval(differences)
+    mean = statistics.fmean(differences) if differences else 0.0
+    wins = sum(difference > 0 for difference in differences)
+    losses = sum(difference < 0 for difference in differences)
+    found = verdict(differences)
+    said = (
+        f"{subject} ties SQL (no difference detected)"
+        if found == "ties"
+        else f"{subject} {found} SQL"
+    )
+    return (
+        f"**{said}**: `{VERDICT_ARM}` minus `{BASELINE_ARM}` is "
+        f"{_signed(100 * mean)} points (95% interval {_signed(100 * low)} to "
+        f"{_signed(100 * high)}) over {len(pairs)} scenarios; ahead on {wins}, "
+        f"behind on {losses}, level on {len(pairs) - wins - losses} "
+        f"(exact sign test p = {sign_test(wins, losses):.2f})."
+    )
 
-    if VERDICT_ARM in arms and BASELINE_ARM in arms:
-        pairs = _paired(scores[VERDICT_ARM], scores[BASELINE_ARM])
-        differences = [difference for _, difference in pairs]
-        low, high = bootstrap_interval(differences)
-        mean = statistics.fmean(differences) if differences else 0.0
+
+def _headline(arms: dict[str, list[Result]], problems: t.Sequence[str]) -> list[str]:
+    """The verdict about ASQL and SQL, or why none is given."""
+    if VERDICT_ARM not in arms or BASELINE_ARM not in arms:
+        return []
+    pair = {arm: arms[arm] for arm in (VERDICT_ARM, BASELINE_ARM)}
+    scores = {arm: _by_scenario(_scored(rs), _correct) for arm, rs in pair.items()}
+    reasons = list(problems)
+    for arm, other in ((VERDICT_ARM, BASELINE_ARM), (BASELINE_ARM, VERDICT_ARM)):
+        missing = sorted(set(scores[other]) - set(scores[arm]))
+        if missing:
+            reasons.append(
+                f"`{arm}` has no scored session for {len(missing)} "
+                f"scenarios that `{other}` has ({', '.join(missing)})"
+            )
+    for arm, results in pair.items():
+        gone = sum(lost(result) for result in results)
+        if gone > MAX_LOST_SHARE * len(results):
+            reasons.append(
+                f"`{arm}` lost {gone} of {len(results)} sessions to agent or "
+                f"harness errors, more than {MAX_LOST_SHARE:.0%}"
+            )
+    paired = len(_paired(scores[VERDICT_ARM], scores[BASELINE_ARM]))
+    if paired < MIN_PAIRED:
+        reasons.append(
+            f"{paired} paired scenarios are too few (fewer than {MIN_PAIRED})"
+        )
+    lines: list[str] = []
+    reps = {arm: len({r.get("rep", 1) for r in rs}) for arm, rs in pair.items()}
+    if len(set(reps.values())) > 1:
         lines += [
-            f"**ASQL {verdict(differences)} SQL**: `{VERDICT_ARM}` minus "
-            f"`{BASELINE_ARM}` is {_signed(100 * mean)} points "
-            f"(95% interval {_signed(100 * low)} to {_signed(100 * high)}) "
-            f"over {len(pairs)} scenarios.",
+            "**WARNING: the arms were not repeated the same number of times** "
+            f"({', '.join(f'{arm}: {n}' for arm, n in reps.items())}); a "
+            "scenario's score is coarser in the arm with fewer.",
             "",
         ]
+    if reasons:
+        lines += ["**No verdict about ASQL and SQL**, because:", ""]
+        lines += [f"- {reason}" for reason in reasons]
+        return [*lines, ""]
+
+    lines += [_statement(scores[VERDICT_ARM], scores[BASELINE_ARM]), ""]
+    if any(lost(result) for results in pair.values() for result in results):
+        wrong = {arm: _by_scenario(rs, _correct) for arm, rs in pair.items()}
+        lines += [
+            "Counting every lost session as a wrong answer: "
+            + _statement(wrong[VERDICT_ARM], wrong[BASELINE_ARM]),
+            "",
+        ]
+    else:
+        lines += ["No session was lost to an agent or harness error.", ""]
+    special = {
+        r["id"] for rs in pair.values() for r in rs if r.get("category") == APART
+    }
+    if special:
+        without = {
+            arm: {id_: score for id_, score in found.items() if id_ not in special}
+            for arm, found in scores.items()
+        }
+        lines += [
+            f"Without the `{APART}` category, where the two languages do not "
+            "start from the same broken query: "
+            + _statement(without[VERDICT_ARM], without[BASELINE_ARM]),
+            "",
+        ]
+    return lines
+
+
+def _compare_split(
+    title: str, arms: dict[str, list[Result]], problems: t.Sequence[str] = ()
+) -> list[str]:
+    names = sorted(arms, key=lambda arm: (arm == BASELINE_ARM, arm))
+    scored = {arm: _scored(arms[arm]) for arm in names}
+    scores = {arm: _by_scenario(scored[arm], _correct) for arm in names}
+    lines = [f"## {title}", "", *_headline(arms, problems)]
 
     lines += [
         "### Arms",
         "",
-        "| Arm | Scenarios | Repetitions | Correct | Turns | Output tokens "
+        "| Arm | Scenarios | Repetitions | Lost | Correct | Turns | Output tokens "
         "| Checker calls | Cost (USD) |",
-        "|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for arm in names:
-        results = arms[arm]
+        results = scored[arm]
         passed = sum(r["outcome"] == "correct" for r in results)
-        reps = len({r.get("rep", 1) for r in results})
-        costs = [v for v in (_usage("cost_usd")(r) for r in results) if v is not None]
+        reps = len({r.get("rep", 1) for r in arms[arm]})
+        costs = [v for v in (_usage("cost_usd")(r) for r in arms[arm]) if v is not None]
+        turns = [v for v in (_usage("turns")(r) for r in results) if v is not None]
+        tokens = [
+            v for v in (_usage("output_tokens")(r) for r in results) if v is not None
+        ]
         lines.append(
-            f"| {arm} | {len(scores[arm])} | {reps} "
+            f"| {arm} | {len({r['id'] for r in arms[arm]})} | {reps} "
+            f"| {len(arms[arm]) - len(results)} "
             f"| {_rate(passed, len(results))} "
-            f"| {_mean(v for v in (_usage('turns')(r) for r in results) if v is not None)} "
-            f"| {_mean(v for v in (_usage('output_tokens')(r) for r in results) if v is not None)} "
+            f"| {_mean(turns)} | {_mean(tokens)} "
             f"| {_mean(_tool_calls(r) for r in results)} "
             f"| {f'{sum(costs):.2f}' if costs else '-'} |"
         )
     lines += [
         "",
-        "Turns, output tokens and checker calls are means per session; cost "
-        "is the total. A dash means the agent did not report the figure.",
+        "Lost is the number of sessions that ended in an agent or harness "
+        "error; they are in no other column but cost. Turns, output tokens "
+        "and checker calls are means per session; cost is the total. A dash "
+        "means the agent did not report the figure.",
         "",
     ]
 
@@ -539,12 +705,14 @@ def _compare_split(title: str, arms: dict[str, list[Result]]) -> list[str]:
         lines += [
             "### Paired differences",
             "",
-            "First arm minus second. Correct is in percentage points; the "
-            "other columns are mean differences per scenario.",
+            "First arm minus second. Correct is in percentage points; ahead, "
+            "behind and level count scenarios, and p is the exact two-sided "
+            "sign test on ahead against behind. The last three columns are "
+            "mean differences per scenario.",
             "",
-            "| Pair | Scenarios | Correct | 95% interval | Result | Turns "
-            "| Output tokens | Checker calls |",
-            "|---|---|---|---|---|---|---|---|",
+            "| Pair | Scenarios | Correct | 95% interval | Result "
+            "| Ahead / behind / level | p | Turns | Output tokens | Checker calls |",
+            "|---|---|---|---|---|---|---|---|---|---|",
         ]
         differing: list[str] = []
         for first, second in itertools.combinations(names, 2):
@@ -556,19 +724,24 @@ def _compare_split(title: str, arms: dict[str, list[Result]]) -> list[str]:
             cells = []
             for value in (_usage("turns"), _usage("output_tokens"), _tool_calls):
                 other = _paired(
-                    _by_scenario(arms[first], value), _by_scenario(arms[second], value)
+                    _by_scenario(scored[first], value),
+                    _by_scenario(scored[second], value),
                 )
                 cells.append(
                     f"{statistics.fmean(d for _, d in other):+.4g}" if other else "-"
                 )
+            ahead = [id_ for id_, difference in pairs if difference > 0]
+            behind = [id_ for id_, difference in pairs if difference < 0]
             lines.append(
                 f"| {first} − {second} | {len(pairs)} "
                 f"| {_signed(100 * statistics.fmean(differences))} "
                 f"| {_signed(100 * low)} to {_signed(100 * high)} "
-                f"| {verdict(differences)} | {' | '.join(cells)} |"
+                f"| {_result_word(differences)} "
+                f"| {len(ahead)} / {len(behind)} / "
+                f"{len(pairs) - len(ahead) - len(behind)} "
+                f"| {sign_test(len(ahead), len(behind)):.2f} "
+                f"| {' | '.join(cells)} |"
             )
-            ahead = [id_ for id_, difference in pairs if difference > 0]
-            behind = [id_ for id_, difference in pairs if difference < 0]
             if ahead:
                 differing.append(
                     f"- {first} ahead of {second} ({len(ahead)}): {', '.join(ahead)}"
@@ -576,6 +749,12 @@ def _compare_split(title: str, arms: dict[str, list[Result]]) -> list[str]:
             if behind:
                 differing.append(
                     f"- {second} ahead of {first} ({len(behind)}): {', '.join(behind)}"
+                )
+            unpaired = sorted(set(scores[first]) ^ set(scores[second]))
+            if unpaired:
+                differing.append(
+                    f"- in only one of {first} and {second}, and so not "
+                    f"compared ({len(unpaired)}): {', '.join(unpaired)}"
                 )
         lines += ["", "Scenarios on which the two arms of a pair differ:", ""]
         lines += [*(differing or ["None."]), ""]
@@ -592,22 +771,24 @@ def _compare_split(title: str, arms: dict[str, list[Result]]) -> list[str]:
         "|---|---|---|---|",
     ]
     for arm in names:
-        rates = _rate_by_rep(arms[arm])
-        repeated, disagree = _disagreeing(arms[arm])
-        if len(rates) < 2:
+        rates = _rate_by_rep(scored[arm])
+        repeated, disagree = _disagreeing(scored[arm])
+        if not rates:
+            lines.append(f"| {arm} | - | no scored session | - |")
+        elif len(rates) < 2:
             lines.append(f"| {arm} | {rates[0]:.0f}% | one repetition: unknown | - |")
-            continue
-        lines.append(
-            f"| {arm} | {', '.join(f'{rate:.0f}%' for rate in rates)} "
-            f"| {max(rates) - min(rates):.1f} | {disagree}/{repeated} |"
-        )
+        else:
+            lines.append(
+                f"| {arm} | {', '.join(f'{rate:.0f}%' for rate in rates)} "
+                f"| {max(rates) - min(rates):.1f} | {disagree}/{repeated} |"
+            )
     lines.append("")
 
     categories = sorted({r.get("category") or "-" for rs in arms.values() for r in rs})
     lines += [
         "### By category",
         "",
-        "Correct sessions out of sessions run.",
+        "Correct sessions out of sessions scored.",
         "",
         "| Category | " + " | ".join(names) + " |",
         "|---|" + "---|" * len(names),
@@ -615,7 +796,7 @@ def _compare_split(title: str, arms: dict[str, list[Result]]) -> list[str]:
     for category in categories:
         cells = []
         for arm in names:
-            group = [r for r in arms[arm] if (r.get("category") or "-") == category]
+            group = [r for r in scored[arm] if (r.get("category") or "-") == category]
             ok = sum(r["outcome"] == "correct" for r in group)
             cells.append(_rate(ok, len(group)) if group else "-")
         lines.append(f"| {category} | {' | '.join(cells)} |")
@@ -643,11 +824,20 @@ def main(argv: t.Sequence[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
-    reports = [json.loads(Path(argument).read_text()) for argument in arguments]
+    paths = [Path(argument).resolve() for argument in arguments]
+    twice = sorted({str(path) for path in paths if paths.count(path) > 1})
+    if twice:
+        print(f"given twice: {', '.join(twice)}", file=sys.stderr)
+        return 2
+    reports = [json.loads(path.read_text()) for path in paths]
     if len(reports) == 1:
         print(summarize(reports[0]), end="")
-    else:
+        return 0
+    try:
         print(compare_runs(reports), end="")
+    except ReportError as error:
+        print(error, file=sys.stderr)
+        return 2
     return 0
 
 

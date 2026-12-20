@@ -90,12 +90,14 @@ place: write one sentence saying what is missing to `{decline}` instead.
 `{answer}` is {judged}, and the rows it returns are compared with the expected
 rows. Return exactly the columns the task names, in that order; what the
 columns are called does not matter. The order of the rows does not matter
-unless the task says it does.
+unless the task says it does. A date is returned as a date (or a timestamp at
+midnight), not as text: `2024-11-01` as a string is a different answer.
 
 ## Tables
 
-`{schema}` in this directory lists these tables and relationships (it has no
-types or notes).
+These are the tables, with each column's type and a note where there is one.
+`{schema}` in this directory lists the same tables, columns and relationships
+without the types and notes.
 
 {tables}
 {given}

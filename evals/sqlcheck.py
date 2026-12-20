@@ -8,6 +8,12 @@ DuckDB's own message, and nothing about the data can be learned from it.
 
     sqlcheck query.sql        prints ok, or the error (exit 1)
 
+The check stops after `SECONDS` seconds: with no rows a query is bound in
+milliseconds, and one that is still running (a `range()` of a billion rows,
+a recursion that never ends) is refused instead of holding the agent up. The
+script the runner installs starts Python with `-P`, so a file in the agent's
+directory named like a module (`evals/`, `duckdb.py`) is not imported.
+
 Each call appends one line to the file named by `ASQL_EVAL_LOG`, in the form
 `evals/shim.py` writes for `asql`. The dataset is named by
 `ASQL_EVAL_DATASET`, which the runner sets.
@@ -18,6 +24,7 @@ from __future__ import annotations
 import os
 import shlex
 import sys
+import threading
 import typing as t
 from pathlib import Path
 
@@ -32,6 +39,8 @@ COMMAND = "sqlcheck"
 DATASET_VARIABLE = "ASQL_EVAL_DATASET"
 # DuckDB errors that mean "this is not a query the database accepts", as
 # opposed to one that fails while it runs.
+# How long a check may take.
+SECONDS = 10.0
 _STATIC_ERRORS = ("ParserException", "BinderException", "CatalogException")
 
 
@@ -69,17 +78,33 @@ def is_static(error: duckdb.Error) -> bool:
     return type(error).__name__ in _STATIC_ERRORS
 
 
-def check(text: str, dataset: Dataset) -> None:
-    """Raise `SqlRefused` unless DuckDB accepts the query over empty tables."""
+def check(text: str, dataset: Dataset, seconds: float = SECONDS) -> None:
+    """Raise `SqlRefused` unless DuckDB accepts the query over empty tables
+    within `seconds`."""
     import duckdb
 
     query = single_query(text)
     connection = dataset.connect(rows=False)
+    timed_out = threading.Event()
+
+    def stop() -> None:
+        timed_out.set()
+        connection.interrupt()
+
+    timer = threading.Timer(seconds, stop)
+    timer.start()
     try:
         connection.execute(query)
     except duckdb.Error as error:
+        if timed_out.is_set():
+            raise SqlRefused(
+                f"the check did not finish in {seconds:g} seconds; with no "
+                "rows in the tables, a query that takes this long makes its "
+                "own rows"
+            ) from error
         raise SqlRefused(str(error).strip()) from error
     finally:
+        timer.cancel()
         connection.close()
 
 
@@ -126,9 +151,7 @@ def install(directory: Path, repo_root: Path) -> Path:
     script = directory / COMMAND
     root, python = shlex.quote(str(repo_root)), shlex.quote(sys.executable)
     script.write_text(
-        "#!/bin/sh\n"
-        f"PYTHONPATH={root}${{PYTHONPATH:+:$PYTHONPATH}} "
-        f'exec {python} -m evals.sqlcheck "$@"\n'
+        f'#!/bin/sh\nPYTHONPATH={root} exec {python} -P -m evals.sqlcheck "$@"\n'
     )
     script.chmod(0o755)
     return script

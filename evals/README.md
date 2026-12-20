@@ -47,6 +47,10 @@ language, the file, the command and what there is to read
 
 What is not symmetrical, so that it is known when reading a result:
 
+- The logged `asql` refuses `--plugin`, `--config` and a query on standard
+  input in every arm, and reads no `asql.config.yaml`: a plugin is Python the
+  command would run, and the answer is a file. An agent that wants to try a
+  line of ASQL writes it to a file first.
 - In `asql-nodocs` and `asql-spec` the logged `asql` refuses `asql skill` and
   `asql init`. Without that the "no docs" arm would be one command away from
   the whole guide. `asql --help` still lists the command, and error messages
@@ -55,11 +59,14 @@ What is not symmetrical, so that it is known when reading a result:
   with no rows in them, so it checks syntax, table and column names and
   types. `asql check --schema schema.yml` checks syntax and names but has no
   types. The SQL arm's checker therefore tells its agent slightly more. Both
-  refuse to read a file outside the agent's directory.
+  refuse to read a file outside the agent's directory, and `sqlcheck` gives
+  up on a query that has not been bound in 10 seconds.
 - A `fix-query` scenario gives each language its own broken query (`given` and
   `given_sql`): the same task and the same kind of mistake, but not the same
-  text, and ASQL's is refused with a coded diagnostic while DuckDB's is
-  refused with DuckDB's message.
+  text, and ASQL's is refused with a coded diagnostic that names the remedy
+  while DuckDB's is a planted mistake refused with DuckDB's message. The
+  two are not the same task, so the comparison prints its headline twice:
+  over every scenario, and without the `fix-query` category.
 - Grading runs on DuckDB only. The date scenarios are written so that the
   answer does not depend on the engine, but nothing here runs them on
   PostgreSQL: a query that is right on DuckDB and wrong on PostgreSQL is
@@ -137,6 +144,31 @@ can run reads no file outside that directory. It is still an agent running on
 your machine with your Claude login, and this is a restriction on its tools,
 not an operating-system sandbox.
 
+What that restriction did in practice, from the 864 transcripts of round 2
+(`rounds/2026-12-round-2.md`):
+
+- No session read a file outside its directory that held anything of the
+  evaluation. Five calls in four `asql-nodocs` sessions tried, and were refused by the
+  agent's own confinement ("is outside ...; --restricted confines the file
+  tools to the working directory"): two `Read`s of the `asql` wrapper script,
+  two `Glob`s for ASQL's Markdown files (in the Python site-packages and in
+  the home directory) and one `Write` to `/tmp`. In shell commands, 15
+  redirections to `/tmp`, one `curl` to the documentation site and two
+  attempts to print the wrapper (`head "$(which asql)"`) were refused too.
+- Two `asql-spec` sessions read a file outside the directory and succeeded:
+  the agent's own spilled tool output (a long `cat spec.md` that Claude Code
+  had saved under its per-project directory). It held `spec.md` and nothing
+  else.
+- "The only command you can run" is not exactly so. `Bash(asql:*)` is the
+  only command allowed outright, but the agent's read-only shell commands ran
+  as well: `ls`, `cat`, `grep`, `sed -n`, `cd`, `which`, and `printf ... |
+  asql compile`. They are confined to the same directory (`which asql` did
+  print the wrapper's path, which is harmless and is why the wrapper cannot
+  be read). 64 `asql-nodocs` sessions piped trial queries to `asql` this
+  way; the wrapper now refuses standard input.
+- Transcripts hold the paths and the account name of the machine they ran
+  on. Do not commit them.
+
 `--agent-cmd` runs any other agent. The command is run in the agent's
 directory with the arm's logged command on PATH and the arm's name in
 `ASQL_EVAL_ARM`; `{prompt_file}` is replaced by a file
@@ -179,13 +211,30 @@ files it prints the comparison.
 One section per split, each with:
 
 - the verdict line: **ASQL beats / ties / trails SQL**, which is `asql-skill`
-  minus `sql`;
+  minus `sql`, then the same without the `fix-query` category. No verdict is
+  given, and the reason is, when there are fewer than 20 paired scenarios,
+  when a scenario has no scored session in one of the two arms, when an arm
+  lost more than 2% of its sessions, or when the arms did not run on the
+  same model or ASQL version. Arms repeated a different number of times get
+  a warning. The same file given twice is an error;
+- sessions lost to an agent error (a timeout, a crash) or a harness error
+  (`grader_error`). They are not wrong answers: they are left out of every
+  score and counted per arm, and when there are any the verdict is printed a
+  second time with them counted as wrong;
 - per arm: correct, turns, output tokens and checker calls per session, cost;
 - paired differences between every two arms. A scenario's score in an arm is
   the share of its repetitions that were correct; the difference is the mean
   over scenarios of one arm's score minus the other's, with a 95% percentile
-  bootstrap interval over scenarios (10,000 resamples, fixed seed, so the
-  same files give the same interval). An interval that holds 0 is a tie;
+  bootstrap interval (10,000 resamples, fixed seed, so the same files give
+  the same interval). **The bootstrap resamples scenarios, not
+  repetitions**: the interval says how the difference would move with another
+  draw of scenarios like these, and treats each scenario's score as exact.
+  It is too narrow by whatever the repetitions would add, which is what the
+  noise floor is for. An interval that holds 0 is reported as "no difference
+  detected", which is not "the arms are equal": on a set where every arm
+  passes everything it is the only possible result. Beside it are the
+  number of scenarios each arm is ahead on and an exact two-sided sign test
+  on those counts;
 - the noise floor: each arm's pass rate by repetition, the spread between
   them, and how many scenarios did not get the same result every time. A
   difference between arms no larger than that spread is not a finding;
@@ -322,6 +371,11 @@ Optional keys:
 
 Rules of thumb:
 
+- Say whom the rows are for. "For each carrier" can mean every carrier or
+  every carrier that has a row; round 2's only SQL misses were that
+  ambiguity. Write "for each carrier with at least one delivered shipment".
+- A date column is graded as a date: text that looks like one
+  (`'2024-11-01'`) is a different answer, and the prompt says so.
 - Write the task as a person would ask it. Name the output columns and their
   order, and say every literal the agent needs ("events of type login"): it
   sees the table descriptions but no rows. Do not name the ASQL feature.

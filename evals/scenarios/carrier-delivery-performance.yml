@@ -4,10 +4,10 @@ canary: asql-eval-canary-dfe0e452c861
 tags: [dates, date-difference, nulls, conditional-count]
 dataset: freight
 task: >
-  For each carrier, over its shipments that have been delivered: how many were delivered,
-  how many of those were late (delivered after the promised date), and the average
-  number of days from shipping to delivery. Columns: carrier name, delivered, late,
-  average days.
+  For each carrier with at least one delivered shipment, over its shipments that
+  have been delivered: how many were delivered, how many of those were late
+  (delivered after the promised date), and the average number of days from
+  shipping to delivery. Columns: carrier name, delivered, late, average days.
 reference:
   sql: |
     SELECT c.name, COUNT(*) AS delivered,

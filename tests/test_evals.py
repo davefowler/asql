@@ -664,7 +664,7 @@ def test_installed_shim_behaves_as_asql_and_logs(tmp_path):
 def test_shim_usage_error_keeps_status_2(tmp_path, monkeypatch, capsys):
     log = tmp_path / "log.jsonl"
     monkeypatch.setenv(shim.LOG_VARIABLE, str(log))
-    assert shim.main(["compile", "--no-such-option"]) == 2
+    assert shim.main(["compile", "q.asql", "--no-such-option"]) == 2
     assert "no-such-option" in capsys.readouterr().err
     assert shim.read_log(log)[0]["exit"] == 2
 

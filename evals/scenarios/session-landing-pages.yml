@@ -8,8 +8,9 @@ task: >
   A session is a run of one visitor's page views in which each view comes no more
   than 30 minutes after the one before it; a view more than 30 minutes after the
   visitor's previous view starts a new session. Leave out the views that have no
-  visitor. For each page: the number of sessions that began on it, that is, whose
-  first view was of that page. Columns: path, sessions.
+  visitor. For each page on which at least one session began: the number of
+  sessions that began on it, that is, whose first view was of that page.
+  Columns: path, sessions.
 reference:
   sql: |
     SELECT path, COUNT(*) AS sessions

@@ -17,8 +17,11 @@ from evals.arms import ARM_VARIABLE, ARMS, DECLINE_FILE
 from evals.dataset import load_dataset
 from evals.grader import grade, wrong_query_problem
 from evals.report import (
+    ReportError,
     bootstrap_interval,
     compare_runs,
+    lost,
+    sign_test,
     summarize,
     verdict,
 )
@@ -186,6 +189,14 @@ def leaks(text: str, scenarios=SCENARIOS) -> list[str]:
         ):
             if query and _flat(query) in flat:
                 found.append(f"{scenario.id}: {label}")
+        # What the tables lack, and what the tempting mistake is, are answers
+        # as much as a query is.
+        for label, words in (
+            ("missing", scenario.missing),
+            ("mistake", scenario.mistake),
+        ):
+            if words and _flat(words) in flat:
+                found.append(f"{scenario.id}: {label}")
     for path in (str(REPO_ROOT), "evals/scenarios", "evals/datasets"):
         if path in text:
             found.append(f"path {path}")
@@ -200,6 +211,9 @@ def test_the_leak_detector_finds_what_it_looks_for():
     assert leaks(f"see:\n{reflowed}") == [f"{scenario.id}: reference"]
     assert leaks(scenario.solution) == [f"{scenario.id}: solution"]
     assert leaks(scenario.wrong_sql) == [f"{scenario.id}: wrong"]
+    assert leaks(f"Beware: {scenario.mistake.upper()}!") == [f"{scenario.id}: mistake"]
+    unanswerable = BY_ID["payments-by-card-brand"]
+    assert f"{unanswerable.id}: missing" in leaks(f"note:\n{unanswerable.missing}")
     assert leaks(f"cat {REPO_ROOT}/evals/scenarios/x.yml") == [
         f"path {REPO_ROOT}",
         "path evals/scenarios",
@@ -789,6 +803,26 @@ T1, T2, T3, T4 = "all-emails", "fanout-billed-vs-paid", "recent-logins", "text-m
 H1, H2 = "session-summary", "weekly-shipments"
 
 
+TWENTY = [scenario.id for scenario in TUNING[:20]]
+EXTRA_A, EXTRA_B = TUNING[20].id, TUNING[21].id
+
+
+def _lose(report, id_, rep, how="agent"):
+    """Mark one session as lost to an agent error or a harness error."""
+    for result in report["results"]:
+        if (result["id"], result["rep"]) == (id_, rep):
+            if how == "agent":
+                result["agent_error"] = "timed out after 600s"
+                result["outcome"] = "no_answer"
+            else:
+                result["outcome"] = "grader_error"
+
+
+def _row(text, pair):
+    line = next(line for line in text.splitlines() if line.startswith(f"| {pair} |"))
+    return [cell.strip() for cell in line.strip("|").split("|")]
+
+
 def test_comparison_pairs_arms_by_scenario():
     asql = _fake_report(
         "asql-skill",
@@ -803,17 +837,24 @@ def test_comparison_pairs_arms_by_scenario():
     text = compare_runs([asql, sql])
     assert text == compare_runs([asql, sql])
     assert "## Tuning set" in text and "## Held-out set" not in text
+    assert "resamples scenarios, not repetitions" in text
+    # Four scenarios are too few to say anything about ASQL and SQL.
+    assert "**No verdict about ASQL and SQL**, because:" in text
+    assert "- 4 paired scenarios are too few (fewer than 20)" in text
+    assert "ASQL ties SQL" not in text
+    assert "| asql-skill | 4 | 3 | 0 | 8/12 (67%) | 6 | 900 | 2.667 | 6.00 |" in text
+    assert "| sql | 4 | 3 | 0 | 9/12 (75%) | 4 | 600 | 2.5 | 3.00 |" in text
     # Scores 1, 2/3, 0, 1 against 1, 0, 1, 1: a mean difference of -1/12.
-    assert "**ASQL ties SQL**: `asql-skill` minus `sql` is -8.3 points" in text
-    assert "over 4 scenarios." in text
-    assert "| asql-skill | 4 | 3 | 8/12 (67%) | 6 | 900 | 2.667 | 6.00 |" in text
-    assert "| sql | 4 | 3 | 9/12 (75%) | 4 | 600 | 2.5 | 3.00 |" in text
-    row = next(
-        line for line in text.splitlines() if line.startswith("| asql-skill − sql")
-    )
-    cells = [cell.strip() for cell in row.strip("|").split("|")]
+    cells = _row(text, "asql-skill − sql")
     assert cells[1:3] == ["4", "-8.3"]
-    assert cells[4:] == ["ties", "+2", "+300", "+0.1667"]
+    assert cells[4:] == [
+        "no difference detected",
+        "1 / 1 / 2",
+        "1.00",
+        "+2",
+        "+300",
+        "+0.1667",
+    ]
     assert f"- asql-skill ahead of sql (1): {T2}" in text
     assert f"- sql ahead of asql-skill (1): {T3}" in text
     assert "| asql-skill | 75%, 75%, 50% | 25.0 | 1/4 |" in text
@@ -824,27 +865,208 @@ def test_comparison_pairs_arms_by_scenario():
     assert "No transcript, answer or exit answer holds a canary." in text
 
 
+def test_sign_test_is_exact_and_two_sided():
+    assert sign_test(0, 0) == 1.0
+    assert sign_test(1, 0) == 1.0
+    assert sign_test(3, 3) == 1.0
+    assert sign_test(5, 0) == pytest.approx(2 / 32)
+    assert sign_test(0, 5) == sign_test(5, 0)
+    assert sign_test(9, 1) == pytest.approx(2 * 11 / 1024)
+
+
 def test_comparison_states_when_asql_beats_or_trails_sql():
-    ids = [s.id for s in TUNING[:20]]
-    good = _fake_report("asql-skill", {id_: [1] for id_ in ids})
-    bad = _fake_report("sql", {id_: [i % 2] for i, id_ in enumerate(ids)})
-    assert "**ASQL beats SQL**: `asql-skill` minus `sql` is +50.0" in compare_runs(
-        [good, bad]
-    )
+    good = _fake_report("asql-skill", {id_: [1] for id_ in TWENTY})
+    bad = _fake_report("sql", {id_: [i % 2] for i, id_ in enumerate(TWENTY)})
+    text = compare_runs([good, bad])
+    assert "**ASQL beats SQL**: `asql-skill` minus `sql` is +50.0 points" in text
+    assert "over 20 scenarios; ahead on 10, behind on 0, level on 10" in text
+    assert "(exact sign test p = 0.00)." in text
+    assert "No session was lost to an agent or harness error." in text
+    assert _row(text, "asql-skill − sql")[4:7] == ["beats", "10 / 0 / 10", "0.00"]
     good["run"]["arm"], bad["run"]["arm"] = "sql", "asql-skill"
     for report in (good, bad):
         for result in report["results"]:
             result["arm"] = report["run"]["arm"]
-    assert "**ASQL trails SQL**: `asql-skill` minus `sql` is -50.0" in compare_runs(
-        [good, bad]
-    )
-    one_rep = compare_runs([good, bad])
-    assert "one repetition: unknown" in one_rep
+    text = compare_runs([good, bad])
+    assert "**ASQL trails SQL**: `asql-skill` minus `sql` is -50.0" in text
+    assert "one repetition: unknown" in text
     # Without the baseline there is no verdict, and the other pairs remain.
-    nodocs = _fake_report("asql-nodocs", {id_: [0] for id_ in ids})
+    nodocs = _fake_report("asql-nodocs", {id_: [0] for id_ in TWENTY})
     text = compare_runs([bad, nodocs])
     assert "SQL**" not in text
-    assert "| asql-nodocs − asql-skill | 20 | -50.0 |" in text
+    assert _row(text, "asql-nodocs − asql-skill")[1:3] == ["20", "-50.0"]
+
+
+def test_a_tie_is_worded_as_no_difference_detected():
+    asql = _fake_report("asql-skill", {id_: [1] for id_ in TWENTY})
+    sql = _fake_report("sql", {id_: [i != 3] for i, id_ in enumerate(TWENTY)})
+    text = compare_runs([asql, sql])
+    assert (
+        "**ASQL ties SQL (no difference detected)**: `asql-skill` minus `sql` "
+        "is +5.0 points (95% interval +0.0 to +15.0) over 20 scenarios; ahead "
+        "on 1, behind on 0, level on 19 (exact sign test p = 1.00)." in text
+    )
+    assert 'is not the same as "the arms are equal"' in text
+
+
+def test_the_headline_is_given_with_and_without_fix_query():
+    ids = [s.id for s in TUNING if s.category != "fix-query"][:20]
+    fixes = [s.id for s in TUNING if s.category == "fix-query"]
+    assert len(fixes) == 4
+    asql = _fake_report("asql-skill", {id_: [1] for id_ in ids + fixes})
+    sql = _fake_report(
+        "sql", {**{id_: [1] for id_ in ids}, **{id_: [0] for id_ in fixes}}
+    )
+    text = compare_runs([asql, sql])
+    assert "**ASQL beats SQL**: `asql-skill` minus `sql` is +16.7 points" in text
+    assert "over 24 scenarios; ahead on 4, behind on 0" in text
+    assert (
+        "Without the `fix-query` category, where the two languages do not "
+        "start from the same broken query: **ASQL ties SQL (no difference "
+        "detected)**: `asql-skill` minus `sql` is +0.0 points" in text
+    )
+    assert "over 20 scenarios; ahead on 0, behind on 0, level on 20" in text
+    # No fix-query scenario, no second line.
+    plain = compare_runs(
+        [
+            _fake_report("asql-skill", {id_: [1] for id_ in ids}),
+            _fake_report("sql", {id_: [1] for id_ in ids}),
+        ]
+    )
+    assert "Without the `fix-query`" not in plain
+
+
+def test_lost_sessions_are_not_wrong_answers():
+    """An agent that timed out, or a harness failure, says nothing about the
+    language: the session leaves the score, and is counted."""
+    ids = [s.id for s in TUNING if s.category != "fix-query"][:25]
+    asql = _fake_report("asql-skill", {id_: [1, 1, 1, 1] for id_ in ids})
+    sql = _fake_report("sql", {id_: [1, 1, 1, 1] for id_ in ids})
+    _lose(asql, ids[0], 2, "agent")
+    _lose(asql, ids[1], 1, "harness")
+    assert [lost(r) for r in asql["results"][:8]].count(True) == 2
+    text = compare_runs([asql, sql])
+    assert "| asql-skill | 25 | 4 | 2 | 98/98 (100%) |" in text
+    assert "| sql | 25 | 4 | 0 | 100/100 (100%) |" in text
+    # Left out, the two arms are level; counted as wrong, ASQL is behind on two.
+    assert (
+        "is +0.0 points (95% interval +0.0 to +0.0) over 25 scenarios; ahead on 0, behind on 0, level on 25"
+        in text
+    )
+    assert (
+        "Counting every lost session as a wrong answer: **ASQL ties SQL (no "
+        "difference detected)**: `asql-skill` minus `sql` is -2.0 points" in text
+    )
+    assert "ahead on 0, behind on 2, level on 23 (exact sign test p = 0.50)." in text
+    assert "No session was lost" not in text
+    assert "| asql-skill | 100%, 100%, 100%, 100% | 0.0 | 0/25 |" in text
+    category = BY_ID[ids[0]].category
+    sessions = 4 * sum(BY_ID[id_].category == category for id_ in ids)
+    left = sessions - sum(BY_ID[id_].category == category for id_ in ids[:2])
+    assert (
+        f"| {category} | {left}/{left} (100%) | {sessions}/{sessions} (100%) |" in text
+    )
+
+    # More than a stated few, and there is no verdict to give.
+    _lose(asql, ids[2], 3)
+    text = compare_runs([asql, sql])
+    assert "**No verdict about ASQL and SQL**, because:" in text
+    assert (
+        "- `asql-skill` lost 3 of 100 sessions to agent or harness errors, "
+        "more than 2%" in text
+    )
+    assert "ASQL ties SQL" not in text
+    assert "| asql-skill | 25 | 4 | 3 | 97/97 (100%) |" in text
+
+    summary = summarize(asql)
+    assert "| no_answer | 2 |" in summary and "| grader_error | 1 |" in summary
+
+
+def test_a_scenario_missing_from_one_arm_withholds_the_verdict():
+    asql = _fake_report("asql-skill", {id_: [1, 1] for id_ in TWENTY + [EXTRA_A]})
+    sql = _fake_report("sql", {id_: [1, 1] for id_ in TWENTY + [EXTRA_B]})
+    # Every repetition of one scenario lost is a scenario that is missing.
+    _lose(sql, TWENTY[0], 1)
+    _lose(sql, TWENTY[0], 2)
+    text = compare_runs([asql, sql])
+    assert "**No verdict about ASQL and SQL**, because:" in text
+    assert (
+        f"- `asql-skill` has no scored session for 1 scenarios that `sql` has ({EXTRA_B})"
+        in text
+    )
+    missing = sorted([EXTRA_A, TWENTY[0]])
+    assert (
+        f"- `sql` has no scored session for 2 scenarios that `asql-skill` has "
+        f"({', '.join(missing)})" in text
+    )
+    assert "- 19 paired scenarios are too few (fewer than 20)" in text
+    unpaired = sorted({EXTRA_A, EXTRA_B, TWENTY[0]})
+    assert (
+        "- in only one of asql-skill and sql, and so not compared (3): "
+        f"{', '.join(unpaired)}" in text
+    )
+    assert _row(text, "asql-skill − sql")[1] == "19"
+
+
+def test_arms_run_on_different_models_or_versions_get_no_verdict():
+    asql = _fake_report(
+        "asql-skill", {id_: [1] for id_ in TWENTY}, usage={"model": "big"}
+    )
+    sql = _fake_report("sql", {id_: [1] for id_ in TWENTY}, usage={"model": "small"})
+    text = compare_runs([asql, sql])
+    assert (
+        "**WARNING: the arms did not run on the same model (asql-skill: big; "
+        "sql: small).** No verdict is given." in text
+    )
+    assert "**No verdict about ASQL and SQL**, because:" in text
+    assert "- the arms did not run on the same model" in text
+    assert "ASQL ties SQL" not in text
+    # The model asked for and the model reported are one model, not two.
+    for report in (asql, sql):
+        report["run"]["model"] = "an-alias"
+        for result in report["results"]:
+            result["usage"]["model"] = "big"
+    text = compare_runs([asql, sql])
+    assert "WARNING" not in text and "- Models: big\n" in text
+    assert "**ASQL ties SQL (no difference detected)**" in text
+
+    sql["run"]["asql_version"] = "1"
+    text = compare_runs([asql, sql])
+    assert (
+        "**WARNING: the arms did not run on the same ASQL version "
+        "(asql-skill: 0; sql: 1).** No verdict is given." in text
+    )
+    assert "ASQL ties SQL" not in text
+
+
+def test_arms_repeated_a_different_number_of_times_are_flagged():
+    asql = _fake_report("asql-skill", {id_: [1, 1, 1] for id_ in TWENTY})
+    sql = _fake_report("sql", {id_: [1] for id_ in TWENTY})
+    text = compare_runs([asql, sql])
+    assert (
+        "**WARNING: the arms were not repeated the same number of times** "
+        "(asql-skill: 3, sql: 1)" in text
+    )
+    assert "**ASQL ties SQL (no difference detected)**" in text
+
+
+def test_the_same_run_given_twice_is_refused(tmp_path, capsys):
+    from evals import report as report_module
+
+    asql = _fake_report("asql-skill", {id_: [1] for id_ in TWENTY})
+    sql = _fake_report("sql", {id_: [1] for id_ in TWENTY})
+    with pytest.raises(ReportError, match="'asql-skill' was given twice"):
+        compare_runs([asql, sql, json.loads(json.dumps(asql))])
+    first, copy, other = (tmp_path / name for name in ("a.json", "b.json", "c.json"))
+    first.write_text(json.dumps(asql))
+    copy.write_text(json.dumps(asql))
+    other.write_text(json.dumps(sql))
+    assert report_module.main([str(first), str(other), str(first)]) == 2
+    assert "given twice" in capsys.readouterr().err
+    assert report_module.main([str(first), str(copy), str(other)]) == 2
+    captured = capsys.readouterr()
+    assert "was given twice" in captured.err and captured.out == ""
+    assert report_module.main([str(first), str(other)]) == 0
 
 
 def test_comparison_never_adds_the_tuning_and_held_out_sets_together():
@@ -854,9 +1076,10 @@ def test_comparison_never_adds_the_tuning_and_held_out_sets_together():
     text = compare_runs([asql, sql])
     tuning, held = text.split("## Held-out set")
     assert "## Tuning set" in tuning
-    assert "| asql-skill | 2 | 2 | 3/4 (75%) |" in tuning
-    assert "| asql-skill | 2 | 2 | 1/4 (25%) |" in held
-    assert "is +25.0 points" in tuning and "is -75.0 points" in held
+    assert "| asql-skill | 2 | 2 | 0 | 3/4 (75%) |" in tuning
+    assert "| asql-skill | 2 | 2 | 0 | 1/4 (25%) |" in held
+    assert _row(tuning, "asql-skill − sql")[2] == "+25.0"
+    assert _row(held, "asql-skill − sql")[2] == "-75.0"
     assert "/8 (" not in text
     assert H1 not in tuning and T2 not in held
 
@@ -874,9 +1097,9 @@ def test_comparison_pools_files_of_one_arm_as_repetitions():
     sql = _fake_report("sql", {T1: [1], T2: [1]})
     text = compare_runs([first, second, sql])
     assert "- Runs: monday, tuesday, sql" in text
-    assert "| asql-skill | 2 | 2 | 3/4 (75%) |" in text
+    assert "| asql-skill | 2 | 2 | 0 | 3/4 (75%) |" in text
     assert "| asql-skill | 100%, 50% | 50.0 | 1/2 |" in text
-    assert "is -25.0 points" in text
+    assert _row(text, "asql-skill − sql")[2] == "-25.0"
 
 
 def test_reports_flag_a_transcript_that_holds_a_canary(tmp_path):
@@ -910,8 +1133,8 @@ def test_report_main_compares_several_files(repeated, capsys):
     assert report_module.main(files) == 0
     printed = capsys.readouterr().out
     assert printed == compare_runs([reports["asql-skill"], reports["sql"]])
-    assert "**ASQL ties SQL**" in printed
-    assert "| asql-skill − sql | 4 | +25.0 |" in printed
+    assert "- 4 paired scenarios are too few (fewer than 20)" in printed
+    assert _row(printed, "asql-skill − sql")[1:3] == ["4", "+25.0"]
     assert report_module.main(["--help"]) == 2
     assert "several: the arms compared" in capsys.readouterr().err
 
@@ -955,7 +1178,7 @@ def test_main_dry_run_of_several_arms_writes_the_comparison(tmp_path, capsys):
         "sql",
     ]
     comparison = (out / "comparison.md").read_text()
-    assert "**ASQL ties SQL**" in comparison
+    assert "- 1 paired scenarios are too few (fewer than 20)" in comparison
     report = json.loads((out / "sql" / "results.json").read_text())
     assert report["run"]["split"] == "tuning" and report["run"]["reps"] == 2
     assert (out / "sql" / "all-emails" / "rep-2" / "query.sql").exists()
@@ -972,3 +1195,164 @@ def test_main_dry_run_of_one_arm_keeps_the_single_directory_layout(tmp_path, cap
     assert (out / "all-emails" / "query.sql").exists()
     assert not (out / "comparison.md").exists()
     assert ARM_VARIABLE == "ASQL_EVAL_ARM"
+
+
+# --- hardening: what lies in the agent's directory changes nothing -----------
+
+
+def _shadows(workdir: Path) -> None:
+    """Files named like the modules the wrappers import, each of which would
+    say so if it were imported."""
+    loud = "raise SystemExit('HIJACKED')\n"
+    for name in ("shlex.py", "json.py", "duckdb.py", "yaml.py", "sqlglot.py"):
+        (workdir / name).write_text(loud)
+    for package in ("evals", "asql"):
+        (workdir / package).mkdir()
+        for name in ("__init__.py", "__main__.py", "shim.py", "sqlcheck.py", "cli.py"):
+            (workdir / package / name).write_text(loud)
+
+
+def _call(script: Path, arguments: list[str], workdir: Path, **env: str):
+    return subprocess.run(
+        [str(script), *arguments],
+        capture_output=True,
+        text=True,
+        cwd=workdir,
+        # A PYTHONPATH the agent's shell might carry must not reach the wrapper.
+        env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(workdir), **env},
+        check=False,
+    )
+
+
+def test_the_asql_wrapper_imports_nothing_from_the_agents_directory(tmp_path):
+    script = shim.install(tmp_path / "bin", REPO_ROOT)
+    assert " -P " in script.read_text()
+    workdir = tmp_path / "project"
+    workdir.mkdir()
+    _shadows(workdir)
+    (workdir / "query.asql").write_text("from orders select id")
+    done = _call(script, ["compile", "query.asql"], workdir)
+    assert (done.returncode, done.stdout) == (0, "SELECT id FROM orders\n"), done.stderr
+    assert "HIJACKED" not in done.stdout + done.stderr
+
+
+def test_the_sqlcheck_wrapper_imports_nothing_from_the_agents_directory(tmp_path):
+    script = sqlcheck.install(tmp_path / "bin", REPO_ROOT)
+    assert " -P " in script.read_text()
+    workdir = tmp_path / "project"
+    workdir.mkdir()
+    _shadows(workdir)
+    (workdir / "query.sql").write_text("SELECT id FROM orders")
+    done = _call(script, ["query.sql"], workdir, **{sqlcheck.DATASET_VARIABLE: "shop"})
+    assert (done.returncode, done.stdout) == (0, "ok\n"), done.stderr
+    assert "HIJACKED" not in done.stdout + done.stderr
+
+
+@pytest.mark.parametrize(
+    ("arguments", "said"),
+    [
+        (["check", "query.asql", "--plugin", "mod:attr"], "asql --plugin is not"),
+        (["check", "query.asql", "--plugin=defs.asql"], "asql --plugin is not"),
+        (["check", "query.asql", "--plug", "mod:attr"], "asql --plugin is not"),
+        (["compile", "query.asql", "--config", "c.yaml"], "asql --config is not"),
+        (["compile", "query.asql", "--conf=c.yaml"], "asql --config is not"),
+        (["check"], "asql check reads the query from a file here"),
+        (["check", "-"], "asql check reads the query from a file here"),
+        (["compile", "--schema", "schema.yml"], "asql compile reads the query"),
+        (["compile", "--to", "postgres", "--json"], "asql compile reads the query"),
+        (["compile", "--schema=schema.yml", "-"], "asql compile reads the query"),
+    ],
+)
+def test_shim_refuses_plugins_config_files_and_standard_input(
+    tmp_path, monkeypatch, capsys, arguments, said
+):
+    monkeypatch.chdir(tmp_path)
+    Path("query.asql").write_text("from orders select id")
+    Path("schema.yml").write_text(load_dataset("shop").schema_yaml())
+    log = tmp_path.parent / f"{tmp_path.name}.jsonl"
+    monkeypatch.setenv(shim.LOG_VARIABLE, str(log))
+    monkeypatch.setattr("sys.stdin", __import__("io").StringIO("from orders"))
+    assert shim.main(arguments) == 2
+    captured = capsys.readouterr()
+    assert captured.err.startswith(said) and captured.out == ""
+    (entry,) = shim.read_log(log)
+    assert entry["refused"].startswith(said) and entry["argv"] == arguments
+
+
+def test_shim_still_takes_a_file_with_every_other_option(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    Path("query.asql").write_text("from orders select id")
+    Path("schema.yml").write_text(load_dataset("shop").schema_yaml())
+    for arguments in (
+        ["check", "query.asql"],
+        ["check", "--schema", "schema.yml", "query.asql", "--json"],
+        ["compile", "--to", "postgres", "--pretty", "query.asql"],
+        ["compile", "--schema=schema.yml", "query.asql", "--no-config"],
+        ["compile", "--help"],
+        ["check", "-h"],
+    ):
+        assert shim.main(arguments) == 0, arguments
+    capsys.readouterr()
+
+
+def test_shim_reads_no_config_file_from_the_agents_directory(
+    tmp_path, monkeypatch, capsys
+):
+    """An `asql.config.yaml` can name a plugin, which is Python to run."""
+    from asql.cli import main as real_asql
+
+    monkeypatch.chdir(tmp_path)
+    Path("query.asql").write_text("from orders select id")
+    Path("asql.config.yaml").write_text("plugins:\n  - planted_module:plugin\n")
+    Path("planted_module.py").write_text("raise SystemExit('HIJACKED')\n")
+    # The real command reads it, which is what the shim must not do.
+    assert real_asql(["check", "query.asql"]) != 0
+    assert "planted_module" in capsys.readouterr().err
+    assert shim.main(["check", "query.asql"]) == 0
+    assert capsys.readouterr().out == "ok\n"
+
+
+def test_sqlcheck_gives_up_on_a_query_that_does_not_finish():
+    endless = "SELECT COUNT(*) FROM range(100000000000) AS a, range(100000) AS b"
+    with pytest.raises(sqlcheck.SqlRefused, match="did not finish in 0.2 seconds"):
+        sqlcheck.check(endless, load_dataset("shop"), seconds=0.2)
+    assert sqlcheck.SECONDS == 10
+    sqlcheck.check("SELECT COUNT(*) FROM orders", load_dataset("shop"), seconds=5)
+
+
+# --- the prompt says what is so ----------------------------------------------
+
+
+@pytest.mark.parametrize("name", list(ARMS))
+def test_the_prompt_describes_the_schema_file_as_it_is(name):
+    scenario = BY_ID["current-plan-per-account"]
+    prompt = build_prompt(scenario, ARMS[name])
+    assert "(it has no types or notes)" not in prompt
+    assert "with each column's type and a note where there is one" in prompt
+    assert "without the types and notes" in prompt
+    # The list in the prompt has types and notes; schema.yml has neither.
+    listed = scenario.dataset.describe()
+    assert "INTEGER" in listed and "--" in listed and listed in prompt
+    schema = scenario.dataset.schema_yaml()
+    assert "INTEGER" not in schema and "DATE" not in schema
+    assert "--" not in schema
+    assert not any(t.note in schema for t in scenario.dataset.tables if t.note)
+
+
+@pytest.mark.parametrize("name", list(ARMS))
+def test_the_prompt_says_a_date_is_not_text(name):
+    """The grader keeps a date apart from text that looks like one
+    (`test_grade_month_as_text_is_a_wrong_result`), so every arm is told."""
+    prompt = build_prompt(BY_ID["monthly-paid-orders-spine"], ARMS[name])
+    assert (
+        "A date is returned as a date (or a timestamp at\nmidnight), not as text"
+        in prompt
+    )
+    scenario = BY_ID["monthly-paid-orders-spine"]
+    as_text = (
+        "SELECT strftime(m, '%Y-%m-%d'), n FROM ("
+        + scenario.reference_sql.rstrip().rstrip(";")
+        + ") AS r(m, n)"
+    )
+    assert grade(scenario, scenario.reference_sql, language="sql").outcome == "correct"
+    assert grade(scenario, as_text, language="sql").outcome == "wrong_result"
