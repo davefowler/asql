@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import typing as t
 from dataclasses import dataclass
+from functools import lru_cache
 
 from sqlglot import exp
 
@@ -61,6 +62,75 @@ class TargetCall:
 
 # Names people use for a target that sqlglot spells differently.
 TARGET_ALIASES = {"postgresql": "postgres"}
+
+
+# What each target's SQL has that the passes choose by, in one table (what
+# sqlglot's generator knows it is asked itself: `prints`). A target that is
+# not listed has none of them.
+#   star_exclude     `* EXCLUDE (a)` / `* EXCEPT (a)`, with `REPLACE` and
+#                    `RENAME` as sqlglot writes them for the target
+#   arg_max          a native ARG_MAX / MAX_BY, as sqlglot spells it
+#   ordered_array_agg  ARRAY_AGG(x ORDER BY k)
+#   no_try_cast      no cast that returns NULL on failure
+#   regexp_flags     REGEXP_REPLACE reads a fourth argument of text as flags
+#   lambda           array functions that take a lambda
+#   array_subquery   ARRAY(SELECT ... FROM UNNEST(xs) AS x)
+#   no_date_series   no table function that generates a series of dates
+#   series_from_relation  one whose bounds can be columns of a joined relation
+CAPABILITIES: dict[str, frozenset[str]] = {
+    target: frozenset(has)
+    for target, has in {
+        "athena": {"lambda"},
+        "bigquery": {"star_exclude", "arg_max"},
+        "clickhouse": {"arg_max", "lambda"},
+        "databricks": {"arg_max", "lambda"},
+        "duckdb": {
+            "star_exclude",
+            "arg_max",
+            "regexp_flags",
+            "series_from_relation",
+        },
+        "mysql": {"no_try_cast", "no_date_series"},
+        "postgres": {
+            "ordered_array_agg",
+            "no_try_cast",
+            "regexp_flags",
+            "array_subquery",
+            "series_from_relation",
+        },
+        "presto": {"arg_max", "lambda"},
+        "redshift": {"ordered_array_agg", "series_from_relation"},
+        "snowflake": {"star_exclude", "arg_max", "lambda"},
+        "spark": {"arg_max", "lambda"},
+        "sqlite": {"no_try_cast", "no_date_series"},
+        "trino": {"arg_max", "lambda"},
+        "tsql": {"no_date_series"},
+    }.items()
+}
+
+
+def has(target: str | None, capability: str) -> bool:
+    """Whether `target` is listed with `capability` (`CAPABILITIES`)."""
+    return capability in CAPABILITIES.get(target or "", ())
+
+
+def targets_with(capability: str) -> list[str]:
+    return [target for target, caps in CAPABILITIES.items() if capability in caps]
+
+
+@lru_cache(maxsize=256)
+def prints(target: str, sql: str, words: str) -> bool:
+    """Whether `target`'s generator writes `sql` (DuckDB's) with `words` in
+    it: the clause as it is, and not a rewrite around it. True for a target
+    sqlglot does not know, whose query is left to its own generator."""
+    import sqlglot
+    from sqlglot.errors import SqlglotError
+
+    try:
+        written = sqlglot.parse_one(sql, read="duckdb").sql(dialect=target or None)
+    except (ValueError, SqlglotError):
+        return True
+    return words in written.upper()
 
 
 def target_name(name: t.Any) -> str:
