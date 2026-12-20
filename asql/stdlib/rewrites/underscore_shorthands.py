@@ -208,7 +208,7 @@ def apply_implicit_function_aliases(
     prefixes: list[str] = sorted(natural, key=len, reverse=True)
 
     def _expand_column(
-        expr: exp.Expr, select: exp.Select, aliased: bool = False
+        expr: exp.Expr, select: exp.Select, alias: str | None = None
     ) -> exp.Expr:
         if not isinstance(expr, exp.Column):
             return expr
@@ -247,9 +247,14 @@ def apply_implicit_function_aliases(
             built = builder([col_expr])
             if has_aggregates(built):
                 # A name in quotes is a name, and so is a key of the group.
-                if expr.this.quoted or _is_group_key(select, expr):
+                if expr.this.quoted or _is_group_key(select, expr, alias):
                     return expr
-                if not select.args.get("group"):
+                group = select.args.get("group")
+                # `group by all`: every projection that is no aggregate is a
+                # key, so the name is one unless a schema says it is no column.
+                if group is not None and group.args.get("all") and scope is None:
+                    return expr
+                if group is None:
                     # A column, unless what the SELECT reads is known not to
                     # have it (schema tables, stages that name their columns)
                     # and no query around it could be where it comes from.
@@ -262,7 +267,7 @@ def apply_implicit_function_aliases(
                         SHORTHAND_OUTSIDE_GROUP,
                         node=expr,
                         name=name,
-                        call=call if aliased else f"{call} as {name}",
+                        call=call if alias else f"{call} as {name}",
                     )
             return exp.Alias(this=built, alias=exp.to_identifier(name))
 
@@ -271,7 +276,7 @@ def apply_implicit_function_aliases(
     def _rewrite_projection(expr: exp.Expr, select: exp.Select) -> exp.Expr:
         # `sum_amount as rev`: expand the shorthand, keep the user's alias.
         if isinstance(expr, exp.Alias):
-            expanded = _expand_column(expr.this, select, aliased=True)
+            expanded = _expand_column(expr.this, select, alias=expr.alias)
             if isinstance(expanded, exp.Alias):
                 expr.set("this", expanded.this)
             return expr
@@ -298,14 +303,16 @@ def apply_implicit_function_aliases(
     return stmt.transform(_rewrite_select, copy=False)
 
 
-def _is_group_key(select: exp.Select, column: exp.Column) -> bool:
-    """Whether the projection `column` is a key of `select`'s GROUP BY: named
-    there, counted there (`group by 1`), or one of `group by all`'s, which
-    are every projection that is no aggregate."""
+def _is_group_key(select: exp.Select, column: exp.Column, alias: str | None) -> bool:
+    """Whether the projection `column` (called `alias`, when it has one) is
+    a key of `select`'s GROUP BY: a column named anywhere in it (qualified,
+    in parentheses, in a `rollup`), under either name, or counted there
+    (`group by 1`)."""
     group = select.args.get("group")
     if group is None:
         return False
-    if group.args.get("all"):
+    names = {column.name.lower(), (alias or column.name).lower()}
+    if any(key.name.lower() in names for key in group.find_all(exp.Column)):
         return True
     position = next(
         (
@@ -315,27 +322,28 @@ def _is_group_key(select: exp.Select, column: exp.Column) -> bool:
         ),
         None,
     )
-    for key in group.expressions:
-        if isinstance(key, exp.Column) and not key.table:
-            if key.name.lower() == column.name.lower():
-                return True
-        elif isinstance(key, exp.Literal) and key.is_int:
-            if int(key.this) == position:
-                return True
-    return False
+    return any(
+        isinstance(key, exp.Literal) and key.is_int and int(key.this) == position
+        for key in group.expressions
+    )
 
 
 def _is_nested(select: exp.Select) -> bool:
-    """Whether `select` is a subquery inside an expression of another query,
-    whose columns it may read (`where orders.user_id = users.id`): what it
-    reads itself does not say which names exist. A source (in a FROM, a join
-    or a CTE) reads nothing of the query that reads it."""
+    """Whether a query around `select` may be where a name it reads comes
+    from: it is a subquery in an expression of another query (`where
+    orders.user_id = users.id`), a lateral source, or a source of such a
+    query. Then what it reads itself does not say which names exist."""
+    as_source = False
     node: exp.Expr | None = select.parent
     while node is not None:
-        if isinstance(node, (exp.From, exp.Join, exp.CTE)):
-            return False
-        if isinstance(node, exp.Select):
+        if isinstance(node, exp.Lateral):
             return True
+        if isinstance(node, (exp.From, exp.Join, exp.CTE)):
+            as_source = True
+        elif isinstance(node, exp.Select):
+            if not as_source:
+                return True
+            as_source = False
         node = node.parent
     return False
 

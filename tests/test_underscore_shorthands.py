@@ -211,6 +211,16 @@ class TestAggregateShorthandNeedsAGroup:
             "select status, total_amount, count(*) as n from payments group by status, total_amount",
             "select status, total_amount, count(*) as n from payments group by 1, 2",
             "select status, total_amount, count(*) as n from payments group by all",
+            # Qualified, behind a table alias, in parentheses, under an alias.
+            "select status, total_amount, count(*) as n from payments "
+            "group by status, payments.total_amount",
+            "select p.status, total_amount, count(*) as n from payments p "
+            "group by p.status, p.total_amount",
+            "select status, total_amount, count(*) as n from payments "
+            "group by status, (total_amount)",
+            "from payments group by status, total_amount as ta (count(*) as n)",
+            "select status, total_amount as ta, count(*) as n from payments "
+            "group by status, ta",
         ],
     )
     def test_a_group_key_is_a_column(
@@ -223,9 +233,53 @@ class TestAggregateShorthandNeedsAGroup:
         )
         assert rows(db, query, schema=schema) == [("a", 100, 2), ("b", 300, 1)]
 
+    def test_a_key_in_a_rollup_is_a_column(self) -> None:
+        assert same_sql(
+            compile_one(
+                "select status, total_amount, count(*) as n from payments "
+                "group by rollup(status, total_amount)"
+            ),
+            "SELECT status, total_amount, COUNT(*) AS n FROM payments "
+            "GROUP BY ROLLUP (status, total_amount)",
+        )
+
+    def test_group_by_all_with_a_schema_that_lacks_the_column(self) -> None:
+        """Without a schema the name may be one of the keys; the schema says
+        `orders` has no `sum_amount`, so it is the sum."""
+        query = "select status, sum_amount from orders group by all"
+        assert same_sql(
+            compile_one(query), "SELECT status, sum_amount FROM orders GROUP BY ALL"
+        )
+        assert same_sql(
+            compile_one(query, schema=SHORTHAND_SCHEMA),
+            "SELECT status, SUM(amount) AS sum_amount FROM orders GROUP BY ALL",
+        )
+
     def test_a_quoted_name_is_a_name(self) -> None:
-        sql = compile_one('from orders group by status ("sum_amount")')
-        assert "SUM(" not in sql
+        assert same_sql(
+            compile_one("select status, `sum_amount` from orders group by status"),
+            'SELECT status, "sum_amount" FROM orders GROUP BY status',
+        )
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "from users cross join lateral (from orders where orders.user_id = "
+            "users.id select sum_amount) as o select *",
+            "from users select id, (from (from orders where orders.user_id = "
+            "users.id select sum_amount) select sum_amount limit 1) as t",
+        ],
+    )
+    def test_a_source_of_a_correlated_query_may_read_outside_too(
+        self, query: str
+    ) -> None:
+        schema = {
+            "tables": {
+                "users": {"columns": ["id", "sum_amount"]},
+                "orders": {"columns": ["id", "user_id", "amount"]},
+            }
+        }
+        assert "SUM(" not in compile_one(query, schema=schema)
 
     def test_a_subquery_may_read_the_column_from_the_query_around_it(self) -> None:
         """`total_items` could be a column of the outer query's table; what
