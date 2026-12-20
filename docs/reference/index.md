@@ -1,3 +1,7 @@
+---
+description: "An index of the ASQL reference pages: the cheat sheet, functions, operators, keywords, automatic aliases, errors, warnings and the specification."
+---
+
 # Reference
 
 Quick reference documentation for ASQL syntax, functions, and operators.

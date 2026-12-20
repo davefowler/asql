@@ -1,3 +1,7 @@
+---
+description: "How the ASQL compiler is built, for people changing it: the sqlglot dialect, the plugin registry, the AST passes and the visual editor's JSON."
+---
+
 # Architecture
 
 ASQL is a [sqlglot](https://sqlglot.com) dialect plus a set of passes over

@@ -1,3 +1,7 @@
+---
+description: "Every function ASQL adds to those of the target dialect, generated from the compiler, with other spellings and an explanation of each family."
+---
+
 # Functions Reference
 
 Complete reference of ASQL built-in functions.

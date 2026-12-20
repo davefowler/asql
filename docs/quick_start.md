@@ -1,3 +1,7 @@
+---
+description: "The main features of ASQL in one read: filtering, aggregation, ordering, dates, joins and window helpers, each with a query you can run."
+---
+
 # Quick Start
 
 Get started with Analytic SQL. This guide covers the essential language features you need to write powerful analytic queries.

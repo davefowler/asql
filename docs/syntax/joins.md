@@ -1,3 +1,7 @@
+---
+description: "The ASQL join operators (&, &?, ?&, ?&?), how join conditions are inferred from foreign key names, and how to write the condition yourself."
+---
+
 # Joins
 
 ASQL uses symbolic operators for joins, making the join type visually clear at a glance.

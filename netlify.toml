@@ -9,5 +9,11 @@
   command = "pip install uv && uv run --python 3.13 --all-extras --locked mkdocs build -d site"
   publish = "site"
 
+# Every response says where the index for AI agents is (docs/llms.txt).
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Link = '</llms.txt>; rel="describedby"; type="text/plain"'
+
 [build.environment]
   PLAYGROUND_URL = "https://play.analyticsql.com"

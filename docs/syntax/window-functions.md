@@ -1,3 +1,7 @@
+---
+description: "ASQL syntax for window functions: per for partitions, first by for deduplication, ranking, running totals, and prior and next values."
+---
+
 # Window Functions
 
 ASQL provides intuitive syntax for window functions, making common patterns like deduplication, ranking, and running totals much cleaner than SQL.

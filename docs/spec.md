@@ -1,4 +1,11 @@
+---
+description: "The ASQL language specification: every feature the compiler implements, with examples the test suite compiles, and a list of what is planned."
+---
+
 # ASQL: Analytic SQL — Language Specification
+
+The reference for the ASQL language: every step, operator and function, with
+the SQL it compiles to.
 
 **Version:** 0.3.0
 

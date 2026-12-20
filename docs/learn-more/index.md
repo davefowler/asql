@@ -1,3 +1,7 @@
+---
+description: "Where to go after the basics of ASQL: the playground, the longer guides, the design principles, and how to integrate or extend the compiler."
+---
+
 # Learn More
 
 This section contains advanced guides, design principles, and resources for getting the most out of ASQL.

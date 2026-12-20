@@ -1,3 +1,7 @@
+---
+description: "How to reshape data in ASQL: pivot turns row values into columns, unpivot turns columns into rows, and explode turns array elements into rows."
+---
+
 # Pivot, Unpivot & Explode
 
 ASQL provides operators for reshaping data between wide and long formats, and for expanding arrays into rows.

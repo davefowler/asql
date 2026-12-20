@@ -1,3 +1,7 @@
+---
+description: "Complete ASQL queries for common analytics tasks, each shown with the SQL it compiles to for different database dialects."
+---
+
 # Analytic SQL Examples
 
 Real-world examples of Analytic SQL queries. Each example shows the Analytic SQL syntax alongside the generated SQL for different database dialects.

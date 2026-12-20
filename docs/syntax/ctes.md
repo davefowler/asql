@@ -1,3 +1,7 @@
+---
+description: "How stash as names a point in an ASQL pipeline as a CTE, when a pipeline needs no CTE at all, and what SET is for."
+---
+
 # CTEs & Settings
 
 ASQL currently provides **one** way to create CTEs (Common Table Expressions): `stash as`.

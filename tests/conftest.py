@@ -1,8 +1,9 @@
 """What the test modules share: compiling, comparing SQL by its tree, running
-it on DuckDB, and calling the playground's HTTP endpoints.
+it on DuckDB, calling the playground's HTTP endpoints, and the docs site
+(its nav and one build of it).
 
 The helpers are plain functions (`from tests.conftest import compile_`); `db`
-is a fixture. The collection hook at the end fails a run that has a module
+and `site` are fixtures. The collection hook at the end fails a run that has a module
 which skips itself whatever the environment: such a module tests nothing and
 says so only in a summary line nobody reads.
 """
@@ -11,10 +12,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
+import sys
 import typing as t
+from pathlib import Path
 
 import pytest
 import sqlglot
+import yaml
 
 import asql
 
@@ -147,6 +152,54 @@ def get(path: str) -> t.Any:
     status, data = call("GET", path)
     assert status == 200, data
     return data
+
+
+# The docs site ---------------------------------------------------------------
+
+ROOT = Path(__file__).resolve().parents[1]
+DOCS = ROOT / "docs"
+SITE_URL = "https://analyticsql.com/"
+
+
+def mkdocs_config() -> dict[str, t.Any]:
+    """`mkdocs.yml`, read without importing the Markdown extensions it names."""
+
+    class Loader(yaml.SafeLoader):
+        pass
+
+    Loader.add_multi_constructor("tag:yaml.org,2002:python/", lambda *_: None)
+    config: dict[str, t.Any] = yaml.load(  # noqa: S506
+        (ROOT / "mkdocs.yml").read_text(), Loader=Loader
+    )
+    return config
+
+
+def docs_nav() -> list[str]:
+    """The pages of the nav, in order, as paths under `docs/`."""
+
+    def pages(nav: list[t.Any]) -> list[str]:
+        found: list[str] = []
+        for item in nav:
+            value = next(iter(item.values())) if isinstance(item, dict) else item
+            found.extend(pages(value) if isinstance(value, list) else [value])
+        return found
+
+    return pages(mkdocs_config()["nav"])
+
+
+@pytest.fixture(scope="session")
+def site(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The docs site, built once for the run."""
+    pytest.importorskip("mkdocs")
+    out = tmp_path_factory.mktemp("site")
+    subprocess.run(
+        [sys.executable, "-m", "mkdocs", "build", "--quiet", "-d", str(out)],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return out
 
 
 # A module that skips itself --------------------------------------------------

@@ -83,6 +83,19 @@ class TestCompile:
             "no terminal underlining for a reader that is not one"
         )
 
+    @pytest.mark.parametrize("command", ["compile", "check"])
+    @pytest.mark.parametrize("query", ["from orders where", "from orders filter x"])
+    def test_an_error_ends_by_naming_the_language_guide(
+        self, command, query, tmp_path, capsys
+    ):
+        assert main([command, _query(tmp_path, query)]) == 1
+        *_, last = capsys.readouterr().err.splitlines()
+        assert last == "  Guide: `asql skill` prints the language on one page"
+
+    def test_a_query_that_compiles_does_not_name_it(self, tmp_path, capsys):
+        assert main(["compile", _query(tmp_path, "from orders")]) == 0
+        assert "asql skill" not in capsys.readouterr().err
+
     def test_coded_error_is_rendered(self, tmp_path, schema_file, capsys):
         path = _query(tmp_path, FANOUT_ERROR)
         assert main(["compile", path, "--schema", schema_file]) == 1

@@ -1,3 +1,7 @@
+---
+description: "A record of the syntax choices made in ASQL, the alternatives that were considered for each, and why they were rejected."
+---
+
 # Syntax Decisions
 
 This document records the syntax choices made in ASQL, what alternatives were considered, and why we made the decisions we did. It's useful for understanding the language design philosophy and for discussions about potential changes.

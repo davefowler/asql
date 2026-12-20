@@ -1,3 +1,7 @@
+---
+description: "The operators ASQL has for comparing, calculating and combining values, including contains, ??, ::, ternaries and when expressions."
+---
+
 # Expressions & Operators
 
 ASQL provides familiar operators for filtering, calculating, and transforming data.

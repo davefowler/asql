@@ -1,3 +1,7 @@
+---
+description: "ASQL for SQL users: what stays the same, which clauses move, and the ASQL form of common SQL patterns such as HAVING, CTEs and window functions."
+---
+
 # ASQL for SQL Users
 
 If you’re already comfortable with SQL, you’re going to be productive in ASQL immediately.

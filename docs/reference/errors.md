@@ -1,3 +1,7 @@
+---
+description: "Every coded error the ASQL compiler raises: what each one means and the fix, which says what to write instead."
+---
+
 # Errors
 
 An error stops the compile: ASQL returns no SQL, because the SQL would be

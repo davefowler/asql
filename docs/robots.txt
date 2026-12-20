@@ -1,0 +1,5 @@
+# Every page of this site is public documentation.
+User-agent: *
+Allow: /
+
+Sitemap: https://analyticsql.com/sitemap.xml

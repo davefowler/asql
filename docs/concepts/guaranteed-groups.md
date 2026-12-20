@@ -1,3 +1,7 @@
+---
+description: "How spine by fills the gaps a GROUP BY leaves, so that a month or category with no rows still appears in the result with a zero or a null."
+---
+
 # Guaranteed Groups (Spine)
 
 One of ASQL's most powerful features is **spine gap-filling**: when you group data by dates, ASQL can ensure all expected time periods appear in results—even if they have no data.

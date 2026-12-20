@@ -1,3 +1,7 @@
+---
+description: "How ASQL reads a graph.yaml semantic layer so that queries can use metric names and relationship.attribute references, compiled to plain SQL."
+---
+
 # Metrics and Relationships (Semantic Layer)
 
 ASQL can read a semantic graph: a `graph.yaml` file that declares your entities, models, relationships, and metrics once. Queries can then use metric names and `relationship.attribute` references directly, and ASQL compiles them to plain SQL for any dialect.

@@ -1,3 +1,7 @@
+---
+description: "A longer guide to the ASQL window helpers, comparing each with the SQL OVER clause it replaces: deduplication, ranking, lag and lead, running totals."
+---
+
 # Window Function Utilities
 
 Window functions are incredibly powerful for analytics, but SQL's syntax for them is notoriously verbose. ASQL provides simplified syntax for common window function patterns.

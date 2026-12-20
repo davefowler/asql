@@ -1,3 +1,7 @@
+---
+description: "How to extend ASQL with a plugin: register your own functions, pipeline steps, operators, compiler passes, settings and diagnostics from Python."
+---
+
 # Extending ASQL
 
 ASQL's own features are registered through a small set of hooks, and the same

@@ -1,3 +1,7 @@
+---
+description: "A step-by-step ASQL tutorial for people who already write SQL, from a first FROM-first query to joins, dates, window functions, reshaping and cohorts."
+---
+
 # ASQL Tutorial
 
 A hands-on guide to learning ASQL. Follow along step-by-step to master the language.

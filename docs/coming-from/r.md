@@ -1,3 +1,7 @@
+---
+description: "ASQL for R and dplyr users: how filter, mutate, group_by, summarize, joins and pivots translate to an ASQL pipeline that compiles to SQL."
+---
+
 # ASQL for R / dplyr Users
 
 If you’re coming from the tidyverse, ASQL is aiming for the same feeling: readable, chainable transformations that emphasize intent.

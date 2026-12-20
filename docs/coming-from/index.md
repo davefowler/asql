@@ -1,3 +1,7 @@
+---
+description: "Guides to ASQL for people who know pandas, dbt, R with dplyr, or SQL, each with side-by-side translations of familiar patterns."
+---
+
 # Coming from X
 
 If you’re coming to ASQL from another analytics tool, you shouldn’t have to “start over”.

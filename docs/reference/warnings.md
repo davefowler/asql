@@ -1,3 +1,7 @@
+---
+description: "Every coded warning the ASQL compiler gives with the SQL it returns, what each means, and how to fix or silence it."
+---
+
 # Warnings
 
 A warning does not stop the compile: you get the SQL, and you are told about
