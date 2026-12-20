@@ -11,6 +11,9 @@ out of both.
 
 from __future__ import annotations
 
+import functools
+import re
+
 import pytest
 import sqlglot
 from sqlglot import exp
@@ -75,11 +78,11 @@ def _bare(tree: exp.Expr) -> exp.Expr:
     return tree
 
 
-def _operands(tree: exp.Expr) -> list[exp.Column]:
+def _operands(tree: exp.Expr, names: str = "xyz") -> list[exp.Column]:
     return [
         column
         for column in tree.find_all(exp.Column)
-        if column.name in ("x", "y", "z") and not column.table
+        if column.name in tuple(names) and not column.table
     ]
 
 
@@ -99,6 +102,137 @@ def test_operator_under_operator_reads_back(
     _operands(tree)[position].replace(_bare(_read(inner.replace("x", "a"))))
     printed = tree.sql(dialect="asql")
     assert _bare(_read(printed)) == _bare(tree), printed
+
+
+# -- three deep: an operand that gets parentheses has operands of its own ----------
+
+# One operator of each level of the expression parser, loosest first.
+LEVELS = [
+    "x or y",
+    "x and y",
+    "not x",
+    "x = y",
+    "x < y",
+    "x is null",
+    "x like y",
+    "x || y",
+    "x + y",
+    "x * y",
+    "-x",
+    "x[0]",
+]
+# The operators that are ASQL's own, or that ASQL spells its own way.
+OWN = [
+    "x ?? y",
+    "x::INT",
+    "x div y",
+    "x ? y : z",
+    "x contains y",
+    "day of week x",
+    "x[:3]",
+    "x + 7 days",
+]
+
+
+@functools.cache
+def _operator(text: str, names: str = "xyz") -> exp.Expr:
+    for old, new in zip("xyz", names, strict=True):
+        text = re.sub(rf"\b{old}\b", new, text)
+    return _bare(_read(text))
+
+
+def _nested(outer: str, middle: str, inner: str) -> list[exp.Expr]:
+    """`inner` as each operand of `middle`, as each operand of `outer`."""
+    trees = []
+    for place in range(len(_operands(_operator(outer)))):
+        for below in range(len(_operands(_operator(middle)))):
+            tree = _operator(outer).copy()
+            under = _operator(middle, "abc").copy()
+            _operands(under, "abc")[below].replace(_operator(inner, "pqr").copy())
+            _operands(tree)[place].replace(under)
+            trees.append(tree)
+    return trees
+
+
+TRIPLES = [(outer, middle) for outer in OWN + LEVELS for middle in OWN + LEVELS]
+
+
+@pytest.mark.parametrize(("outer", "middle"), TRIPLES)
+def test_operator_under_operator_under_operator_reads_back(
+    outer: str, middle: str
+) -> None:
+    """Every operator of `OWN` and `LEVELS` at each of three depths, on each
+    side: the parentheses of an operand that is itself parenthesised."""
+    wrong = []
+    for inner in OWN + LEVELS:
+        for tree in _nested(outer, middle, inner):
+            printed = tree.sql(dialect="asql")
+            if _bare(_read(printed)) != _bare(tree):
+                wrong.append(printed)
+    assert wrong == []
+
+
+# A cast or `??` over arithmetic over `??`, as SQL writes them: calls.
+NESTED_SQL = [
+    "CAST(COALESCE(a, 0) + 1 AS INT)",
+    "CAST(a + COALESCE(b, 0) * 2 AS INT)",
+    "COALESCE(a + COALESCE(b, 0) * 2, 0) + 1",
+    "COALESCE(COALESCE(a, b) + 1, 0) * 2",
+    "CAST(-COALESCE(a, 0) * 2 AS INT)",
+    "COALESCE(CAST(a + COALESCE(b, 0) AS INT), 0) - 1",
+]
+
+
+def _same_select(sql: str, other: str) -> bool:
+    return _bare(sqlglot.parse_one(sql, read="duckdb")) == _bare(
+        sqlglot.parse_one(other, read="duckdb")
+    )
+
+
+@pytest.mark.parametrize("value", NESTED_SQL)
+def test_nested_sql_calls_read_as_asql_are_the_same_value(value: str) -> None:
+    import asql
+
+    sql = f"SELECT {value} AS c FROM t"
+    (printed,) = asql.transpile(sql, read="duckdb", write="asql")
+    (back,) = asql.transpile(printed, write="duckdb")
+    assert _same_select(back, sql), printed
+
+
+@pytest.mark.parametrize("value", NESTED_SQL)
+def test_nested_sql_calls_are_the_same_value_after_the_visual_json(value: str) -> None:
+    import json
+
+    import asql
+    from asql.json_schema import json_to_asql
+
+    sql = f"SELECT {value} AS c FROM t"
+    (visual,) = sqlglot.transpile(sql, read="duckdb", write="visual_asql")
+    text = json_to_asql(json.loads(visual))
+    (back,) = asql.transpile(text, write="duckdb")
+    assert _same_select(back, sql), text
+
+
+@pytest.mark.parametrize("value", NESTED_SQL)
+def test_the_cast_a_try_cast_refusal_offers_is_a_cast_of_the_same_value(
+    value: str,
+) -> None:
+    """ERR-TARGET-NO-TRY-CAST quotes the plain cast to write instead."""
+    import asql
+    from asql.errors import ASQLDialectError
+    from asql.stdlib.targets.casts import reject_try_cast
+
+    # Read from SQL, so that the tree has the calls and no parentheses.
+    tree = sqlglot.parse_one(
+        f"SELECT TRY_CAST({value} AS INT) AS c FROM t", read="duckdb"
+    )
+    with pytest.raises(ASQLDialectError) as refused:
+        reject_try_cast(tree, "postgres")
+    assert refused.value.code == "ERR-TARGET-NO-TRY-CAST"
+    offered = re.search(r"Write a plain cast \(`(.+?)`\)", str(refused.value))
+    assert offered is not None, str(refused.value)
+    (back,) = asql.transpile(f"from t select {offered[1]} as c", write="duckdb")
+    assert _same_select(back, f"SELECT CAST({value} AS INT) AS c FROM t"), offered[1]
 
 
 # -- a cast, whose operand is parenthesised by the same rule ---------------------
@@ -221,8 +355,6 @@ def _subclasses(node: type[exp.Expr]) -> set[type[exp.Expr]]:
 def test_every_binary_node_printed_as_an_operator_has_a_level() -> None:
     """A node sqlglot adds that is printed `a <op> b` would be an operand
     with no parentheses: it has to be given a level."""
-    import re
-
     from asql.dialect import precedence
 
     # Written inside a call's parentheses or a LIKE, never as an operand.

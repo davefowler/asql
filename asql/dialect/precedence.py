@@ -184,5 +184,9 @@ def parenthesise(
             ):
                 continue
             if level(operand) < needed:
-                operand.replace(exp.Paren(this=operand.copy()))
+                # Around the operand itself: its own operands come later in
+                # this walk, and a copy would leave them outside the tree.
+                paren = exp.Paren()
+                operand.replace(paren)
+                paren.set("this", operand)
     return tree
