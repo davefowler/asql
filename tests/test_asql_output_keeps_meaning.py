@@ -207,18 +207,6 @@ _WRONG: dict[str, list[tuple[str, str]]] = {
         ("carried_order_distinct_on", "sql_as_asql"),
         ("carried_order_distinct_on", "sql_as_json"),
     ],
-    "`first(x order by y)` compiles to ARG_MAX; ARG_MAX read back is printed as a call that compiles to FIRST_VALUE() OVER": [
-        ("docs:syntax/window-functions.md#3", "sql_as_asql"),
-        ("docs:syntax/window-functions.md#3", "sql_as_json"),
-        ("docs:syntax/window-functions.md#4", "sql_as_asql"),
-        ("docs:syntax/window-functions.md#4", "sql_as_json"),
-    ],
-    "the week-start arithmetic read as SQL is printed as a group key with nothing after `group by`": [
-        ("set_after_def", "sql_as_asql"),
-        ("set_before_def", "sql_as_asql"),
-        ("set_before_query", "sql_as_asql"),
-        ("set_between_statements", "sql_as_asql"),
-    ],
     "a positional parameter (`$1`) is not printed back as one": [
         ("positional_parameter_names", "sql_as_asql"),
         ("positional_parameter_names", "sql_as_json"),
@@ -468,10 +456,13 @@ def test_a_running_sum_is_written_as_text_that_reads_back():
         assert _trees(again) == _trees(expected), printed
 
 
-def test_arg_min_outside_a_group_is_written_as_the_call():
-    # Once its expansion, `FIRST_VALUE(...) OVER (ORDER BY d)`, whose nulls
-    # sort where ASQL's own `order by` puts them, not where the call's do.
-    query = "from orders select arg_min(id, d) as first, arg_max(id, d) as last"
+def test_arg_min_before_over_is_written_as_the_call():
+    # Once its expansion, `FIRST_VALUE(...) OVER (... ORDER BY d)`, whose
+    # nulls sort where ASQL's own `order by` puts them, not where the call's do.
+    query = (
+        "from orders select arg_min(id, d) over (partition by c) as first, "
+        "arg_max(id, d) over (partition by c) as last"
+    )
     expected = asql.transpile(query, write="duckdb")
     for printed in _both_ways(query):
         assert all("arg_min(id, d)" in text for text in printed), printed

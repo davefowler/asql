@@ -144,10 +144,10 @@ This eliminates friction between different naming conventions:
 
 ## Function Shorthand
 
-Underscores and spaces are interchangeable in function contexts:
+Underscores and spaces are interchangeable in a function call in a `group by`. In a `select` with no `group by`, `sum_amount` is the column of that name; see [Function shorthand](shorthand.md).
 
 ```asql
--- All equivalent:
+-- All equivalent in a group by:
 sum(amount)
 sum_amount
 sum amount
@@ -279,7 +279,7 @@ from users &? orders as o on users.id = o.user_id
 | `user_id` column | Enables `.user.` traversal |
 | `created_at` column | Default time field |
 | Plural table names | Auto-pluralization in FK inference |
-| `sum_amount` | Interpreted as `sum(amount)` |
+| `sum_amount` | Interpreted as `sum(amount)` in a `group by` |
 | Case variations | Matched case-insensitively |
 | `SELECT *` with joins | Auto-expands to `table.*` for each table |
 

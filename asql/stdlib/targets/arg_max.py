@@ -8,6 +8,7 @@ from sqlglot.dialects.dialect import Dialect
 from asql.core.targets import has
 from asql.errors import ASQLDialectError
 from asql.stdlib.diagnostics.targets import TARGET_NO_ARG_MAX
+from asql.stdlib.grouping import pick_text
 
 
 def transform_arg_max_min(stmt: exp.Expr, dialect: str) -> exp.Expr:
@@ -19,9 +20,13 @@ def transform_arg_max_min(stmt: exp.Expr, dialect: str) -> exp.Expr:
     if not nodes or has(name, "arg_max"):
         return stmt
     if not has(name, "ordered_array_agg"):
-        written = "arg_max" if isinstance(nodes[0], exp.ArgMax) else "arg_min"
+        function = "arg_max" if isinstance(nodes[0], exp.ArgMax) else "arg_min"
         raise ASQLDialectError.from_code(
-            TARGET_NO_ARG_MAX, node=nodes[0], target=dialect, function=written
+            TARGET_NO_ARG_MAX,
+            node=nodes[0],
+            target=dialect,
+            function=function,
+            written=pick_text(nodes[0]),
         )
     base = Dialect.get_or_raise(name).INDEX_OFFSET
     for node in nodes:

@@ -8,7 +8,7 @@ ASQL provides flexible syntax for function calls where **underscores and spaces 
 
 ## The Core Principle
 
-All of these are equivalent:
+In a `group by`, all of these are equivalent:
 
 ```asql
 sum(amount)           -- explicit function call
@@ -18,6 +18,14 @@ sum of amount         -- "of" style
 ```
 
 All produce a column named `sum_amount`.
+
+One rule sets the underscore form apart: `sum_amount` is `sum(amount)` only in a grouped stage (a `group by ... ( ... )` block, or the `select` of a `group by`); in a `select` or `extend` with no `group by` it is the column named `sum_amount`. Tables have columns called `total_amount` and `min_price`, and a name is never turned into an aggregate where a column could be meant. The call and the spaced form are the aggregate anywhere. A key of the group is a column too: `group by status, total_amount (# as n)` groups by the column `total_amount` (with SQL's `group by all`, a name is a key unless a schema shows it is no column).
+
+```asql
+from orders group by region (sum_amount)   -- SUM(amount) AS sum_amount
+from orders select sum amount              -- SUM(amount) AS sum_amount
+from orders select total_amount            -- the column total_amount
+```
 
 ## Where It Applies
 
@@ -50,15 +58,17 @@ days_until_due_date     -- → DATEDIFF('day', CURRENT_TIMESTAMP, due_date)
 
 ## Ambiguity Resolution
 
-If an actual column name matches a potential function pattern, the **column takes precedence**:
+In a grouped stage, if a schema is given and it lists a column whose name matches a function pattern, the **column takes precedence**:
 
 ```asql
--- If table has actual column "sum_revenue":
-select sum_revenue    -- Uses the column, not sum(revenue)
+-- If the table has a column "sum_revenue":
+group by region (sum_revenue)                    -- the column, not sum(revenue)
 
 -- To force function interpretation:
-select sum(revenue) as sum_revenue
+group by region (sum(revenue) as sum_revenue)
 ```
+
+Outside a group no schema is needed to decide: the underscore form of an aggregate is a column there. With a schema that shows there is no such column while its base is one (`select sum_amount` over a table with `amount` and no `sum_amount`), ASQL refuses the query with [`ERR-SHORTHAND-OUTSIDE-GROUP`](../reference/errors.md#err-shorthand-outside-group) and says to write `sum(amount)`.
 
 ## Extended Patterns
 
@@ -81,7 +91,8 @@ rolling_avg_revenue       -- → rolling_avg(revenue)
 
 | Context | Applies? | Example |
 |---------|----------|---------|
-| SELECT expressions | ✅ Yes | `select sum_amount` |
+| Aggregate blocks, and the `select` of a `group by` | ✅ Yes | `group by region (sum_amount)` |
+| `select` / `extend` with no `group by` | Dates only | `select month_created_at`; `sum_amount` is a column |
 | GROUP BY | ✅ Yes | `group by month_created_at` |
 | ORDER BY | ✅ Yes | `order by -sum_amount` |
 | WHERE conditions | ✅ Yes | `where days_since_created_at > 30` |

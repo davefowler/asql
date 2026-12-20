@@ -191,7 +191,7 @@
   "aggregates": {
     "avg": {
       "label": "avg",
-      "description": "Average of a column; also written `avg amount` or `avg_amount`.",
+      "description": "Average of a column; also written `avg amount`, and `avg_amount` in a `group by`.",
       "args": [
         "number"
       ],
@@ -203,7 +203,7 @@
     },
     "count": {
       "label": "count",
-      "description": "Number of rows with a value (`#` counts every row); also written `count amount` or `count_amount`.",
+      "description": "Number of rows with a value (`#` counts every row); also written `count amount`, and `count_amount` in a `group by`.",
       "args": [
         "any"
       ],
@@ -221,7 +221,7 @@
     },
     "max": {
       "label": "max",
-      "description": "Largest value of a column; also written `max amount` or `max_amount`. With several arguments, `max(a, b)`, the largest of them in each row, nulls ignored.",
+      "description": "Largest value of a column; also written `max amount`, and `max_amount` in a `group by`. With several arguments, `max(a, b)`, the largest of them in each row, nulls ignored.",
       "args": [
         "any"
       ],
@@ -234,7 +234,7 @@
     },
     "min": {
       "label": "min",
-      "description": "Smallest value of a column; also written `min amount` or `min_amount`. With several arguments, `min(a, b)`, the smallest of them in each row, nulls ignored.",
+      "description": "Smallest value of a column; also written `min amount`, and `min_amount` in a `group by`. With several arguments, `min(a, b)`, the smallest of them in each row, nulls ignored.",
       "args": [
         "any"
       ],
@@ -247,7 +247,7 @@
     },
     "sum": {
       "label": "sum",
-      "description": "Sum of a column; also written `sum amount` or `sum_amount`.",
+      "description": "Sum of a column; also written `sum amount`, and `sum_amount` in a `group by`.",
       "args": [
         "number"
       ],

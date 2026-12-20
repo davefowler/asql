@@ -49,10 +49,10 @@ ASQL embraces flexibility in how you write queries:
 
 ### Underscores and Spaces
 
-In function contexts, underscores and spaces are interchangeable:
+In a `group by`, underscores and spaces are interchangeable in a function call. In a `select` with no `group by`, `sum_amount` is the column of that name; see [Function shorthand](../concepts/shorthand.md).
 
 ```asql
--- All equivalent:
+-- All equivalent in a group by:
 sum(amount)           -- explicit function call
 sum_amount            -- underscore shorthand
 sum amount            -- space shorthand
