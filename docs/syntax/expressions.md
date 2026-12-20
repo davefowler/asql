@@ -1,5 +1,5 @@
 ---
-description: "The operators ASQL has for comparing, calculating and combining values, including contains, ??, ::, ternaries and when expressions."
+description: "The operators ASQL has for comparing, calculating and combining values, including contains, ??, :: and when expressions."
 ---
 
 # Expressions & Operators

@@ -19,12 +19,12 @@
     <link rel="alternate" type="text/markdown" href="{{ site_url }}/{{ page.file.src_uri }}">
     <meta property="og:type" content="{{ 'website' if home else 'article' }}">
     <meta property="og:site_name" content="{{ config.site_name }}">
-    <meta property="og:title" content="{{ title }}">
-    <meta property="og:description" content="{{ description }}">
-    <meta property="og:url" content="{{ page.canonical_url }}">
+    <meta property="og:title" content="{{ title | e }}">
+    <meta property="og:description" content="{{ description | e }}">
+    <meta property="og:url" content="{{ page.canonical_url | e }}">
     <meta name="twitter:card" content="summary">
-    <meta name="twitter:title" content="{{ title }}">
-    <meta name="twitter:description" content="{{ description }}">
+    <meta name="twitter:title" content="{{ title | e }}">
+    <meta name="twitter:description" content="{{ description | e }}">
     {% if home %}
       {% set data = {
         "@context": "https://schema.org",

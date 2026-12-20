@@ -112,9 +112,9 @@ LIMIT 10
 
 ## Using ASQL with an AI agent
 
-An agent writes ASQL well after reading one page about it. That page ships in
-the package and is generated from the compiler, so it matches the version you
-have installed:
+The package ships a one-page guide to the language for an agent to read
+before it writes ASQL. It is generated from the compiler, so it matches the
+version you have installed:
 
 ```bash
 asql skill          # print the language on one page
