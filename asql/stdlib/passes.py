@@ -17,7 +17,7 @@ from sqlglot import exp
 
 from asql.core import Context, Plugin, macros
 from asql.core.passes import NO_TARGET
-from asql.core.targets import expand_for_target
+from asql.core.targets import expand_for_target, targets_with
 from asql.stdlib.rewrites import (
     carried_order,
     comprehension,
@@ -269,13 +269,13 @@ _compile("arg_max", lambda ast, ctx: transform_arg_max_min(ast, ctx.target or ""
 _compile(
     "try_cast",
     lambda ast, ctx: casts.reject_try_cast(ast, ctx.target or ""),
-    targets=list(casts.NO_TRY_CAST),
+    targets=targets_with("no_try_cast"),
 )
 # Flags as REGEXP_REPLACE's fourth argument are DuckDB's and PostgreSQL's.
 _compile(
     "regexp_flags",
     lambda ast, ctx: regexp_flags.reject_regexp_flags(ast, ctx.target or ""),
-    skip_targets=list(regexp_flags.TAKE_FLAGS),
+    skip_targets=targets_with("regexp_flags"),
 )
 # After spine, whose COUNT rewrite must not look like an alias reference.
 _compile(
@@ -339,7 +339,7 @@ _compile(
 # the columns of a `*`.
 _compile(
     "distinct_on_order",
-    lambda ast, ctx: distinct_on.order_distinct_on(ast, ctx.schema),
+    lambda ast, ctx: distinct_on.order_distinct_on(ast, ctx.schema, ctx.target),
     targets=["postgres"],
     after=["carried_order_helpers", "column_operators", "qualify_paging"],
 )
