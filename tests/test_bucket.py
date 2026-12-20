@@ -126,8 +126,7 @@ select *,
     def test_bucket_in_group_by(self) -> None:
         """Test grouping by bucket result."""
         asql = """from orders
-select bucket(total, [0, 50, 100, 500]) as order_tier, count(*) as order_count
-group by bucket(total, [0, 50, 100, 500])"""
+group by bucket(total, [0, 50, 100, 500]) as order_tier (count(*) as order_count)"""
         sql = transpile(asql)
 
         assert_sql_contains(sql, "CASE", "WHEN", "total")

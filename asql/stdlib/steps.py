@@ -367,9 +367,10 @@ def sample(lowering: Lowering, query: exp.Select, sampled: Sample) -> exp.Query:
     - `sample N per col`: N random rows of each `col`
     """
     n, percent = sampled.size, sampled.percent
-    # `order by a sample 2` samples the ordered rows: on the same SELECT the
-    # random order would be appended to the ORDER BY, and a percentage would
-    # sample the table before the grouping or the join.
+    lowering.no_order(query)  # a sample is drawn in no order
+    # `order by a limit 3 sample 2` samples the rows kept: on the same
+    # SELECT the random order would be appended to the ORDER BY, and a
+    # percentage would sample the table before the grouping or the join.
     if (
         any(query.args.get(clause) for clause in _SAMPLE_READS)
         or not is_plain_star_projection(query)
@@ -378,7 +379,6 @@ def sample(lowering: Lowering, query: exp.Select, sampled: Sample) -> exp.Query:
         or (percent and "source" in clauses(query))
     ):
         query = lowering.close_stage(query, ordered=False)
-    lowering.no_order(query)  # a sample is drawn in no order
 
     if percent:
         # A filter and a per-row sample commute, so the table is sampled in
@@ -505,8 +505,13 @@ def recurse(lowering: Lowering, query: exp.Query, walk: Operands) -> exp.Query:
     if query.args.get("limit") or query.args.get("offset"):
         # the walk is over the rows kept (in their order: the stage keeps it)
         query = lowering.close_stage(query, ordered=False)
-    lowering.no_order(query)  # the rows of a walk come in no order
+    if lowering.built.carried:
+        # The order of the stage the walk starts from (`order by x limit 3
+        # where ...`): the rows of a walk come in no order. (An `order by`
+        # of this SELECT, written to no effect, is refused below.)
+        lowering.no_order(query)
     source = _recursion_source(query)
+    lowering.no_order(query)
     where = query.args.get("where")
     earlier = query.args.get("with_")
     if _walked_already(source.name, earlier):

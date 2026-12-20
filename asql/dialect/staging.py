@@ -8,17 +8,17 @@ from __future__ import annotations
 
 import re
 import typing as t
-from dataclasses import dataclass
 
 from sqlglot import exp
 from sqlglot.tokens import TokenType
 
 from asql.core.checked import Signal
-from asql.core.hooks import find_aggregates
+from asql.core.hooks import find_aggregates, is_aggregate
 from asql.core.steps import Stage
 from asql.dialect import diagnostics as dx, language
 from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
+from asql.relations import name_key
 
 
 def unwrap_spine(key: exp.Expr) -> exp.Expr:
@@ -63,20 +63,36 @@ def has_aggregate(node: exp.Expr) -> bool:
     return False
 
 
+def rows_own_columns(node: exp.Expr) -> t.Iterator[exp.Column]:
+    """The columns `node` reads as a value of each row of its query: those
+    outside every aggregate, window and query within it."""
+    apart = (exp.Window, exp.Query, exp.Filter, exp.WithinGroup, *WINDOW_ONLY)
+
+    def walk(each: exp.Expr) -> t.Iterator[exp.Column]:
+        if isinstance(each, exp.Column):
+            yield each
+        elif not (is_aggregate(each) or isinstance(each, apart)):
+            for inner in each.iter_expressions():
+                yield from walk(inner)
+
+    return walk(node)
+
+
 def _star_changes(star: exp.Expr) -> tuple[set[str], set[str]]:
     """The names a `*` with column operators does not pass through as they
-    are: (those it drops or renames away, those it gives to something else)."""
-    gone = {column.name for column in star.args.get("except_") or []}
+    are: (those it drops or renames away, those it gives to something
+    else), in lower case."""
+    gone = {column.name.lower() for column in star.args.get("except_") or []}
     given: set[str] = set()
     for renamed in star.args.get("rename") or []:
-        gone.add(renamed.this.name)
-        given.add(renamed.alias)
+        gone.add(renamed.this.name.lower())
+        given.add(renamed.alias.lower())
     for replaced in star.args.get("replace") or []:
-        given.add(replaced.alias)
+        given.add(replaced.alias.lower())
     return gone, given
 
 
-def _column_reading(select: exp.Select, column: exp.Column, reads_input: bool) -> str:
+def _column_reading(select: exp.Select, column: exp.Column) -> str:
     """How `column`, in an ORDER BY key of `select`, relates to the output
     of `select`:
 
@@ -91,37 +107,32 @@ def _column_reading(select: exp.Select, column: exp.Column, reads_input: bool) -
     source_name = source.this.alias_or_name if source is not None else ""
     stars = [p for p in select.expressions if p.is_star]
     named = [p for p in select.expressions if not p.is_star]
-    matches = [p for p in named if p.alias_or_name == column.name]
+    matches = [p for p in named if folded(output_column(p)) == folded(column)]
     # An unqualified name after the projection is the projection's alias.
-    of_output = not reads_input and not column.table
+    of_output = not column.table
     if len(matches) > 1:
         return "input"
     if matches:
-        projected = matches[0].unalias()
-        same = (
-            isinstance(projected, exp.Column)
-            and projected.name == column.name
-            and (
-                not column.table
-                or projected.table == column.table
-                or (not projected.table and not joined)
-            )
-        )
-        if same:
+        if _same_column(select, matches[0].unalias(), column, joined):
             return "name"
         return "alias" if of_output else "input"
     if _stars_of_every_relation(select, stars):
         # `orders.*, customers.*` as auto-qualify writes a `*` over a join:
         # the columns of the `*`, under the names the relations give them.
         return "input" if column.table else "name"
-    if len(stars) != 1 or not isinstance(stars[0], exp.Star):
+    star = stars[0] if len(stars) == 1 else None
+    if isinstance(star, exp.Column) and not joined and star.table == source_name:
+        star = star.this  # `t.*` of the one relation
+    if not isinstance(star, exp.Star):
         return "input"  # no `*`, or some relations' columns only
-    gone, given = _star_changes(stars[0])
-    if column.name in gone:
+    gone, given = _star_changes(star)
+    if column.name.lower() in gone:
         return "input"
-    if column.name in given:
+    if column.name.lower() in given:
         return "alias" if of_output else "input"
-    if column.table and (joined or column.table != source_name):
+    if column.table and (
+        joined or _relation_meant(select, column) != source_name.lower()
+    ):
         return "input"  # under `*`, another table may have the name
     return "name"
 
@@ -152,7 +163,7 @@ def _stars_of_every_relation(select: exp.Select, stars: list[exp.Expr]) -> bool:
 
 
 def output_reading(
-    select: exp.Select, key: exp.Expr, reads_input: bool = False
+    select: exp.Select, key: exp.Expr
 ) -> t.Literal["name", "carry"] | None:
     """How a query that reads the output of `select` (as a subquery, or a
     stage) can sort by `key`, an ORDER BY expression of `select`.
@@ -167,16 +178,10 @@ def output_reading(
     - None: neither. The key reads an alias and such an input column at
       once (`select x * 2 as y order by y + x`), so it is not an expression
       of the input alone that another projection could compute.
-
-    `reads_input` says the ORDER BY was written before the projection
-    (`ORDER_BEFORE_PROJECTION`): its names are input columns, never aliases.
     """
     if key.find(exp.Query):
         return "carry"
-    readings = {
-        _column_reading(select, column, reads_input)
-        for column in key.find_all(exp.Column)
-    }
+    readings = {_column_reading(select, column) for column in key.find_all(exp.Column)}
     if "input" not in readings:
         return "name"
     return None if "alias" in readings else "carry"
@@ -196,7 +201,7 @@ def key_of_input(select: exp.Select, key: exp.Expr) -> exp.Expr | None:
     }
     rewritten = exp.Paren(this=key.copy())
     for column in list(rewritten.find_all(exp.Column)):
-        if _column_reading(select, column, False) != "alias":
+        if _column_reading(select, column) != "alias":
             continue
         definition = aliases.get(column.name)
         if (
@@ -210,12 +215,10 @@ def key_of_input(select: exp.Select, key: exp.Expr) -> exp.Expr | None:
     return rewritten.this
 
 
-def reads_output_by_name(
-    select: exp.Select, key: exp.Expr, reads_input: bool = False
-) -> bool:
+def reads_output_by_name(select: exp.Select, key: exp.Expr) -> bool:
     """Whether `key`, an ORDER BY expression of `select`, means the same
     read against the output of `select`: `output_reading` is "name"."""
-    return output_reading(select, key, reads_input) == "name"
+    return output_reading(select, key) == "name"
 
 
 def read_by(source: exp.Expr) -> exp.Identifier | None:
@@ -237,18 +240,13 @@ def read_by_name(source: exp.Expr) -> exp.Identifier:
 
 
 def folded(name: exp.Expr | str) -> str:
-    """A name as it is the same on every target. Two unquoted names that
-    differ only in case are one column on every target (DuckDB ignores the
-    case, PostgreSQL lowers it, Snowflake raises it); a quoted name is the
-    same as another only where both are quoted the same. Whether a quoted
-    and an unquoted name are one column depends on the target: the compile
-    pass `column_operators` decides that with the target's normalisation."""
-    identifier = name.this if isinstance(name, exp.Column) else name
-    if isinstance(identifier, exp.Identifier):
-        text = identifier.this
-        return f'"{text}"' if identifier.quoted else text.lower()
-    text = identifier.name if isinstance(identifier, exp.Expr) else identifier
-    return str(text).lower()
+    """A name as it is the same on every target (`asql.relations.name_key`
+    with no target: the pipeline is lowered before one is known). Two
+    unquoted names that differ only in case are one column everywhere; a
+    quoted name is the same as another only where both are quoted the
+    same. Whether a quoted and an unquoted name are one column depends on
+    the target, which the compile passes decide."""
+    return name_key(name)
 
 
 def except_columns(columns: t.Iterable[exp.Expr]) -> list[exp.Column]:
@@ -364,32 +362,21 @@ STAGE_BEFORE: t.Final[t.Mapping[str, frozenset[str]]] = {
 
 
 # =============================================================================
-# The order of a stage's rows
+# The order of the rows
 # =============================================================================
-# A stage has no order of its own: an ORDER BY inside `WITH __tmp1 AS (...)`
-# orders nothing a database has to return. When a sorted query is closed
-# into a stage, the SELECT that reads it is only marked as being in the
-# order of that stage's rows (`ORDER_OF_STAGE`, by `close_stage`); nothing
-# is written on the tree. The steps after it write onto that SELECT as onto
-# any other, and the writers (ASQL text, Visual ASQL) print the stage and
-# the steps, which read back record it again. The compile pass
-# `carried_order` (asql/stdlib/rewrites/carried_order.py) writes the
-# ORDER BY, once, on the finished tree.
+# An `order by` gives the rows of a pipeline an order, and lowering keeps it
+# where SQL has it: the ORDER BY of the SELECT being built. A step that
+# folds into that SELECT leaves it there. A step that ends the order takes
+# it off (`end_order`). When the SELECT is closed into a stage, which has no
+# order of its own, the ordering is written on the SELECT that reads the
+# stage, in the names of the stage's columns (`order_of_stage`), and taken
+# off the stage unless the stage keeps rows by it (`uses_its_order`).
+# Nothing is added to a stage to sort by: rows that do not have the columns
+# a key reads cannot be read in its order, and the query is refused
+# (`OrderNotKept`).
 
-# Select.meta key: the name of the stage (a CTE, or a subquery in its FROM)
-# whose rows the SELECT reads, in the order they were sorted in.
-ORDER_OF_STAGE = "asql_order_of_stage"
-# Select.meta key: the SELECT returns the rows of the stage of this name as
-# the user named them (`stash as s` of rows sorted by a key they do not
-# have): no order, and none of the columns the stage is given to be sorted by.
-HIDES_HELPERS_OF = "asql_hides_helpers_of"
-# Select.meta key, beside ORDER_OF_STAGE: the word of the last step that
-# wrote on the SELECT, for a refusal made after the query is parsed.
-LAST_STEP = "asql_last_step"
-
-# What a step writes that ends the order of the rows so far. The rows of a
-# stage keep the order they were closed in through every other step, which
-# is what the same steps do to an `order by` of their own SELECT.
+# What a step writes that ends the order of the rows so far. The rows keep
+# their order through every other step.
 ENDS_ORDER: t.Final = frozenset(
     {
         # The groups are new rows; nothing says which comes first.
@@ -416,96 +403,592 @@ assert {
 } == ENDS_ORDER
 
 
-# Order.meta keys of the ORDER BY the `carried_order` pass writes:
-# - CARRIED_ORDER: it is the ordering of the stage the SELECT reads; the
-#   user wrote it once, before the stage;
-# - CARRIED_HELPERS: the names of the columns a stage was given only to be
-#   sorted by (`_o`), which the SELECT leaves out of what it returns;
-# - CARRIED_FROM: the name the SELECT reads the stage by.
-# (CARRIED_HELPERS is also a Star.meta key: the keys, for the message of a
-# target that has to list the columns of that `*`.)
-CARRIED_ORDER = "asql_carried_order"
-CARRIED_HELPERS = "asql_carried_helpers"
-CARRIED_FROM = "asql_carried_from"
+class OrderNotKept(Signal):
+    """A key of the ordering of a stage's rows that the rows read from it
+    cannot be sorted by.
 
-# Column.meta key: in an ordering worked out while the query is parsed, a
-# key the stage has no column for yet (the compile pass adds one).
-_HELPER_TO_BE = "asql_helper_to_be"
+    - `key`: the key as written; `part`: what in it the rows do not hold.
+    - `why`: with `{step}` for the step that reads the stage and
+      `{column}` for the column lost.
+    - `column`: the column the rows no longer have, where that is why;
+      `shadowed`: another column of the rows has its name.
+    - `names`: giving the key a name where it is computed would keep it.
+    - `staged`: lost where a stage was closed (else: in the SELECT itself,
+      a position its new columns do not have).
+    - `at`: said by lowering: the place of the step where it was lost.
+    """
+
+    def __init__(
+        self,
+        part: exp.Expr,
+        why: str,
+        column: exp.Column | None = None,
+        shadowed: bool = False,
+        names: bool = False,
+        staged: bool = True,
+    ) -> None:
+        super().__init__(why)
+        self.key = self.part = part
+        self.why = why
+        self.column = column
+        self.shadowed = shadowed
+        self.names = names
+        self.staged = staged
+        self.at = -1
 
 
-def stage_order(query: exp.Expr) -> str | None:
-    """The stage `query` reads its rows from in their order, or None."""
-    name = query.meta.get(ORDER_OF_STAGE) if isinstance(query, exp.Select) else None
-    return name if isinstance(name, str) else None
-
-
-def end_stage_order(query: exp.Expr) -> None:
-    """The rows of `query` are in no order of a stage any more: a step
-    sorted them, grouped them or drew a sample."""
-    if isinstance(query, exp.Select):
-        query.meta.pop(ORDER_OF_STAGE, None)
-
-
-def ends_carried_order(query: exp.Expr) -> bool:
-    """Whether `query`, as a step left it, has rows in an order of its own
-    or in none: it is sorted, or its rows are groups."""
-    return (
-        not isinstance(query, exp.Select)
-        or query.args.get("order") is not None
-        or query.args.get("group") is not None
-        or any(has_aggregate(each) for each in query.expressions)
+def reads_in_order(query: exp.Expr) -> bool:
+    """Whether `query` reads its rows in the order they are in: it keeps
+    the first ones (`limit`, `offset`), one of several (`distinct on`), or
+    has a window that takes the order of the query (`prior()`, a running
+    total with no `order by` of its own)."""
+    if not isinstance(query, exp.Select):
+        return False
+    distinct = query.args.get("distinct")
+    return bool(
+        query.args.get("limit")
+        or query.args.get("offset")
+        or (distinct is not None and distinct.args.get("on"))
+        or any(
+            takes_the_order_of_the_query(each)
+            for each in (*query.expressions, query.args.get("qualify"))
+            if each is not None
+        )
     )
 
 
-class OrderNotKept(Signal):
-    """A key of the ordering of a stage that the rows read from it cannot
-    be sorted by: the key, why, and what to write instead."""
-
-    def __init__(self, key: exp.Expr, why: str, remedy: str) -> None:
-        super().__init__(why)
-        self.key = key
-        self.why = why
-        self.remedy = remedy
-
-
-@dataclass(frozen=True)
-class StageKey:
-    """One key of the ordering of a stage, as the SELECT that reads the
-    stage can sort by it.
-
-    - `ordered`: the key as the stage has it (direction, NULLs);
-    - `by_name`: the key in the names of the stage's output, unqualified;
-      None when the output does not hold it and a column has to be added;
-    - `of_rows`: the key as an expression of the rows the stage reads,
-      which that column computes;
-    - `positional`: `order by 2` under a `*`: the position stays.
-    """
-
-    ordered: exp.Ordered
-    by_name: exp.Expr | None
-    of_rows: exp.Expr
-    positional: bool = False
+def takes_the_order_of_the_query(node: exp.Expr) -> bool:
+    """Whether a window in `node` is ordered by the query's `order by`:
+    `prior()` / `next()` with no `over`, and a framed window (`running_sum`)
+    with no ORDER BY of its own nor of an `over (...)` around it."""
+    for shift in node.find_all(exp.Lag, exp.Lead):
+        if not isinstance(shift.parent, exp.Window):
+            return True
+    for window in node.find_all(exp.Window):
+        if window.args.get("spec") is None or window.args.get("order") is not None:
+            continue
+        around = window.find_ancestor(exp.Window)
+        if around is None or around.args.get("order") is None:
+            return True
+    return False
 
 
-def reads_as(select: exp.Select, name: str) -> str:
-    """The name `select` reads the stage `name` by: the alias of the table
-    that reads it (`FROM __tmp1 AS s`, after `stash as s`), else `name`."""
+def uses_its_order(query: exp.Expr) -> bool:
+    """Whether which rows `query` returns, or what they hold, depends on
+    the order of the rows it reads: it keeps the first ones (`limit`,
+    `offset`), keeps one of several (`distinct on`, a `qualify`), or
+    computes a window over them."""
+    if not isinstance(query, exp.Select):
+        return False
+    distinct = query.args.get("distinct")
+    return bool(
+        query.args.get("limit")
+        or query.args.get("offset")
+        or query.args.get("qualify")
+        or (distinct is not None and distinct.args.get("on"))
+        or any(reads_all_rows(each) for each in query.expressions)
+    )
+
+
+def end_order(query: exp.Expr) -> None:
+    """The rows of `query` are read in no order from here on: a step
+    groups them, sorts them again or reads them as a table. Its ORDER BY
+    is taken off, unless the query keeps rows by it (`uses_its_order`)."""
+    if isinstance(query, exp.Select) and not uses_its_order(query):
+        query.set("order", None)
+
+
+def sides_in_no_order(operation: exp.Expr) -> list[exp.Expr]:
+    """The sides of a set operation whose order ends at it: the rows of a
+    set operation have no order, and SQL takes no ORDER BY on a side of
+    one. (What is written after the last side is the operation's, as SQL
+    reads it.)"""
+    sides = []
+    while isinstance(operation, exp.SetOperation):
+        if isinstance(operation.parent, exp.SetOperation):
+            sides.append(operation.expression)
+        if not isinstance(operation.this, exp.SetOperation):
+            sides.append(operation.this)
+        operation = operation.this
+    return sides
+
+
+def distinct_keeps_order(order: exp.Order, projections: t.Sequence[exp.Expr]) -> bool:
+    """Whether rows made distinct on `projections` can stay in `order`:
+    each key is a column they have, as it was. `order by x select distinct
+    g` has rows with no `x`; which of the rows with one `g` would give its
+    place is not said, and SQL takes no ORDER BY outside the list of a
+    SELECT DISTINCT."""
+    if any(each.is_star for each in projections):
+        return True
+    # (Under another name too: `select distinct g, x as z`.)
+    kept = {
+        folded(each.unalias())
+        for each in projections
+        if isinstance(each.unalias(), exp.Column)
+    }
+    return all(
+        isinstance(ordered.this, exp.Column) and folded(ordered.this) in kept
+        for ordered in order.expressions
+    )
+
+
+def order_of_stage(stage: exp.Select, schema: t.Any = None) -> exp.Order | None:
+    """The ORDER BY of `stage` in the names of the columns it returns: what
+    a SELECT that reads its rows sorts them by again (`read_from`). None
+    when its rows have no order to keep (none, or a random one, which would
+    be drawn again). Raises `OrderNotKept` for a key that reads anything
+    but columns the stage returns (`_over_output`)."""
+    order = stage.args.get("order")
+    if order is None or order.find(exp.Rand):
+        return None
+    kept = order.copy()
+    for written, ordered in zip(order.expressions, kept.expressions, strict=True):
+        key = ordered.this
+        if isinstance(key, exp.Literal) and key.is_int:
+            ordered.set("this", _column_at(stage, key))
+            continue
+        try:
+            ordered.set("this", _over_output(stage, key, schema))
+        except OrderNotKept as lost:
+            lost.key = written.this
+            raise
+    return kept
+
+
+def _of_input(stage: exp.Select, node: exp.Expr) -> exp.Expr | None:
+    """`node`, part of an ORDER BY key of `stage`, as an expression of the
+    rows `stage` reads: each alias of the projection it reads replaced by
+    what the alias stands for, and each column without the name of the one
+    relation read. None when an alias cannot be replaced.
+
+    Two expressions are the same when these are equal: `abs(x - 15)` in a
+    key written after `select abs(x - 15) as x` reads that `x`, and is not
+    the expression the projection has."""
+    joined = bool(stage.args.get("joins"))
+    source = relations(stage)[0].alias_or_name.lower() if relations(stage) else ""
+    resolved = exp.Paren(this=node.copy())
+    for column in list(resolved.find_all(exp.Column)):
+        if _column_reading(stage, column) == "alias":
+            defined = [
+                each.unalias()
+                for each in stage.expressions
+                if not each.is_star and folded(output_column(each)) == folded(column)
+            ]
+            if len(defined) != 1 or defined[0].find(exp.Query):
+                return None  # (of a `* replace`, or of a query: not compared)
+            inner = _of_input_columns(defined[0].copy(), stage, joined, source)
+            column.replace(exp.Paren(this=inner))
+    return _of_input_columns(resolved, stage, joined, source).unnest()
+
+
+def _of_input_columns(
+    node: exp.Expr, stage: exp.Select, joined: bool, source: str
+) -> exp.Expr:
+    """`node` with each column of the rows `stage` reads written one way."""
+    wrapped = exp.Paren(this=node)
+    for column in list(wrapped.find_all(exp.Column)):
+        if column.find_ancestor(exp.Query) is not None:
+            continue
+        table = column.table
+        if table and not joined and _relation_meant(stage, column) == source:
+            table = ""
+        column.replace(exp.column(folded(column), table.lower() or None, quoted=True))
+    for paren in list(wrapped.this.find_all(exp.Paren)):
+        paren.replace(paren.this)
+    return wrapped.this
+
+
+def _computed_as(stage: exp.Select, node: exp.Expr) -> exp.Column | None:
+    """The column of `stage` computed as `node`, part of an ORDER BY key
+    of `stage` and no column itself; None when none is: `group by month(d)
+    as m (sum(v) as total) order by m, -sum(v)`, `order by upper(name)
+    select id, upper(name)` (which auto-alias names `upper_name`)."""
+    wanted = _of_input(stage, node)
+    if wanted is None:
+        return None
+    joined = bool(stage.args.get("joins"))
+    source = relations(stage)[0].alias_or_name.lower() if relations(stage) else ""
+    for index, each in enumerate(stage.expressions):
+        computed = each.unalias()
+        if each.is_star or isinstance(computed, (exp.Column, exp.Literal)):
+            continue
+        if _of_input_columns(computed.copy(), stage, joined, source) != wanted:
+            continue
+        if each.alias_or_name:
+            return output_column(each)
+        if not any(other.is_star for other in stage.expressions):
+            predicted = _auto_alias(list(stage.expressions), index)
+            if predicted is not None:
+                return exp.column(predicted)
+    return None
+
+
+def _over_output(stage: exp.Select, node: exp.Expr, schema: t.Any) -> exp.Expr:
+    """`node`, an ORDER BY key of `stage` or a part of one, as an expression
+    of the columns `stage` returns. The one place that says which output
+    column, if any, holds what a key reads:
+
+    - an expression the stage computes under a name is that column
+      (`_computed_as`);
+    - a column is the output column of its name, or the one a projection
+      gives it to (`kept_as`);
+    - anything else is its parts, each read the same way.
+
+    Raises `OrderNotKept` for a column the output does not hold, and for a
+    query, a window or (over groups) an aggregate that no column holds."""
+    if not isinstance(node, exp.Column):
+        held = _computed_as(stage, node)
+        if held is not None:
+            return held
+        if isinstance(node, (exp.Query, exp.Window)) or (
+            makes_groups(stage)
+            and isinstance(node, (exp.AggFunc, exp.Anonymous))
+            and has_aggregate(node)
+        ):
+            raise OrderNotKept(
+                node,
+                "`{part}` is computed from the rows before `{step}` (a query, an "
+                "aggregate or a window), and no column of the rows holds it",
+                names=True,
+            )
+        for part in list(node.iter_expressions()):
+            part.replace(_over_output(stage, part, schema))
+        return node
+    # `from t & u ... order by t.b`: every column of the tables joined, so
+    # the stage has the key under a name another table's column may share.
+    # Left as written for `repoint_stage_references`, which has the schema.
+    # (An `extend` after the join adds named columns after them.)
+    added = [each for each in stage.expressions if isinstance(each, exp.Alias)]
+    stars = [each for each in stage.expressions if each not in added]
+    joined = bool(stage.args.get("joins")) and (
+        stars == [exp.Star()] or _stars_of_every_relation(stage, stars)
+    )
+    names = {each.alias.lower() for each in added}
+    if node.table and joined and node.name.lower() not in names:
+        source = relations(stage)[0].alias_or_name.lower()
+        if _relation_meant(stage, node) != source:
+            return node
+        if any(
+            _has_column(other, node, stage, schema) for other in relations(stage)[1:]
+        ):
+            raise OrderNotKept(
+                node,
+                "the rows have a column named `{column}` from each of two tables",
+                column=node,
+                shadowed=True,
+            )
+        # The first of the stage's columns of that name (`order by id`
+        # written before the join).
+        return exp.Column(this=node.this.copy())
+    held_as = kept_as(stage, node)
+    if held_as is None:
+        shadowed = any(
+            folded(output_column(each)) == folded(node)
+            for each in stage.expressions
+            if not each.is_star
+        )
+        raise OrderNotKept(
+            node,
+            "the rows do not have `{column}` any more"
+            if not shadowed
+            else "another column of the rows has the name `{column}` now",
+            column=node,
+            shadowed=shadowed,
+        )
+    return exp.Column(this=held_as.copy())
+
+
+def read_from(order: exp.Order, reader: exp.Select) -> exp.Order:
+    """`order`, in the names of a stage's columns (`order_of_stage`), for
+    `reader`, whose FROM reads that stage: each column with the name the
+    stage is read by, which a relation joined to it later cannot capture."""
+    named = qualifier(relations(reader)[0])
+    for column in order.find_all(exp.Column):
+        if not column.table and named is not None:
+            column.set("table", named.copy())
+    return order
+
+
+def query_read(reader: exp.Select, query: exp.Select) -> exp.Select | None:
+    """`query` as the FROM of `reader` reads it, when a step wrapped the
+    query it was given in a SELECT of its own (`select * from (query) as
+    w`, or a CTE): the node there, which may be a copy. None when `query`
+    is not what its FROM reads."""
+    read = relations(reader)[:1]
+    relation = read[0] if read else None
+    found: exp.Expr | None = None
+    if isinstance(relation, exp.Subquery):
+        found = relation.this
+    elif isinstance(relation, exp.Table) and not relation.db:
+        found = find_stage(reader, relation.name)
+    if isinstance(found, exp.Select) and (found is query or found == query):
+        return found
+    return None
+
+
+def makes_groups(query: exp.Select) -> bool:
+    """Whether the rows of `query` are groups of the rows it reads."""
+    return query.args.get("group") is not None or any(
+        has_aggregate(each) for each in query.expressions
+    )
+
+
+def _column_at(stage: exp.Select, position: exp.Literal) -> exp.Expr:
+    """What `order by <position>` of `stage` is for the SELECT that reads
+    its rows: the column by name, where the stage names it; else the
+    position still, which counts the same columns in `select * from stage`
+    (a step that then gives that SELECT other columns: `order_reads_rows`)."""
+    index = int(position.name) - 1
+    before = stage.expressions[: index + 1]
+    if 0 <= index < len(stage.expressions) and not any(e.is_star for e in before):
+        named = before[index]
+        if named.alias_or_name:
+            return output_column(named)
+        # `select upper(name), x order by 1`: a column auto-alias names
+        # when the query is compiled (`upper_name`).
+        predicted = _auto_alias(list(stage.expressions), index)
+        if predicted is not None:
+            return exp.column(predicted)
+    return position
+
+
+def kept_as(select: exp.Select, column: exp.Column) -> exp.Identifier | None:
+    """The name of the output column of `select` that holds `column`, a
+    column an ORDER BY key of `select` reads; None when no output does.
+
+    Under its own name (the column itself is selected, or a `*` passes it,
+    or the key reads the select's alias of that name), or under the name a
+    projection gives it (`v as w`, `* rename (v as w)`)."""
+    if _column_reading(select, column) != "input":
+        return t.cast(exp.Identifier, column.this)
+    joined = bool(select.args.get("joins"))
+    aliases: set[str] = set()  # of the projections before this one
+    for projection in select.expressions:
+        star = projection.this if isinstance(projection, exp.Column) else projection
+        if isinstance(star, exp.Star):
+            for renamed in star.args.get("rename") or []:
+                if _same_column(select, renamed.this, column, joined):
+                    return t.cast(exp.Identifier, renamed.args["alias"])
+        elif isinstance(projection, exp.Alias):
+            # (`-x as x, x as k`: the second `x` is the first one's alias.)
+            if (
+                projection.this.args.get("table") or column.name.lower() not in aliases
+            ) and _same_column(select, projection.this, column, joined):
+                return t.cast(exp.Identifier, projection.args["alias"])
+            aliases.add(projection.alias.lower())
+    return None
+
+
+def _same_column(
+    select: exp.Select, projected: exp.Expr, column: exp.Column, joined: bool
+) -> bool:
+    """Whether `projected`, in the projection of `select`, is the column
+    an ORDER BY key of `select` reads as `column`."""
+    if not isinstance(projected, exp.Column) or folded(projected) != folded(column):
+        return False
+    if not column.table or (not projected.table and not joined):
+        return True
+    return _relation_meant(select, projected) == _relation_meant(select, column)
+
+
+def _relation_meant(select: exp.Select, column: exp.Column) -> str:
+    """The source of `select` that the qualifier of `column` means: the
+    one of that name, else the stage `select` reads (the qualifier names a
+    table that stage closed over: see `repoint_stage_references`)."""
+    qualifier = column.table.lower()
     from_ = select.args.get("from_")
-    relations = [from_.this] if from_ is not None else []
-    relations += [join.this for join in select.args.get("joins") or []]
-    for relation in relations:
-        if isinstance(relation, exp.Table) and relation.name == name:
-            return relation.alias_or_name
-    return name
+    if qualifier in _sources(select) or from_ is None:
+        return qualifier
+    return str(from_.this.alias_or_name).lower()
+
+
+# -- an ordering written before the projection ---------------------------------
+# What ORDER BY binds a name to when an output alias and a column of the rows
+# read share it, found by running the queries of
+# tests/execution/test_window_order_inheritance.py on DuckDB 1.x and
+# PostgreSQL 15 (`select id, amount as created_at from o order by ...`):
+#
+#   order by created_at          the alias (`amount`), on both, also when the
+#                                alias is written in another case
+#   order by o.created_at        the input column, on both
+#   order by created_at + 0      the input column, on both
+#   over (order by created_at)   the input column, on both
+#   * replace (amount as created_at) ... order by created_at   the replaced
+#                                value on DuckDB; `o.created_at` the input
+#   from s.o ... order by o.created_at   the input column, on both: the table
+#                                name alone qualifies a `schema.table` source
+#
+# So a name qualified with the relation the SELECT reads is the one form no
+# projection can capture. An `order by` sorts the rows of the steps before
+# it: when a later step gives the SELECT a projection that could capture one
+# of its names, the name is written that way (`order_reads_rows`), and left
+# as written everywhere else. PostgreSQL 15 also refuses a subquery in FROM
+# without an alias, so an unnamed one that has to qualify a key is given a
+# name.
+ORDERED = "_ordered"
+
+Warn = t.Callable[..., None]
+
+
+def relations(select: exp.Select) -> list[exp.Expr]:
+    """What `select` reads: the source of its FROM, then of each join."""
+    source = select.args.get("from_")
+    if source is None:
+        return []
+    return [source.this, *(join.this for join in select.args.get("joins") or [])]
+
+
+def qualifier(relation: exp.Expr) -> exp.Identifier | None:
+    """What qualifies a column of `relation`: its alias, else its own name
+    (`s.orders` is `orders`), as the identifier the query has, quoting
+    included. A parenthesized query without a name is given one."""
+    if isinstance(relation, exp.Subquery) and not relation.alias:
+        relation.set("alias", exp.TableAlias(this=exp.to_identifier(ORDERED)))
+    pivots = relation.args.get("pivots") if isinstance(relation, exp.Table) else None
+    if pivots:
+        # `t PIVOT(...)` has rows of its own, which `t` does not name.
+        pivot = pivots[-1]
+        if pivot.args.get("alias") is None:
+            pivot.set("alias", exp.TableAlias(this=exp.to_identifier(ORDERED)))
+        return t.cast(exp.Identifier, pivot.args["alias"].this).copy()
+    name = read_by(relation)
+    return name.copy() if name is not None else None
+
+
+def _captured(column: exp.Column, select: exp.Select) -> bool:
+    """An output of `select` has the name of `column`, so a bare `ORDER BY`
+    would read that output: an alias of anything but the column itself, or a
+    `*` whose `replace` / `rename` names it. Names are compared without
+    their case, as most databases compare them: a key written with its
+    relation reads the same column either way."""
+    wanted = column.name.lower()
+    for projection in select.expressions:
+        star = projection.this if isinstance(projection, exp.Column) else projection
+        if isinstance(star, exp.Star):
+            if wanted in {name.lower() for name in _star_changes(star)[1]}:
+                return True
+            continue
+        if isinstance(projection, exp.Column):
+            continue
+        written = projection.unalias()
+        if isinstance(written, exp.Column) and written.name.lower() == wanted:
+            continue  # the column itself, under its own name
+        # What the database calls an unnamed output is the name of the
+        # column or function it is built on.
+        if (projection.alias or projection.output_name).lower() == wanted:
+            return True
+    return False
+
+
+def _has_column(
+    relation: exp.Expr, column: exp.Column, select: exp.Select, schema: t.Any
+) -> bool | None:
+    """Whether `relation` has `column`, when the schema says."""
+    if (
+        schema is None
+        or not isinstance(relation, exp.Table)
+        or not isinstance(relation.this, exp.Identifier)
+        or find_stage(select, relation.name) is not None
+    ):
+        return None
+    table = schema.get_table(relation.name)
+    return None if table is None else table.has_column(column.name)
+
+
+def _columns_of(select: exp.Select, projections: list[exp.Expr]) -> list[exp.Expr]:
+    """`projections` of `select`, the `t.*` of its one relation as `*`."""
+    read = relations(select)
+    name = read[0].alias_or_name if len(read) == 1 else None
+    return [
+        exp.Star()
+        if isinstance(each, exp.Column)
+        and each.table == name
+        and each.this == exp.Star()
+        else each
+        for each in projections
+    ]
+
+
+def order_reads_rows(
+    order: exp.Order,
+    select: exp.Select,
+    before: list[exp.Expr],
+    schema: t.Any,
+    warn: Warn,
+) -> None:
+    """Keep `order` reading the rows `select` reads, after a step gave
+    `select` another projection than `before`.
+
+    `order by created_at select id, amount as created_at`: bare, the name
+    would be the output, so it is written with its relation. A key no
+    output can capture stays as written. A position (`order by 2`) counted
+    the columns `before`: it stays while those are still the first ones,
+    and when they are not it is the column of that position by name, where
+    the columns the rows had are known (`schema`); else the order is lost
+    (`OrderNotKept`).
+    """
+    if _columns_of(select, select.expressions[: len(before)]) != _columns_of(
+        select, before
+    ):
+        had = select.copy()
+        had.set("expressions", [each.copy() for each in before])
+        names = output_names(had, schema)
+        for ordered in order.expressions:
+            if isinstance(ordered.this, exp.Literal) and ordered.this.is_int:
+                index = int(ordered.this.name) - 1
+                if names is None or not 0 <= index < len(names):
+                    raise OrderNotKept(
+                        ordered.this,
+                        "`{key}` is a position in the columns the rows had before "
+                        "`{step}`, which gives them other columns"
+                        + (
+                            ""
+                            if names is None
+                            else f", and they had {len(names)} (positions count from 1)"
+                        ),
+                        staged=False,
+                    )
+                ordered.set("this", exp.column(names[index]))
+    read = relations(select)
+    for ordered in order.expressions:
+        for column in list(ordered.this.find_all(exp.Column)):
+            if column.table or not _captured(column, select):
+                continue
+            key = column.sql(dialect="asql")
+            known = [_has_column(relation, column, select, schema) for relation in read]
+            if known and all(has is False for has in known):
+                # Not a column of what the query reads: only the output has
+                # this name, and it does not exist yet where this is written.
+                raise ASQLCompilationError.from_code(
+                    dx.ORDER_NAMES_OUTPUT, node=column, key=key
+                )
+            if len(read) == 1:
+                owner = read[0]
+            else:
+                owners = [r for r, has in zip(read, known, strict=True) if has]
+                if len(owners) != 1 or any(has is None for has in known):
+                    raise ASQLCompilationError.from_code(
+                        dx.ORDER_KEY_NEEDS_TABLE,
+                        node=column,
+                        key=key,
+                        tables=", ".join(
+                            f"`{r.alias_or_name}`" for r in read if r.alias_or_name
+                        ),
+                    )
+                owner = owners[0]
+            named = qualifier(owner)
+            if named is None:
+                continue  # e.g. a table function without an alias
+            if known[read.index(owner)] is None:
+                warn(dx.ORDER_READS_INPUT_COLUMN, node=column, key=key)
+            column.set("table", named)
 
 
 def find_stage(select: exp.Select, name: str) -> exp.Select | None:
     """The SELECT of the stage `name` that `select` reads: a subquery of
     that name in its FROM or joins, or a CTE in its scope."""
-    from_ = select.args.get("from_")
-    relations = [from_.this] if from_ is not None else []
-    relations += [join.this for join in select.args.get("joins") or []]
-    for relation in relations:
+    for relation in relations(select):
         if (
             isinstance(relation, exp.Subquery)
             and relation.alias == name
@@ -522,350 +1005,10 @@ def find_stage(select: exp.Select, name: str) -> exp.Select | None:
     return None
 
 
-def qualified(key: exp.Expr, name: str) -> exp.Expr:
-    """A copy of `key` with each of its columns read from `name`."""
-    copied = key.copy()
-    for column in list(copied.find_all(exp.Column)):
-        if column.find_ancestor(exp.Query) is None:
-            column.set("table", exp.to_identifier(name))
-    return copied
-
-
-def ordering_of(select: exp.Select, schema: t.Any = None) -> exp.Order | None:
-    """The ordering of the rows `select` returns: its own ORDER BY, or the
-    ordering of the stage it reads them from (`ORDER_OF_STAGE`), its keys
-    read from the stage by name. A key the stage has no column for yet is
-    a column marked to be one."""
-    order = select.args.get("order")
-    if order is not None:
-        return t.cast(exp.Order, order)
-    name = stage_order(select)
-    stage = find_stage(select, name) if name is not None else None
-    keys = stage_keys(stage, schema) if stage is not None else None
-    if name is None or keys is None:
-        return None
-    terms = []
-    for key in keys:
-        term = key.ordered.copy()
-        if key.by_name is None:
-            placeholder = exp.column("_o")
-            placeholder.meta[_HELPER_TO_BE] = True
-            term.set("this", placeholder)
-        elif key.positional:
-            term.set("this", key.by_name.copy())
-        else:
-            term.set("this", qualified(key.by_name, name))
-        terms.append(term)
-    virtual = exp.Order(expressions=terms)
-    virtual.meta[ORDER_BEFORE_PROJECTION] = True
-    return virtual
-
-
-def stage_keys(stage: exp.Select, schema: t.Any = None) -> list[StageKey] | None:
-    """The keys of the ordering of `stage`'s rows (`ordering_of`) as a
-    SELECT that reads `stage` can sort by them; None when its rows have no
-    ordering to carry (none, or a random one, which would be drawn again).
-
-    - a key that is the same read against the stage's output (the column
-      itself, or the alias the key named) is read by name;
-    - a key of input columns the output does not hold under their names
-      (`order by x select -x as x`, `order by t.id` over a join) needs a
-      column of its own in the stage;
-    - where neither can be done `OrderNotKept` says why.
-    """
-    order = ordering_of(stage, schema)
-    if order is None or order.find(exp.Rand):
-        return None
-    reads_input = bool(order.meta.get(ORDER_BEFORE_PROJECTION))
-    projections = list(stage.expressions)
-    keys: list[StageKey] = []
-    for ordered in order.expressions:
-        key = ordered.this
-        if key.meta.get(_HELPER_TO_BE):
-            keys.append(StageKey(ordered, None, key))
-            continue
-        if isinstance(key, exp.Literal) and key.is_int:
-            # `order by 2` counts the columns of the select it was written
-            # on; the reading query may have others. By name it is the same
-            # column there: the name the select gives it, or, under a `*`,
-            # the name of the column the `*` puts there when the stages or
-            # the schema say what it reads. Else the position stays, and
-            # only a query that starts with that `*` can read it
-            # (`positions_kept`).
-            index = int(key.name) - 1
-            names = output_names(stage, schema)
-            _within(key, index, projections, names)
-            before = projections[: index + 1]
-            if len(before) == index + 1 and not any(each.is_star for each in before):
-                named = before[index]
-                if named.alias_or_name:
-                    keys.append(
-                        StageKey(ordered, output_column(named), named.unalias())
-                    )
-                elif (predicted := _auto_alias(projections, index)) is not None:
-                    # `select upper(name), x order by 1`: a column auto-alias
-                    # names when the query is compiled (`upper_name`), when
-                    # the keys are read again.
-                    keys.append(StageKey(ordered, exp.column(predicted), named.copy()))
-                else:
-                    # A column with no name SQL's would be the same on every
-                    # target: carried in one of its own.
-                    keys.append(StageKey(ordered, None, named.copy()))
-                continue
-            if (
-                names is not None
-                and 0 <= index < len(names)
-                and names.count(names[index]) == 1
-            ):
-                column = exp.column(names[index])
-                keys.append(StageKey(ordered, column, column))
-            else:
-                keys.append(StageKey(ordered, key, key, positional=True))
-            continue
-        reading = output_reading(stage, key, reads_input)
-        if reading == "name":
-            by_name = key.copy()
-            for column in by_name.find_all(exp.Column):
-                column.set("table", None)
-            keys.append(StageKey(ordered, by_name, key))
-            continue
-        of_rows: exp.Expr | None = key
-        if reading is None:
-            # `select x * 2 as y order by y + x`: carried as what it is of
-            # the rows read, `x * 2 + x`.
-            of_rows = key_of_input(stage, key)
-            if of_rows is None:
-                raise OrderNotKept(
-                    key,
-                    "it reads a column the select leaves out and an alias "
-                    "that is no expression of one row",
-                    "Sort by the columns the `select` reads, or give the key "
-                    "a name in the `select` (`..., {key} as sort_key`) and "
-                    "sort by that name.",
-                )
-        distinct = stage.args.get("distinct")
-        if distinct is not None and not distinct.args.get("on"):
-            raise OrderNotKept(
-                key,
-                "the `distinct` rows do not have it",
-                "Add `{key}` to the `select distinct`, which then also tells "
-                "the rows apart by it, or sort by a column the `select "
-                "distinct` has.",
-            )
-        keys.append(StageKey(ordered, None, t.cast(exp.Expr, of_rows)))
-    return keys
-
-
-def needs_a_helper(query: exp.Query) -> bool:
-    """Whether the rows of `query`, closed into a stage, can be read in
-    their order only through a column added to that stage for it."""
-    if not isinstance(query, exp.Select):
-        return False
-    try:
-        keys = stage_keys(query)
-    except OrderNotKept:
-        return False  # the stage is refused when it is closed
-    return keys is not None and any(key.by_name is None for key in keys)
-
-
-def distinct_keeps_order(order: exp.Order, projections: t.Sequence[exp.Expr]) -> bool:
-    """Whether rows made distinct on `projections` can stay in `order`:
-    each key is a column they have, as it was. `order by x select distinct
-    g` has rows with no `x`; which of the rows with one `g` would give its
-    place is not said, and SQL takes no ORDER BY outside the list of a
-    SELECT DISTINCT. A key the rows have only in a column added to be
-    sorted by is not one of theirs either."""
-    if any(ordered.this.meta.get(_HELPER_TO_BE) for ordered in order.expressions):
-        return False
-    if any(each.is_star for each in projections):
-        return True
-    kept = {
-        each.name
-        for each in projections
-        if isinstance(each.unalias(), exp.Column)
-        and each.alias_or_name == each.unalias().name
-    }
-    return all(
-        isinstance(ordered.this, exp.Column) and ordered.this.name in kept
-        for ordered in order.expressions
-    )
-
-
-def written_keys(select: exp.Select) -> str:
-    """The keys of the `order by` the user wrote that `select`'s rows are
-    in, through the stages it reads them from: for a message."""
-    current: exp.Select | None = select
-    while current is not None and current.args.get("order") is None:
-        name = stage_order(current)
-        current = find_stage(current, name) if name is not None else None
-    order = current.args.get("order") if current is not None else None
-    if order is None:
-        return ""
-    return ", ".join(each.sql(dialect="asql") for each in order.expressions)
-
-
-def relation_reading(result: exp.Select, query: exp.Select) -> str | None:
-    """The name `result` reads `query` by, when a step wrapped the query it
-    was given in a new SELECT (`select * from (query) as w`, or a CTE):
-    None when `query` is not what its FROM reads."""
-    from_ = result.args.get("from_")
-    relation = from_.this if from_ is not None else None
-    # The query itself, or a copy (`query.subquery("w")` copies it).
-    if isinstance(relation, exp.Subquery) and (
-        relation.this is query or relation.this == query
-    ):
-        if not relation.alias:
-            name = helper_name(result, "_ordered")
-            relation.set("alias", exp.TableAlias(this=exp.to_identifier(name)))
-        return relation.alias
-    if isinstance(relation, exp.Table) and not relation.db:
-        stage = find_stage(result, relation.name)
-        if stage is not None and (stage is query or stage == query):
-            return relation.alias_or_name
-    return None
-
-
-def starts_with_the_stage(select: exp.Select, name: str) -> bool:
-    """Whether the columns `select` returns start with those of the stage
-    `name` it reads, as they are: a `*` (or `name.*`) that leaves none out,
-    renames or replaces none, first. A position in the stage's columns is
-    the same position there."""
-    from_ = select.args.get("from_")
-    relation = from_.this if from_ is not None else None
-    if relation is None or relation.alias_or_name != name or not select.expressions:
-        return False
-    first = select.expressions[0]
-    star = (
-        first
-        if isinstance(first, exp.Star)
-        else first.this
-        if isinstance(first, exp.Column)
-        and isinstance(first.this, exp.Star)
-        and first.table == name
-        else None
-    )
-    return isinstance(star, exp.Star) and not any(
-        star.args.get(arg) for arg in ("except_", "except", "replace", "rename")
-    )
-
-
-def positions_kept(select: exp.Select, schema: t.Any = None) -> None:
-    """Raise `OrderNotKept` when `select` reads a stage in the order of a
-    key that is a position (`order by 2` under a `*` whose columns are not
-    known by name) and its own columns no longer start with the stage's."""
-    name = stage_order(select)
-    stage = find_stage(select, name) if name is not None else None
-    if name is None or stage is None:
-        return
-    try:
-        keys = stage_keys(stage, schema)
-    except OrderNotKept:
-        return  # refused where the stage was closed
-    for key in keys or ():
-        if key.positional and not starts_with_the_stage(select, name):
-            raise OrderNotKept(
-                key.ordered.this,
-                "it is a position in the columns the rows had, which are not "
-                "known by name, and this step gives the rows other columns",
-                "Sort by the column's name (`order by name`), or give the "
-                "query a `schema=` that says the table's columns.",
-            )
-
-
 def _auto_alias(projections: list[exp.Expr], index: int) -> str | None:
     """The name auto-alias gives the projection at `index`, which has none
     while the steps are read; None when it gives it none."""
     return language.installed().column_names(projections)[index]
-
-
-def _within(
-    key: exp.Expr, index: int, projections: list[exp.Expr], names: list[str] | None
-) -> None:
-    """Raise `OrderNotKept` when the position `index + 1` is past the
-    columns there are, where their number is known."""
-    count = (
-        len(names)
-        if names is not None
-        else None
-        if any(each.is_star for each in projections)
-        else len(projections)
-    )
-    if index < 0 or (count is not None and index >= count):
-        raise OrderNotKept(
-            key,
-            "positions count from 1"
-            if index < 0
-            else f"there is no column {index + 1}, the rows have {count} "
-            + ("column" if count == 1 else "columns"),
-            "Sort by a position from 1 to the number of columns, or by the "
-            "column's name.",
-        )
-
-
-def _as_bare_stars(select: exp.Select, projections: list[exp.Expr]) -> list[exp.Expr]:
-    """`projections` with `t.*` written `*` when `t` is the only relation
-    `select` reads: the same columns (`order by 2 select t.*`)."""
-    from_ = select.args.get("from_")
-    only = (
-        from_.this.alias_or_name
-        if from_ is not None and not select.args.get("joins")
-        else None
-    )
-    return [
-        exp.Star()
-        if isinstance(each, exp.Column)
-        and isinstance(each.this, exp.Star)
-        and not each.this.args.get("except_")
-        and each.table == only
-        else each
-        for each in projections
-    ]
-
-
-def name_positions(
-    order: exp.Order, select: exp.Select, before: list[exp.Expr], schema: t.Any = None
-) -> None:
-    """Write each position of `order` (`order by 2`), counted in the
-    columns `before` that a step replaced with those of `select`, as the
-    column it names, so it does not count `select`'s columns instead.
-    Raise `OrderNotKept` when the column has no name to write it by."""
-    if _as_bare_stars(select, select.expressions[: len(before)]) == _as_bare_stars(
-        select, before
-    ):
-        return  # the columns before are still the first ones
-    written = select.copy()
-    written.set("expressions", [each.copy() for each in before])
-    names: list[str] | None = None
-    for ordered in order.expressions:
-        key = ordered.this
-        if not (isinstance(key, exp.Literal) and key.is_int):
-            continue
-        index = int(key.name) - 1
-        if 0 <= index < len(before) and not any(e.is_star for e in before[: index + 1]):
-            ordered.set("this", before[index].unalias().copy())
-            continue
-        if names is None:
-            names = output_names(written, schema)
-        _within(key, index, before, names)
-        if (
-            names is not None
-            and 0 <= index < len(names)
-            and names.count(names[index]) == 1
-        ):
-            ordered.set("this", exp.column(names[index]))
-            continue
-        raise OrderNotKept(
-            key,
-            "it is a position in the columns the rows had, which are not "
-            "known by name, and this step gives the rows other columns",
-            "Sort by the column's name (`order by name`), or give the "
-            "query a `schema=` that says the table's columns.",
-        )
-
-
-def contains_query(result: exp.Expr, query: exp.Select) -> bool:
-    """Whether `query`, or a copy of it, is anywhere in `result`."""
-    return any(node is query or node == query for node in result.find_all(exp.Select))
 
 
 def _by_name(name: exp.Identifier) -> str:
@@ -993,23 +1136,6 @@ def relation_identifiers(
     return None
 
 
-def uses_its_order(query: exp.Query) -> bool:
-    """Whether which rows `query` returns, or what they hold, depends on
-    the order of the rows it reads: it keeps the first ones (`limit`,
-    `offset`), keeps one of several (`distinct on`, a `qualify`), or
-    computes a window over them."""
-    if not isinstance(query, exp.Select):
-        return False
-    distinct = query.args.get("distinct")
-    return bool(
-        query.args.get("limit")
-        or query.args.get("offset")
-        or query.args.get("qualify")
-        or (distinct is not None and distinct.args.get("on"))
-        or any(each.find(exp.Window) for each in query.expressions)
-    )
-
-
 def stage_before(query: exp.Query, writes: t.Iterable[str]) -> frozenset[str]:
     """What `query` has that a step writing `writes` cannot be merged past:
     empty when the step folds into the SELECT."""
@@ -1037,21 +1163,9 @@ def select_all(table: exp.Expr) -> exp.Select:
     return exp.select("*").from_(table, copy=False)
 
 
-# Order.meta key: the `order by` was written before a step that set the
-# projection of the same SELECT (`order by created_at select amount as
-# created_at`), so its names are columns of the rows read, never the aliases.
-# Such an ordering is written back before the projection (`PipelineStage`).
-ORDER_BEFORE_PROJECTION = "asql_order_before_projection"
 # On a grouped SELECT whose projection is a `select` step's: `group by k
 # select ...`, where a block would have put the keys in it.
 GROUP_SELECTED_BY_STEP = "asql_group_selected_by_step"
-
-
-def ordered_before_projection(select: exp.Expr) -> bool:
-    """The ORDER BY of `select` was written before the step that set its
-    projection, and is written back before it."""
-    order = select.args.get("order")
-    return bool(order is not None and order.meta.get(ORDER_BEFORE_PROJECTION))
 
 
 class PipelineStage(Stage):
@@ -1061,9 +1175,6 @@ class PipelineStage(Stage):
 
     def slot_order(self) -> list[str]:
         order = super().slot_order()
-        if ordered_before_projection(self.select):
-            order.remove("order")
-            order.insert(order.index("group"), "order")
         distinct = self.select.args.get("distinct")
         if (
             distinct is not None

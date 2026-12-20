@@ -68,6 +68,9 @@ CASES: dict[str, dict[str, object]] = {
             "order by name select orders.id, orders.id * 2 as name"
         ),
     },
+    "WARN-ORDER-HAS-NO-EFFECT": {
+        "sql": "from orders order by amount group by status (# as n)",
+    },
     "WARN-ORDER-READS-INPUT-COLUMN": {
         "sql": "from orders order by created_at select id, amount as created_at",
     },

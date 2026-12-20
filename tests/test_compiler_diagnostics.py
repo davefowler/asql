@@ -315,6 +315,8 @@ def _fields(template: str) -> set[str]:
 # `from`. What lets the rows be read in their order again depends on why
 # they cannot be. A join with no relationship: the example condition and
 # whether `infer_join_keys` would help depend on why the convention gave none.
+# A window without an order: where the `order by` goes depends on whether a
+# query in parentheses has one already.
 # (ERR-FOREIGN-STEP: the fix is `{step}` in place of `{word}` where that is
 # a query, and what the step registered for the word where it is not, e.g.
 # the block of a `group by` for `summarize count(*)`. One sentence or the
@@ -327,6 +329,7 @@ _FIX_HAS_ITS_OWN_FIELDS = {
     "ERR-JOIN-NO-RELATIONSHIP",
     "ERR-TARGET-NO-TRY-CAST",
     "ERR-ORDER-NOT-KEPT",
+    "ERR-WINDOW-NEEDS-ORDER",
     "ERR-AGGREGATE-IN-GROUP-BY",
     "ERR-FANOUT-UNPROTECTED",
     "ERR-CLOSED-STAGE-REFERENCE",

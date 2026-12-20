@@ -101,17 +101,20 @@ def join(_: Lowering, query: exp.Select, joined: Joined) -> exp.Select:
             ),
         )
 
-    elif query.args.get("where") and not query.args.get("joins"):
+    if not query.args.get("joins"):
         # Before the first join a bare column can only mean the FROM
         # source; pin it there so a joined table with the same column
-        # name does not make the filter ambiguous.
-        _qualify_with_source(query.args["where"], query.args["from_"].this)
+        # name does not make the filter, or the order of the rows,
+        # ambiguous.
+        for clause in ("where", "order"):
+            if query.args.get(clause):
+                _qualify_with_source(query.args[clause], query.args["from_"].this)
 
     query.join(exp.Join(this=this, on=joined.on, kind=kind), copy=False)
     return query
 
 
-def _qualify_with_source(where: exp.Where, source: exp.Expr) -> None:
+def _qualify_with_source(where: exp.Where | exp.Order, source: exp.Expr) -> None:
     """Qualify the unqualified columns of ``where`` with ``source``'s name."""
     if not isinstance(source, (exp.Table, exp.Subquery)):
         return
@@ -120,6 +123,6 @@ def _qualify_with_source(where: exp.Where, source: exp.Expr) -> None:
     for column in where.find_all(exp.Column):
         if column.table or isinstance(column.this, exp.Star):
             continue
-        if column.find_ancestor(exp.Select, exp.Where) is not where:
+        if column.find_ancestor(exp.Select, exp.Where, exp.Order) is not where:
             continue  # belongs to a nested subquery
         column.set("table", read_by_name(source))

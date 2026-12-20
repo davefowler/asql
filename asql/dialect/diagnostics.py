@@ -12,6 +12,8 @@ A parser method raises one with `p.raise_coded(DEFINITION, **fields)`; the
 generator raises an `ASQLCompilationError.from_code(...)`.
 """
 
+import typing as t
+
 from asql.core import Plugin
 
 # Where each code is explained, for this package's codes and the standard
@@ -82,28 +84,159 @@ ORDER_NOT_KEPT = skeleton.diagnostic(
     "ERR-ORDER-NOT-KEPT",
     title="The rows cannot be read back in the order they were sorted in",
     message=(
-        "This `{step}` reads the rows so far, in their order, and they "
-        "cannot be read in the order of `{key}`: {why}"
+        "`order by {key}` sorts rows that {reader} in that order, but past "
+        "`{step}` they cannot be sorted by it: {why}"
     ),
-    # What to write differs with the reason: the refusal says which.
+    # Built from the query: each thing it says to write was written and
+    # compiled (`asql.dialect.remedies`); the queries are in `fields["fixed"]`.
     fix="{remedy}",
     doc=(
-        "A step that cannot be merged into the query so far (a `where` or a "
-        "second `limit` after a `limit`, a window step after a `select`) "
-        "reads its rows as a table, and a table has no order: the ordering "
-        "is given again on the query that reads it. A key the rows hold is "
-        "read there by name, and a key they do not hold is carried along in "
-        "a column that is not returned. That cannot be done for a left-out "
-        "key when the rows are `distinct` (`select distinct status order by "
-        "created_at limit 5 where ...`: another column would change which "
-        "rows are equal), for a key that reads a column the select leaves "
-        "out together with an alias of a window function, an aggregate or "
-        "another alias, for a position (`order by 2`) under a `*` whose "
-        "columns are not known when a step gives the rows other columns "
-        "(name the column, or pass a `schema=`), nor after a plugin's step "
-        "that reads the rows it was given in a way that loses their order "
-        "(beside other rows, or `distinct` rows without the key). A plugin "
-        "step that returns rows it did not read at all has no order to keep."
+        "An `order by` gives the rows of a pipeline an order, and the steps "
+        "after it keep it (a filter, a `select`, a join, a `limit`, a "
+        "window) or end it (a grouping, another `order by`, a set "
+        "operation, a `distinct` of rows without the keys). A step that "
+        "cannot be merged into the query so far (a `where` after a `limit` "
+        "or after a `select`, a window step after a `select`) reads its rows "
+        "as a table, and a table has no order: the ordering is written again "
+        "on the query that reads it, by the names of the columns those rows "
+        "have: a key's own name, the one a `select` gave it, or the name of "
+        "the column computed as the same expression. When the rows do not "
+        "have a key the order is lost, and the query is refused where the "
+        "rows are read in it: the statement returns them, or a `limit`, an "
+        "`offset`, a `distinct on` or a window that takes the query's order "
+        "reads them. `from orders order by created_at select id where id > "
+        "5` is refused: the rows the `where` reads have no `created_at`. "
+        "The fix is the query with the key kept (`select id, created_at`), "
+        "and it compiled before it was offered. A later `order by` sorts "
+        "the rows again and a grouping ends the order, so the same query "
+        "with either after it is not refused. Nothing is added to the rows "
+        "to sort by. A plugin's step keeps the order when it reads the rows "
+        "it was given from its FROM."
+    ),
+)
+
+SELECT_MIXES_AGGREGATE = skeleton.diagnostic(
+    "ERR-SELECT-MIXES-AGGREGATE",
+    title="A `group by` after a `select` that already folds the rows",
+    message=(
+        "The `select` before this `group by` has an aggregate "
+        "(`{aggregate}`), which folds the rows it reads into one, and "
+        "`{column}`, which is a value of each of them"
+    ),
+    fix=(
+        "Group by the column and put the aggregate in the block: `group "
+        "by {column} ({aggregate} as ...)`. A `group by` goes before the "
+        "`select` that reads its groups, not after it."
+    ),
+    doc=(
+        "Steps run in the order they are written. A `select` with an "
+        "aggregate and no `group by` before it returns one row for all the "
+        "rows it reads, so a plain column beside the aggregate has no one "
+        "value: `from orders select region, sum(amount) as total group by "
+        "region` is SQL's clause order, where ASQL writes `from orders "
+        "group by region (sum(amount) as total)`."
+    ),
+)
+
+ORDER_NAMES_OUTPUT = skeleton.diagnostic(
+    "ERR-ORDER-BEFORE-SELECT-NAMES-OUTPUT",
+    title="An `order by` names a column that a later step defines",
+    message=(
+        "`order by {key}` is written before the step that defines `{key}`, "
+        "and the rows it orders have no column `{key}`"
+    ),
+    fix=(
+        "Move the `order by` after the `select` (or the step that names "
+        "`{key}`): `... select ..., ... as {key} order by {key}`."
+    ),
+    doc=(
+        "Steps run in the order they are written, so an `order by` orders "
+        "the rows of the steps before it and its names are their columns. "
+        "`from orders order by -total select region, amount * 2 as total` "
+        "asks for an ordering by `total` before `total` exists. With a "
+        "schema ASQL knows the table has no such column and says so."
+    ),
+)
+
+ORDER_KEY_NEEDS_TABLE = skeleton.diagnostic(
+    "ERR-ORDER-KEY-NEEDS-TABLE",
+    title="An `order by` before a `select` names a column of one of several tables",
+    message=(
+        "`order by {key}` is written before a step that names an output "
+        "`{key}`, and the query reads {tables}: which table's `{key}` it "
+        "orders by cannot be told"
+    ),
+    fix=(
+        "Write the table before the column (`order by <table>.{key}`) to "
+        "order by that table's column, or move the `order by` after the "
+        "`select` to order by the output named `{key}`."
+    ),
+    doc=(
+        "An `order by` written before a `select` orders by a column of the "
+        "rows read, also when the select gives that name to another column. "
+        "To keep the two apart in SQL the column is written with its table. "
+        "With a join and no schema that says which table has the column, or "
+        "with the column in more than one table, ASQL asks for the table."
+    ),
+)
+
+# Where the order of a pipeline's rows ends: the steps that make other
+# rows, and the ways the rows are read as a table. The warning's page and
+# the spec list these (`tests/execution/test_order_without_effect.py`).
+ORDER_ENDS: t.Final = (
+    "`group by`",
+    "`spine`",
+    "a `select` with an aggregate",
+    "`sample`",
+    "`pivot`",
+    "`unpivot`",
+    "a `distinct` of rows without the keys",
+    "a set operation",
+    "a query in parentheses",
+    "a `stash as` that a later `from` reads",
+)
+
+ORDER_HAS_NO_EFFECT = skeleton.diagnostic(
+    "WARN-ORDER-HAS-NO-EFFECT",
+    title="An `order by` sorts rows that are read in no order",
+    message=(
+        "`order by {key}` has no effect: {ender}, and no step between the "
+        "`order by` and {after} reads the rows in that order"
+    ),
+    fix="Write the `order by` after {after}, or take it out.",
+    doc=(
+        "An `order by` lasts through the steps after it until the order ends: "
+        + ", ".join(ORDER_ENDS)
+        + ". "
+        "Those rows have no order, so the `ORDER BY` is not written in the "
+        "SQL; when no `limit`, `distinct on` or window in between read the "
+        "rows in it, the `order by` did nothing, and the compiler says so. "
+        "`from orders order by amount group by status (# as n)` warns; "
+        "`from orders order by amount limit 10 group by status (# as n)` "
+        "does not, since the `limit` keeps the first ten. A second `order "
+        "by` takes the place of the first without a warning: that is what "
+        "writing it means."
+    ),
+)
+
+ORDER_READS_INPUT_COLUMN = skeleton.diagnostic(
+    "WARN-ORDER-READS-INPUT-COLUMN",
+    title="An `order by` before a `select` reads the input column, not the output of that name",
+    message=(
+        "`order by {key}` is written before the step that names an output "
+        "`{key}`: the ordering reads the input column `{key}`, not the "
+        "output named `{key}`"
+    ),
+    fix=(
+        "Move the `order by` after the `select` to order by the output "
+        "named `{key}`; leave it where it is to order by the input column."
+    ),
+    doc=(
+        "`from orders order by created_at select id, amount as created_at` "
+        "has two columns called `created_at`: the one the table has and the "
+        "one the select makes. Steps run in the order written, so the "
+        "ordering is by the table's. Without a schema ASQL cannot check that "
+        "the table has such a column, and tells you which one it took."
     ),
 )
 

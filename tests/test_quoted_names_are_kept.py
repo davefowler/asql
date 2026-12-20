@@ -148,8 +148,8 @@ def test_a_group_key_through_fanout_protection_stays_quoted(target: str) -> None
 class TestAQuotedNameWhereAStageIsReadInOrder:
     """A quoted name in the functions that also keep the order of a
     stage's rows: each node is built from the identifier as written, and
-    the stage is still read in order (a helper column it is sorted by, left
-    out of what it returns, and the ORDER BY written where it is read)."""
+    the stage is still read in order (the ORDER BY written again where it
+    is read, by the names of the stage's columns)."""
 
     @staticmethod
     def _rows(query: str) -> tuple[list[str], list[tuple[t.Any, ...]]]:
@@ -167,11 +167,11 @@ class TestAQuotedNameWhereAStageIsReadInOrder:
         result = con.sql(sql)
         return result.columns, result.fetchall()
 
-    def test_stash_as_a_quoted_name_of_rows_sorted_by_a_column_they_lose(self) -> None:
+    def test_stash_as_a_quoted_name_of_rows_in_order(self) -> None:
         # `stash` (asql/stdlib/pipeline.py): the stage keeps the name as
-        # written, and hides the helper column it is sorted by.
-        query = "from t order by x select -x as x, y stash as `My S` where y > 10"
-        assert self._rows(query) == (["x", "y"], [(-2, 20), (-3, 30)])
+        # written, and the step after it reads its rows in their order.
+        query = "from t order by x select -x as z, x, y stash as `My S` where y > 10"
+        assert self._rows(query) == (["z", "x", "y"], [(-2, 2, 20), (-3, 3, 30)])
         (sql,) = asql.transpile(query, write="postgres")
         tree = sqlglot.parse_one(sql, read="postgres")
         names = [
@@ -180,24 +180,26 @@ class TestAQuotedNameWhereAStageIsReadInOrder:
             if identifier.this == "My S"
         ]
         assert names and all(name.quoted for name in names), sql
-        # No EXCLUDE on PostgreSQL: the stage's columns are listed, less
-        # the helper, with no schema.
-        assert "EXCLUDE" not in sql and "SELECT x, y FROM __tmp1" in sql
+        assert 'ORDER BY "My S".x' in sql
+
+    def test_stash_of_rows_sorted_by_a_column_they_lose(self) -> None:
+        query = "from t order by x select -x as x, y stash as `My S` where y > 10"
+        with pytest.raises(ASQLError, match="ERR-ORDER-NOT-KEPT"):
+            asql.transpile(query, write="duckdb")
 
     def test_a_quoted_stash_is_read_by_name_after_it(self) -> None:
+        # Another pipeline: the stash is a table to it, in no order.
         query = (
             "from t order by x select -x as x, y stash as `My S`\n"
             "from `My S` where `My S`.y > 10"
         )
-        assert self._rows(query)[1] == [(-2, 20), (-3, 30)]
+        assert sorted(self._rows(query)[1]) == [(-3, 30), (-2, 20)]
 
     def test_a_star_less_a_quoted_column_under_a_limit(self) -> None:
         # The star override of the parser: names are compared as the
         # target folds them and the exclusions kept as written, and the
         # SELECT is read in the order of the rows before it.
-        query = (
-            "from t order by x limit 2 select * except (`Y`), x + 1 as x where x > 2"
-        )
+        query = "from t order by x limit 2 select * except (`Y`), x + 1 as x"
         (sql,) = asql.transpile(query, write="duckdb")
         lists = [
             {(c.name, c.this.quoted) for c in star.args["except_"]}
@@ -205,7 +207,7 @@ class TestAQuotedNameWhereAStageIsReadInOrder:
             if star.args.get("except_")
         ]
         assert {("Y", True), ("x", False)} in lists, sql
-        assert self._rows(query) == (["x"], [(3,)])
+        assert self._rows(query) == (["x"], [(2,), (3,)])
 
     def test_a_quoted_table_on_both_sides_of_a_set_operation(self) -> None:
         # `parse_set_operation`: each side's order ends there, and the

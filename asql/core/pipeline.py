@@ -132,6 +132,8 @@ class Pipeline:
       `from`, if any: this one can read what that one stashed.
     - `stashed`: said by its lowering: it ends as the rows a `stash as`
       named, so a `from` after it starts another pipeline.
+    - `order_used`: said by its lowering: a step of it read its rows in
+      the order they end in (a `limit`, a window, a `distinct on`).
     """
 
     source: exp.Query
@@ -140,6 +142,7 @@ class Pipeline:
     with_: exp.With | None = None
     before: Pipeline | None = None
     stashed: bool = False
+    order_used: bool = False
 
     def sources(self) -> set[str]:
         """The names a column of the rows so far can be qualified with: the

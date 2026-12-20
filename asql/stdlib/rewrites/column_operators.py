@@ -14,13 +14,9 @@ from sqlglot.optimizer.qualify_columns import qualify_columns
 
 from asql.core.settings import CompileSettings
 from asql.core.targets import has
-from asql.dialect.staging import CARRIED_HELPERS
 from asql.errors import ASQLDialectError
 from asql.relations import STAR_MODIFIERS, Relations, name_key, read_by, sources
-from asql.stdlib.diagnostics.targets import (
-    TARGET_ORDER_KEY_NEEDS_SCHEMA,
-    TARGET_STAR_NEEDS_SCHEMA,
-)
+from asql.stdlib.diagnostics.targets import TARGET_STAR_NEEDS_SCHEMA
 
 COLUMN_OPERATORS_REQUIRE = "Column operators ('except', 'rename', 'replace') require"
 
@@ -75,13 +71,6 @@ def transform_column_operators_for_dialect(
     left = _modified(stmt)
     if schema or not left:
         return stmt
-    # A `*` the compiler wrote, less the column a stage is sorted by.
-    if all(star.meta.get(CARRIED_HELPERS) for star in left):
-        raise ASQLDialectError.from_code(
-            TARGET_ORDER_KEY_NEEDS_SCHEMA,
-            target=dialect,
-            key=left[0].meta[CARRIED_HELPERS],
-        )
     raise ASQLDialectError.from_code(
         TARGET_STAR_NEEDS_SCHEMA, target=dialect, what=COLUMN_OPERATORS_REQUIRE
     )

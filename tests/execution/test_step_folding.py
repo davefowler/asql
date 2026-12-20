@@ -665,22 +665,21 @@ def ordered_by(steps: Steps) -> tuple[bool, ...] | None:
     return DIRECTIONS[sorting.known_as] if sorting is not None else None
 
 
-# The names the compiler gives a column it adds to carry a key (`_o`, `_o2`,
-# `__o`), and the relations of the pipeline itself: the table, the stages
-# of the compiler's and of the steps (`stash as stage1`, `s1`), a walk, and
-# the name given to a pivot or a query in parentheses.
-# `_o`, `__o` carry a key through a stage; `_dk` out of a PostgreSQL
-# DISTINCT ON (`distinct_on_order`).
-_HELPER = re.compile(r"_{1,2}o\d*|_dk\d*")
+# The relations of the pipeline itself: the table, the stages of the
+# compiler's and of the steps (`stash as stage1`, `s1`), a walk, and the
+# name given to a pivot or a query in parentheses.
 _OF_THE_PIPELINE = re.compile(r"t|w|__tmp\d+|stage\d+|s\d+|_recurse_t|_ordered")
 
 
 def _helpers(tree: exp.Expr) -> dict[str, exp.Expr]:
-    """What each column the compiler added to carry a key holds."""
+    """What each column that holds a key under another name holds: a column
+    a step renamed (`rename id as id0`), and the one the compiler carries a
+    key in out of a subquery where the target has no QUALIFY or its
+    DISTINCT ON needs it (`_o`, `_dk`)."""
     return {
         alias.alias: alias.this
         for alias in tree.find_all(exp.Alias)
-        if _HELPER.fullmatch(alias.alias)
+        if isinstance(alias.this, exp.Column) and alias.this.name != alias.alias
     }
 
 
@@ -905,12 +904,18 @@ _NOT_A_KEY = re.compile(r'column "?(?P<name>\w+)"? must appear in the GROUP BY c
 
 def rows_read(con: duckdb.DuckDBPyConnection, steps: Steps) -> Outcome | None:
     """The rows the step that cannot run is given: those of the longest
-    run of the first steps that does run, each step reading a stage."""
+    run of the first steps that does run, each step reading a stage. Where
+    that is refused because the rows would be returned in an order they
+    cannot be sorted by, the same steps in parentheses: the same rows, read
+    as a table, which has no order."""
     for count in range(len(steps) - 1, -1, -1):
         query = spell(steps[:count], Form(tuple(range(1, count))))
         if query is None:
             continue
         outcome = run(con, query)
+        if outcome.code == "ERR-ORDER-NOT-KEPT":
+            prelude = _PRELUDE if query.startswith(_PRELUDE) else ""
+            outcome = run(con, f"{prelude}from ({query[len(prelude) :]})")
         if outcome.ran:
             return outcome
     return None
@@ -1191,6 +1196,17 @@ UNNAMED = Kind(spellings=frozenset({_UNNAMED}))
 _STASH_READ = "stash as s{n} where s{n}.id > 0"
 FILTERS = Kind(frozenset({"WHERE"}), frozenset({_STASH_READ}))
 DWRAP = Kind(frozenset({"DWRAP"}))
+SORTS = Kind(spellings=frozenset(ORDERING))
+# Sorts, and gives the name of the key to another column, in one step.
+LOSES_ITS_KEY = Kind(
+    spellings=frozenset(DEFS[call][1] for call in ("shadowed3()", "reselected3()"))
+)
+WITHOUT_AN_ID = Kind(frozenset({"ONE"}), frozenset({"select grp"}))
+SORTS_BY_ID_AND_STAGES = Kind(
+    spellings=frozenset(
+        DEFS[call][1] for call in ("shadowed3()", "renamed3()", "reselected3()")
+    )
+)
 DISTINCT_GRP = Kind(spellings=frozenset({"select distinct grp"}))
 # Sorts by a key `select distinct grp` does not have.
 SORTS_BY_OTHER = Kind(
@@ -1268,6 +1284,7 @@ DECLINES: dict[str, tuple[str, tuple[Shape, ...]]] = {
         (
             Shape((JOINS_OR_EXPLODE, SHADOWING_SORTS)),
             Shape((SORTS_BY_VAL, JOINS, REPLACES_VAL)),
+            Shape((JOINS, SORTS_BY_VAL, REPLACES_VAL)),
         ),
     ),
     "ERR-ORDER-NOT-KEPT": (
@@ -1282,6 +1299,15 @@ DECLINES: dict[str, tuple[str, tuple[Shape, ...]]] = {
             Shape((UNNAMED, DWRAP)),
             # Distinct rows sorted by a key they lack, read back in order.
             Shape((DISTINCT_GRP, SORTS_BY_OTHER)),
+            # Rows sorted by a column a later step leaves out, or gives the
+            # name of to another, read as a stage by a step after that: the
+            # stage has nothing to be sorted by again.
+            Shape((SORTS, OTHER_COLUMNS, ANY)),
+            Shape((LOSES_ITS_KEY, ANY)),
+            # Grouped rows sorted by a column the groups do not have.
+            Shape((GROUPS, SORTS, ANY)),
+            # Rows that have no `id`, sorted by it and read as a stage.
+            Shape((WITHOUT_AN_ID, SORTS_BY_ID_AND_STAGES), adjacent=True),
         ),
     ),
     "ERR-STEP-AFTER-BARE-GROUP": (
@@ -1317,6 +1343,34 @@ DECLINES: dict[str, tuple[str, tuple[Shape, ...]]] = {
 }
 
 
+# Steps that read the rows they are given in the order those are in: they
+# keep rows by it, or compute a value from the row before.
+_READS_IN_ORDER = re.compile(
+    r"^(limit|offset|distinct on|select distinct on)\b"
+    r"|\b(prior|next|running_\w+|rolling_\w+|row_number)\("
+)
+
+
+def order_is_read(steps: Steps, form: str = "folded") -> bool:
+    """Whether the rows a step of `steps` sorted are read in that order: by
+    a later step, or by the query, which returns them in it. Not when a
+    step ends the order or sorts the rows again first, nor past the end of
+    the parentheses of the nested form (a query in parentheses is read as a
+    table). An order nothing reads is never a reason to refuse a query."""
+    inside = steps[:-1] if form == "nested" else steps
+    sorted_ = False
+    for step in inside:
+        if step.known_as in _SHADOWING_SORTS:
+            return True  # sorts, changes the columns and keeps the first rows
+        if step.known_as in ORDERING:
+            sorted_ = True  # (again: the order before is replaced)
+        elif sorted_ and _READS_IN_ORDER.search(step.known_as):
+            return True
+        elif step.keyword in ENDS_ORDER or step.known_as in ENDS_ORDER_SPELLINGS:
+            sorted_ = False
+    return sorted_ and form != "nested"
+
+
 def unexpected_refusal(
     steps: Steps, outcome: Outcome, form: str = "folded"
 ) -> str | None:
@@ -1324,6 +1378,8 @@ def unexpected_refusal(
     not one DECLINES expects, or None when it is."""
     if outcome.kind != "refused":
         return None
+    if outcome.code == "ERR-ORDER-NOT-KEPT" and not order_is_read(steps, form):
+        return "ERR-ORDER-NOT-KEPT of rows that nothing reads in the order they lost"
     entry = DECLINES.get(outcome.code)
     if entry is None:
         return f"{outcome.code} is not a code the steps are expected to be refused with"
@@ -2157,17 +2213,28 @@ class TestAStageKeepsTheOrderOfItsRows:
                 "__tmp2.x NULLS FIRST",
             ),
             ("order by x stash as s where x > 1", "s.x NULLS FIRST"),
-            # a key the stage's rows do not have under its name is carried
+            # a key the stage's rows have under another name is read by it
             (
-                "order by x select x * 2 as y limit 3 where y > 2",
-                "__tmp1._o NULLS FIRST",
+                "order by x select x as k, -x as x limit 3 where x < 0",
+                "__tmp1.k NULLS FIRST",
             ),
-            ("order by x select -x as x limit 3 where x < 0", "__tmp1._o NULLS FIRST"),
+            ("order by x rename x as k limit 3 where k > 0", "__tmp1.k NULLS FIRST"),
         ],
     )
     def test_the_reading_query_is_given_the_order(self, steps: str, order: str) -> None:
         assert _outer_order(f"from dup {steps}") == order
         assert _outer_order(f"from dup {steps}", "postgres")
+
+    @pytest.mark.parametrize(
+        "steps",
+        [
+            "order by x select x * 2 as y limit 3 where y > 2",
+            "order by x select -x as x limit 3 where x < 0",
+        ],
+    )
+    def test_a_key_the_stage_s_rows_do_not_have_is_refused(self, steps: str) -> None:
+        with pytest.raises(ASQLError, match="ERR-ORDER-NOT-KEPT"):
+            asql.transpile(f"from dup {steps}")
 
     @pytest.mark.parametrize(
         ("steps", "order"),
@@ -2575,6 +2642,9 @@ def test_the_quick_cases_read_back_inside_another_query(
                 kind, _, detail = compile_(outer, dialect)
                 if kind == "crashed":
                     unknown.append(f"{dialect}: {outer}\n    {detail}")
+            if compile_(outer)[0] == "refused":
+                # The `limit 1` reads a stage sorted by a key it lacks.
+                continue
             for writer in ("text", "visual"):
                 trip = read_back(outer, writer)
                 if trip is None:
@@ -2808,33 +2878,45 @@ class TestAnOrderingCarriedOnTheSideOfAUnion:
         assert _rows(dup, query) == [(15,), (2,), (3,)]
 
 
-class TestACarriedKeyUnderAStar:
+class TestAKeyOfTheFirstTableUnderAStar:
     QUERY = (
         "from dup & names on dup.g = names.g order by -dup.x limit 3 where name = 'A'"
     )
 
-    def test_is_left_out_of_the_star(self, dup: duckdb.DuckDBPyConnection) -> None:
+    def test_is_the_stage_s_column_of_that_name(
+        self, dup: duckdb.DuckDBPyConnection
+    ) -> None:
         relation = dup.sql(asql.transpile(self.QUERY)[0])
         assert [column for column in relation.columns if column.startswith("_")] == []
         assert [row[0] for row in relation.fetchall()] == [2, 2, 1]
 
-    def test_needs_the_columns_where_the_target_has_no_such_star(self) -> None:
-        with pytest.raises(ASQLError) as refused:
-            asql.transpile(self.QUERY, write="postgres")
-        assert refused.value.code == "ERR-TARGET-ORDER-KEY-NEEDS-SCHEMA"
-        assert "dup.x" in str(refused.value)
+    def test_on_a_target_without_a_star_to_leave_columns_out_of(self) -> None:
+        (sql,) = asql.transpile(self.QUERY, write="postgres")
+        assert sql.endswith("ORDER BY __tmp1.x DESC NULLS LAST")
 
 
 class TestAStashOfRowsSortedByAKeyTheyDoNotHave:
-    """`order by x select -x as x stash as s`: `s` has the column the user
-    gave it and no other, and the pipeline that goes on is still in the
-    order of the old `x`."""
+    """`order by x select -x as x stash as s`: `s` has the columns the user
+    gave it and no other, so its rows cannot be read on in the order of the
+    old `x`. A pipeline that starts again reads `s` as a table."""
 
     QUERY = "from dup order by x select -x as x, g stash as s"
 
-    def test_the_pipeline_goes_on_in_order(self) -> None:
-        assert _outer_order(self.QUERY) == "s._o NULLS FIRST"
-        assert _outer_order(self.QUERY + " where g = 'a'") == "s._o NULLS FIRST"
+    @pytest.mark.parametrize("then", ["", " where g = 'a'", " limit 2"])
+    def test_the_pipeline_does_not_go_on_in_order(self, then: str) -> None:
+        with pytest.raises(ASQLError) as refused:
+            asql.transpile(self.QUERY + then)
+        assert refused.value.code == "ERR-ORDER-NOT-KEPT"
+        assert "another column of the rows has the name `x` now" in str(refused.value)
+        # The fix is the query with the old `x` kept under a name of its own.
+        (fixed,) = refused.value.diagnostic.fields["fixed"]
+        assert "select -x as x, g, dup.x as sort_key stash as s" in fixed
+        assert _outer_order(fixed).endswith("sort_key NULLS FIRST")
+
+    def test_with_the_key_under_a_name_it_does(self) -> None:
+        query = "from dup order by x select x as k, -x as x, g stash as s"
+        assert _outer_order(query) == "s.k NULLS FIRST"
+        assert _outer_order(query + " where g = 'a'") == "s.k NULLS FIRST"
 
     def test_the_stage_has_the_user_s_columns(
         self, dup: duckdb.DuckDBPyConnection
@@ -2847,15 +2929,9 @@ class TestAStashOfRowsSortedByAKeyTheyDoNotHave:
     def test_a_stage_named_as_the_compiler_names_its_own(
         self, dup: duckdb.DuckDBPyConnection
     ) -> None:
-        # What `order by x select -x as x limit 3 limit 2` prints back as.
         query = self.QUERY.replace("stash as s", "stash as __tmp1")
         relation = dup.sql(asql.transpile(query + "\nfrom __tmp1 limit 2")[-1])
         assert relation.columns == ["x", "g"]
-
-    def test_its_rows(self, dup: duckdb.DuckDBPyConnection) -> None:
-        relation = dup.sql(asql.transpile(self.QUERY)[0])
-        assert relation.columns == ["x", "g"]
-        assert [x for x, _ in relation.fetchall()] == [-1, -1, -2, -3]
 
 
 # =============================================================================
@@ -2928,27 +3004,36 @@ def _result(
 
 
 class TestACarriedOrderLeavesTheStepsAfterItAlone:
-    """The order a stage carries is written on the finished tree (the
-    `carried_order` pass), not on the SELECT the next steps write onto:
-    they see the columns the user's steps made, and nothing else. `-x as
-    x` sorts by the `x` it replaces, which only a column added to the
-    stage still has."""
+    """The order of a stage's rows is written on the SELECT that reads
+    them, by the names of the stage's columns, and the steps after it see
+    the columns the user's steps made and nothing else. `-x as x` sorts by
+    the `x` it replaces: kept under a name (`o.x as k`), that is the key;
+    left out, the rows cannot be read in that order."""
 
     SHADOWED = "from o order by x select -x as x, g, arr limit 3"
+    KEPT = "from o order by x select -x as x, g, arr, o.x as k limit 3"
 
     @pytest.mark.parametrize(
         ("steps", "columns", "first"),
         [
-            ("& p on p.pg = g", ["x", "g", "arr", "x", "pg", "name"], [-1, -2, -3]),
-            ("&? p on p.pg = g", ["x", "g", "arr", "x", "pg", "name"], [-1, -2, -3]),
-            ("explode arr as e", ["x", "g", "arr", "e"], [-1, -1, -2, -3]),
-            ("except g", ["x", "arr"], [-1, -2, -3]),
+            (
+                "& p on p.pg = g",
+                ["x", "g", "arr", "k", "x", "pg", "name"],
+                [-1, -2, -3],
+            ),
+            (
+                "&? p on p.pg = g",
+                ["x", "g", "arr", "k", "x", "pg", "name"],
+                [-1, -2, -3],
+            ),
+            ("explode arr as e", ["x", "g", "arr", "k", "e"], [-1, -1, -2, -3]),
+            ("except g", ["x", "arr", "k"], [-1, -2, -3]),
             # (`rename` and `replace` put the column last, as they do
             # with no order before them.)
-            ("rename g as h", ["x", "arr", "h"], [-1, -2, -3]),
-            ("replace g with upper(g)", ["x", "arr", "g"], [-1, -2, -3]),
-            ("where g != 'z'", ["x", "g", "arr"], [-1, -2, -3]),
-            ("extend x * 10 as y", ["x", "g", "arr", "y"], [-1, -2, -3]),
+            ("rename g as h", ["x", "arr", "k", "h"], [-1, -2, -3]),
+            ("replace g with upper(g)", ["x", "arr", "k", "g"], [-1, -2, -3]),
+            ("where g != 'z'", ["x", "g", "arr", "k"], [-1, -2, -3]),
+            ("extend x * 10 as y", ["x", "g", "arr", "k", "y"], [-1, -2, -3]),
         ],
     )
     def test_the_columns_are_the_steps_own(
@@ -2958,24 +3043,19 @@ class TestACarriedOrderLeavesTheStepsAfterItAlone:
         columns: list[str],
         first: list[int],
     ) -> None:
-        names, rows = _result(shop, f"{self.SHADOWED} {steps}")
+        names, rows = _result(shop, f"{self.KEPT} {steps}")
         assert names == columns
         assert [row[0] for row in rows] == first
+        # Without the key the stage has nothing to be sorted by.
+        with pytest.raises(ASQLError, match="ERR-ORDER-NOT-KEPT"):
+            asql.transpile(f"{self.SHADOWED} {steps}")
 
-    @pytest.mark.parametrize(
-        "shadowed",
-        [SHADOWED, "from o order by x replace x with -x limit 3"],
-    )
     @pytest.mark.parametrize("between", ["& p on p.pg = g", "except arr"])
     def test_a_stash_after_a_step_that_reads_the_stage(
-        self, shop: duckdb.DuckDBPyConnection, shadowed: str, between: str
+        self, shop: duckdb.DuckDBPyConnection, between: str
     ) -> None:
-        # Was `s AS (SELECT * EXCLUDE (_o, _o2) ...)` over a stage that had
-        # left `_o` out already: DuckDB, "Column "_o" in EXCLUDE list not
-        # found".
-        query = f"{shadowed} {between} stash as s offset 1"
+        query = f"{self.KEPT} {between} stash as s offset 1"
         names, rows = _result(shop, query)
-        assert "_o" not in names and "__o" not in names
         assert [row[names.index("x")] for row in rows] == [-2, -3]
 
     @pytest.mark.parametrize("join", ["&", "&?"])
@@ -2998,9 +3078,8 @@ class TestACarriedOrderLeavesTheStepsAfterItAlone:
     def test_a_plugin_step_that_wraps_the_query(
         self, shop: duckdb.DuckDBPyConnection
     ) -> None:
-        # Was `* EXCLUDE (_o)` outside the subquery, which has no `_o`.
-        names, rows = _result(shop, f"{self.SHADOWED} wrap", plugins=[wrapping])
-        assert names == ["x", "g", "arr"]
+        names, rows = _result(shop, f"{self.KEPT} wrap", plugins=[wrapping])
+        assert names == ["x", "g", "arr", "k"]
         assert [row[0] for row in rows] == [-1, -2, -3]
         names, rows = _result(
             shop, "from o order by -x limit 2 wrap", plugins=[wrapping]
@@ -3025,7 +3104,9 @@ class TestACarriedOrderLeavesTheStepsAfterItAlone:
                 "from o order by x limit 2 where x > 0 beside", plugins=[wrapping]
             )
         assert refused.value.code == "ERR-ORDER-NOT-KEPT"
-        assert "after `beside`" in str(refused.value)
+        assert "the rows `beside` returns are not the rows it was given" in str(
+            refused.value
+        )
 
     def test_a_plugin_step_s_distinct_rows_keep_an_order_they_have(
         self, shop: duckdb.DuckDBPyConnection
@@ -3067,7 +3148,7 @@ class TestACarriedOrderLeavesTheStepsAfterItAlone:
         # SELECT was taken for a plugin's that lost its rows' order.
         for query in (
             f"from t order by val limit 3 where id > 0 {step}",
-            f"from t order by val select -val as val, id, parent_id, w, kind "
+            f"from t order by val select -val as nval, val, id, parent_id, w, kind "
             f"limit 3 where id > 0 {step}",
         ):
             con.sql(asql.transpile(query)[-1]).fetchall()
@@ -3088,7 +3169,7 @@ class TestACarriedOrderLeavesTheStepsAfterItAlone:
         # `limit 2` reads the rows of a sorted stage: the stage it is closed
         # into has their order. It was `SELECT * FROM __tmp1 WHERE ...
         # LIMIT 2`, with nothing ordering the two rows it keeps.
-        sql = asql.transpile(f"{self.SHADOWED} where g != 'z' limit 2 {after}")[0]
+        sql = asql.transpile(f"{self.KEPT} where g != 'z' limit 2 {after}")[0]
         tree = sqlglot.parse_one(sql, read="duckdb")
         limited = [
             select
@@ -3099,18 +3180,12 @@ class TestACarriedOrderLeavesTheStepsAfterItAlone:
             select.args.get("order") is not None for select in limited
         ), sql
 
-    def test_a_target_without_exclude_lists_the_columns_it_knows(self) -> None:
-        # Was ERR-TARGET-ORDER-KEY-NEEDS-SCHEMA: the `select` names them all.
-        (sql,) = asql.transpile(f"{self.SHADOWED} extend x * 10 as y", write="postgres")
+    def test_a_target_without_exclude_needs_no_list_of_columns(self) -> None:
+        (sql,) = asql.transpile(f"{self.KEPT} extend x * 10 as y", write="postgres")
         tree = sqlglot.parse_one(sql, read="postgres")
-        assert [each.alias_or_name for each in tree.expressions] == [
-            "x",
-            "g",
-            "arr",
-            "y",
-        ]
+        assert tree.expressions == [exp.Star()]
         assert [each.sql("postgres") for each in tree.args["order"].expressions] == [
-            "__tmp2._o NULLS FIRST"
+            "__tmp2.k NULLS FIRST"
         ]
 
     # `order by 2 desc, 1` of `o`: by `g` (c, b, a, a), then by `x`.
@@ -3121,16 +3196,13 @@ class TestACarriedOrderLeavesTheStepsAfterItAlone:
         [
             ("", None),
             ("extend x * 10 as y", None),
-            ("select x", SHOP),
-            ("select g, x", SHOP),
-            ("select x | where x > 1", SHOP),
+            ("extend x * 10 as y", SHOP),
         ],
     )
     def test_a_positional_key_is_the_stage_s_column(
         self, shop: duckdb.DuckDBPyConnection, steps: str, schema: Schema | None
     ) -> None:
-        # Was `... SELECT g, x FROM __tmp1 ORDER BY 2 DESC, 1`: the reader's
-        # second column, and with `select x` out of range.
+        # `select * from __tmp1` has the stage's columns where it had them.
         kw = {"schema": schema} if schema else {}
         names, rows = _result(shop, f"{self.POSITIONAL} {steps}", **kw)
         xs = [row[names.index("x")] for row in rows]
@@ -3140,38 +3212,56 @@ class TestACarriedOrderLeavesTheStepsAfterItAlone:
     def test_a_positional_key_the_reader_cannot_count_is_refused(
         self, steps: str
     ) -> None:
-        # Without a schema the stage's columns are not known by name, and
-        # the reader's are others.
+        # The stage's columns are not known by name, and the reader's are
+        # others. (Was `... SELECT g, x FROM __tmp1 ORDER BY 2 DESC, 1`: the
+        # reader's second column, and with `select x` out of range.)
         with pytest.raises(ASQLError) as refused:
             asql.transpile(f"{self.POSITIONAL} {steps}")
         assert refused.value.code == "ERR-ORDER-NOT-KEPT"
-        assert f"This `{steps.split()[0]}`" in str(refused.value)
+        word = steps.split()[0]
+        assert f"`2` is a position in the columns the rows had before `{word}`" in str(
+            refused.value
+        )
 
-    @pytest.mark.parametrize(
-        ("query", "schema"),
-        [
-            ("from o order by 2 desc, 1 select x", SHOP),
-            ("from o select g, x order by 1 desc, 2 select x", None),
-            ("from o order by 2 desc, 1 rename x as y", SHOP),
-        ],
-    )
-    def test_a_position_before_a_projection_counts_the_columns_before_it(
-        self, shop: duckdb.DuckDBPyConnection, query: str, schema: Schema | None
+    @pytest.mark.parametrize("steps", ["select x", "select g, x", "except g"])
+    def test_a_positional_key_is_the_column_the_schema_names(
+        self, shop: duckdb.DuckDBPyConnection, steps: str
     ) -> None:
-        # Was `SELECT x FROM o ORDER BY 2 DESC, 1`: out of range, and after
-        # `rename` (whose column moves to the end) the wrong column.
-        kw = {"schema": schema} if schema else {}
-        names, rows = _result(shop, query, **kw)
-        column = "y" if "rename" in query else "x"
-        assert [row[names.index(column)] for row in rows] == [4, 2, 1, 3]
+        # `order by 2 desc, 1` of `o` is `order by g desc, x`.
+        names, rows = _result(shop, f"{self.POSITIONAL} {steps}", schema=SHOP)
+        assert [row[names.index("x")] for row in rows] == [4, 2, 1]
+
+    def test_a_position_in_named_columns_is_the_column_of_that_name(
+        self, shop: duckdb.DuckDBPyConnection
+    ) -> None:
+        names, rows = _result(shop, "from o select g, x order by 1 desc, 2 select x")
+        assert [row[names.index("x")] for row in rows] == [4, 2, 1, 3]
 
     @pytest.mark.parametrize("steps", ["select x", "rename x as y", "except arr"])
     def test_a_position_before_a_projection_it_cannot_count_is_refused(
         self, steps: str
     ) -> None:
+        # Was `SELECT x FROM o ORDER BY 2 DESC, 1`: out of range, and after
+        # `rename` (whose column moves to the end) the wrong column.
         with pytest.raises(ASQLError) as refused:
             asql.transpile(f"from o order by 2 desc, 1 {steps}")
         assert refused.value.code == "ERR-ORDER-NOT-KEPT"
+
+    @pytest.mark.parametrize(
+        ("steps", "column"), [("select x", "x"), ("rename x as y", "y")]
+    )
+    def test_a_position_before_a_projection_is_the_column_the_schema_names(
+        self, shop: duckdb.DuckDBPyConnection, steps: str, column: str
+    ) -> None:
+        names, rows = _result(shop, f"from o order by 2 desc, 1 {steps}", schema=SHOP)
+        assert [row[names.index(column)] for row in rows] == [4, 2, 1, 3]
+
+    def test_a_position_read_later_only_by_a_grouping_is_not_refused(self) -> None:
+        # Nothing reads the rows in the order the position gave them.
+        (sql,) = asql.transpile(
+            "from o order by 2 desc, 1 select x group by x (# as n)"
+        )
+        assert "ORDER BY" not in sql
 
     def test_a_step_that_keeps_the_first_columns_keeps_the_position(self) -> None:
         sql = asql.transpile("from o order by 2 desc, 1 extend x * 10 as y")[0]
@@ -3180,7 +3270,7 @@ class TestACarriedOrderLeavesTheStepsAfterItAlone:
     @pytest.mark.parametrize("write", ["asql", "visual_asql"])
     def test_the_writers_see_no_column_of_the_compiler_s(self, write: str) -> None:
         (text,) = sqlglot.transpile(
-            f"{self.SHADOWED} extend x * 10 as y", read="asql", write=write
+            f"{self.KEPT} extend x * 10 as y", read="asql", write=write
         )
         assert "_o" not in text
         if write == "asql":
@@ -3226,11 +3316,13 @@ def _ids(con: duckdb.DuckDBPyConnection, query: str, **kw: t.Any) -> list[t.Any]
 
 
 class TestAStashReadByItsName:
-    """After `stash as s` of rows sorted by a key they do not have, the steps
-    read `s` (the compiler's stage under that name): `s.id` names a table
-    of the FROM, and the rows keep their order."""
+    """After `stash as s` of rows sorted by a key a `select` renamed, the
+    steps read `s`: `s.id` names a table of the FROM, and the rows keep
+    their order."""
 
-    QUERY = "from t order by id select 100 - id as id, grp limit 4 stash as s"
+    QUERY = (
+        "from t order by id select 100 - id as id, grp, t.id as k limit 4 stash as s"
+    )
 
     @pytest.mark.parametrize(
         ("rest", "expected"),
@@ -3248,7 +3340,7 @@ class TestAStashReadByItsName:
 
 class TestAPositionOnAnUnnamedColumn:
     """`select abs(val), id order by 1 desc` sorts by a column auto-alias
-    names later: carried in a column of its own."""
+    names later: read from the stage by that name."""
 
     def test_the_steps_after_keep_its_order(
         self, con: duckdb.DuckDBPyConnection
@@ -3258,18 +3350,20 @@ class TestAPositionOnAnUnnamedColumn:
         )
 
     @pytest.mark.parametrize(
-        ("query", "why"),
+        "query",
         [
-            ("from t select id, val order by 3 select id", "there is no column 3"),
-            ("from t select id order by 2 select id", "the rows have 1 column\n"),
-            ("from t select id, val order by 0 select id", "positions count from 1"),
+            "from t select id, val order by 3 select id",
+            "from t select id order by 2 select id",
+            "from t select id, val order by 0 select id",
         ],
     )
-    def test_a_position_past_the_columns_is_refused(self, query: str, why: str) -> None:
+    def test_a_position_past_the_columns_is_refused(self, query: str) -> None:
         with pytest.raises(ASQLError) as refused:
             asql.transpile(query)
         assert refused.value.code == "ERR-ORDER-NOT-KEPT"
-        assert why.strip() in str(refused.value)
+        assert "is a position in the columns the rows had before `select`" in str(
+            refused.value
+        )
 
     def test_a_star_of_the_only_table_counts_its_columns(
         self, con: duckdb.DuckDBPyConnection
@@ -3341,7 +3435,8 @@ class TestDistinctOnOnPostgres:
         "from t order by -val, id distinct on (grp)",
         # Keys the rows do not return: sorted by a column of their own.
         "from t order by -abs(val), id select id, grp distinct on (grp)",
-        "from t order by val, id select -val as val, grp, id limit 6 distinct on (grp)",
+        "from t order by val, id select -val as nval, val, grp, id limit 6 "
+        "distinct on (grp)",
         # A key an alias of the rows shadows: the input column, not the alias.
         "from t order by val, id select grp, -val as val, id distinct on (grp)",
         "from t order by val, id limit 8 where id > 0 "
@@ -3627,13 +3722,15 @@ def test_distinct_on_on_postgres(
 # The order a stage is read in, written back by each writer: shapes the
 # writers print as SQL text (a `with recursive`, a subquery) or name.
 WRITTEN_BACK = [
-    "from t recurse(parent_id) order by id select 100 - id as id, grp, val limit 3 "
-    "where val > 0",
+    "from t recurse(parent_id) order by id select 100 - id as nid, id, grp, val "
+    "limit 3 where val > 0",
     "from t select id, (from t as t2 order by val limit 1000 where id > 2 "
     "select id limit 1) as first_id limit 1",
     "from (from t order by val limit 1000 where id > 2) as w limit 3",
-    "from t order by id select 100 - id as id, grp limit 4 stash as s where s.id > 97",
-    "from t order by id select 100 - id as id, grp limit 4 stash as s & u on s.grp = u.g",
+    "from t order by id select 100 - id as id, grp, t.id as k limit 4 stash as s "
+    "where s.id > 97",
+    "from t order by id select 100 - id as id, grp, t.id as k limit 4 stash as s "
+    "& u on s.grp = u.g",
     "from t order by -val limit 8 where id > 1 distinct on (grp) group by grp (min(id) as id)",
     "from t select abs(val), id order by 1 desc select id",
     "from t order by id limit 3 where id > 1 uall",

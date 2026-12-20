@@ -193,20 +193,22 @@ def test_the_framework_imports_the_framework():
 
 
 def test_the_slots_of_a_stage_are_ordered_by_the_dialect():
-    # `order by` before the projection is ASQL's staging rule: the
-    # framework's stage walks SQL's clauses in SQL's order.
+    # `distinct` after a `qualify` is ASQL's staging rule: the framework's
+    # stage walks SQL's clauses in SQL's order.
+    import sqlglot
+
     import asql
     from asql.core.steps import SLOTS, Stage
     from asql.dialect.staging import PipelineStage
 
-    dialect = asql.ASQL()
-    tree = dialect.parse("from t order by a select b as a")[0]
-    select = next(
-        s for s in tree.find_all(asql.dialect.parser.exp.Select) if s.args.get("order")
+    registry = asql.ASQL().REGISTRY
+    select = sqlglot.parse_one(
+        "SELECT DISTINCT a FROM t QUALIFY ROW_NUMBER() OVER (ORDER BY a) = 1",
+        read="duckdb",
     )
-    assert Stage(select, dialect.REGISTRY).slot_order() == list(SLOTS)
-    order = PipelineStage(select, dialect.REGISTRY).slot_order()
-    assert order.index("order") < order.index("expressions")
+    assert Stage(select, registry).slot_order() == list(SLOTS)
+    order = PipelineStage(select, registry).slot_order()
+    assert order.index("qualify") < order.index("distinct")
 
 
 def test_the_walk_sees_local_relative_and_typing_imports(monkeypatch):

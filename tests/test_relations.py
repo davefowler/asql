@@ -260,9 +260,12 @@ def test_an_order_before_a_quoted_alias_of_another_case_reads_the_column(
 def test_a_quoted_alias_of_another_case_is_another_name_where_case_is_kept(
     target: str,
 ) -> None:
-    """`"AMT"` is not `"amt"` there: the key reads the column as it is."""
+    """`"AMT"` is not `"amt"` there: the key reads the column, `"amt"`. (The
+    order is written where the pipeline is lowered, before a target is
+    known, so the key has its table there too, which means the same.)"""
     (key,) = tree(compiled(QUOTED, write=target), target).args["order"].expressions
-    assert isinstance(key.this, exp.Column) and not key.this.table
+    assert isinstance(key.this, exp.Column) and key.this.name == "amt"
+    assert key.this.table in ("", "t")
 
 
 @pytest.mark.parametrize("query", [ALIASED, QUOTED])

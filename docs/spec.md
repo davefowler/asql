@@ -1939,6 +1939,41 @@ from events order by -year(created_at), event_name
 
 This syntax makes it easy to order by computed values like date functions.
 
+**The order lasts through the steps after it.** The rows stay in the order
+of the last `order by` until the order ends: at `group by`, `spine`, a
+`select` with an aggregate, `sample`, `pivot`, `unpivot`, a `distinct` of
+rows without the keys, a set operation, a query in parentheses (which is
+read as a table) and a `stash as` that a later `from` reads. Another
+`order by` sorts the rows again. So `order by x limit 3 where y > 1`
+returns its rows in the order of `x`. Where a step has to read the rows so
+far as a table (a step after a `limit`, a `where` on a computed column),
+the order is kept when every key is a column those rows have: under its
+own name, the name a `select` gave it (`select created_at as day`), or the
+name of the column computed as the same expression (`order by upper(name)
+select id, upper(name)`). When the rows no longer have a key and are read
+in that order (the query returns them, or a `limit`, `offset`, `distinct
+on` or window reads them), the query is refused (`ERR-ORDER-NOT-KEPT`),
+and the fix is the query with the key kept.
+
+<!-- spec: whole -->
+```asql
+from orders
+  order by created_at
+  select id, amount, created_at
+  limit 10
+  where amount > 100
+```
+
+A query in parentheses is a table, which has no order: `from (from t order
+by x) select prior(id)` gives `prior` no order to read
+(`ERR-WINDOW-NEEDS-ORDER`); write the `order by` after the parentheses.
+
+An `order by` that ends before any step read the rows in it did nothing
+(`from orders order by amount group by status (# as n)`). The compiler warns (`WARN-ORDER-HAS-NO-EFFECT`)
+and says where to write it instead. A `limit`, an `offset`, a `distinct on`
+or a window in between reads the rows in the order, and then nothing is
+said; a second `order by` takes the place of the first without a warning.
+
 ### 10.3 Multiple Order Columns
 
 Multiple order columns are separated by commas:
@@ -2052,11 +2087,11 @@ from active
 ```
 
 **Reserved names.** The compiler names the stages it closes `__tmp1`,
-`__tmp2`, ..., and a column it adds to carry a sort key through a stage
-`_o`, `_o2`, ... or `__o`. It never takes a name the query writes, nor,
+`__tmp2`, ..., and a column it adds to a stage on a target without
+`QUALIFY` `_o`, `_o2`, .... It never takes a name the query writes, nor,
 given a `schema=`, a column of a table the query reads. Without a schema it
 cannot see a table column that only a `*` reads: don't give tables columns
-named `__tmpN`, `__o` or `_oN`.
+named `__tmpN` or `_oN`.
 
 ### Planned / not implemented (section 11)
 

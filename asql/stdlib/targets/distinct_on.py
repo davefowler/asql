@@ -29,9 +29,6 @@ read by name only where the schema shows one table with each column it
 reads and no named column has the name; otherwise it is refused
 (`ERR-TARGET-DISTINCT-ON-ORDER`). A position (`ORDER BY 2`) counts the same
 columns inside and out.
-
-The same holds for an ordering a stage carries into a `distinct on` that
-reads it (`carried_order`).
 """
 
 from __future__ import annotations
@@ -41,7 +38,6 @@ import typing as t
 from sqlglot import exp
 
 from asql.dialect.staging import (
-    ORDER_BEFORE_PROJECTION,
     helper_name,
     key_of_input,
     output_reading,
@@ -90,15 +86,13 @@ def _lead_with_the_on_keys(
     )
     if not _order_matters(select):
         return None
-    reads_input = bool(order.meta.get(ORDER_BEFORE_PROJECTION))
     star = any(each.is_star for each in select.expressions)
     if star:
         columns: list[exp.Expr] = [exp.Star()]
     else:
         columns = [_output_column(select, each) for each in select.expressions]
     outer_keys = [
-        _outer_key(select, ordered, reads_input, star, schema, target)
-        for ordered in original
+        _outer_key(select, ordered, star, schema, target) for ordered in original
     ]
     limit = select.args.get("limit")
     offset = select.args.get("offset")
@@ -135,7 +129,6 @@ def _position(key: exp.Expr) -> bool:
 def _outer_key(
     select: exp.Select,
     ordered: exp.Ordered,
-    reads_input: bool,
     star: bool,
     schema: t.Any,
     target: str | None,
@@ -159,7 +152,7 @@ def _outer_key(
     key = ordered.copy()
     if _position(ordered.this):
         return key
-    reading = output_reading(select, ordered.this, reads_input)
+    reading = output_reading(select, ordered.this)
     if reading == "name":
         return _by_name(key)
     if not star:

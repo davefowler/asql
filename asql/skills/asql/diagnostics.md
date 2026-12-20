@@ -479,9 +479,9 @@ An `order by` before a `select` names a column of one of several tables. An `ord
 
 ### ERR-ORDER-NOT-KEPT
 
-The rows cannot be read back in the order they were sorted in. A step that cannot be merged into the query so far (a `where` or a second `limit` after a `limit`, a window step after a `select`) reads its rows as a table, and a table has no order: the ordering is given again on the query that reads it. A key the rows hold is read there by name, and a key they do not hold is carried along in a column that is not returned. That cannot be done for a left-out key when the rows are `distinct` (`select distinct status order by created_at limit 5 where ...`: another column would change which rows are equal), for a key that reads a column the select leaves out together with an alias of a window function, an aggregate or another alias, for a position (`order by 2`) under a `*` whose columns are not known when a step gives the rows other columns (name the column, or pass a `schema=`), nor after a plugin's step that reads the rows it was given in a way that loses their order (beside other rows, or `distinct` rows without the key). A plugin step that returns rows it did not read at all has no order to keep.
+The rows cannot be read back in the order they were sorted in. An `order by` gives the rows of a pipeline an order, and the steps after it keep it (a filter, a `select`, a join, a `limit`, a window) or end it (a grouping, another `order by`, a set operation, a `distinct` of rows without the keys). A step that cannot be merged into the query so far (a `where` after a `limit` or after a `select`, a window step after a `select`) reads its rows as a table, and a table has no order: the ordering is written again on the query that reads it, by the names of the columns those rows have: a key's own name, the one a `select` gave it, or the name of the column computed as the same expression. When the rows do not have a key the order is lost, and the query is refused where the rows are read in it: the statement returns them, or a `limit`, an `offset`, a `distinct on` or a window that takes the query's order reads them. `from orders order by created_at select id where id > 5` is refused: the rows the `where` reads have no `created_at`. The fix is the query with the key kept (`select id, created_at`), and it compiled before it was offered. A later `order by` sorts the rows again and a grouping ends the order, so the same query with either after it is not refused. Nothing is added to the rows to sort by. A plugin's step keeps the order when it reads the rows it was given from its FROM.
 
-- Message: This `{step}` reads the rows so far, in their order, and they cannot be read in the order of `{key}`: {why}
+- Message: `order by {key}` sorts rows that {reader} in that order, but past `{step}` they cannot be sorted by it: {why}
 - Fix: {remedy}
 
 ### ERR-ORDER-POSITION-AFTER-STAR
@@ -602,6 +602,13 @@ The schema set with SET. The schema is an object (tables, columns, relationships
 
 - Message: The schema cannot be set inline with `SET {setting}`
 - Fix: Pass the schema to the call: `asql.transpile(query, schema=...)`.
+
+### ERR-SELECT-MIXES-AGGREGATE
+
+A `group by` after a `select` that already folds the rows. Steps run in the order they are written. A `select` with an aggregate and no `group by` before it returns one row for all the rows it reads, so a plain column beside the aggregate has no one value: `from orders select region, sum(amount) as total group by region` is SQL's clause order, where ASQL writes `from orders group by region (sum(amount) as total)`.
+
+- Message: The `select` before this `group by` has an aggregate (`{aggregate}`), which folds the rows it reads into one, and `{column}`, which is a value of each of them
+- Fix: Group by the column and put the aggregate in the block: `group by {column} ({aggregate} as ...)`. A `group by` goes before the `select` that reads its groups, not after it.
 
 ### ERR-SETTING-NOT-INLINE
 
@@ -855,13 +862,6 @@ ASQL does not know how the target dialect does this. What a query means is the s
 - Message: {what} cannot be compiled for {target}: ASQL has an entry for how {known} do it, and none for {target}
 - Fix: Compile for one of {known}, or write that part in {target}'s own SQL.
 
-### ERR-TARGET-ORDER-KEY-NEEDS-SCHEMA
-
-An ordering carried through a stage on a dialect without `* EXCLUDE`. A step that reads the rows so far as a table (a `where` after a `limit`, a window step after a `select`) reads them from a stage, and a stage has no order: the ordering is given again on the query that reads it. A key that is not a column of those rows (`order by customers.name` over a join's `*`, `order by x select -x as x`) is carried in a column added for it and left out of the result. With a `*` that takes `* EXCLUDE (...)` on DuckDB, BigQuery and Snowflake; for the other dialects ASQL has to list the remaining columns, and can only do that when the schema names them.
-
-- Message: The rows are sorted by `{key}`, which the rows of the next step do not have under that name, so it is carried in a column of its own; {target} cannot leave that column out of `*` without a schema
-- Fix: Pass `schema=`, or list the columns in a `select` before the step, or sort by a column the rows keep (`select ..., customers.name as customer order by customer`).
-
 ### ERR-TARGET-REGEXP-FLAGS
 
 The target's REGEXP_REPLACE takes no flags argument. A fourth argument of text is the flags on DuckDB and PostgreSQL. Other engines read that argument as the position to start at (Snowflake, MySQL, Oracle), take three arguments (BigQuery), or have no flags at all, so the same SQL fails there or runs without the flag. A pattern that spells out what the flag would say (`[A-Za-z]` for ignoring case) is read the same by all of their regular expressions. A flag at the start of the pattern (`(?i)` to ignore case, `(?s)` for a dot that matches a newline) is documented for DuckDB, PostgreSQL, BigQuery, MySQL 8, Spark, Databricks, Trino and ClickHouse. It is not for Snowflake, Oracle or Redshift, which take case-insensitivity only as a parameter after the position and occurrence: ASQL writes `(?i)` there as part of the pattern, unchanged, and what the engine makes of it has not been checked. `'g'` alone is not a flag: `regexp_replace` replaces every match on every target.
@@ -957,15 +957,8 @@ A value where a `when` branch needs a test. A branch of `when` is one value, com
 
 A running, rolling or prior/next window has no ordering. A running total, a rolling average and `prior()` / `next()` depend on the order of the rows. ASQL takes it from the `order by` of the step the function is in, or of the rows that step reads (`group by ... order by month` and then `extend running_sum(revenue)`), unless the function has its own `over (order by ...)`. Without any of these the database may read the rows in any order, and the result would look plausible and change from run to run.
 
-- Message: {function} needs an ordering, and the query has no `order by`
-- Fix: Add an `order by` step before or after the step that holds the function, or write an explicit `over (order by ...)` on the function.
-
-### ERR-WINDOW-ORDER-COLUMN-DROPPED
-
-The ordering a window needs is by a column its rows do not have. A running or rolling window and `prior()` / `next()` take the ordering of the rows they read. In one pipeline the rows of each step stay in the order of the `order by` before it, even past a `select` or `except` that drops the column or a `replace` that gives its name to another: the compiler carries the key along. The rows of a query in parentheses (`from (from t order by d select a) ...`) or of a stage read by its name are a table, and their query's ordering can be taken only by a column they still have.
-
-- Message: {function} needs an ordering, and the `order by {order}` of the query its rows are read from is by a column those rows do not have
-- Fix: Keep `{order}` in the `select` of that query, write its steps in the same pipeline as the function instead of in parentheses, or write an explicit `over (order by ...)` on the function.
+- Message: {function} needs an ordering, and {lacks}
+- Fix: {remedy}, or write an explicit `over (order by ...)` on the function.
 
 ### ERR-WINDOW-ORDERED-BY-ITSELF
 
@@ -996,6 +989,13 @@ A `select` after `group by` leaves a grouping key out. `group by country (count(
 
 - Message: the rows are grouped by {keys}, and the `select` that follows does not return {keys}: no column says which group a row is
 - Fix: Add {keys} to the `select`, or write the aggregates in a block after the keys in place of the `select`, which keeps every key: `group by country (count(*) as n)`. Leave the query as it is if the groups need no name.
+
+### WARN-ORDER-HAS-NO-EFFECT
+
+An `order by` sorts rows that are read in no order. An `order by` lasts through the steps after it until the order ends: `group by`, `spine`, a `select` with an aggregate, `sample`, `pivot`, `unpivot`, a `distinct` of rows without the keys, a set operation, a query in parentheses, a `stash as` that a later `from` reads. Those rows have no order, so the `ORDER BY` is not written in the SQL; when no `limit`, `distinct on` or window in between read the rows in it, the `order by` did nothing, and the compiler says so. `from orders order by amount group by status (# as n)` warns; `from orders order by amount limit 10 group by status (# as n)` does not, since the `limit` keeps the first ten. A second `order by` takes the place of the first without a warning: that is what writing it means.
+
+- Message: `order by {key}` has no effect: {ender}, and no step between the `order by` and {after} reads the rows in that order
+- Fix: Write the `order by` after {after}, or take it out.
 
 ### WARN-ORDER-READS-INPUT-COLUMN
 

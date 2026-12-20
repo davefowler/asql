@@ -15,14 +15,37 @@ WINDOW_SPEC_CLASH = plugin.diagnostic(
     ),
 )
 
+NO_ORDER_BY = "the query has no `order by`"
+NEEDS_AN_ORDER_BY = (
+    "Add an `order by` step before or after the step that holds the function"
+)
+# A sorted query in parentheses: its order is not the order of what reads it.
+ORDER_BY_IN_PARENTHESES = (
+    "the `order by` in the parentheses sorts a query that is read as a "
+    "table, which has no order"
+)
+ORDER_BY_MOVED = (
+    "Move the `order by` to after the parentheses (`from (...) order by {key} ...`)"
+)
+ORDER_BY_REPEATED = (
+    "Write the `order by` after the parentheses as well (`from (...) order by "
+    "{key} ...`), and leave the one inside, which the query in the "
+    "parentheses keeps its rows by"
+)
+KEEPING = ", keeping {columns} in the columns the query in the parentheses returns"
+UNDER_ANOTHER_NAME = (
+    "; another column the query in the parentheses returns has the name "
+    "{columns}, so select the one it sorts by under a name of its own "
+    "there and sort by that name"
+)
+
 WINDOW_NEEDS_ORDER = plugin.diagnostic(
     "ERR-WINDOW-NEEDS-ORDER",
     title="A running, rolling or prior/next window has no ordering",
-    message="{function} needs an ordering, and the query has no `order by`",
-    fix=(
-        "Add an `order by` step before or after the step that holds the "
-        "function, or write an explicit `over (order by ...)` on the function."
-    ),
+    message="{function} needs an ordering, and {lacks}",
+    # (NEEDS_AN_ORDER_BY, or for a sorted query in parentheses what to do
+    # with its `order by`: ORDER_BY_MOVED, ORDER_BY_REPEATED.)
+    fix="{remedy}, or write an explicit `over (order by ...)` on the function.",
     doc=(
         "A running total, a rolling average and `prior()` / `next()` depend on "
         "the order of the rows. ASQL takes it from the `order by` of the step "
@@ -31,30 +54,6 @@ WINDOW_NEEDS_ORDER = plugin.diagnostic(
         "function has its own `over (order by ...)`. Without any of these the "
         "database may read the rows in any order, and the result would look "
         "plausible and change from run to run."
-    ),
-)
-
-WINDOW_ORDER_COLUMN_DROPPED = plugin.diagnostic(
-    "ERR-WINDOW-ORDER-COLUMN-DROPPED",
-    title="The ordering a window needs is by a column its rows do not have",
-    message=(
-        "{function} needs an ordering, and the `order by {order}` of the query "
-        "its rows are read from is by a column those rows do not have"
-    ),
-    fix=(
-        "Keep `{order}` in the `select` of that query, write its steps in the "
-        "same pipeline as the function instead of in parentheses, or write an "
-        "explicit `over (order by ...)` on the function."
-    ),
-    doc=(
-        "A running or rolling window and `prior()` / `next()` take the "
-        "ordering of the rows they read. In one pipeline the rows of each "
-        "step stay in the order of the `order by` before it, even past a "
-        "`select` or `except` that drops the column or a `replace` that "
-        "gives its name to another: the compiler carries the key along. The "
-        "rows of a query in parentheses (`from (from t order by d select "
-        "a) ...`) or of a stage read by its name are a table, and their "
-        "query's ordering can be taken only by a column they still have."
     ),
 )
 

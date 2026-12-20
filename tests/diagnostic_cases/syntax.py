@@ -22,8 +22,10 @@ CASES: dict[str, dict[str, object]] = {
         "sql": "from orders per customer_id first by -created_at desc"
     },
     "ERR-ORDER-NOT-KEPT": {
-        "sql": "from orders select distinct status order by created_at "
-        "limit 5 where status = 'paid'"
+        "sql": "from orders order by created_at select id where id > 5"
+    },
+    "ERR-SELECT-MIXES-AGGREGATE": {
+        "sql": "from orders select region, sum(amount) as total group by region"
     },
     "ERR-STEP-WORD-OR-COLUMN": {"sql": "from orders select max stash as top"},
     "ERR-WHEN-BARE-VALUE": {

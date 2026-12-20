@@ -15,7 +15,7 @@ GROUPED = "from orders group by month(created_at) as m (sum(amount) as revenue) 
 
 STAGE = (
     "WITH __tmp1 AS (SELECT DATE_TRUNC('MONTH', created_at) AS m, "
-    "SUM(amount) AS revenue FROM orders GROUP BY m ORDER BY m NULLS FIRST) "
+    "SUM(amount) AS revenue FROM orders GROUP BY m) "
 )
 
 
@@ -87,22 +87,26 @@ def test_window_order_follows_a_renamed_or_expression_key() -> None:
 def test_window_order_is_not_guessed_when_its_column_is_gone() -> None:
     from asql.errors import ASQLCompilationError
 
-    with pytest.raises(
-        ASQLCompilationError, match="ERR-WINDOW-ORDER-COLUMN-DROPPED"
-    ) as raised:
+    # A query in parentheses is a table: its ordering is its own.
+    with pytest.raises(ASQLCompilationError, match="ERR-WINDOW-NEEDS-ORDER"):
         transpile(
             "from (from orders order by created_at select id, amount) "
             "select id, running_sum(amount) as total"
         )
+    # In one pipeline the rows of the stage have to hold the key.
+    with pytest.raises(ASQLCompilationError, match="ERR-ORDER-NOT-KEPT") as raised:
+        transpile(
+            "from orders order by created_at select id, amount "
+            "select id, running_sum(amount) as total"
+        )
     assert "created_at" in str(raised.value)
-    # In one pipeline the stage carries the key, and the window runs in it.
     sql = transpile(
-        "from orders order by created_at select id, amount "
+        "from orders order by created_at select id, amount, created_at "
         "select id, running_sum(amount) as total",
         dialect="duckdb",
     )
-    assert "OVER (ORDER BY __tmp1._o NULLS FIRST" in sql
-    assert sql.endswith("FROM __tmp1 ORDER BY __tmp1._o NULLS FIRST")
+    assert "OVER (ORDER BY __tmp1.created_at NULLS FIRST" in sql
+    assert sql.endswith("FROM __tmp1 ORDER BY __tmp1.created_at NULLS FIRST")
 
 
 def test_grouped_running_total_runs_in_order() -> None:

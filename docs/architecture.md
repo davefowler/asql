@@ -64,10 +64,18 @@ passes left it (`Written`); a writer uses the pipeline only while the hash
 still matches, so a tree that was edited is never written from steps that
 no longer describe it.
 
-The order of a stage's rows is the one part of staging that is not local
-to lowering yet. Lowering marks the `SELECT` that reads a sorted stage
-(`ORDER_OF_STAGE`), and the compile pass `carried_order` writes the
-`ORDER BY`, with a helper column where the rows do not have the key.
+The order of the rows is decided in lowering too: the `ORDER BY` of the
+`SELECT` being built is the order of the pipeline. When a stage is closed,
+each key is mapped to the output column of the stage that holds it and
+written on the `SELECT` that reads the stage (`staging.order_of_stage`,
+`staging.read_from`). A key and a computed column are the same when they
+are the same expression over the same input columns
+(`staging._over_output` is the one place that decides it). A key no column
+holds makes the order lost, which is refused (`ERR-ORDER-NOT-KEPT`) where
+the rows are read in it: at the end of the statement, or by a `limit`, an
+`offset`, a `distinct on` or a window that takes the query's order. The
+fix it gives is the query edited (`asql.dialect.remedies`), offered only
+when it compiles. No pass derives an order from the finished tree.
 
 ## Core and standard library
 
@@ -147,10 +155,10 @@ user's plugins extend it: `ASQL.with_plugins([...])` builds a dialect subclass
 whose parser tables come from the extended registry.
 
 What is installed is a `Language` (`asql/dialect/language.py`): the registry,
-and three functions of the standard library that the skeleton's own code
+and two functions of the standard library that the skeleton's own code
 calls and that are no hook of a registration (the names auto-aliasing gives
-a stage's columns, for the staging rules; the same written on a tree, and a
-tree with its carried orders written out, for the writers). The skeleton asks
+a stage's columns, for the staging rules; the same written on a tree, for
+the writers). The skeleton asks
 for them through `language.installed()`.
 
 The diagnostics the parser, the staging rules and the writers raise are
