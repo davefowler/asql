@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from sqlglot.schema import MappingSchema
+
 from asql.inflection import plural_forms, pluralize, singular_forms, singularize
 
 if TYPE_CHECKING:
@@ -175,9 +177,13 @@ class Table:
 
     name: str
     columns: dict[str, Column] = field(default_factory=dict)
+    # The name as the schema spells it (`Orders`, `raw.orders`): what tells
+    # it from `orders` on a target that keeps the case of a table's name.
+    spelling: str = ""
 
     def __post_init__(self) -> None:
         # Normalize table name to lowercase for case-insensitive matching
+        self.spelling = self.spelling or self.name
         self.name = self.name.lower()
 
     def has_column(self, name: str) -> bool:
@@ -329,6 +335,17 @@ class Schema:
     def get_table(self, name: str) -> Table | None:
         """Get a table by name (case-insensitive)."""
         return self.tables.get(name.lower())
+
+    def mapping(self, dialect: str | None = None) -> MappingSchema:
+        """The tables and column types as sqlglot's own schema, for its
+        optimizer (type annotation, qualification)."""
+        return MappingSchema(
+            schema={
+                name: {column.name: column.type for column in table.columns.values()}
+                for name, table in self.tables.items()
+            },
+            dialect=dialect,
+        )
 
     def has_table(self, name: str) -> bool:
         """Check if schema has a table (case-insensitive)."""

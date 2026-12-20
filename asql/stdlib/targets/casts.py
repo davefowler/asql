@@ -8,9 +8,6 @@ from asql.dialect.generator import cast_operand_sql
 from asql.errors import ASQLDialectError
 from asql.stdlib.diagnostics.targets import TARGET_NO_TRY_CAST
 
-# sqlglot reports TRY_CAST as unsupported for these and would print CAST.
-NO_TRY_CAST = ("postgres", "mysql", "sqlite")
-
 
 def reject_try_cast(stmt: exp.Expr, dialect: str) -> exp.Expr:
     """Raise for `try_cast`, naming what to write instead.
