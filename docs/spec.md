@@ -710,7 +710,8 @@ days_until(estimated_delivery)   -- whole days from now to the date
 A function's name and its one column can be joined by an underscore. For an
 aggregate this holds in a grouped stage only; in a `select` or `extend` with
 no `group by`, `sum_amount` is the column of that name, as `total_amount` and
-`min_price` are in many tables. A date part is read anywhere:
+`min_price` are in many tables, and so is a name that is a key of the group
+(`group by status, total_amount`). A date part is read anywhere:
 
 ```asql
 from orders group by status (sum_amount)   -- → sum(amount)

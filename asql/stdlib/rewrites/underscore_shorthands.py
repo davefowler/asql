@@ -2,7 +2,8 @@
 
 Which functions have such a spelling comes from the registry: `spoken`
 functions (`days_since`) expand anywhere a column may appear; `natural`
-functions (`sum`) expand in projections and keep the identifier as the alias.
+functions (`sum`) expand in projections and keep the identifier as the alias;
+an aggregate only in a grouped SELECT, where the projection is no key.
 """
 
 from __future__ import annotations
@@ -195,7 +196,7 @@ def apply_implicit_function_aliases(
       group it is the column of that name: `total_amount` and `min_price`
       are what tables call their columns. Where a schema says it is no
       column and its base is one, that is ERR-SHORTHAND-OUTSIDE-GROUP.
-    - If no schema is present: expand.
+    - Otherwise, if no schema is present: expand.
     - If schema is present, per SELECT (see `_Scope`):
         - If the full identifier is a column of one of its sources: do NOT expand.
         - Else if the base column is: expand.

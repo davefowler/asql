@@ -4,7 +4,7 @@ ASQL provides flexible syntax for function calls where **underscores and spaces 
 
 ## The Core Principle
 
-All of these are equivalent:
+In a `group by`, all of these are equivalent:
 
 ```asql
 sum(amount)           -- explicit function call
@@ -15,7 +15,7 @@ sum of amount         -- "of" style
 
 All produce a column named `sum_amount`.
 
-One rule sets the underscore form apart: `sum_amount` is `sum(amount)` only in a grouped stage (a `group by ... ( ... )` block, or the `select` of a `group by`); in a `select` or `extend` with no `group by` it is the column named `sum_amount`. Tables have columns called `total_amount` and `min_price`, and a name is never turned into an aggregate where a column could be meant. The call and the spaced form are the aggregate anywhere.
+One rule sets the underscore form apart: `sum_amount` is `sum(amount)` only in a grouped stage (a `group by ... ( ... )` block, or the `select` of a `group by`); in a `select` or `extend` with no `group by` it is the column named `sum_amount`. Tables have columns called `total_amount` and `min_price`, and a name is never turned into an aggregate where a column could be meant. The call and the spaced form are the aggregate anywhere. A key of the group is a column too: `group by status, total_amount (# as n)` groups by the column `total_amount` (with SQL's `group by all`, a name is a key unless a schema shows it is no column).
 
 ```asql
 from orders group by region (sum_amount)   -- SUM(amount) AS sum_amount
