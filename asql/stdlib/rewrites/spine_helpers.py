@@ -19,7 +19,6 @@ from sqlglot import exp
 from asql.core.targets import has
 from asql.errors import ASQLDialectError
 from asql.functions import ALIAS_FUNC_META, unit_function_arg
-from asql.relations import fresh_name
 from asql.stdlib.diagnostics.targets import TARGET_NO_DATE_SPINE
 from asql.stdlib.targets.date_parts import retarget_spine_weeks
 from asql.units import BY_KEY
@@ -315,29 +314,30 @@ def build_date_spine_from_data(
     scope: exp.Select,
     dialect: str | None = None,
     week_start: str | None = None,
+    bounds: str = "bounds",
 ) -> exp.Expr:
     """A date spine running from the MIN to the MAX of ``column`` in ``scope``.
 
     ``scope`` is the query's own source and filter (see ``spine_scope``);
-    the relation the bounds are read from is named as nothing in it is.
+    the relation the bounds are read from is named ``bounds``, a name the
+    caller found free in the statement.
     """
     name = dialect.lower() if dialect else ""
     lowest = exp.Min(this=column.copy())
     highest = exp.Max(this=column.copy())
 
     if has(name, "series_from_relation"):
-        bounds_name = fresh_name(scope, "bounds")
         spine = _build(
-            _series_template(trunc_unit, name, _HI, source=f"{bounds_name}, "),
+            _series_template(trunc_unit, name, _HI, source=f"{bounds}, "),
             name,
             alias,
             week_start,
             **{_LO: exp.column(_MIN_D), _HI: exp.column(_MAX_D)},
         )
-        bounds = scope.copy().select(
+        read = scope.copy().select(
             exp.alias_(lowest, _MIN_D), exp.alias_(highest, _MAX_D), append=False
         )
-        return t.cast(exp.Select, spine).with_(bounds_name, as_=bounds)
+        return t.cast(exp.Select, spine).with_(bounds, as_=read)
 
     # Every other dialect: the bounds are scalar subqueries over the data.
     lo: exp.Expr = scope.copy().select(lowest, append=False).subquery()

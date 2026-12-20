@@ -589,6 +589,13 @@ SET gives a setting a value it does not take. A setting takes a number, `true` o
 - Message: spine(...) marks a `group by` key to fill gaps for; it cannot be used anywhere else
 - Fix: Write it as a grouping key, `group by spine(month(created_at)) (...)` or `spine by month(created_at) (...)`.
 
+### ERR-SPINE-UNIT
+
+A spine by minutes or seconds is not filled. A date spine generates every period between the first and the last, so that a period without rows is in the result. The series is written for hours and the units above them; a spine by `minute(...)` or `second(...)` used to return only the periods that had rows, as the query without `spine` does, and is refused so that a missing minute is not read as filled.
+
+- Message: spine by {unit}: a spine fills the gaps of hours, days, weeks, months, quarters and years, not of {unit}s
+- Fix: Spine by `hour(...)` or a coarser unit, or group by the {unit} without `spine` to get the {unit}s that have rows.
+
 ### ERR-SPINE-UNITS-DO-NOT-NEST
 
 Two spine keys truncate one column to units that do not nest. Two spine keys over the same date column are filled from one series: the finer unit is generated and the coarser one is derived from it, as a month is from its days. A week can span two months or two years, so no single series of weeks gives each month its rows.
@@ -805,6 +812,13 @@ The target's REGEXP_REPLACE takes no flags argument. A fourth argument of text i
 
 - Message: `regexp_replace(..., '{flags}')`: {target}'s REGEXP_REPLACE does not take flags as its fourth argument
 - Fix: Say in the pattern what the flag would, which any regular expression reads: for `i`, both cases (`'[A-Za-z]+'`); for `s`, `[\s\S]` where `.` should match a newline. Where the engine's documentation has flags inside the pattern (BigQuery, MySQL 8, Spark, Databricks, Trino, ClickHouse), put them at its start: `'(?{flags})...'`.
+
+### ERR-TARGET-STAR-COLUMN-CASE
+
+A quoted name differs by case from a column a `*` is listed as. A dialect that reads an unquoted name in upper case (Oracle) has `"date"` and `"DATE"` as two columns. Where ASQL writes a `*` as its columns there, a column the step itself does not name is listed from the schema, and a schema's lower-case `date` cannot say which of the two the table has: it is taken as what an unquoted name reads, `"DATE"`. A quoted name elsewhere in the query that differs from it by case alone (a later step's `` `date` ``) would then name a column the list does not return, so the query is refused instead. ASQL does not work out whether that name refers to this column: the same name quoted for another table's column is refused too, and naming the columns in the step always compiles.
+
+- Message: The rows of {step} are chosen by a row-number column on {target}, so their `*` is written as its columns, one of them {listed}; the query also names {written}, which is another column on {target}
+- Fix: If {written} is a column of that step's rows, name the columns in the step instead of `*`, {written} among them, or spell the column in the schema in the case the database has it. If it is another table's column or an alias, name the step's columns instead of `*` all the same: the list is then yours, and nothing is compared.
 
 ### ERR-TARGET-STAR-DUPLICATE-COLUMN
 

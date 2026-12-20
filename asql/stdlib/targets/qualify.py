@@ -22,7 +22,7 @@ import typing as t
 
 from sqlglot import exp, transforms
 
-from asql.core.targets import has, prints
+from asql.core.targets import prints
 from asql.dialect.staging import (
     ORDER_BEFORE_PROJECTION,
     carried_key,
@@ -33,55 +33,6 @@ from asql.dialect.staging import (
 _PAGING = ("order", "limit", "offset")
 QUALIFY = ("SELECT a FROM t QUALIFY a = 1", "QUALIFY")
 DISTINCT_ON = ("SELECT DISTINCT ON (a) a FROM t", "DISTINCT ON")
-
-
-def wrapped(select: exp.Select, target: str) -> exp.Select:
-    """The subquery sqlglot writes around `select` for its QUALIFY, or else
-    its DISTINCT ON, with the filter outside. A `*` outside is one `*`: the
-    subquery's has each relation's columns, and the named projections after
-    them, once (sqlglot lists `o.*, c.*` as `*, *`). On a target with
-    `* EXCLUDE` it leaves out the columns the subquery was given to filter
-    on; on the others `row_number_helper` has listed the columns before."""
-    count = len(select.expressions)
-    outer = t.cast(
-        exp.Select,
-        transforms.eliminate_qualify(select)
-        if select.args.get("qualify")
-        else transforms.eliminate_distinct_on(select),
-    )
-    if any(each.is_star for each in outer.expressions):
-        added = [exp.column(each.alias) for each in select.expressions[count:]]
-        excluded = added if has(target, "star_exclude") else None
-        outer.set("expressions", [exp.Star(except_=excluded or None)])
-    return outer
-
-
-def exclude_row_numbers(ast: exp.Expr, target: str) -> exp.Expr:
-    """For a target with `* EXCLUDE` and without QUALIFY or DISTINCT ON:
-    each SELECT with one of them and a `*`, written as sqlglot's generator
-    would next (`wrapped`), so that the `*` does not return the row number."""
-    if not has(target, "star_exclude"):
-        return ast
-    for select in list(ast.find_all(exp.Select)):
-        if not any(each.is_star for each in select.expressions) or not (
-            (select.args.get("qualify") and not prints(target, *QUALIFY))
-            or (
-                isinstance(select.args.get("distinct"), exp.Distinct)
-                and select.args["distinct"].args.get("on") is not None
-                and not prints(target, *DISTINCT_ON)
-            )
-        ):
-            continue
-        holder = exp.Placeholder()
-        root = select.parent is None
-        if not root:
-            select.replace(holder)
-        outer = wrapped(select, target)
-        if root:
-            ast = outer
-        else:
-            holder.replace(outer)
-    return ast
 
 
 def lift_paging_out_of_qualify(
@@ -163,7 +114,11 @@ def lift_paging_out_of_qualify(
         # Added again after the rewrite, which would list them outside.
         for helper in keys:
             helper.pop()
-        outer = wrapped(select, target)
+        outer = t.cast(exp.Select, transforms.eliminate_qualify(select))
+        if doubled:
+            # The subquery's `*` has each relation's columns, and the named
+            # projections after them, once.
+            outer.set("expressions", [exp.Star()])
         if keys:
             select.select(*keys, copy=False)
         for key, node in moved.items():

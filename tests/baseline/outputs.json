@@ -6193,10 +6193,10 @@
    "WITH __tmp1 AS (SELECT * FROM t ORDER BY x NULLS FIRST LIMIT 4), __tmp2 AS (SELECT DISTINCT ON (z) * FROM __tmp1 WHERE y > 1 ORDER BY z, __tmp1.x NULLS FIRST) SELECT z, COUNT(*) AS n FROM __tmp2 GROUP BY z"
   ],
   "snowflake": [
-   "WITH __tmp1 AS (SELECT * FROM t ORDER BY x NULLS FIRST LIMIT 4), __tmp2 AS (SELECT * EXCLUDE (_row_number) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY z ORDER BY __tmp1.x NULLS FIRST) AS _row_number FROM __tmp1 WHERE y > 1) AS _t WHERE _row_number = 1) SELECT z, COUNT(*) AS n FROM __tmp2 GROUP BY z"
+   "WITH __tmp1 AS (SELECT * FROM t ORDER BY x NULLS FIRST LIMIT 4), __tmp2 AS (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY z ORDER BY __tmp1.x NULLS FIRST) AS _row_number FROM __tmp1 WHERE y > 1) AS _t WHERE _row_number = 1) SELECT z, COUNT(*) AS n FROM __tmp2 GROUP BY z"
   ],
   "bigquery": [
-   "WITH __tmp1 AS (SELECT * FROM t ORDER BY x LIMIT 4), __tmp2 AS (SELECT * EXCEPT (_row_number) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY z ORDER BY __tmp1.x) AS _row_number FROM __tmp1 WHERE y > 1) AS _t WHERE _row_number = 1) SELECT z, COUNT(*) AS n FROM __tmp2 GROUP BY z"
+   "WITH __tmp1 AS (SELECT * FROM t ORDER BY x LIMIT 4), __tmp2 AS (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY z ORDER BY __tmp1.x) AS _row_number FROM __tmp1 WHERE y > 1) AS _t WHERE _row_number = 1) SELECT z, COUNT(*) AS n FROM __tmp2 GROUP BY z"
   ],
   "mysql": [
    "WITH __tmp1 AS (SELECT * FROM t ORDER BY x LIMIT 4), __tmp2 AS (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY z ORDER BY __tmp1.x) AS _row_number FROM __tmp1 WHERE y > 1) AS _t WHERE _row_number = 1) SELECT z, COUNT(*) AS n FROM __tmp2 GROUP BY z"
@@ -9623,10 +9623,10 @@
    "SELECT DISTINCT ON (customer_id) * FROM orders ORDER BY customer_id NULLS FIRST, order_date DESC NULLS LAST"
   ],
   "snowflake": [
-   "SELECT * EXCLUDE (_row_number) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY customer_id NULLS FIRST, order_date DESC NULLS LAST) AS _row_number FROM orders) AS _t WHERE _row_number = 1"
+   "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY customer_id NULLS FIRST, order_date DESC NULLS LAST) AS _row_number FROM orders) AS _t WHERE _row_number = 1"
   ],
   "bigquery": [
-   "SELECT * EXCEPT (_row_number) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY customer_id, order_date DESC) AS _row_number FROM orders) AS _t WHERE _row_number = 1"
+   "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY customer_id, order_date DESC) AS _row_number FROM orders) AS _t WHERE _row_number = 1"
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
@@ -10013,10 +10013,10 @@
    "SELECT DISTINCT ON (customer_id) * FROM orders ORDER BY customer_id NULLS FIRST, order_date DESC NULLS LAST"
   ],
   "snowflake": [
-   "SELECT * EXCLUDE (_row_number) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY customer_id NULLS FIRST, order_date DESC NULLS LAST) AS _row_number FROM orders) AS _t WHERE _row_number = 1"
+   "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY customer_id NULLS FIRST, order_date DESC NULLS LAST) AS _row_number FROM orders) AS _t WHERE _row_number = 1"
   ],
   "bigquery": [
-   "SELECT * EXCEPT (_row_number) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY customer_id, order_date DESC) AS _row_number FROM orders) AS _t WHERE _row_number = 1"
+   "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY customer_id, order_date DESC) AS _row_number FROM orders) AS _t WHERE _row_number = 1"
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
@@ -11291,10 +11291,10 @@
    "SELECT DISTINCT ON (customer_id) * FROM orders ORDER BY customer_id NULLS FIRST, order_date DESC NULLS LAST"
   ],
   "snowflake": [
-   "SELECT * EXCLUDE (_row_number) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY customer_id NULLS FIRST, order_date DESC NULLS LAST) AS _row_number FROM orders) AS _t WHERE _row_number = 1"
+   "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY customer_id NULLS FIRST, order_date DESC NULLS LAST) AS _row_number FROM orders) AS _t WHERE _row_number = 1"
   ],
   "bigquery": [
-   "SELECT * EXCEPT (_row_number) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY customer_id, order_date DESC) AS _row_number FROM orders) AS _t WHERE _row_number = 1"
+   "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY customer_id, order_date DESC) AS _row_number FROM orders) AS _t WHERE _row_number = 1"
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
@@ -11449,10 +11449,10 @@
    "SELECT DISTINCT ON (customer_id) * FROM orders ORDER BY customer_id NULLS FIRST, order_date DESC NULLS LAST"
   ],
   "snowflake": [
-   "SELECT * EXCLUDE (_row_number) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY customer_id NULLS FIRST, order_date DESC NULLS LAST) AS _row_number FROM orders) AS _t WHERE _row_number = 1"
+   "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY customer_id NULLS FIRST, order_date DESC NULLS LAST) AS _row_number FROM orders) AS _t WHERE _row_number = 1"
   ],
   "bigquery": [
-   "SELECT * EXCEPT (_row_number) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY customer_id, order_date DESC) AS _row_number FROM orders) AS _t WHERE _row_number = 1"
+   "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY customer_id, order_date DESC) AS _row_number FROM orders) AS _t WHERE _row_number = 1"
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [

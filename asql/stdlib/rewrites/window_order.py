@@ -13,7 +13,7 @@ from sqlglot import exp
 from asql.core.provenance import origin_of
 from asql.dialect.staging import ORDER_BEFORE_PROJECTION
 from asql.errors import ASQLCompilationError
-from asql.relations import Relations, same_name, sources
+from asql.relations import same_name
 from asql.stdlib.diagnostics.steps import (
     ORDER_KEY_NEEDS_TABLE,
     ORDER_NAMES_OUTPUT,
@@ -69,13 +69,12 @@ def resolve_running_window_order(ast: exp.Expr, ctx: Context | None = None) -> e
       running total is undefined, so raise instead of emitting a wrong-but-plausible
       number.
     """
-    seen = Relations(ast, ctx.target if ctx else None, ctx.schema if ctx else None)
     # Pass 0: an `order by` written before the projection of its SELECT reads
     # the input columns.
     for ordered in list(ast.find_all(exp.Select)):
         written = ordered.args.get("order")
         if written is not None and written.meta.get(ORDER_BEFORE_PROJECTION):
-            _bind_to_input(written, ordered, ctx, seen, of_a_stage=False)
+            _bind_to_input(written, ordered, ctx, of_a_stage=False)
 
     # Pass 1: collapse `<frame window> OVER (partition/order)` into one window.
     for outer in list(ast.find_all(exp.Window)):
@@ -98,7 +97,7 @@ def resolve_running_window_order(ast: exp.Expr, ctx: Context | None = None) -> e
             continue
         select = shift.find_ancestor(exp.Select)
         name = "prior" if isinstance(shift, exp.Lag) else "next"
-        order, inherited = _query_order(select, shift, f"`{name}()`", ctx, seen)
+        order, inherited = _query_order(select, shift, f"`{name}()`", ctx)
         assert select is not None
         window = exp.Window(this=shift.copy())
         window.set(
@@ -116,7 +115,7 @@ def resolve_running_window_order(ast: exp.Expr, ctx: Context | None = None) -> e
         if not _frame_needs_order(win):
             continue
         select = win.find_ancestor(exp.Select)
-        order, inherited = _query_order(select, win, f"`{_written(win)}`", ctx, seen)
+        order, inherited = _query_order(select, win, f"`{_written(win)}`", ctx)
         assert select is not None
         win.set(
             "order",
@@ -152,6 +151,13 @@ INHERITED_ORDER = "asql_inherited_order"
 ORDERED = "_ordered"
 
 
+def _relations(select: exp.Select) -> list[exp.Expr]:
+    source = select.args.get("from_")
+    if source is None:
+        return []
+    return [source.this, *(join.this for join in select.args.get("joins") or [])]
+
+
 def _qualifier(relation: exp.Expr) -> exp.Identifier | None:
     """What qualifies a column of `relation`: its alias, else its own name
     (`s.orders` is `orders`), as the identifier the query has, quoting
@@ -176,8 +182,13 @@ def _name_the_source(select: exp.Select) -> None:
     """Give a parenthesized query `select` reads a name if it has none: a
     window's ordering is taken through it, and PostgreSQL 15 refuses it
     unnamed."""
-    for relation in sources(select):
+    for relation in _relations(select):
         _qualifier(relation)
+
+
+def _same_name(one: exp.Identifier, other: exp.Identifier, target: str | None) -> bool:
+    """Two names a database would take for the same output column."""
+    return same_name(one, other, target, "column")
 
 
 def _captured(column: exp.Column, select: exp.Select, target: str | None) -> bool:
@@ -192,7 +203,7 @@ def _captured(column: exp.Column, select: exp.Select, target: str | None) -> boo
             for arg in ("replace", "rename"):
                 for named in star.args.get(arg) or ():
                     alias = named.args.get("alias")
-                    if isinstance(alias, exp.Identifier) and same_name(
+                    if isinstance(alias, exp.Identifier) and _same_name(
                         alias, column.this, target
                     ):
                         return True
@@ -207,35 +218,44 @@ def _captured(column: exp.Column, select: exp.Select, target: str | None) -> boo
                 continue
             name = exp.to_identifier(projection.output_name)
         written = projection.unalias()
-        if isinstance(written, exp.Column) and same_name(
+        if isinstance(written, exp.Column) and _same_name(
             written.this, column.this, target
         ):
             continue  # the column itself, under its own name
-        if same_name(name, column.this, target):
+        if _same_name(name, column.this, target):
             return True
     return False
 
 
+def _is_stage(select: exp.Select, name: str) -> bool:
+    """`name` is a CTE in scope of `select`, not a table of the schema."""
+    scope: exp.Expr | None = select
+    while scope is not None:
+        with_ = scope.args.get("with_")
+        if with_ is not None and any(cte.alias == name for cte in with_.expressions):
+            return True
+        scope = scope.parent
+    return False
+
+
 def _has_column(
-    relation: exp.Expr, column: exp.Column, relations: Relations
+    relation: exp.Expr, column: exp.Column, select: exp.Select, ctx: Context | None
 ) -> bool | None:
     """Whether `relation` has `column`, when the schema says."""
+    schema = ctx.schema if ctx is not None else None
     if (
-        relations.schema is None
+        schema is None
         or not isinstance(relation, exp.Table)
-        or relations.stage(relation) is not None
+        or not isinstance(relation.this, exp.Identifier)
+        or _is_stage(select, relation.name)
     ):
         return None
-    table = relations.schema.table_of(relation)
+    table = schema.get_table(relation.name)
     return None if table is None else table.has_column(column.name)
 
 
 def _bind_to_input(
-    order: exp.Order,
-    select: exp.Select,
-    ctx: Context | None,
-    seen: Relations,
-    of_a_stage: bool,
+    order: exp.Order, select: exp.Select, ctx: Context | None, of_a_stage: bool
 ) -> None:
     """Write the keys of an ordering that was written for the rows `select`
     reads so that they mean those rows.
@@ -247,14 +267,14 @@ def _bind_to_input(
     """
 
     target = ctx.target if ctx is not None else None
-    relations = sources(select)
+    relations = _relations(select)
     for ordered in order.expressions:
         for column in list(ordered.this.find_all(exp.Column)):
             if column.table or not _captured(column, select, target):
                 continue
             key = column.sql(dialect="asql")
             known = [
-                True if of_a_stage else _has_column(relation, column, seen)
+                True if of_a_stage else _has_column(relation, column, select, ctx)
                 for relation in relations
             ]
             if known and all(has is False for has in known):
@@ -289,8 +309,7 @@ def _query_order(
     select: exp.Select | None,
     node: exp.Expr,
     function: str,
-    ctx: Context | None,
-    seen: Relations,
+    ctx: Context | None = None,
 ) -> tuple[exp.Order, bool]:
     """The ordering a window in `select` takes from the query, and whether
     it is in the names of the rows the select reads.
@@ -316,7 +335,7 @@ def _query_order(
             ORDER_BEFORE_PROJECTION
         )
         return t.cast(exp.Order, order), bool(of_input)
-    inherited, lost = _order_of_source(select, seen)
+    inherited, lost = _order_of_source(select)
     if inherited is None:
         if lost is not None:
             raise ASQLCompilationError.from_code(
@@ -329,7 +348,7 @@ def _query_order(
             WINDOW_NEEDS_ORDER, node=node, function=function
         )
     _name_the_source(select)
-    _bind_to_input(inherited, select, ctx, seen, of_a_stage=True)
+    _bind_to_input(inherited, select, ctx, of_a_stage=True)
     inherited.meta[INHERITED_ORDER] = True
     if not (select.args.get("distinct") or select.args.get("group")):
         select.set("order", inherited)
@@ -370,25 +389,35 @@ def _left_out_of_star(key: exp.Expr, select: exp.Select) -> bool:
     return any(name in names for name in star_names)
 
 
-def _source_select(select: exp.Select, seen: Relations) -> exp.Select | None:
+def _source_select(select: exp.Select) -> exp.Select | None:
     """The one query `select` reads its rows from (a stage of the pipeline or
     a subquery), when it reads nothing else."""
-    read = sources(select)
-    if len(read) != 1:
+    source = select.args.get("from_")
+    if source is None or select.args.get("joins"):
         return None
-    stage = seen.stage(read[0])
-    inner = stage.this if stage is not None else read[0].this
-    if not isinstance(read[0], exp.Subquery) and stage is None:
+    relation = source.this
+    if isinstance(relation, exp.Subquery):
+        inner = relation.this
+        return inner if isinstance(inner, exp.Select) else None
+    if not isinstance(relation, exp.Table) or relation.db:
         return None
-    return inner if isinstance(inner, exp.Select) and inner is not select else None
+    scope: exp.Expr | None = select
+    while scope is not None:
+        with_ = scope.args.get("with_")
+        for cte in with_.expressions if with_ is not None else ():
+            if cte.alias == relation.name:
+                inner = cte.this
+                if inner is select or not isinstance(inner, exp.Select):
+                    return None
+                return inner
+        scope = scope.parent
+    return None
 
 
-def _order_of_source(
-    select: exp.Select, seen: Relations
-) -> tuple[exp.Order | None, str | None]:
+def _order_of_source(select: exp.Select) -> tuple[exp.Order | None, str | None]:
     """The ordering of the rows `select` reads, in the names it reads them
     by; or None with the ordering expression that has no such name."""
-    source = _source_select(select, seen)
+    source = _source_select(select)
     if source is None:
         return None, None
     _name_the_source(source)
@@ -396,7 +425,7 @@ def _order_of_source(
     # An ordering written after the select may name its output columns.
     own = order is not None and not order.meta.get(ORDER_BEFORE_PROJECTION)
     if order is None:
-        order, lost = _order_of_source(source, seen)
+        order, lost = _order_of_source(source)
         if order is None:
             return None, lost
     else:

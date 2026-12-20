@@ -18,9 +18,11 @@ from asql.errors import ASQLCompilationError
 from asql.expressions import Spine
 from asql.functions import week_trunc
 from asql.relations import fresh_name, innermost_first
+from asql.schema import Schema
 from asql.stdlib.diagnostics.grouping import (
     SPINE_NO_SOURCE,
     SPINE_OUTSIDE_GROUP_BY,
+    SPINE_UNIT_NOT_FILLED,
     SPINE_UNITS_DO_NOT_NEST,
     SPINE_WITH_ROLLUP,
 )
@@ -191,6 +193,10 @@ def _find_spine_columns(
 
         # Determine if this is a date truncation
         trunc_unit = _get_trunc_unit(inner_expr)
+        if trunc_unit is not None and 0 < BY_KEY[trunc_unit.upper()].seconds < 3600:
+            raise ASQLCompilationError.from_code(
+                SPINE_UNIT_NOT_FILLED, node=spine_node, unit=trunc_unit
+            )
         is_date = trunc_unit is not None
 
         results.append((alias, inner_expr, trunc_unit, is_date))
@@ -259,7 +265,7 @@ def _apply_spine_transform(
 
     for index, (alias, inner_expr, trunc_unit, is_date) in enumerate(spine_columns):
         # A name no table, stage or column of the statement has.
-        spine_alias = names[index] = fresh_name(stmt, f"{alias}_spine")
+        spine_alias = names[index] = fresh_name(stmt, f"{alias}_spine", settings.schema)
         # Distinct from any source column so the join/ON conditions stay unambiguous.
         spine_col = f"{alias}_key"
         key_expr = inner_expr
@@ -321,6 +327,7 @@ def _apply_spine_transform(
                     scope,
                     dialect,
                     week_start=week_start,
+                    bounds=fresh_name(stmt, "bounds", settings.schema),
                 )
             add_spine(
                 spine_alias,
@@ -376,10 +383,12 @@ def _apply_spine_transform(
     # Update the statement
     stmt.set("with_", new_with)
 
-    _rewire_to_spines(stmt, spine_keys)
+    _rewire_to_spines(stmt, spine_keys, settings.schema)
 
 
-def _rewire_to_spines(stmt: exp.Select, spine_keys: list[_SpineKey]) -> None:
+def _rewire_to_spines(
+    stmt: exp.Select, spine_keys: list[_SpineKey], schema: Schema | None
+) -> None:
     """Make the spines drive the query so empty periods survive.
 
     FROM <spines, cross joined> LEFT JOIN <original source> ON <keys match AND WHERE>.
@@ -442,7 +451,7 @@ def _rewire_to_spines(stmt: exp.Select, spine_keys: list[_SpineKey]) -> None:
         if isinstance(count.this, exp.Star) and count.find_ancestor(exp.Select) is stmt
     ]
     qualifier = source.alias_or_name if not joins else ""
-    row_marker = fresh_name(stmt, "__asql_row")
+    row_marker = fresh_name(stmt, "__asql_row", schema)
     if counts and qualifier:
         # COUNT(*) would count the NULL-extended row of an empty period, and
         # COUNT(<key>) misses a NULL categorical key; count a marker column

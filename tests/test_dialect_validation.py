@@ -7,8 +7,6 @@ feature + dialect combinations before generating invalid SQL.
 import warnings
 
 import pytest
-import sqlglot
-from sqlglot import exp
 
 import asql
 from asql.config import CompileSettings
@@ -42,10 +40,12 @@ class TestColumnOperatorsValidation:
         ):
             transpile("from users except password", dialect="sqlite")
 
-    def test_except_is_redshift_s_own_exclude(self) -> None:
-        """Redshift has `* EXCLUDE`: no schema is asked for."""
-        sql = transpile("from users except password", dialect="redshift")
-        assert sqlglot.parse_one(sql, read="redshift").find(exp.Star).args["except_"]
+    def test_except_errors_on_redshift_without_schema(self) -> None:
+        """Except should error on Redshift without schema."""
+        with pytest.raises(
+            ASQLDialectError, match="(?i)column operators.*require.*schema"
+        ):
+            transpile("from users except password", dialect="redshift")
 
     def test_except_works_on_postgres_with_schema(self) -> None:
         """Except should work on PostgreSQL with schema (Issue #80 fallback).

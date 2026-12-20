@@ -194,11 +194,11 @@ def test_window_runs_in_the_order_written_before_it(
     if (
         executor.dialect != "duckdb"
         and ("rename" in steps or "replace" in steps)
-        and not _names_its_columns(source)
+        and ("* re" in steps or not _names_its_columns(source))
     ):
-        # `replace` / `rename`, as steps or on the `*`, need a schema where
-        # the target has no such star and the statement does not name the
-        # columns.
+        # `* replace` / `* rename` need a schema where the target has no
+        # such star; so do the steps, where the statement does not name
+        # the columns.
         with pytest.raises(ASQLDialectError) as refused:
             transpile(query, dialect=executor.dialect)
         assert refused.value.code == "ERR-TARGET-STAR-NEEDS-SCHEMA"

@@ -11,13 +11,13 @@ around it:
 
 It lists the columns outside by name when the SELECT names them; for a `*`
 it writes `*`, which returns `_w` too: one column more than the same query
-returns on DuckDB. A target with `* EXCLUDE` leaves it out there
-(`qualify.wrapped`). For the others the `*` is written as its columns here
+returns on DuckDB. A target with `* EXCLUDE` could leave it out; these have
+none, so the `*` is written as its columns here
 (`Relations.expand_stars`), before sqlglot wraps the SELECT:
 
 - from the schema, named as the schema spells them and quoted (as the
-  query names one it names), or from a subquery, a stage or an alias's
-  column list, as written there;
+  query names one it names), or from a subquery or stage that names its
+  columns, as it wrote them;
 - where neither says what the columns are, the query is refused
   (`ERR-TARGET-STAR-NEEDS-SCHEMA`): pass `schema=` or select the columns;
 - two columns of one name (`orders.id` and `customers.id` under a join's
@@ -43,8 +43,17 @@ from sqlglot import exp
 
 from asql.core.targets import has, prints
 from asql.errors import ASQLDialectError
-from asql.relations import STAR_MODIFIERS, Relations, read_by, star_of
+from asql.relations import (
+    SPELLED,
+    STAR_MODIFIERS,
+    Relations,
+    read_by,
+    reads_upper,
+    star_of,
+)
+from asql.schema import Schema
 from asql.stdlib.diagnostics.targets import (
+    TARGET_STAR_COLUMN_CASE,
     TARGET_STAR_DUPLICATE_COLUMN,
     TARGET_STAR_NEEDS_SCHEMA,
 )
@@ -189,13 +198,44 @@ def _numbered(relations: Relations, target: str) -> list[tuple[exp.Select, str]]
     return found
 
 
+def _other_case(
+    select: exp.Select, listed: list[exp.Expr], root: exp.Expr
+) -> tuple[exp.Identifier, exp.Identifier] | None:
+    """A column of `listed` and a quoted identifier of the statement,
+    outside `select`, that names it in another case: `"DATE"` in the list
+    and `"date"` in a later step, which are two columns on a target that
+    reads unquoted names in upper case.
+
+    This is a name matched across scopes, on purpose, where the rest of
+    this module resolves references: nothing is written from it, a query
+    is only refused. So it may match too much (another table's column, an
+    alias of a later step) and the cost is a refusal that says what to
+    write; matching too little would be SQL that names a column the list
+    does not return.
+    """
+    names: dict[str, exp.Identifier] = {}
+    for column in listed:
+        identifier = column.this if isinstance(column, exp.Column) else None
+        if isinstance(identifier, exp.Identifier):
+            names[identifier.name.lower()] = identifier
+    inside = {id(each) for each in select.find_all(exp.Identifier)}
+    for written in root.find_all(exp.Identifier):
+        mine = names.get(written.name.lower())
+        if mine is None or not written.args.get("quoted") or id(written) in inside:
+            continue
+        reads = mine.name if mine.args.get("quoted") else mine.name.upper()
+        if written.name != reads:
+            return mine, written
+    return None
+
+
 def list_columns_beside_row_number(
-    ast: exp.Expr, target: str, schema: t.Any = None
+    ast: exp.Expr, target: str, schema: Schema | None = None
 ) -> exp.Expr:
     """Write each `*` that would return a row-number helper on `target` as
     its columns, or refuse the query; `ast` as it is where there is none."""
     if not target or has(target, "star_exclude"):
-        return ast  # `qualify.wrapped` leaves the helper out of the `*`
+        return ast
     relations = Relations(ast, target, schema)
     for select, step in _numbered(relations, target):
         modified = any(
@@ -204,7 +244,10 @@ def list_columns_beside_row_number(
             for each in STAR_MODIFIERS
             if star is not None
         )
-        if modified or not relations.expand_stars(select, modified_only=False):
+        before = list(select.expressions)
+        if modified or not relations.expand_stars(
+            select, modified_only=False, qualified=True
+        ):
             raise ASQLDialectError.from_code(
                 TARGET_STAR_NEEDS_SCHEMA,
                 target=target,
@@ -213,10 +256,30 @@ def list_columns_beside_row_number(
                     "which `*` would return with them; leaving it out requires"
                 ),
             )
-        names = [relations.key(each) for each in relations.outputs(select) or []]
+        old = {id(each) for each in before}
+        listed = [each for each in select.expressions if id(each) not in old]
+        names = [each.alias_or_name.lower() for each in select.expressions]
         twice = next((name for name in names if names.count(name) > 1), None)
         if twice is not None:
             raise ASQLDialectError.from_code(
                 TARGET_STAR_DUPLICATE_COLUMN, target=target, step=step, name=twice
+            )
+        other = _other_case(select, listed, ast) if reads_upper(target) else None
+        if other is not None:
+            mine, written = other
+            reads = mine.name if mine.args.get("quoted") else mine.name.upper()
+            spelled = mine.meta.get(SPELLED)
+            raise ASQLDialectError.from_code(
+                TARGET_STAR_COLUMN_CASE,
+                target=target,
+                step=step,
+                listed=f'"{reads}"'
+                + (
+                    f" (the schema's `{spelled}`, as an unquoted name reads "
+                    f"on {target})"
+                    if spelled
+                    else ""
+                ),
+                written=f'"{written.name}"',
             )
     return ast

@@ -16,7 +16,7 @@ from asql.schema import Schema
 from .fixtures import transpile
 
 # Dialects without EXCLUDE support
-NO_EXCLUDE_DIALECTS = ["postgres", "mysql", "sqlite"]
+NO_EXCLUDE_DIALECTS = ["postgres", "mysql", "sqlite", "redshift"]
 
 # Dialects with EXCLUDE support
 EXCLUDE_DIALECTS = ["bigquery", "snowflake", "duckdb"]

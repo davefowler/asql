@@ -67,12 +67,11 @@ TARGET_ALIASES = {"postgresql": "postgres"}
 # What each target's SQL has that the passes choose by, in one table (what
 # sqlglot's generator knows it is asked itself: `prints`). A target that is
 # not listed has none of them.
-#   star_exclude     `* EXCLUDE (a)` / `* EXCEPT (a)` in a SELECT list
-#                    (Redshift: "EXCLUDE column_list"; Databricks and Spark:
-#                    "Star (*) clause", `except_clause`, in their SQL references)
+#   star_exclude     `* EXCLUDE (a)` / `* EXCEPT (a)`, with `REPLACE` and
+#                    `RENAME` as sqlglot writes them for the target
 #   arg_max          a native ARG_MAX / MAX_BY, as sqlglot spells it
-#   ordered_array_agg  ARRAY_AGG(x ORDER BY k); Redshift has no ARRAY_AGG
-#   no_try_cast      no cast that returns NULL on failure (Redshift has TRY_CAST)
+#   ordered_array_agg  ARRAY_AGG(x ORDER BY k)
+#   no_try_cast      no cast that returns NULL on failure
 #   regexp_flags     REGEXP_REPLACE reads a fourth argument of text as flags
 #   lambda           array functions that take a lambda
 #   array_subquery   ARRAY(SELECT ... FROM UNNEST(xs) AS x)
@@ -84,7 +83,7 @@ CAPABILITIES: dict[str, frozenset[str]] = {
         "athena": {"lambda"},
         "bigquery": {"star_exclude", "arg_max"},
         "clickhouse": {"arg_max", "lambda"},
-        "databricks": {"star_exclude", "arg_max", "lambda"},
+        "databricks": {"arg_max", "lambda"},
         "duckdb": {
             "star_exclude",
             "arg_max",
@@ -100,9 +99,9 @@ CAPABILITIES: dict[str, frozenset[str]] = {
             "series_from_relation",
         },
         "presto": {"arg_max", "lambda"},
-        "redshift": {"star_exclude", "series_from_relation"},
+        "redshift": {"ordered_array_agg", "series_from_relation"},
         "snowflake": {"star_exclude", "arg_max", "lambda"},
-        "spark": {"star_exclude", "arg_max", "lambda"},
+        "spark": {"arg_max", "lambda"},
         "sqlite": {"no_try_cast", "no_date_series"},
         "trino": {"arg_max", "lambda"},
         "tsql": {"no_date_series"},

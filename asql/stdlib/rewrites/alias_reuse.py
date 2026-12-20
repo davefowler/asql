@@ -35,8 +35,23 @@ from asql.dialect.staging import CARRIED_KEY
 from asql.errors import ASQLCompilationError
 from asql.relations import innermost_first, sources
 from asql.stdlib.diagnostics.functions import ALIAS_NOT_REUSABLE
-from asql.stdlib.targets.written import volatile
 
+# Functions whose value differs on each evaluation: an alias of one cannot be
+# replaced by its expression.
+_VOLATILE_TYPES = (exp.Rand, exp.Randn, exp.Uuid)
+_VOLATILE_NAMES = frozenset(
+    {
+        "random",
+        "rand",
+        "uuid",
+        "gen_random_uuid",
+        "uuid_generate_v4",
+        "generate_uuid",
+        "uuid_string",
+        "newid",
+        "nextval",
+    }
+)
 _AGGREGATE_WRAPPERS = (exp.Filter, exp.WithinGroup, exp.IgnoreNulls, exp.RespectNulls)
 # Nodes that never need parentheses when they replace a column reference.
 _ATOMIC = (exp.Column, exp.Literal, exp.Func, exp.Paren, exp.Window)
@@ -100,7 +115,11 @@ def _has_aggregate(node: exp.Expr) -> bool:
 
 
 def _is_volatile(node: exp.Expr) -> bool:
-    return any(volatile(n) for n in node.walk())
+    return any(
+        isinstance(n, _VOLATILE_TYPES)
+        or (isinstance(n, exp.Anonymous) and n.name.lower() in _VOLATILE_NAMES)
+        for n in node.walk()
+    )
 
 
 def _is_aggregating(select: exp.Select) -> bool:

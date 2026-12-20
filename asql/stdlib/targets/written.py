@@ -103,15 +103,6 @@ _VOLATILE_CALLS = frozenset(
 )
 
 
-def volatile(node: exp.Expr) -> bool:
-    """Whether `node` is a call that gives a new value each time."""
-    return isinstance(node, (exp.Rand, exp.Randn, exp.Uuid)) or (
-        isinstance(node, exp.Func)
-        and (node.name if isinstance(node, exp.Anonymous) else node.sql_name()).upper()
-        in _VOLATILE_CALLS
-    )
-
-
 def _why_not_twice(node: exp.Expr) -> str | None:
     """Why `node` is not the same value each time it is evaluated, or None.
 
@@ -122,7 +113,11 @@ def _why_not_twice(node: exp.Expr) -> str | None:
         isinstance(node, exp.Select) and not isinstance(node.parent, exp.Subquery)
     ):
         return "a subquery, which would run each time"
-    if volatile(node):
+    if isinstance(node, (exp.Rand, exp.Randn, exp.Uuid)) or (
+        isinstance(node, exp.Func)
+        and (node.name if isinstance(node, exp.Anonymous) else node.sql_name()).upper()
+        in _VOLATILE_CALLS
+    ):
         return "a different value each time it is evaluated"
     return None
 

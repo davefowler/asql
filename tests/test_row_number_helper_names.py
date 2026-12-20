@@ -112,6 +112,7 @@ def test_the_set_is_large_enough() -> None:
     assert len(CASES) > 800
 
 
+CASE = "ERR-TARGET-STAR-COLUMN-CASE"
 # The targets that read an unquoted name in upper case and list the columns
 # (Snowflake reads it so too, and has QUALIFY: nothing is listed there).
 RAISES_CASE = {"oracle"}
@@ -129,7 +130,13 @@ def _columns(identifiers: set[tuple[str, bool]], target: str) -> set[str]:
 def test_every_reference_to_a_column_is_the_same_identifier(case: Case) -> None:
     try:
         (sql,) = asql.transpile(case.asql, write=case.target, schema=SCHEMA)
-    except ASQLError:
+    except ASQLError as error:
+        if error.code == CASE:
+            # Refused, not written two ways: a later step names, quoted, a
+            # column the list has in the case an unquoted name reads.
+            assert case.target in RAISES_CASE and case.query in READ_AFTER
+            assert case.written == "backticked" and case.name == case.name.lower()
+            return
         # A name ASQL does not read bare (`group`), or a step the target
         # has no form for: no SQL, nothing to disagree.
         if case.written == "bare" or case.target == "tsql":
@@ -150,16 +157,29 @@ def test_every_reference_to_a_column_is_the_same_identifier(case: Case) -> None:
         # Across the scopes, one column: but for a bare name in capitals on
         # a target that raises it, which names another column than the
         # schema's (`CreatedAt` is `CREATEDAT` there) whatever is listed.
-        # And but for a quoted name in lower case there, which is the
-        # query's own word that the column was created so: another column
-        # than the schema's `amount`, which an unquoted name reads `AMOUNT`.
-        raised = case.target in RAISES_CASE and case.name == case.name.lower()
-        if not (case.written == "bare" and case.name != case.name.lower()) and not (
-            raised and case.written == "backticked"
-        ):
+        if not (case.written == "bare" and case.name != case.name.lower()):
             assert len(_columns(here, case.target)) <= 1, sql
     for name, written in found.items():
         assert len(written) == 1, (name, sorted(written), sql)
+
+
+def test_the_refusal_is_reached() -> None:
+    refused = [
+        case
+        for case in CASES
+        if case.target == "oracle"
+        and case.query in READ_AFTER
+        and case.written == "backticked"
+        and case.name == case.name.lower()
+        and case.name.isidentifier()
+    ]
+    assert len(refused) >= 8
+    for case in refused:
+        with pytest.raises(ASQLError) as error:
+            asql.transpile(case.asql, write="oracle", schema=SCHEMA)
+        assert error.value.code == CASE, case
+        assert f'"{case.name}"' in str(error.value)
+        assert f'"{case.name.upper()}"' in str(error.value)
 
 
 @pytest.mark.parametrize("target", ["oracle", "postgres", "mysql", "sqlite"])
@@ -206,3 +226,41 @@ def test_a_column_the_query_does_not_name_is_as_an_unquoted_name_reads() -> None
     written = _identifiers(sql, "postgres")
     assert written["date"] == {("date", True)}
     assert written["createdat"] == {("CreatedAt", True)}
+
+
+@pytest.mark.parametrize(
+    ("named", "said", "unsaid"),
+    [
+        # The schema's lower-case `date` is listed as an unquoted name reads.
+        (
+            "`date`",
+            ["the schema's `date`", '"DATE"', "an unquoted name reads", '"date"'],
+            [],
+        ),
+        # `CreatedAt` is listed as the schema spells it: nothing was raised,
+        # and the schema has no `createdat`.
+        (
+            "`createdat`",
+            ['"CreatedAt"', '"createdat"'],
+            ["unquoted name reads", "the schema's", "CREATEDAT"],
+        ),
+    ],
+)
+def test_the_refusal_says_what_the_list_did(
+    named: str, said: list[str], unsaid: list[str]
+) -> None:
+    with pytest.raises(ASQLError) as refused:
+        asql.transpile(
+            f"from ev per user_id first by -id where {named} is not null",
+            write="oracle",
+            schema=SCHEMA,
+        )
+    diagnostic = refused.value.diagnostic
+    assert diagnostic is not None and diagnostic.code == CASE
+    for text in said:
+        assert text in diagnostic.message, diagnostic.message
+    for text in unsaid:
+        assert text not in diagnostic.message, diagnostic.message
+    # True also where the name is another table's column, or an alias.
+    assert diagnostic.fix is not None
+    assert "another table's column" in diagnostic.fix

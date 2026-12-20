@@ -334,15 +334,21 @@ class Schema:
         return self.tables.get(name.lower())
 
     def table_of(self, table: exp.Table) -> Table | None:
-        """The table a query's `table` node names: by its whole dotted name
-        where the schema has that (`raw.orders`), else by the most of it
-        the schema has (`orders`)."""
+        """The table a query's `table` node names: the one the schema lists
+        under its dotted name (`raw.orders`); else, for a qualified name,
+        the one table the schema lists with its last name (`orders`). Two
+        of that name (`orders` and `old.orders`) are not told apart, and
+        neither is it."""
         parts = [part.name.lower() for part in table.parts]
-        for start in range(len(parts)):
-            found = self.tables.get(".".join(parts[start:]))
-            if found is not None:
-                return found
-        return None
+        found = self.tables.get(".".join(parts))
+        if found is not None or len(parts) < 2:
+            return found
+        named = [
+            each
+            for name, each in self.tables.items()
+            if name.split(".")[-1] == parts[-1]
+        ]
+        return named[0] if len(named) == 1 else None
 
     def mapping(self, dialect: str | None = None) -> MappingSchema:
         """The tables and column types as sqlglot's own schema, for its

@@ -334,16 +334,6 @@ _compile(
 )
 
 
-# For a target with `* EXCLUDE` and without QUALIFY or DISTINCT ON: the
-# subquery its generator would write next, with the row number left out of
-# the `*` around it.
-_compile(
-    "row_number_exclude",
-    lambda ast, ctx: qualify.exclude_row_numbers(ast, ctx.target or ""),
-    after=["qualify_paging", "column_operators", "carried_order_helpers"],
-)
-
-
 # PostgreSQL wants the DISTINCT ON expressions first in the ORDER BY. After
 # every pass that writes an ORDER BY (the carried ones included) or lists
 # the columns of a `*`.

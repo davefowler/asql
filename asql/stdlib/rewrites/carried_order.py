@@ -36,6 +36,7 @@ import typing as t
 from sqlglot import exp
 
 from asql.core import Context
+from asql.core.targets import has
 from asql.dialect import staging
 from asql.dialect.diagnostics import ORDER_NOT_KEPT
 from asql.errors import ASQLCompilationError
@@ -169,6 +170,8 @@ _KEYS = "asql_carried_keys"
 def hide_carried_helpers(ast: exp.Expr, ctx: Context) -> exp.Expr:
     """Leave the helper columns `give_carried_orders` added out of what
     each SELECT returns (see the module docstring)."""
+    target = ctx.target or ""
+    schema = ctx.schema
     for select in list(ast.find_all(exp.Select)):
         order = select.args.get("order")
         names: list[str] = []
@@ -183,7 +186,7 @@ def hide_carried_helpers(ast: exp.Expr, ctx: Context) -> exp.Expr:
             names = [*names, *(name for name in hidden if name not in names)]
             keys = keys or ", ".join(hidden)
         if names:
-            _hide(select, names, qualifier, keys)
+            _hide(select, names, qualifier, keys, target, schema)
     return ast
 
 
@@ -202,13 +205,26 @@ def _covers(star: exp.Expr, qualifier: str | None) -> exp.Star | None:
 
 
 def _hide(
-    select: exp.Select, names: list[str], qualifier: str | None, keys: str
+    select: exp.Select,
+    names: list[str],
+    qualifier: str | None,
+    keys: str,
+    target: str,
+    schema: t.Any,
 ) -> None:
     expressions: list[exp.Expr] = []
     for projection in select.expressions:
         star = _covers(projection, qualifier)
         if star is None:
             expressions.append(projection)
+            continue
+        listed = None
+        if not has(target, "star_exclude") and not any(
+            star.args.get(arg) for arg in ("except_", "except", "replace", "rename")
+        ):
+            listed = _listed(select, projection, names, schema)
+        if listed is not None:
+            expressions.extend(listed)
             continue
         excepted = list(star.args.get("except_") or star.args.get("except") or [])
         known = {each.name for each in excepted}
@@ -221,6 +237,23 @@ def _hide(
         star.meta[staging.CARRIED_HELPERS] = keys
         expressions.append(projection)
     select.set("expressions", expressions)
+
+
+def _listed(
+    select: exp.Select, projection: exp.Expr, hidden: list[str], schema: t.Any
+) -> list[exp.Expr] | None:
+    """The columns of the `*` `projection` but the `hidden` ones, by name,
+    when the statement (or the schema) names them all; else None."""
+    table = projection.table if isinstance(projection, exp.Column) else None
+    relation = staging.relation_of(select, table)
+    names = (
+        staging.relation_names(select, relation, schema)
+        if relation is not None
+        else None
+    )
+    if names is None or len(set(names)) != len(names):
+        return None
+    return [exp.column(name, table=table) for name in names if name not in hidden]
 
 
 def written_out(
