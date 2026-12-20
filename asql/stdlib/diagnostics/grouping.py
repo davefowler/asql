@@ -18,6 +18,27 @@ SPINE_UNITS_DO_NOT_NEST = plugin.diagnostic(
     ),
 )
 
+SPINE_UNIT_NOT_FILLED = plugin.diagnostic(
+    "ERR-SPINE-UNIT",
+    title="A spine by minutes or seconds is not filled",
+    message=(
+        "spine by {unit}: a spine fills the gaps of hours, days, weeks, "
+        "months, quarters and years, not of {unit}s"
+    ),
+    fix=(
+        "Spine by `hour(...)` or a coarser unit, or group by the {unit} "
+        "without `spine` to get the {unit}s that have rows."
+    ),
+    doc=(
+        "A date spine generates every period between the first and the "
+        "last, so that a period without rows is in the result. The series "
+        "is written for hours and the units above them; a spine by "
+        "`minute(...)` or `second(...)` used to return only the periods "
+        "that had rows, as the query without `spine` does, and is refused "
+        "so that a missing minute is not read as filled."
+    ),
+)
+
 SPINE_WITH_ROLLUP = plugin.diagnostic(
     "ERR-SPINE-WITH-ROLLUP",
     title="`spine` in a `group by` that also has ROLLUP or CUBE",

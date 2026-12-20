@@ -36,9 +36,9 @@ import typing as t
 from sqlglot import exp
 
 from asql.core import Context
+from asql.core.targets import has
 from asql.dialect import staging
 from asql.dialect.diagnostics import ORDER_NOT_KEPT
-from asql.dialect_features import supports_column_exclude
 from asql.errors import ASQLCompilationError
 
 # Select.meta key, while `give_carried_orders` runs: the helper columns the
@@ -219,7 +219,7 @@ def _hide(
             expressions.append(projection)
             continue
         listed = None
-        if not supports_column_exclude(target) and not any(
+        if not has(target, "star_exclude") and not any(
             star.args.get(arg) for arg in ("except_", "except", "replace", "rename")
         ):
             listed = _listed(select, projection, names, schema)

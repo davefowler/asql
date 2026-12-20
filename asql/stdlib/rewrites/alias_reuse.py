@@ -33,6 +33,7 @@ from sqlglot import exp
 from asql.core.hooks import is_aggregate
 from asql.dialect.staging import CARRIED_KEY
 from asql.errors import ASQLCompilationError
+from asql.relations import innermost_first, sources
 from asql.stdlib.diagnostics.functions import ALIAS_NOT_REUSABLE
 
 # Functions whose value differs on each evaluation: an alias of one cannot be
@@ -331,13 +332,6 @@ def _inline_clauses(select: exp.Select, definitions: dict[str, _Definition]) -> 
 # -----------------------------------------------------------------------------
 
 
-def _source_names(select: exp.Select) -> list[str]:
-    from_ = select.args.get("from_")
-    nodes = [from_.this] if from_ is not None else []
-    nodes += [join.this for join in select.args.get("joins") or []]
-    return [node.alias_or_name for node in nodes]
-
-
 class _Carried:
     """The source columns the steps hand on, and the names they travel under.
 
@@ -347,7 +341,7 @@ class _Carried:
     """
 
     def __init__(self, select: exp.Select, alias_names: set[str], star: bool) -> None:
-        self._sources = _source_names(select)
+        self._sources = [each.alias_or_name for each in sources(select)]
         self._aliases = alias_names
         self._star = star
         self._first: dict[tuple[str, str], exp.Column] = {}
@@ -564,18 +558,6 @@ def _chain(
 # -----------------------------------------------------------------------------
 
 
-def _cte_prefixes(statement: exp.Expr) -> t.Iterator[str]:
-    """`_alias0`, `_alias1`, ...: prefixes for the step chains of one statement,
-    skipping any the statement's own CTE names already use. Numbering starts
-    over for each statement, so the same query always compiles to the same SQL.
-    """
-    taken = {cte.alias_or_name for cte in statement.find_all(exp.CTE)}
-    for number in itertools.count():
-        prefix = f"_alias{number}"
-        if not any(name.startswith(f"{prefix}_") for name in taken):
-            yield prefix
-
-
 def _inline_order_keys(select: exp.Select) -> None:
     """On DuckDB, which reads aliases itself: all but a name inside an ORDER
     BY expression, which is the table's column there when it has one of that
@@ -631,9 +613,16 @@ def apply_alias_reuse(
     cannot always start with WITH).
     """
     native = _is_duckdb_dialect(dialect)
-    prefixes = _cte_prefixes(statement)
+    # `_alias0`, `_alias1`, ...: a prefix for each chain, none that a stage
+    # of the statement's own starts with.
+    taken = {cte.alias_or_name for cte in statement.find_all(exp.CTE)}
+    prefixes = (
+        prefix
+        for prefix in (f"_alias{number}" for number in itertools.count())
+        if not any(name.startswith(f"{prefix}_") for name in taken)
+    )
     result = statement
-    for select in list(_selects_innermost_first(statement)):
+    for select in list(innermost_first(statement, exp.Select)):
         as_ctes = select is statement or isinstance(select.parent, exp.CTE)
         rewritten = _rewrite_select(select, native, prefixes, as_ctes)
         if rewritten is select:
@@ -643,11 +632,3 @@ def apply_alias_reuse(
         else:
             select.replace(rewritten)
     return result
-
-
-def _selects_innermost_first(node: exp.Expr) -> t.Iterator[exp.Select]:
-    """Every SELECT under `node` in source order, a nested one before its parent."""
-    for child in node.iter_expressions():
-        yield from _selects_innermost_first(child)
-    if isinstance(node, exp.Select):
-        yield node
