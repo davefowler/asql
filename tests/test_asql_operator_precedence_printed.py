@@ -239,6 +239,8 @@ def test_the_cast_a_try_cast_refusal_offers_is_a_cast_of_the_same_value(
 
 # Functions whose ASQL text does not read back on its own, cast or not.
 _NOT_READ_BACK = {
+    "ArgMax",  # with no group and no `over`: ERR-PICK-OUTSIDE-GROUP
+    "ArgMin",
     "ArrayContainedBy",  # `a <@ b`: no ASQL operator
     "First",  # `FIRST(a)` with no `order by`
 }
