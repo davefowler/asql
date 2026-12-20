@@ -86,8 +86,8 @@ Every module directly under `asql/` is in a layer too, the lowest first:
 
 | Layer | Modules |
 |---|---|
-| base | `expressions`, `inflection`, `units`, `date_differences`, `dialect_features` |
-| framework | `core/`, `_settings_fields`, `errors`, `plugins`, `schema`, `semantic`, `column_tracking` |
+| base | `expressions`, `inflection`, `units`, `date_differences` |
+| framework | `core/`, `_settings_fields`, `errors`, `plugins`, `schema`, `semantic`, `column_tracking`, `relations` |
 | skeleton | `dialect/`, `functions` |
 | language | `stdlib/` |
 | visual | `json_schema`, `visual_dialect/` |

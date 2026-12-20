@@ -35,7 +35,6 @@ from asql.stdlib.diagnostics.targets import (
     TARGET_NO_TIME_ZONES,
 )
 from asql.stdlib.targets import written
-from asql.stdlib.targets.sqlglot_schema_adapter import to_sqlglot_schema
 
 if t.TYPE_CHECKING:
     from asql.core import Context
@@ -91,7 +90,7 @@ def types_on_copy(
     typed = stmt.copy()
     for node in nodes:
         del node.meta[_TYPED_ID]
-    sg_schema = to_sqlglot_schema(schema, dialect=dialect)
+    sg_schema = schema.mapping(dialect) if schema else None
     # Unresolvable columns stay UNKNOWN.
     with contextlib.suppress(OptimizeError):
         qualify_columns(typed, schema=sg_schema or {}, expand_stars=True)

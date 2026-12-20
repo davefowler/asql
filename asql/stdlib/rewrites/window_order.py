@@ -13,6 +13,7 @@ from sqlglot import exp
 from asql.core.provenance import origin_of
 from asql.dialect.staging import ORDER_BEFORE_PROJECTION
 from asql.errors import ASQLCompilationError
+from asql.relations import same_name
 from asql.stdlib.diagnostics.steps import (
     ORDER_KEY_NEEDS_TABLE,
     ORDER_NAMES_OUTPUT,
@@ -149,11 +150,6 @@ INHERITED_ORDER = "asql_inherited_order"
 # name.
 ORDERED = "_ordered"
 
-# Targets on which a quoted name still matches without regard to case.
-_QUOTED_NAMES_FOLD = frozenset(
-    {None, "", "duckdb", "mysql", "bigquery", "sqlite", "tsql"}
-)
-
 
 def _relations(select: exp.Select) -> list[exp.Expr]:
     source = select.args.get("from_")
@@ -192,11 +188,7 @@ def _name_the_source(select: exp.Select) -> None:
 
 def _same_name(one: exp.Identifier, other: exp.Identifier, target: str | None) -> bool:
     """Two names a database would take for the same output column."""
-    if one.name == other.name:
-        return True
-    if one.quoted and other.quoted and target not in _QUOTED_NAMES_FOLD:
-        return False
-    return one.name.lower() == other.name.lower()
+    return same_name(one, other, target, "column")
 
 
 def _captured(column: exp.Column, select: exp.Select, target: str | None) -> bool:

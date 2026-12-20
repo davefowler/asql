@@ -624,6 +624,13 @@ SET gives a setting a value it does not take. A setting takes a number, `true` o
 - Message: spine(...) marks a `group by` key to fill gaps for; it cannot be used anywhere else
 - Fix: Write it as a grouping key, `group by spine(month(created_at)) (...)` or `spine by month(created_at) (...)`.
 
+### ERR-SPINE-UNIT
+
+A spine by minutes or seconds is not filled. A date spine generates every period between the first and the last, so that a period without rows is in the result. The series is written for hours and the units above them; a spine by `minute(...)` or `second(...)` used to return only the periods that had rows, as the query without `spine` does, and is refused so that a missing minute is not read as filled.
+
+- Message: spine by {unit}: a spine fills the gaps of hours, days, weeks, months, quarters and years, not of {unit}s
+- Fix: Spine by `hour(...)` or a coarser unit, or group by the {unit} without `spine` to get the {unit}s that have rows.
+
 ### ERR-SPINE-UNITS-DO-NOT-NEST
 
 Two spine keys truncate one column to units that do not nest. Two spine keys over the same date column are filled from one series: the finer unit is generated and the coarser one is derived from it, as a month is from its days. A week can span two months or two years, so no single series of weeks gives each month its rows.

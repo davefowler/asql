@@ -16,35 +16,14 @@ from typing import Any
 import sqlglot
 from sqlglot import exp
 
+from asql.core.targets import has
 from asql.errors import ASQLDialectError
 from asql.functions import ALIAS_FUNC_META, unit_function_arg
 from asql.stdlib.diagnostics.targets import TARGET_NO_DATE_SPINE
 from asql.stdlib.targets.date_parts import retarget_spine_weeks
+from asql.units import BY_KEY
 
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-
-
-# Date truncation function names
-DATE_TRUNC_FUNCTIONS = {
-    "year",
-    "month",
-    "week",
-    "day",
-    "hour",
-    "quarter",
-    "date_trunc",
-}
-
-
-# Map truncation unit to interval for generate_series
-TRUNC_TO_INTERVAL = {
-    "year": "1 year",
-    "month": "1 month",
-    "week": "1 week",
-    "day": "1 day",
-    "hour": "1 hour",
-    "quarter": "3 months",
-}
 
 
 def generate_spine_comment(metadata: dict[str, Any]) -> str:
@@ -211,8 +190,6 @@ def _is_date_literal(node: exp.Expr) -> bool:
 # the user wrote is ever printed into SQL text and read back.
 _LO, _HI, _ALIAS = "__asql_lo__", "__asql_hi__", "__asql_alias__"
 _MIN_D, _MAX_D = "min_d", "max_d"
-# Targets with no table function that generates a series of dates.
-_NO_SERIES = frozenset({"mysql", "sqlite", "tsql"})
 
 
 def _series_end(trunc_unit: str, dialect: str, exclusive: bool) -> str:
@@ -234,20 +211,20 @@ def _series_end(trunc_unit: str, dialect: str, exclusive: bool) -> str:
 def _series_template(trunc_unit: str, dialect: str, end: str, source: str = "") -> str:
     """The dialect's series generator from `_LO` to `end`, one row per period.
 
-    ``trunc_unit`` comes from the fixed set of unit functions and the interval
-    from ``TRUNC_TO_INTERVAL``; ``source`` is a relation to read the bounds
-    from, for the dialects that can.
+    ``trunc_unit`` is one of `asql.units`; ``source`` is a relation to read
+    the bounds from, for the dialects that can.
     """
-    interval = TRUNC_TO_INTERVAL.get(trunc_unit, "1 day")
+    unit = BY_KEY[trunc_unit.upper()]
+    interval = "3 months" if unit.key == "QUARTER" else f"1 {unit.name}"
     # Sub-day periods need a timestamp series; a date series has no hours.
-    t = "timestamp" if trunc_unit == "hour" else "date"
+    t = "timestamp" if unit.clock else "date"
 
     if dialect == "bigquery":
-        if trunc_unit == "hour":
+        if unit.clock:
             return (
-                f"SELECT DISTINCT TIMESTAMP_TRUNC(d, HOUR) AS {_ALIAS} "
+                f"SELECT DISTINCT TIMESTAMP_TRUNC(d, {unit.key}) AS {_ALIAS} "
                 f"FROM UNNEST(GENERATE_TIMESTAMP_ARRAY(TIMESTAMP({_LO}), "
-                f"TIMESTAMP({end}), INTERVAL 1 HOUR)) AS d"
+                f"TIMESTAMP({end}), INTERVAL 1 {unit.key})) AS d"
             )
         return (
             f"SELECT DISTINCT DATE_TRUNC(d, {trunc_unit.upper()}) AS {_ALIAS} "
@@ -259,7 +236,7 @@ def _series_template(trunc_unit: str, dialect: str, end: str, source: str = "") 
             f"SELECT DISTINCT {step} AS {_ALIAS} "
             f"FROM TABLE(GENERATOR(ROWCOUNT => 10000)) WHERE {step} <= {end}"
         )
-    if dialect in _NO_SERIES:
+    if has(dialect, "no_date_series"):
         raise ASQLDialectError.from_code(TARGET_NO_DATE_SPINE, target=dialect)
     series = (
         f"generate_series(DATE_TRUNC('{trunc_unit}', {_LO}::{t})::{t}, "
@@ -337,34 +314,36 @@ def build_date_spine_from_data(
     scope: exp.Select,
     dialect: str | None = None,
     week_start: str | None = None,
+    bounds: str = "bounds",
 ) -> exp.Expr:
     """A date spine running from the MIN to the MAX of ``column`` in ``scope``.
 
-    ``scope`` is the query's own source and filter (see ``spine_scope``).
+    ``scope`` is the query's own source and filter (see ``spine_scope``);
+    the relation the bounds are read from is named ``bounds``, a name the
+    caller found free in the statement.
     """
     name = dialect.lower() if dialect else ""
     lowest = exp.Min(this=column.copy())
     highest = exp.Max(this=column.copy())
 
-    if name in ("postgres", "redshift", "duckdb"):
-        # These can read the series bounds from a relation.
+    if has(name, "series_from_relation"):
         spine = _build(
-            _series_template(trunc_unit, name, _HI, source="bounds, "),
+            _series_template(trunc_unit, name, _HI, source=f"{bounds}, "),
             name,
             alias,
             week_start,
             **{_LO: exp.column(_MIN_D), _HI: exp.column(_MAX_D)},
         )
-        bounds = scope.copy().select(
+        read = scope.copy().select(
             exp.alias_(lowest, _MIN_D), exp.alias_(highest, _MAX_D), append=False
         )
-        return t.cast(exp.Select, spine).with_("bounds", as_=bounds)
+        return t.cast(exp.Select, spine).with_(bounds, as_=read)
 
     # Every other dialect: the bounds are scalar subqueries over the data.
     lo: exp.Expr = scope.copy().select(lowest, append=False).subquery()
     hi: exp.Expr = scope.copy().select(highest, append=False).subquery()
     if name == "bigquery":
-        wrap = exp.Timestamp if trunc_unit == "hour" else exp.Date
+        wrap = exp.Timestamp if BY_KEY[trunc_unit.upper()].clock else exp.Date
         lo, hi = wrap(this=lo), wrap(this=hi)
     return build_date_spine(alias, trunc_unit, lo, hi, dialect, week_start=week_start)
 

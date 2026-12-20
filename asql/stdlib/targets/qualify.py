@@ -19,11 +19,10 @@ every column twice (a name read after it is ambiguous on PostgreSQL).
 from __future__ import annotations
 
 import typing as t
-from functools import lru_cache
 
-import sqlglot
 from sqlglot import exp, transforms
 
+from asql.core.targets import prints
 from asql.dialect.staging import (
     ORDER_BEFORE_PROJECTION,
     carried_key,
@@ -32,16 +31,8 @@ from asql.dialect.staging import (
 )
 
 _PAGING = ("order", "limit", "offset")
-
-
-@lru_cache(maxsize=64)
-def has_qualify(target: str) -> bool:
-    """Whether `target` prints QUALIFY as it is (asked of its generator)."""
-    probe = sqlglot.parse_one("SELECT a FROM t QUALIFY a = 1", read="duckdb")
-    try:
-        return "QUALIFY" in probe.sql(dialect=target or None).upper()
-    except (ValueError, sqlglot.errors.SqlglotError):
-        return True  # an unknown target: leave the query to its generator
+QUALIFY = ("SELECT a FROM t QUALIFY a = 1", "QUALIFY")
+DISTINCT_ON = ("SELECT DISTINCT ON (a) a FROM t", "DISTINCT ON")
 
 
 def lift_paging_out_of_qualify(
@@ -60,7 +51,7 @@ def lift_paging_out_of_qualify(
     It is carried without a limit or an offset too: an ORDER BY left in
     the subquery is no ordering of the result.
     """
-    if has_qualify(target):
+    if prints(target, *QUALIFY):
         return ast
     for select in list(ast.find_all(exp.Select)):
         if not select.args.get("qualify"):
