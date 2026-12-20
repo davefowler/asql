@@ -300,13 +300,8 @@ class TestSQLGeneration:
         )
         sql = transpile(asql)
 
-        # Try to parse the generated SQL
-        try:
-            parsed = sqlglot.parse_one(sql)
-            assert parsed is not None
-        # SQLGlot parse-back failures are acceptable here — generated SQL may not parse in all dialects.
-        except Exception:  # noqa: BLE001, S110
-            pass
+        parsed = sqlglot.parse_one(sql, read="duckdb")
+        assert parsed.find(sqlglot.exp.Where) and parsed.find(sqlglot.exp.Group)
 
     def test_no_duplicate_keywords(self) -> None:
         """Test that SQL doesn't have duplicate keywords in wrong places."""

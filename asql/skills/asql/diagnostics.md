@@ -890,6 +890,13 @@ A word where a pipeline step was expected. A query is `from` and a list of steps
 - Message: `{word}` is not a pipeline step; `{step}` is
 - Fix: Write `{step}` in place of `{word}`.
 
+### ERR-WHEN-BARE-VALUE
+
+A value where a `when` branch needs a test. A branch of `when` is one value, compared with the left side of the first branch (`when n is 1 then 'one', 2 then 'two'`), or a condition. In a condition every side of `and`, `or` and `not` is a test: a comparison, or a column or call that is a boolean. A number or string there is not compared with anything, and `2 or 3` is true for every row, so it is refused.
+
+- Message: `{found}` in a `when` branch joins the value `{value}` with `and`, `or` or `not`, which tests nothing; write {instead}
+- Fix: Write {instead}. For one of several values write `in`, as in `in (2, 3) then`.
+
 ### ERR-WINDOW-NEEDS-ORDER
 
 A running, rolling or prior/next window has no ordering. A running total, a rolling average and `prior()` / `next()` depend on the order of the rows. ASQL takes it from the `order by` of the step the function is in, or of the rows that step reads (`group by ... order by month` and then `extend running_sum(revenue)`), unless the function has its own `over (order by ...)`. Without any of these the database may read the rows in any order, and the result would look plausible and change from run to run.

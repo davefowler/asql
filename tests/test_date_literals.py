@@ -5,10 +5,7 @@ from __future__ import annotations
 import pytest
 
 import asql
-
-
-def compile_(query: str, write: str = "duckdb", **settings: object) -> str:
-    return asql.transpile(query, write=write, **settings)[0]
+from tests.conftest import compile_
 
 
 class TestRelativeDateOperand:

@@ -14,9 +14,9 @@ import typing as t
 from typing import Any
 
 import pytest
-import sqlglot
 
 import asql
+from tests.conftest import compile_one, same_sql
 
 SCHEMA: dict[str, Any] = {
     "tables": {
@@ -91,17 +91,6 @@ def test_other_dialects_are_untouched() -> None:
     assert asql.transpile(
         "from t where d >= 7 days ago", write="postgres", schema=SCHEMA
     )[0].endswith("WHERE d >= CURRENT_TIMESTAMP - INTERVAL '7 DAY'")
-
-
-def compile_one(query: str, write: str = "duckdb", **settings: t.Any) -> str:
-    (sql,) = asql.transpile(query, write=write, **settings)
-    return sql
-
-
-def same_sql(actual: str, expected: str, dialect: str = "duckdb") -> bool:
-    return sqlglot.parse_one(actual, dialect=dialect) == sqlglot.parse_one(
-        expected, dialect=dialect
-    )
 
 
 TYPED: dict[str, t.Any] = {

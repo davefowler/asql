@@ -128,16 +128,15 @@ class TestColumnOperatorsValidation:
         # Message should mention schema as the solution
         assert "schema" in error_msg.lower()
 
-    @pytest.mark.xfail(reason="Docs link not yet added to error message")
     def test_error_message_includes_docs_link(self) -> None:
-        """Error message should include link to documentation."""
+        """The refusal links to the page of its code."""
         with pytest.raises(ASQLDialectError) as exc_info:
             transpile("from users except password", dialect="postgres")
 
-        error_msg = str(exc_info.value)
+        assert exc_info.value.code == "ERR-TARGET-STAR-NEEDS-SCHEMA"
         assert (
-            "dialect-limitations" in error_msg.lower()
-            or "asql.dev" in error_msg.lower()
+            "https://analyticsql.com/reference/errors.html"
+            "#err-target-star-needs-schema" in str(exc_info.value)
         )
 
 

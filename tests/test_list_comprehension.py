@@ -8,8 +8,8 @@ import pytest
 import sqlglot
 from sqlglot import exp
 
-import asql
 from asql.errors import ASQLDialectError
+from tests.conftest import compile_one, same_sql
 
 from .fixtures import assert_sql_contains, assert_valid_sql, transpile
 
@@ -153,18 +153,13 @@ class TestListComprehensionDialects:
         )
 
     def test_mysql_dialect_error(self) -> None:
-        """Test that MySQL raises error (no array support)."""
-        asql = "from events select [lower(tag) for tag in tags] as normalized"
-
-        # MySQL doesn't support arrays, so this should fail at SQLGlot parsing/transpilation
-        # The exact error depends on SQLGlot's MySQL handling
-        try:
-            sql = transpile(asql, dialect="mysql")
-            # If it doesn't error, the SQL should be invalid or MySQL-specific
-            # For now, we'll just verify it compiles (MySQL might reject it at execution time)
-            assert "ARRAY" in sql or "array" in sql.lower()
-        except Exception:  # noqa: BLE001, S110 - MySQL array failure expected
-            pass
+        """MySQL has no arrays to map over: the comprehension is refused."""
+        with pytest.raises(ASQLDialectError) as refused:
+            transpile(
+                "from events select [lower(tag) for tag in tags] as normalized",
+                dialect="mysql",
+            )
+        assert refused.value.code == "ERR-TARGET-NO-COMPREHENSION"
 
 
 class TestListComprehensionEdgeCases:
@@ -212,39 +207,6 @@ class TestListComprehensionEdgeCases:
         parsed = sqlglot.parse_one(sql)
         array_expr = parsed.find(exp.Array)
         assert array_expr is not None, "ARRAY expression not found"
-
-
-def compile_one(query: str, write: str = "duckdb", **settings: t.Any) -> str:
-    (sql,) = asql.transpile(query, write=write, **settings)
-    return sql
-
-
-def same_sql(actual: str, expected: str, dialect: str = "duckdb") -> bool:
-    return sqlglot.parse_one(actual, dialect=dialect) == sqlglot.parse_one(
-        expected, dialect=dialect
-    )
-
-
-@pytest.fixture
-def db() -> t.Iterator[t.Any]:
-    duckdb = pytest.importorskip("duckdb")
-    con = duckdb.connect()
-    con.execute(
-        """
-        create table users(id int, name text, region text, signup_date date);
-        create table orders(
-            id int, user_id int, amount int, status text, created_at timestamp
-        );
-        insert into users values
-            (1, 'a', 'east', '2024-01-05'), (2, 'b', 'west', '2024-03-10'),
-            (3, 'c', 'north', '2024-03-11');
-        insert into orders values
-            (1, 1, 10, 'paid', '2024-01-10'), (2, 1, 20, 'paid', '2024-03-02'),
-            (3, 2, 5, 'open', '2024-03-20'), (4, 2, 7, 'paid', '2024-05-01');
-        """
-    )
-    yield con
-    con.close()
 
 
 COMPREHENSION = "from data select [x * 2 for x in numbers if x > 0] as doubled"
