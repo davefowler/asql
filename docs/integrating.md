@@ -1,6 +1,8 @@
-# Integrating Analytic SQL
+---
+description: "How to use ASQL from Python, the command line and other tools: compile and transpile, schemas, settings, and patterns for dbt and BI tools."
+---
 
-**Last Updated:** January 18, 2026
+# Integrating Analytic SQL
 
 This guide shows how to integrate Analytic SQL into your applications and workflows, whether as a Python library or integrated into other tools like dbt, BI platforms, or databases.
 
@@ -227,7 +229,8 @@ compile:
   week_start: sunday
 ```
 
-Warnings and errors go to standard error in their [text form](reference/errors.md).
+Warnings and errors go to standard error in their [text form](reference/errors.md);
+an error ends with a `Guide:` line that names `asql skill`.
 With `--json` anywhere on the command line the command prints one object on
 standard output instead and nothing on standard error, whatever happens (a
 mistyped option included; only `--help` prints help): `ok`, `diagnostics`,

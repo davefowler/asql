@@ -1,3 +1,7 @@
+---
+description: "Why an ASQL query is written in the order it runs, what each step of the pipeline reads, and how the steps become one SELECT or a chain of CTEs."
+---
+
 # Pipe Semantics
 
 ASQL uses a pipe-based query model where data flows from top to bottom. This matches how you think about data transformations and makes complex queries easier to understand.

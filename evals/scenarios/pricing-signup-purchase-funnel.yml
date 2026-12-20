@@ -1,0 +1,56 @@
+id: pricing-signup-purchase-funnel
+category: funnel
+canary: asql-eval-canary-51b0d50a63a7
+tags: [funnel, ordered-steps, left-join, two-level-aggregation]
+dataset: web
+task: >
+  A funnel of three steps, counted in visitors. Step 1: the visitor viewed the page
+  /pricing. Step 2: the visitor then signed up, that is, has a signup event later
+  than their first /pricing view. Step 3: the visitor then purchased, that is, has
+  a purchase event later than their first signup after that view. A visitor counts
+  at a step only if they count at the one before. One row. Columns: viewed pricing,
+  signed up, purchased.
+reference:
+  sql: |
+    WITH priced AS (
+      SELECT visitor_id, MIN(viewed_at) AS priced_at
+      FROM page_views
+      WHERE path = '/pricing' AND visitor_id IS NOT NULL
+      GROUP BY visitor_id
+    ), signed AS (
+      SELECT p.visitor_id, MIN(e.occurred_at) AS signed_at
+      FROM priced AS p
+      JOIN events AS e
+        ON e.visitor_id = p.visitor_id AND e.name = 'signup' AND e.occurred_at > p.priced_at
+      GROUP BY p.visitor_id
+    ), bought AS (
+      SELECT s.visitor_id
+      FROM signed AS s
+      WHERE EXISTS (
+        SELECT 1 FROM events AS e
+        WHERE e.visitor_id = s.visitor_id AND e.name = 'purchase'
+          AND e.occurred_at > s.signed_at
+      )
+    )
+    SELECT (SELECT COUNT(*) FROM priced) AS viewed_pricing,
+           (SELECT COUNT(*) FROM signed) AS signed_up,
+           (SELECT COUNT(*) FROM bought) AS purchased
+solution: |
+  from page_views
+    where path = '/pricing' and visitor_id is not null
+    group by visitor_id as visitor (min(viewed_at) as priced_at)
+    left join events as su
+      on su.visitor_id = visitor and su.name = 'signup' and su.occurred_at > priced_at
+    group by visitor, priced_at (min(su.occurred_at) as signed_at)
+    left join events as pu
+      on pu.visitor_id = visitor and pu.name = 'purchase' and pu.occurred_at > signed_at
+    group by visitor, signed_at (min(pu.occurred_at) as bought_at)
+    select # as viewed_pricing, # signed_at as signed_up, # bought_at as purchased
+wrong:
+  mistake: counts each step on its own, so a signup without a pricing view and a
+    purchase before the signup both count
+  sql: |
+    SELECT
+      (SELECT COUNT(DISTINCT visitor_id) FROM page_views WHERE path = '/pricing') AS viewed_pricing,
+      (SELECT COUNT(DISTINCT visitor_id) FROM events WHERE name = 'signup') AS signed_up,
+      (SELECT COUNT(DISTINCT visitor_id) FROM events WHERE name = 'purchase') AS purchased

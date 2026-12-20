@@ -24,6 +24,7 @@ from asql.stdlib.diagnostics.syntax import NOT_A_QUERY
 from asql.stdlib.rewrites import (
     comprehension,
     group_aliases,
+    group_keys,
     window_order,
 )
 from asql.stdlib.rewrites.alias_reuse import apply_alias_reuse
@@ -92,6 +93,11 @@ def _write(name: str, fn: Pass, **order: t.Any) -> None:
 # Parse stage: no target dialect. SQL → ASQL and the visual editor see these.
 # =============================================================================
 
+# First, on the keys and the columns as they were written.
+_parse(
+    "group_keys_selected",
+    lambda ast, ctx: group_keys.warn_of_group_keys_not_selected(ast, ctx),
+)
 # `from big_orders(100)`: a definition used as a source takes its name as alias.
 _parse("definition_sources", lambda ast, ctx: macros.name_sources(ast))
 _parse("pivot_group_by", lambda ast, ctx: apply_pivot_group_by(ast))

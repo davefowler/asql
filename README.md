@@ -1,6 +1,6 @@
 # ASQL: Analytic SQL
 
-A modern, pipe-based query language that transpiles to SQL. ASQL uses a FROM-first, pipeline syntax that makes complex analytics queries more readable and intuitive.
+ASQL is a language for analysts, readable top to bottom, for analytics and transformation queries, that compiles to plain SQL. A query is a FROM-first pipeline: one step per line, in the order the steps run.
 
 ## What is ASQL?
 
@@ -109,6 +109,24 @@ ORDER BY
   total_users DESC NULLS LAST
 LIMIT 10
 ```
+
+## Using ASQL with an AI agent
+
+The package ships a one-page guide to the language for an agent to read
+before it writes ASQL. It is generated from the compiler, so it matches the
+version you have installed:
+
+```bash
+asql skill          # print the language on one page
+asql init skills    # write .claude/skills/asql/SKILL.md, which tells an agent to run `asql skill` first
+```
+
+`asql init skills --dir DIR` writes the pointer into another skills directory.
+`asql check query.asql --to duckdb` says whether a query compiles; an error
+names what is wrong and what to write instead. On the web, the index for
+agents is [llms.txt](https://analyticsql.com/llms.txt), and every page of the
+docs is also served as Markdown (`.md` in place of `.html`). More in
+[Integrating ASQL](docs/integrating.md#ai-agents).
 
 ## Language Overview
 

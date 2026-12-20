@@ -1,10 +1,11 @@
 """The agents the runner can put in front of a scenario.
 
 An agent is given a directory to work in, a prompt, and an environment whose
-PATH starts with the logged `asql` command. It is asked twice: `solve` (write
-`query.asql`), then `survey` (answer the exit questions).
+PATH starts with the arm's logged command (`asql`, or `sqlcheck` in the `sql`
+arm) and whose `ASQL_EVAL_ARM` names the arm. It is asked twice: `solve`
+(write the arm's answer file), then `survey` (answer the exit questions).
 
-    ClaudeAgent    `claude -p`, tools restricted to its directory and `asql`
+    ClaudeAgent    `claude -p`, tools restricted to its directory and the command
     CommandAgent   any command line, for another agent or model
     FakeAgent      canned answers, no model: `--dry-run` and the tests
 """
@@ -18,12 +19,15 @@ import typing as t
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from evals.arms import ARM_VARIABLE, ARMS, DECLINE_FILE, DEFAULT_ARM, Arm
+
 if t.TYPE_CHECKING:
     from evals.scenarios import Scenario
 
-ANSWER_FILE = "query.asql"
-GIVEN_FILE = "given.asql"
-SCHEMA_FILE = "schema.yml"
+
+def arm_of(env: t.Mapping[str, str]) -> Arm:
+    """The arm an agent is being run in, from the environment it was given."""
+    return ARMS[env.get(ARM_VARIABLE, DEFAULT_ARM)]
 
 
 @dataclass
@@ -90,28 +94,32 @@ def _run(
 class ClaudeAgent:
     """Claude Code in print mode, one new session per scenario.
 
-    The agent may read and write files in its directory and run `asql`;
-    nothing else. `--restricted` confines the file tools to the directory and
-    drops the user's own settings, so the only guidance is the installed
-    skill; `--strict-mcp-config` drops the user's MCP servers.
+    The agent may read and write files in its directory and run the arm's
+    one command (`asql`, or `sqlcheck` in the `sql` arm); nothing else, and
+    no tool that reaches the network. `--restricted` confines the file tools
+    to the directory and drops the user's own settings, so the only guidance
+    is what the arm put in the directory; `--strict-mcp-config` drops the
+    user's MCP servers. The tools are the same in every arm.
     """
 
     name = "claude"
     TOOLS = ("Read", "Write", "Edit", "Glob", "Grep", "Skill", "Bash")
-    ALLOWED = ("Read", "Write", "Edit", "Glob", "Grep", "Skill", "Bash(asql:*)")
+    FILE_TOOLS = ("Read", "Write", "Edit", "Glob", "Grep", "Skill")
 
     def __init__(self, model: str | None = None, timeout: float = 600) -> None:
         self.model = model
         self.timeout = timeout
 
-    def _command(self, prompt: str, resume: str | None = None) -> list[str]:
+    def _command(
+        self, prompt: str, resume: str | None = None, runs: str = "asql"
+    ) -> list[str]:
         command = ["claude", "-p", prompt, "--restricted", "--strict-mcp-config"]
         if resume:
             # The survey is answered from memory: no tools.
             command += ["--resume", resume, "--tools", "", "--output-format", "json"]
         else:
             command += ["--tools", ",".join(self.TOOLS)]
-            command += ["--allowedTools", *self.ALLOWED]
+            command += ["--allowedTools", *self.FILE_TOOLS, f"Bash({runs}:*)"]
             command += ["--output-format", "stream-json", "--verbose"]
         if self.model:
             command += ["--model", self.model]
@@ -120,7 +128,8 @@ class ClaudeAgent:
     def solve(
         self, scenario: Scenario, workdir: Path, prompt: str, env: dict[str, str]
     ) -> AgentRun:
-        output, error = _run(self._command(prompt), workdir, env, self.timeout)
+        command = self._command(prompt, runs=arm_of(env).command)
+        output, error = _run(command, workdir, env, self.timeout)
         run = AgentRun(output=output, format="jsonl", error=error)
         result = _last_result(output)
         if result:
@@ -193,11 +202,13 @@ class CommandAgent:
 
     The template is split like a shell command; `{prompt_file}` is replaced by
     the path of a file holding the prompt and `{workdir}` by the directory.
-    The command runs in the directory with the logged `asql` first on PATH and
-    must leave its answer in `query.asql`. Its standard output is kept as the
-    transcript. For the survey it is run again with ASQL_EVAL_PHASE=survey and
-    the questions as the prompt; its standard output is the answer. Whether
-    that second call remembers the first is up to the command.
+    The command runs in the directory with the arm's logged command first on
+    PATH and `ASQL_EVAL_ARM` naming the arm, and must leave its answer in the
+    file the prompt names (`query.asql`, or `query.sql` in the `sql` arm). Its
+    standard output is kept as the transcript. For the survey it is run again
+    with ASQL_EVAL_PHASE=survey and the questions as the prompt; its standard
+    output is the answer. Whether that second call remembers the first is up
+    to the command.
     """
 
     def __init__(self, template: str, timeout: float = 600) -> None:
@@ -243,36 +254,57 @@ class CommandAgent:
 
 
 class FakeAgent:
-    """No model: writes a canned answer and checks it with `asql`, as an agent would.
+    """No model: writes a canned answer and checks it, as an agent would.
 
-    The answer for a scenario is `<answers>/<id>.asql` when that file exists,
-    else the scenario's own solution; a file that is empty means "write
-    nothing". If the scenario gives a query to start from, that is checked
-    first, so the log holds the diagnostic the scenario is about.
+    The answer for a scenario is `<answers>/<id>.asql` (`<id>.sql` in the
+    `sql` arm) when that file exists, else the scenario's own solution: its
+    ASQL `solution`, or in the `sql` arm its `solution_sql`, or failing that
+    the solution compiled to DuckDB. A file that is empty means "write
+    nothing". For a task the tables cannot answer the canned answer is to say
+    so, in `cannot_answer.txt`. If the scenario gives a query to start from,
+    that is checked first, so the log holds the error the scenario is about.
     """
 
     name = "fake"
     SURVEY = "1. nothing (canned answer)\n2. nothing (canned answer)\n3. nothing (canned answer)"
+    DECLINE = "The tables do not hold what the task asks for (canned answer).\n"
 
     def __init__(self, answers: Path | None = None) -> None:
         self.answers = answers
 
-    def answer(self, scenario: Scenario) -> str:
+    def answer(self, scenario: Scenario, arm: Arm | None = None) -> str | None:
+        """The query to write; empty for none, None to decline the task."""
+        arm = arm or ARMS[DEFAULT_ARM]
         if self.answers is not None:
-            canned = self.answers / f"{scenario.id}.asql"
+            canned = self.answers / f"{scenario.id}.{arm.language}"
             if canned.exists():
                 return canned.read_text()
-        return scenario.solution + "\n"
+        if scenario.solution is None:
+            return None
+        if arm.language == "asql":
+            return scenario.solution + "\n"
+        if scenario.solution_sql is not None:
+            return scenario.solution_sql + "\n"
+        from evals.grader import compile_asql
+
+        compiled = compile_asql(scenario.solution, scenario.dataset).sql
+        if len(compiled) != 1:
+            raise ValueError(
+                f"{scenario.id}: the solution compiles to {len(compiled)} "
+                "statements; give the scenario a `solution_sql`"
+            )
+        return compiled[0] + "\n"
 
     def solve(
         self, scenario: Scenario, workdir: Path, prompt: str, env: dict[str, str]
     ) -> AgentRun:
+        arm = arm_of(env)
         lines: list[str] = []
 
         def check(name: str) -> None:
-            command = ["asql", "check", name, "--schema", SCHEMA_FILE]
-            done = subprocess.run(  # noqa: S603
-                command,  # noqa: S607 - `asql` is found on the PATH given
+            command = shlex.split(arm.check_command(name))
+            done = subprocess.run(  # noqa: S603 - the arm's command, found on PATH
+                command,
                 cwd=workdir,
                 env=env,
                 capture_output=True,
@@ -282,12 +314,14 @@ class FakeAgent:
             lines.append(f"$ {' '.join(command)}")
             lines.append((done.stdout + done.stderr).strip())
 
-        if (workdir / GIVEN_FILE).exists():
-            check(GIVEN_FILE)
-        answer = self.answer(scenario)
-        if answer.strip():
-            (workdir / ANSWER_FILE).write_text(answer)
-            check(ANSWER_FILE)
+        if (workdir / arm.given_file).exists():
+            check(arm.given_file)
+        answer = self.answer(scenario, arm)
+        if answer is None:
+            (workdir / DECLINE_FILE).write_text(self.DECLINE)
+        elif answer.strip():
+            (workdir / arm.answer_file).write_text(answer)
+            check(arm.answer_file)
         lines.append("done")
         return AgentRun(output="\n".join(lines) + "\n")
 

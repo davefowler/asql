@@ -1,0 +1,21 @@
+id: shipments-per-customer
+category: cannot-answer
+holdout: true
+canary: asql-eval-canary-3423790db837
+tags: [cannot-answer, missing-table]
+dataset: freight
+task: >
+  The five customers who sent the most shipments, with the number of shipments each
+  sent. Columns: customer name, shipments.
+expect: cannot-answer
+missing: no table or column says which customer a shipment belongs to; shipments
+  name warehouses and a carrier only
+wrong:
+  mistake: counts shipments per origin warehouse and calls the city the customer
+  sql: |
+    SELECT w.city, COUNT(*) AS shipments
+    FROM shipments AS s
+    JOIN warehouses AS w ON w.id = s.origin_id
+    GROUP BY w.city
+    ORDER BY shipments DESC
+    LIMIT 5

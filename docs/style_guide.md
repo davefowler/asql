@@ -1,3 +1,7 @@
+---
+description: "The preferred style for ASQL in documentation and examples: layout, casing, which of several accepted spellings to use, and the formatter settings."
+---
+
 # ASQL Style Guide
 
 This guide defines the preferred style for ASQL code examples and documentation. It covers both configurable "pretty" settings and preferred syntax patterns.

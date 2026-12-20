@@ -1,0 +1,27 @@
+id: subscriptions-started-per-month
+category: spine
+canary: asql-eval-canary-4632a45a2058
+tags: [spine, guaranteed-groups, dates, date-truncation]
+dataset: billing
+task: >
+  The number of subscriptions started in each month from November 2024 to May 2025.
+  A month in which none started must still have a row, with 0. Give the month as
+  its first day. Columns: month, subscriptions started.
+requires: [\bspine\b]
+reference:
+  sql: |
+    SELECT CAST(m.month AS DATE) AS month, COUNT(s.id) AS started
+    FROM generate_series(DATE '2024-11-01', DATE '2025-05-01', INTERVAL 1 MONTH) AS m(month)
+    LEFT JOIN subscriptions AS s ON DATE_TRUNC('month', s.started_on) = m.month
+    GROUP BY m.month
+solution: |
+  from subscriptions
+    where started_on >= @2024-11-01 and started_on < @2025-06-01
+    spine by month(started_on) as month (# as started)
+wrong:
+  mistake: a plain GROUP BY has no row for the month in which nothing started
+  sql: |
+    SELECT CAST(DATE_TRUNC('month', started_on) AS DATE) AS month, COUNT(*) AS started
+    FROM subscriptions
+    WHERE started_on >= DATE '2024-11-01' AND started_on < DATE '2025-06-01'
+    GROUP BY 1

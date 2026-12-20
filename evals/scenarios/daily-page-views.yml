@@ -1,0 +1,27 @@
+id: daily-page-views
+category: spine
+canary: asql-eval-canary-08cc1d56c429
+tags: [spine, guaranteed-groups, dates, timestamp-bounds]
+dataset: web
+task: >
+  The number of page views on each day from 3 March 2025 to 12 March 2025, both
+  days included, counting every view whether or not it has a visitor. A day without
+  views must still have a row, with 0. Columns: day, page views.
+requires: [\bspine\b]
+reference:
+  sql: |
+    SELECT CAST(d.day AS DATE) AS day, COUNT(p.id) AS page_views
+    FROM generate_series(DATE '2025-03-03', DATE '2025-03-12', INTERVAL 1 DAY) AS d(day)
+    LEFT JOIN page_views AS p ON CAST(p.viewed_at AS DATE) = d.day
+    GROUP BY d.day
+solution: |
+  from page_views
+    where viewed_at >= @2025-03-03 and viewed_at < @2025-03-13
+    spine by day(viewed_at) as day (# as page_views)
+wrong:
+  mistake: a plain GROUP BY has no row for a day without views
+  sql: |
+    SELECT CAST(viewed_at AS DATE) AS day, COUNT(*) AS page_views
+    FROM page_views
+    WHERE viewed_at >= TIMESTAMP '2025-03-03' AND viewed_at < TIMESTAMP '2025-03-13'
+    GROUP BY 1

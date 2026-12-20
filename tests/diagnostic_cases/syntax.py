@@ -10,6 +10,7 @@ _STEP_CYCLE = (
 
 CASES: dict[str, dict[str, object]] = {
     "ERR-UNKNOWN-STEP": {"sql": "from users wher age > 30"},
+    "ERR-FOREIGN-STEP": {"sql": "from users filter status = 'active'"},
     # sqlglot's own grammar: no site of ours saw it.
     "ERR-SYNTAX": {"sql": "from users select ("},
     "ERR-MISSING-EXPRESSION": {"sql": "from orders where"},

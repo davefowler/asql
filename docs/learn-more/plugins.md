@@ -1,3 +1,7 @@
+---
+description: "How to extend ASQL with a plugin: register your own functions, pipeline steps, operators, compiler passes, settings and diagnostics from Python."
+---
+
 # Extending ASQL
 
 ASQL's own features are registered through a small set of hooks, and the same
@@ -338,7 +342,8 @@ def a_number_follows(p):
     return p._next is not None and p._next.token_type == TokenType.NUMBER
 
 @mine.step("tail", shape="<n:number>", writes=("order", "limit"),
-           starts_with=a_number_follows)            # tail 5
+           starts_with=a_number_follows,            # tail 5
+           foreign=("last", "bottom"))              # `last 5`: write `tail`
 def tail(lowering, query, operands):
     return query.limit(operands.n, copy=False)
 ```
@@ -354,6 +359,19 @@ def tail(lowering, query, operands):
 
 Both checks get the parser standing on the keyword and must not consume
 anything.
+
+A step can name the words other languages write for it, as `tail` does
+above with `foreign=("last", "bottom")`. Such a word written where the step
+can stand is refused with the step named (`ERR-FOREIGN-STEP`: "Write `tail`
+in place of `last`."), and stays a name everywhere else, so no column or
+table is taken from anyone. `asql.Foreign("last", fix="...")` gives the fix
+in your own words for where the keyword in the word's place is not a query.
+
+A word has one meaning. One the standard library gives to a step of its own
+(`head` and `take`, to `limit`) becomes your step's when you name it, and a
+step of yours called `top` is a step, no longer another word for `limit`.
+Two plugins that claim one word, and a word that is the keyword of another
+step, are refused when the plugins are loaded.
 
 #### The parser `parse` receives
 

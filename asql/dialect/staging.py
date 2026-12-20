@@ -1163,6 +1163,11 @@ def select_all(table: exp.Expr) -> exp.Select:
     return exp.select("*").from_(table, copy=False)
 
 
+# On a grouped SELECT whose projection is a `select` step's: `group by k
+# select ...`, where a block would have put the keys in it.
+GROUP_SELECTED_BY_STEP = "asql_group_selected_by_step"
+
+
 class PipelineStage(Stage):
     """A stage as ASQL's writers walk it: the slots in the order the steps
     that filled them are read in a pipeline, where that is not the order of

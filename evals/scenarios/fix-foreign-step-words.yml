@@ -1,0 +1,29 @@
+id: fix-foreign-step-words
+tags: [diagnostic, fix-query, where, order-by, limit, other-languages]
+task: >
+  The query in given.asql does not compile: it is written with another
+  language's words for its steps. Fix it so that it returns the 2 paid orders
+  with the highest shipping cost, the highest first. Columns: order id,
+  shipping cost. The row order matters.
+compare:
+  ordered: true
+given: |
+  from orders
+    filter status = 'paid'
+    sort -shipping_cost
+    take 2
+    select id, shipping_cost
+expect_diagnostics: [ERR-FOREIGN-STEP]
+reference:
+  sql: |
+    SELECT id, shipping_cost
+    FROM orders
+    WHERE status = 'paid'
+    ORDER BY shipping_cost DESC
+    LIMIT 2
+solution: |
+  from orders
+    where status = 'paid'
+    order by -shipping_cost
+    limit 2
+    select id, shipping_cost

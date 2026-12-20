@@ -1,3 +1,7 @@
+---
+description: "How to group and aggregate in ASQL: group by keys ( aggregates ), the # count shorthand, filtering after aggregation and automatic column names."
+---
+
 # Aggregations & GROUP BY
 
 ASQL provides a clean syntax for grouping and aggregating data, with natural language options for common patterns.

@@ -1,0 +1,177 @@
+# A subscription business: accounts subscribe to plans, subscriptions are
+# invoiced, invoices are itemised and paid. All values are fixed.
+#
+# The shape is deliberate:
+#   - an invoice has two child tables (invoice_lines, payments), and a
+#     subscription has many invoices, so amount_due and seats repeat when a
+#     child is joined: the fan-out and chasm traps;
+#   - no invoice was issued in March 2025, no subscription started in
+#     December 2024 and no payment arrived in June 2025: gaps in every series;
+#   - one payment has no invoice (NULL invoice_id), one invoice is void;
+#   - account 7 has two subscriptions that started on the same day (a tie),
+#     account 5 left and came back, account 8 never subscribed, plan 4 was
+#     never sold;
+#   - referrals points at accounts twice (who referred, who was referred).
+name: billing
+tables:
+  accounts:
+    note: One row per customer account.
+    columns:
+      - {name: id, type: INTEGER, note: primary key}
+      - {name: name, type: VARCHAR}
+      - {name: country, type: VARCHAR, note: "US, DE or FR"}
+      - {name: segment, type: VARCHAR, note: "smb, mid or enterprise"}
+      - {name: created_on, type: DATE, note: the day the account signed up}
+    rows:
+      - [1, Northwind, US, enterprise, "2024-11-04"]
+      - [2, Bluefin, US, smb, "2025-01-09"]
+      - [3, Calyx, DE, mid, "2024-12-16"]
+      - [4, Dovetail, DE, smb, "2025-02-03"]
+      - [5, Ember, FR, smb, "2025-02-17"]
+      - [6, Fathom, US, mid, "2025-03-11"]
+      - [7, Gantry, FR, enterprise, "2025-03-28"]
+      - [8, Harbor, US, smb, "2025-04-02"]
+  plans:
+    note: One row per plan on the price list.
+    columns:
+      - {name: id, type: INTEGER, note: primary key}
+      - {name: name, type: VARCHAR}
+      - {name: monthly_price, type: DOUBLE}
+    rows:
+      - [1, Starter, 20.0]
+      - [2, Team, 50.0]
+      - [3, Scale, 200.0]
+      - [4, Legacy, 35.0]
+  subscriptions:
+    note: >-
+      One row per subscription of an account to a plan. An account can have
+      several, one after another or at the same time.
+    columns:
+      - {name: id, type: INTEGER, note: primary key}
+      - {name: account_id, type: INTEGER, note: accounts.id}
+      - {name: plan_id, type: INTEGER, note: plans.id}
+      - {name: seats, type: INTEGER, note: seats bought with the subscription}
+      - {name: started_on, type: DATE}
+      - {name: ended_on, type: DATE, note: null while the subscription is active}
+    rows:
+      - [1, 1, 3, 40, "2024-11-10", null]
+      - [2, 2, 1, 3, "2025-01-10", "2025-03-10"]
+      - [3, 2, 2, 5, "2025-03-10", null]
+      - [4, 3, 2, 8, "2025-01-25", "2025-04-20"]
+      - [5, 4, 1, 2, "2025-02-05", null]
+      - [6, 5, 1, 1, "2025-02-20", "2025-03-20"]
+      - [7, 5, 1, 1, "2025-05-02", null]
+      - [8, 6, 2, 6, "2025-03-15", null]
+      - [9, 7, 3, 25, "2025-04-01", null]
+      - [10, 7, 2, 10, "2025-04-01", null]
+  invoices:
+    note: One row per invoice of a subscription. amount_due is the invoice total.
+    columns:
+      - {name: id, type: INTEGER, note: primary key}
+      - {name: subscription_id, type: INTEGER, note: subscriptions.id}
+      - {name: issued_on, type: DATE}
+      - {name: amount_due, type: DOUBLE}
+      - {name: status, type: VARCHAR, note: "paid, open or void"}
+    rows:
+      - [101, 1, "2025-01-01", 800.0, paid]
+      - [102, 1, "2025-02-01", 800.0, paid]
+      - [103, 1, "2025-04-01", 900.0, paid]
+      - [104, 1, "2025-05-01", 900.0, open]
+      - [105, 2, "2025-01-10", 60.0, paid]
+      - [106, 2, "2025-02-10", 60.0, paid]
+      - [107, 3, "2025-04-10", 250.0, paid]
+      - [108, 3, "2025-05-10", 250.0, open]
+      - [109, 4, "2025-01-25", 400.0, paid]
+      - [110, 4, "2025-02-25", 400.0, void]
+      - [111, 5, "2025-02-05", 40.0, paid]
+      - [112, 5, "2025-04-05", 40.0, paid]
+      - [113, 6, "2025-02-20", 20.0, paid]
+      - [114, 8, "2025-04-15", 300.0, paid]
+      - [115, 8, "2025-05-15", 300.0, open]
+      - [116, 9, "2025-04-01", 5000.0, paid]
+      - [117, 10, "2025-04-01", 500.0, paid]
+      - [118, 9, "2025-05-01", 5000.0, open]
+  invoice_lines:
+    note: The lines that make up an invoice; an invoice has one to three.
+    columns:
+      - {name: id, type: INTEGER, note: primary key}
+      - {name: invoice_id, type: INTEGER, note: invoices.id}
+      - {name: kind, type: VARCHAR, note: "plan, seats, overage or discount"}
+      - {name: amount, type: DOUBLE, note: negative for a discount}
+    rows:
+      - [1, 101, plan, 800.0]
+      - [2, 102, plan, 800.0]
+      - [3, 103, plan, 800.0]
+      - [4, 103, seats, 100.0]
+      - [5, 104, plan, 800.0]
+      - [6, 104, seats, 100.0]
+      - [7, 105, plan, 60.0]
+      - [8, 106, plan, 60.0]
+      - [9, 107, plan, 250.0]
+      - [10, 107, overage, 30.0]
+      - [11, 107, discount, -30.0]
+      - [12, 108, plan, 250.0]
+      - [13, 109, plan, 400.0]
+      - [14, 110, plan, 400.0]
+      - [15, 111, plan, 40.0]
+      - [16, 112, plan, 40.0]
+      - [17, 113, plan, 20.0]
+      - [18, 114, plan, 300.0]
+      - [19, 115, plan, 300.0]
+      - [20, 116, plan, 4000.0]
+      - [21, 116, seats, 1000.0]
+      - [22, 117, plan, 500.0]
+      - [23, 118, plan, 4000.0]
+      - [24, 118, seats, 1000.0]
+  payments:
+    note: >-
+      One row per payment received. An invoice can be paid in several
+      payments; a payment not yet matched to an invoice has no invoice_id.
+    columns:
+      - {name: id, type: INTEGER, note: primary key}
+      - {name: invoice_id, type: INTEGER, note: "invoices.id, or null"}
+      - {name: paid_on, type: DATE}
+      - {name: amount, type: DOUBLE}
+      - {name: method, type: VARCHAR, note: "bank or card"}
+    rows:
+      - [1, 101, "2025-01-15", 800.0, bank]
+      - [2, 102, "2025-02-14", 400.0, bank]
+      - [3, 102, "2025-02-28", 400.0, bank]
+      - [4, 103, "2025-04-20", 900.0, bank]
+      - [5, 105, "2025-01-10", 60.0, card]
+      - [6, 106, "2025-02-10", 60.0, card]
+      - [7, 107, "2025-04-11", 100.0, card]
+      - [8, 107, "2025-04-25", 150.0, card]
+      - [9, 109, "2025-01-30", 400.0, bank]
+      - [10, 111, "2025-02-06", 40.0, card]
+      - [11, 112, "2025-04-07", 40.0, card]
+      - [12, 113, "2025-02-21", 20.0, card]
+      - [13, 114, "2025-04-16", 300.0, card]
+      - [14, 116, "2025-04-10", 2500.0, bank]
+      - [15, 116, "2025-04-28", 2500.0, bank]
+      - [16, 117, "2025-05-02", 500.0, bank]
+      - [17, null, "2025-03-12", 75.0, bank]
+      - [18, 108, "2025-05-20", 100.0, card]
+  referrals:
+    note: One row per referral, where one account (the referrer) brought in another.
+    columns:
+      - {name: id, type: INTEGER, note: primary key}
+      - {name: referrer_id, type: INTEGER, note: "accounts.id, the account that referred"}
+      - {name: referred_id, type: INTEGER, note: "accounts.id, the account that was brought in"}
+      - {name: referred_on, type: DATE}
+      - {name: bonus, type: DOUBLE, note: credit given to the referrer}
+    rows:
+      - [1, 1, 2, "2025-01-05", 50.0]
+      - [2, 1, 6, "2025-03-01", 50.0]
+      - [3, 3, 4, "2025-02-01", 25.0]
+      - [4, 2, 5, "2025-02-10", 25.0]
+      - [5, 3, 7, "2025-03-20", 100.0]
+      - [6, 6, 8, "2025-04-01", 25.0]
+relationships:
+  - {from: subscriptions.account_id, to: accounts.id}
+  - {from: subscriptions.plan_id, to: plans.id}
+  - {from: invoices.subscription_id, to: subscriptions.id}
+  - {from: invoice_lines.invoice_id, to: invoices.id}
+  - {from: payments.invoice_id, to: invoices.id}
+  - {from: referrals.referrer_id, to: accounts.id}
+  - {from: referrals.referred_id, to: accounts.id}

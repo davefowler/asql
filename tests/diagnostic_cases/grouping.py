@@ -1,10 +1,13 @@
-"""Grouping: `spine`, and `group by` on a pivot."""
+"""Grouping: `spine`, `group by` on a pivot, and keys a `select` leaves out."""
 
 from __future__ import annotations
 
 _PIVOT = "from orders pivot sum(amount) by status values ('a', 'b') "
 
 CASES: dict[str, dict[str, object]] = {
+    "WARN-GROUP-KEY-NOT-SELECTED": {
+        "sql": "from users group by country select count(*) as n",
+    },
     "ERR-SPINE-UNITS-DO-NOT-NEST": {
         "sql": "from orders spine by month(created_at), week(created_at) (# as n)",
     },

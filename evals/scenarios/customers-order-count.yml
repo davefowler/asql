@@ -1,4 +1,6 @@
 id: customers-order-count
+category: basics
+canary: asql-eval-canary-d6489be015c3
 tags: [join, left-join, guaranteed-groups]
 task: >
   Every customer with the number of orders they have placed, including the
@@ -13,3 +15,10 @@ solution: |
   from customers
     &? orders
     group by customers.name (# orders.id as orders)
+wrong:
+  mistake: an inner join drops the customer without orders
+  sql: |
+    SELECT c.name, COUNT(o.id) AS orders
+    FROM customers AS c
+    JOIN orders AS o ON o.customer_id = c.id
+    GROUP BY c.name

@@ -1,0 +1,46 @@
+id: origin-region-cost-claims-packages
+category: fanout
+holdout: true
+canary: asql-eval-canary-a2aa4f3f2ee6
+tags: [fanout, chasm-trap, role-playing-join, left-join]
+dataset: freight
+task: >
+  For each region that shipments leave from (the region of the origin warehouse):
+  the total freight cost of those shipments, the total amount claimed against them
+  (0 when there are no claims), and the number of packages in them. A shipment can
+  have several packages and several claims. Columns: origin region, freight cost,
+  claimed, packages.
+reference:
+  sql: |
+    SELECT w.region, SUM(s.freight_cost) AS freight_cost,
+           SUM(COALESCE(c.claimed, 0)) AS claimed, SUM(COALESCE(p.packages, 0)) AS packages
+    FROM shipments AS s
+    JOIN warehouses AS w ON w.id = s.origin_id
+    LEFT JOIN (
+      SELECT shipment_id, SUM(amount) AS claimed FROM claims GROUP BY shipment_id
+    ) AS c ON c.shipment_id = s.id
+    LEFT JOIN (
+      SELECT shipment_id, COUNT(*) AS packages FROM packages GROUP BY shipment_id
+    ) AS p ON p.shipment_id = s.id
+    GROUP BY w.region
+solution: |
+  from shipments
+    & warehouses on origin_id
+    &? claims
+    &? packages
+    group by warehouses.region (
+      sum(shipments.freight_cost) as freight_cost,
+      sum(claims.amount) ?? 0 as claimed,
+      # packages.id as packages
+    )
+wrong:
+  mistake: joins claims and packages to the shipment together, so costs, claims
+    and packages multiply each other
+  sql: |
+    SELECT w.region, SUM(s.freight_cost) AS freight_cost,
+           COALESCE(SUM(c.amount), 0) AS claimed, COUNT(p.id) AS packages
+    FROM shipments AS s
+    JOIN warehouses AS w ON w.id = s.origin_id
+    LEFT JOIN claims AS c ON c.shipment_id = s.id
+    LEFT JOIN packages AS p ON p.shipment_id = s.id
+    GROUP BY w.region

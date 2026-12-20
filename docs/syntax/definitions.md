@@ -1,3 +1,7 @@
+---
+description: "def names an expression or a pipeline step in an ASQL query file; it is expanded at compile time and works the same on every warehouse."
+---
+
 # Definitions (`def`)
 
 `def` gives a name to an expression you would otherwise repeat. It is ASQL's

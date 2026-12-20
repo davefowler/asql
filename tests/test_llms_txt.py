@@ -4,19 +4,13 @@ and a Markdown twin of every page (`scripts/mkdocs_agent_markdown.py`)."""
 from __future__ import annotations
 
 import re
-import subprocess
-import sys
-from pathlib import Path
 
 import pytest
-import yaml
 
 from asql import skills
+from tests.conftest import DOCS, SITE_URL, docs_nav
 
-ROOT = Path(__file__).resolve().parents[1]
-DOCS = ROOT / "docs"
 LLMS_TXT = DOCS / "llms.txt"
-SITE_URL = "https://analyticsql.com/"
 _LINK = re.compile(r"\[[^\]]+\]\((https?://[^)\s]+)\)")
 # Written by the build, so there is no source page to find.
 _GENERATED = {"llms-full.txt"}
@@ -24,24 +18,7 @@ _GENERATED = {"llms-full.txt"}
 _PLAY_FENCE = re.compile(r"^\s*```asql-play", re.MULTILINE)
 
 
-def _config() -> dict:
-    # The config has !!python/name tags for the Markdown extensions.
-    class Loader(yaml.SafeLoader):
-        pass
-
-    Loader.add_multi_constructor("tag:yaml.org,2002:python/", lambda *_: None)
-    return yaml.load((ROOT / "mkdocs.yml").read_text(), Loader=Loader)  # noqa: S506
-
-
-def _nav_pages(nav: list) -> list[str]:
-    pages: list[str] = []
-    for item in nav:
-        value = next(iter(item.values())) if isinstance(item, dict) else item
-        pages.extend(_nav_pages(value) if isinstance(value, list) else [value])
-    return pages
-
-
-NAV = _nav_pages(_config()["nav"])
+NAV = docs_nav()
 SITE_LINKS = [
     url for url in _LINK.findall(LLMS_TXT.read_text()) if url.startswith(SITE_URL)
 ]
@@ -80,20 +57,6 @@ def test_cheat_sheet_page_holds_only_the_marker():
     assert "<!-- asql:skill asql -->" in source
     assert "| `where` |" not in source, "the steps come from the skill, at build time"
     assert "reference/cheatsheet.md" in NAV
-
-
-@pytest.fixture(scope="module")
-def site(tmp_path_factory) -> Path:
-    pytest.importorskip("mkdocs")
-    out = tmp_path_factory.mktemp("site")
-    subprocess.run(
-        [sys.executable, "-m", "mkdocs", "build", "--quiet", "-d", str(out)],
-        cwd=ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return out
 
 
 class TestBuiltSite:

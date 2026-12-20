@@ -1,3 +1,7 @@
+---
+description: "ASQL date syntax: @ date literals, truncation with month(d), relative dates such as 7 days ago, and date arithmetic that compiles for every dialect."
+---
+
 # Dates & Time
 
 Dates are fundamental to analytics. ASQL provides a clean, intuitive, and portable date syntax that compiles to the right SQL for any dialect.

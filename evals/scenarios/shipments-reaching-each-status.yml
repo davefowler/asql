@@ -1,0 +1,24 @@
+id: shipments-reaching-each-status
+category: funnel
+holdout: true
+canary: asql-eval-canary-b4b7ebd121ec
+tags: [funnel, count-distinct, group-by]
+dataset: freight
+task: >
+  For each scan status: the number of shipments that have at least one scan with
+  that status. A shipment scanned twice with the same status counts once. Columns:
+  status, shipments.
+reference:
+  sql: |
+    SELECT status, COUNT(DISTINCT shipment_id) AS shipments
+    FROM scans
+    GROUP BY status
+solution: |
+  from scans
+    group by status (## shipment_id as shipments)
+wrong:
+  mistake: counts scans, so a shipment scanned twice in transit counts twice
+  sql: |
+    SELECT status, COUNT(*) AS shipments
+    FROM scans
+    GROUP BY status

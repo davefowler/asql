@@ -1,4 +1,11 @@
+---
+description: "The ASQL language specification: every feature the compiler implements, with examples the test suite compiles, and a list of what is planned."
+---
+
 # ASQL: Analytic SQL — Language Specification
+
+The reference for the ASQL language: every step, operator and function, with
+the SQL it compiles to.
 
 **Version:** 0.3.0
 
@@ -106,6 +113,14 @@ Each step reads the result of the one before it, one step to a line or after a p
 | `order by` | Sort rows | `ORDER BY` | `order by -users` (descending) |
 | `limit` | Limit rows | `LIMIT` | `limit 10` |
 | `stash as` | Define reusable CTE | `WITH ... AS` | `stash as active_users` |
+
+Each step has one word. Another language's word for one, written in its
+place, is refused with ASQL's (`ERR-FOREIGN-STEP`): `filter` (`where`);
+`derive`, `mutate`, `with_columns` (`extend`); `take`, `head`, `top`
+(`limit`); `sort`, `arrange` (`order by`); `aggregate`, `summarize`,
+`summarise` (`group by keys ( aggregates )`); `distinct` with columns
+(`select distinct`, or `deduplicate by`). None of them is reserved: a table
+or a column of that name is read as the name.
 
 The steps SQL has no clause for are in sections 5.7 (`per`), 6.4 (`spine
 by`) and 13 (`except`, `rename`, `replace`, `deduplicate`, `pivot`,

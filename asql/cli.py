@@ -12,7 +12,8 @@ given with `--plugin`, its `compile:` settings apply, and its `dialect` is
 the target when there is no `--to`.
 
 Warnings and errors go to stderr in their text form (`error[CODE]: ...` with
-`Fix:`, `At:` and `Docs:` lines when the diagnostic has a code). With `--json`
+`Fix:`, `At:` and `Docs:` lines when the diagnostic has a code); an error is
+followed by a `Guide:` line that names `asql skill`. With `--json`
 anywhere on the command line, `compile` and `check` print one JSON object on
 stdout instead and nothing on stderr, whatever happens: a mistyped option
 included.
@@ -57,6 +58,9 @@ QUERY_ERRORS = (ASQLError, sqlglot.errors.SqlglotError, SettingError)
 ISSUES_URL = "https://github.com/davefowler/asql/issues"
 EXIT_QUERY, EXIT_USAGE, EXIT_INTERNAL = 1, 2, 70
 _ANSI_CODES = re.compile(r"\x1b\[[0-9;]*m")
+# The last line of a query error in its text form, laid out as the `Fix:`
+# and `Docs:` lines above it are.
+SKILL_HINT = "  Guide: `asql skill` prints the language on one page"
 
 
 def main(argv: t.Sequence[str] | None = None) -> int:
@@ -332,6 +336,7 @@ def _failed(error: Exception, args: argparse.Namespace) -> int:
     diagnostic = getattr(error, "diagnostic", None)
     if not args.json:
         print(_plain(str(error)), file=sys.stderr)
+        print(SKILL_HINT, file=sys.stderr)
         return 1
     # The message alone: the code, fix and position are in `diagnostic`.
     report = _report(

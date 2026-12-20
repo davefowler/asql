@@ -1,0 +1,39 @@
+id: active-subscriptions-at-month-end
+category: spine
+holdout: true
+canary: asql-eval-canary-5d5e78d18c8b
+tags: [spine, dates, range-join, group-by]
+dataset: billing
+task: >
+  The number of subscriptions that were active on the last day of each month from
+  January 2025 to May 2025. A subscription is active on a day when it started on
+  or before that day and either has no end date or ends after that day. Columns:
+  last day of the month, active subscriptions.
+reference:
+  sql: |
+    SELECT e.month_end, COUNT(s.id) AS active
+    FROM (
+      SELECT CAST(m + INTERVAL 1 MONTH - INTERVAL 1 DAY AS DATE) AS month_end
+      FROM generate_series(DATE '2025-01-01', DATE '2025-05-01', INTERVAL 1 MONTH) AS g(m)
+    ) AS e
+    LEFT JOIN subscriptions AS s
+      ON s.started_on <= e.month_end AND (s.ended_on IS NULL OR s.ended_on > e.month_end)
+    GROUP BY e.month_end
+solution: |
+  from generate_series(@2025-01-01, @2025-05-01, interval 1 month) as g(month_start)
+    extend (month_start + interval 1 month - interval 1 day)::date as month_end
+    & subscriptions
+      on subscriptions.started_on <= month_end
+      and (subscriptions.ended_on is null or subscriptions.ended_on > month_end)
+    group by month_end (# as active)
+wrong:
+  mistake: counts only the subscriptions still active today, so one that ended later
+    is missing from the months it was active in
+  sql: |
+    SELECT e.month_end, COUNT(s.id) AS active
+    FROM (
+      SELECT CAST(m + INTERVAL 1 MONTH - INTERVAL 1 DAY AS DATE) AS month_end
+      FROM generate_series(DATE '2025-01-01', DATE '2025-05-01', INTERVAL 1 MONTH) AS g(m)
+    ) AS e
+    LEFT JOIN subscriptions AS s ON s.started_on <= e.month_end AND s.ended_on IS NULL
+    GROUP BY e.month_end

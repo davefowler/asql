@@ -588,6 +588,7 @@ plugin.step(
     shape="<columns:expressions>",
     slot="expressions",
     recognise=columns.extend,
+    foreign=("derive", "mutate", "with_columns"),
 )(extend)
 plugin.step(
     "EXPLODE",

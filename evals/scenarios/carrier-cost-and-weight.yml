@@ -1,0 +1,39 @@
+id: carrier-cost-and-weight
+category: fanout
+canary: asql-eval-canary-4a8bef2dc521
+tags: [fanout, join, left-join, group-by]
+dataset: freight
+task: >
+  For each carrier that has shipments: the number of shipments, their total freight
+  cost, and the total weight of the packages in them (0 when a carrier's shipments
+  hold no packages). Freight cost is charged once per shipment. Columns: carrier
+  name, shipments, freight cost, weight in kg.
+reference:
+  sql: |
+    SELECT c.name, COUNT(*) AS shipments, SUM(s.freight_cost) AS freight_cost,
+           COALESCE(SUM(p.weight_kg), 0) AS weight_kg
+    FROM shipments AS s
+    JOIN carriers AS c ON c.id = s.carrier_id
+    LEFT JOIN (
+      SELECT shipment_id, SUM(weight_kg) AS weight_kg FROM packages GROUP BY shipment_id
+    ) AS p ON p.shipment_id = s.id
+    GROUP BY c.name
+solution: |
+  from shipments
+    & carriers
+    &? packages
+    group by carriers.name (
+      ## shipments.id as shipments,
+      sum(shipments.freight_cost) as freight_cost,
+      sum(packages.weight_kg) ?? 0 as weight_kg
+    )
+wrong:
+  mistake: joins the packages before summing, so a shipment's freight cost counts
+    once per package, and the shipment without packages is lost
+  sql: |
+    SELECT c.name, COUNT(DISTINCT s.id) AS shipments, SUM(s.freight_cost) AS freight_cost,
+           SUM(p.weight_kg) AS weight_kg
+    FROM shipments AS s
+    JOIN carriers AS c ON c.id = s.carrier_id
+    JOIN packages AS p ON p.shipment_id = s.id
+    GROUP BY c.name

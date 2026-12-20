@@ -1,3 +1,7 @@
+---
+description: "Every ASQL operator in one table per kind: comparison, logical, arithmetic, null handling, casts, joins, ordering and the count shorthand."
+---
+
 # Operators Reference
 
 Complete reference of ASQL operators.

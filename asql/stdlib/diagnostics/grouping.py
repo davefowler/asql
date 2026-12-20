@@ -1,4 +1,5 @@
-"""Grouping: `spine`, `group by` on a pivot, and an aggregate shorthand with no group."""
+"""Grouping: `spine`, `group by` on a pivot, the keys a `select` leaves out,
+and an aggregate shorthand with no group."""
 
 from asql.stdlib.diagnostics import plugin
 
@@ -116,6 +117,37 @@ PIVOT_GROUP_WITH_AGGREGATES = plugin.diagnostic(
         "computes one value per region and status. A second set of aggregates "
         "on the same `group by` would have to be computed over the pivoted "
         "rows, which is a different query."
+    ),
+)
+
+GROUP_KEY_NOT_SELECTED = plugin.diagnostic(
+    "WARN-GROUP-KEY-NOT-SELECTED",
+    title="A `select` after `group by` leaves a grouping key out",
+    message=(
+        "the rows are grouped by {keys}, and the `select` that follows does "
+        "not return {keys}: no column says which group a row is"
+    ),
+    fix=(
+        "Add {keys} to the `select`, or write the aggregates in a block "
+        "after the keys in place of the `select`, which keeps every key: "
+        "`group by country (count(*) as n)`. Leave the query as it is if "
+        "the groups need no name."
+    ),
+    doc=(
+        "`group by country (count(*) as n)` returns `country` and `n`: the "
+        "keys of a `group by` with a block are columns already. Without a "
+        "block the `select` that follows is the whole projection, as in SQL, "
+        "so `from users group by country select count(*) as n` returns one "
+        "count for each country and nothing that says which country a count "
+        "is of. That is now and then what is wanted (the counts alone, to "
+        "average them in the next step), so the query compiles as written. "
+        "A key counts as returned when the `select` has it under any name, "
+        "reads it in an expression, or has `*`. The warning is for rows the "
+        "statement returns: its own, a branch of its union, and those a "
+        "stage, a `from (...)` or a join passes on. Nothing is said where a "
+        "later step folds the rows again (it groups or aggregates them, "
+        "pivots them or keeps the `distinct` ones), nor of a grouped query "
+        "inside `in (...)`, `exists (...)` or a scalar subquery."
     ),
 )
 

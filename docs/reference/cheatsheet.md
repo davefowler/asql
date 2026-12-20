@@ -1,3 +1,7 @@
+---
+description: "The ASQL language on one page, generated from the compiler: the pipeline steps, operators, the shorthand rule, def, the CLI and how to read an error."
+---
+
 # Cheat Sheet
 
 The language on one page. Everything below the line is generated from the

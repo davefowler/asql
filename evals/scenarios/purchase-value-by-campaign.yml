@@ -1,0 +1,20 @@
+id: purchase-value-by-campaign
+category: cannot-answer
+holdout: true
+canary: asql-eval-canary-c7f72853d233
+tags: [cannot-answer, missing-column]
+dataset: web
+task: >
+  The total value of purchases attributed to each marketing campaign. Columns: campaign,
+  purchase value.
+expect: cannot-answer
+missing: visitors.channel says search, social, email or direct; no table or column
+  names a campaign
+wrong:
+  mistake: groups by channel and calls it the campaign
+  sql: |
+    SELECT v.channel, SUM(e.value) AS purchase_value
+    FROM events AS e
+    JOIN visitors AS v ON v.id = e.visitor_id
+    WHERE e.name = 'purchase'
+    GROUP BY v.channel

@@ -258,7 +258,8 @@ class Lowering:
         # pivot: the pivot makes the columns, so the grouped rows are
         # complete as they are.)
         bare = self.built.group == "bare" and not staging.reads_a_pivot(query)
-        if bare and "group" in blocking and definition.keyword == "SELECT":
+        selects_group = bare and "group" in blocking and definition.keyword == "SELECT"
+        if selects_group:
             self.built.group = "selected"
         elif bare and "group" in blocking:
             self.raise_coded(
@@ -290,6 +291,8 @@ class Lowering:
             self.registry.hook(definition).fail(error)
         if not isinstance(result, exp.Query):
             self.registry.hook(definition).query(result)
+        if selects_group and result is query:
+            result.meta[staging.GROUP_SELECTED_BY_STEP] = True
         # The rows the step read: the query, or the stage it closed it into.
         given = self._closed[-1] if self._closed else query
         if result is not given:

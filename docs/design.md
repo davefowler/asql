@@ -1,3 +1,7 @@
+---
+description: "The principles that decide what goes into ASQL, in priority order, starting with being a language for analysis and transformation only."
+---
+
 # Design Principles
 
 ASQL is built on a set of core principles that guide every language decision. These principles sometimes conflict, and when they do, this ordering generally reflects our priorities.

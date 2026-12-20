@@ -1,4 +1,6 @@
 id: numeric-readings
+category: basics
+canary: asql-eval-canary-b0d214e8600f
 tags: [try-cast, cast, group-by]
 task: >
   For each sensor: the average of its readings that are numbers, and how
@@ -20,3 +22,9 @@ solution: |
       avg(try_cast(raw_value as double)) as average,
       count(try_cast(raw_value as double)) as numeric_readings
     )
+wrong:
+  mistake: counts every reading, not the numeric ones
+  sql: |
+    SELECT sensor, AVG(TRY_CAST(raw_value AS DOUBLE)), COUNT(*)
+    FROM readings
+    GROUP BY sensor

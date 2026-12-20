@@ -1,3 +1,7 @@
+---
+description: "ASQL for pandas users: how filtering, assign, groupby, merge, pivot and other DataFrame operations are written as a pipeline that runs in the warehouse."
+---
+
 # ASQL for pandas Users
 
 If you’re coming from pandas, ASQL should feel immediately familiar: you build a result by chaining small, readable steps.

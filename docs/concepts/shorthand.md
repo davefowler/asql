@@ -1,3 +1,7 @@
+---
+description: "The ASQL rule that makes sum(amount), sum amount and sum_amount the same call, where it applies, and when a name is read as a column instead."
+---
+
 # Function Shorthand
 
 ASQL provides flexible syntax for function calls where **underscores and spaces are interchangeable**. This makes queries more natural to write and read.

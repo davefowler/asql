@@ -49,8 +49,13 @@ class Dataset:
     tables: tuple[TableSpec, ...]
     relationships: tuple[tuple[str, str], ...]
 
-    def connect(self, memory: str = "1GB") -> duckdb.DuckDBPyConnection:
+    def connect(
+        self, memory: str = "1GB", rows: bool = True
+    ) -> duckdb.DuckDBPyConnection:
         """A new in-memory DuckDB database holding the tables and rows.
+
+        With `rows=False` the tables are there and empty: what a query can be
+        checked against without showing it any data.
 
         Queries run on it are an agent's, inside this process: once seeded,
         the database cannot read or write files, attach anything, spill to
@@ -66,7 +71,7 @@ class Dataset:
         for table in self.tables:
             columns = ", ".join(f'"{c.name}" {c.type}' for c in table.columns)
             connection.execute(f'CREATE TABLE "{table.name}" ({columns})')
-            for row in table.rows:
+            for row in table.rows if rows else ():
                 values = ", ".join(
                     _literal(value, column.type)
                     for value, column in zip(row, table.columns, strict=True)

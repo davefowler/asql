@@ -1,0 +1,37 @@
+id: referred-account-first-subscription
+category: multi-hop
+canary: asql-eval-canary-5bebd71925d3
+tags: [multi-hop, role-playing-join, table-alias, group-by]
+dataset: billing
+task: >
+  For each referral whose referred account has subscribed: the name of the account
+  that made the referral, the name of the account that was referred, and the date
+  the referred account's first subscription started. Columns: referrer name, referred
+  name, first subscription start.
+reference:
+  sql: |
+    SELECT referrer.name, referred.name, MIN(s.started_on) AS first_start
+    FROM referrals AS r
+    JOIN accounts AS referrer ON referrer.id = r.referrer_id
+    JOIN accounts AS referred ON referred.id = r.referred_id
+    JOIN subscriptions AS s ON s.account_id = r.referred_id
+    GROUP BY r.id, referrer.name, referred.name
+solution: |
+  from referrals
+    & accounts as referrer on referrals.referrer_id = referrer.id
+    & accounts as referred on referrals.referred_id = referred.id
+    & subscriptions on subscriptions.account_id = referred.id
+    group by referrals.id, referrer.name as referrer_name, referred.name as referred_name (
+      min(subscriptions.started_on) as first_start
+    )
+    select referrer_name, referred_name, first_start
+wrong:
+  mistake: reaches the subscriptions through the referrer, so the date is the referring
+    account's
+  sql: |
+    SELECT referrer.name, referred.name, MIN(s.started_on) AS first_start
+    FROM referrals AS r
+    JOIN accounts AS referrer ON referrer.id = r.referrer_id
+    JOIN accounts AS referred ON referred.id = r.referred_id
+    JOIN subscriptions AS s ON s.account_id = r.referrer_id
+    GROUP BY r.id, referrer.name, referred.name

@@ -1,4 +1,6 @@
 id: fanout-shipping-and-units
+category: fanout
+canary: asql-eval-canary-b9a66599ea6a
 tags: [fanout, join, group-by]
 task: >
   For each customer, over their paid orders: the total shipping cost and
@@ -22,3 +24,11 @@ solution: |
       sum(orders.shipping_cost) as shipping,
       sum(order_items.quantity) as units
     )
+wrong:
+  mistake: joins the lines before summing, so shipping is counted once per line
+  sql: |
+    SELECT o.customer_id, SUM(o.shipping_cost) AS shipping, SUM(i.quantity) AS units
+    FROM orders AS o
+    JOIN order_items AS i ON i.order_id = o.id
+    WHERE o.status = 'paid'
+    GROUP BY o.customer_id

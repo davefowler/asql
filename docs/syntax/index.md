@@ -1,3 +1,7 @@
+---
+description: "An index of the ASQL syntax pages: the pipeline, expressions, aggregations, joins, dates, window functions, CTEs, definitions and reshaping."
+---
+
 # Syntax Guide
 
 This section provides detailed documentation on ASQL syntax. Each page covers a specific aspect of the language.
