@@ -1,3 +1,7 @@
+---
+description: "The column names ASQL gives to function calls that have no alias, such as sum_amount for sum(amount), and how to configure or override them."
+---
+
 # Auto-Aliasing Reference
 
 ASQL automatically generates meaningful column names when functions are used without explicit `AS` aliases. This solves SQL's problem of unusable default names like `count`, `f0_`, or `COUNT(DISTINCT user_id)`.
@@ -31,9 +35,10 @@ No explicit aliases needed—ASQL generates clean, predictable names automatical
 | `max(col)` | `max_{col}` | `max(amount)` → `max_amount` |
 | `count(*)` or `#` | `num` | `count(*)` → `num` |
 | `count(col)` | `num_{col}` | `count(email)` → `num_email` |
-| `count(distinct col)` | `num_distinct_{col}` | `count(distinct user_id)` → `num_distinct_user_id` |
-| `first(col order by ...)` | `first_{col}` | `first(order_id order by -date)` → `first_order_id` |
-| `last(col order by ...)` | `last_{col}` | `last(order_id order by date)` → `last_order_id` |
+| `count(distinct col)` | `num_{col}` | `count(distinct user_id)` → `num_user_id` |
+
+`first(col order by ...)` and `last(col order by ...)` are named for the
+function they compile to (`arg_max_order_id`): give them a name with `as`.
 
 ### Date Functions
 
@@ -54,16 +59,15 @@ No explicit aliases needed—ASQL generates clean, predictable names automatical
 
 | Function | Auto Alias | Example |
 |----------|-----------|---------|
-| `prior(col)` | `prior_{col}` | `prior(revenue)` → `prior_revenue` |
-| `next(col)` | `next_{col}` | `next(revenue)` → `next_revenue` |
-| `running_sum(col)` | `running_sum_{col}` | `running_sum(amount)` → `running_sum_amount` |
-| `running_avg(col)` | `running_avg_{col}` | `running_avg(amount)` → `running_avg_amount` |
-| `running_count(*)` | `running_num` | `running_count(*)` → `running_num` |
-| `rolling_avg(col, n)` | `rolling_avg_{col}` | `rolling_avg(revenue, 7)` → `rolling_avg_revenue` |
-| `rolling_sum(col, n)` | `rolling_sum_{col}` | `rolling_sum(amount, 30)` → `rolling_sum_amount` |
-| `row_number()` | `row_num` | `row_number()` → `row_num` |
-| `rank()` | `rank` | `rank()` → `rank` |
-| `dense_rank()` | `dense_rank` | `dense_rank()` → `dense_rank` |
+| `prior(col)` | `lag_{col}` | `prior(revenue)` → `lag_revenue` |
+| `next(col)` | `lead_{col}` | `next(revenue)` → `lead_revenue` |
+| `per ... number by` | `row_num` | `per customer_id number by -order_date` adds `row_num` |
+| `per ... rank by` | `rank` | `per department_id rank by -salary` adds `rank` |
+| `per ... dense rank by` | `dense_rank` | `per department_id dense rank by -salary` adds `dense_rank` |
+
+The running and rolling functions (`running_sum`, `running_avg`,
+`running_count`, `rolling_avg`, `rolling_sum`) and a window written in SQL
+(`row_number() over (...)`) get no name: give them one with `as`.
 
 ### String Functions
 
@@ -73,26 +77,31 @@ No explicit aliases needed—ASQL generates clean, predictable names automatical
 | `lower(col)` | `lower_{col}` | `lower(email)` → `lower_email` |
 | `length(col)` | `length_{col}` | `length(name)` → `length_name` |
 | `trim(col)` | `trim_{col}` | `trim(input)` → `trim_input` |
-| `concat(col1, col2)` | `concat_{col1}_{col2}` | `concat(first, last)` → `concat_first_last` |
+| `concat(col1, col2)` | `concat_{col1}` | `concat(first, last)` → `concat_first` |
 
 ### Type Functions
 
 | Function | Auto Alias | Example |
 |----------|-----------|---------|
-| `col::type` | `{col}_{type}` | `amount::INTEGER` → `amount_integer` |
-| `coalesce(a, b)` | `coalesce_{a}_{b}` | `primary ?? fallback` → `coalesce_primary_fallback` |
+| `col::type` | `cast_{col}` | `amount::INTEGER` → `cast_amount` |
+| `a ?? b` | `coalesce_{b}` | `primary ?? fallback` → `coalesce_fallback` |
 
 ---
 
 ## Pattern Rules
 
 1. **Single-arg functions**: `func(col)` → `func_col`
-2. **Multi-arg functions**: `func(col1, col2)` → `func_col1_col2`
-3. **Parameterized functions**: `func(col, n)` → `func_col`
-4. **Special cases**:
-   - `count(*)` / `#` → `num` (not `count` — analytics-friendly)
-   - `row_number()` → `row_num`
-   - `running_count(*)` → `running_num`
+2. **Functions of several arguments**: the name has one column of them:
+   `round(amount, 2)` → `round_amount`, `concat(first, last)` → `concat_first`
+3. **Special case**: `count(*)` / `#` → `num` (not `count` — analytics-friendly)
+4. **No name**: an expression that is not a function call (`amount + 1`) and
+   the window functions listed above. Name with `as` whatever a later step
+   reads.
+5. **Same name twice**: when two columns of one `select` would get the same
+   name, the argument's table joins it: `sum(orders.amount), sum(refunds.amount)`
+   → `sum_orders_amount`, `sum_refunds_amount` (and `# users, # orders` over a
+   join → `num_users_id`, `num_orders_id`). A column that is alone keeps the
+   short name.
 
 ---
 
@@ -125,7 +134,7 @@ compile:
 Override settings per-query:
 
 ```asql
-SET sum_alias_prefix = 'total';
+SET alias_prefixes.sum = 'total';
 SET alias_template = '{prefix}_{col}';
 
 from orders
@@ -168,8 +177,8 @@ compile:
 ## Precedence Rules
 
 1. **Explicit alias** — `sum(amount) as total` uses `total`
-2. **Function-specific template** — `count_alias_template: "{prefix}"`
-3. **Function-specific prefix** — `count_alias_prefix: "num"`
+2. **Function-specific template** — `alias_templates: {count: "{prefix}"}`
+3. **Function-specific prefix** — `alias_prefixes: {count: "num"}`
 4. **Default template** — `alias_template: "{prefix}_{col}"`
 5. **Fallback** — Uses function name as prefix
 
@@ -191,7 +200,7 @@ SQL dialects generate unusable column names without explicit aliases:
 - Meaningless (`f0_`)
 - Hard to reference in code
 
-**ASQL's solution:** Generate clean, predictable names like `num`, `num_distinct_id`, `sum_amount` that work everywhere without quotes.
+**ASQL's solution:** Generate clean, predictable names like `num`, `num_id`, `sum_amount` that work everywhere without quotes.
 
 ---
 

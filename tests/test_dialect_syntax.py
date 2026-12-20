@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+import asql
+from asql.errors import ASQLSyntaxError
 from asql.testing.syntax_validator import (
     DIALECT_LIMITATIONS,
     SUPPORTED_DIALECTS,
@@ -133,7 +135,8 @@ EXPRESSION_QUERIES: list[str] = [
 # QUALIFY Queries - Window function filtering (dialect-specific)
 # =============================================================================
 QUALIFY_QUERIES: list[str] = [
-    "from orders qualify row_number() over (partition by customer_id order by order_date desc) = 1",
+    "from orders select id, customer_id, order_date "
+    "qualify row_number() over (partition by customer_id order by order_date desc) = 1",
 ]
 
 
@@ -245,70 +248,35 @@ class TestQualifySyntax:
         )
 
 
+EXAMPLE_FILES = sorted(
+    (Path(__file__).parent.parent / "examples" / "pairs").glob("*.asql")
+)
+
+# Examples that no longer compile, with why.
+STALE_EXAMPLES = {
+    "11_ranking_top_n.asql": "the example ends with `take 50`; the step is `limit 50`",
+}
+
+
 class TestExampleFiles:
-    """Test that ASQL example files generate valid SQL for all dialects.
+    """Every query in `examples/pairs/` compiles to valid SQL for every
+    supported dialect."""
 
-    Note: Example files may use advanced features that don't work for all dialects.
-    This test is more lenient and tracks coverage rather than strict pass/fail.
-    """
-
-    @pytest.fixture
-    def example_asql_files(self) -> list[Path]:
-        """Get all .asql example files."""
-        examples_dir = Path(__file__).parent.parent / "examples" / "pairs"
-        if not examples_dir.exists():
-            return []
-        return list(examples_dir.glob("*.asql"))
+    def test_the_examples_are_found(self) -> None:
+        assert len(EXAMPLE_FILES) == 20
 
     @pytest.mark.parametrize("dialect", SUPPORTED_DIALECTS)
-    def test_example_files_valid(
-        self, dialect: str, example_asql_files: list[Path]
+    @pytest.mark.parametrize("example", EXAMPLE_FILES, ids=lambda path: path.name)
+    def test_an_example_compiles_to_valid_sql(
+        self, example: Path, dialect: str
     ) -> None:
-        """Example ASQL files should generate valid SQL for most dialects.
-
-        This test is informational - it tracks how many example files work
-        for each dialect but doesn't fail unless a significant majority fail.
-        Example files often use advanced features that may not work across
-        all dialects.
-        """
-        if not example_asql_files:
-            pytest.skip("No example files found")
-
-        errors: list[str] = []
-        successes: list[str] = []
-
-        for asql_file in example_asql_files:
-            try:
-                asql_content = asql_file.read_text()
-                sql = transpile(asql_content, dialect=dialect)
-                is_valid, error = validate_syntax(sql, dialect)
-                if not is_valid:
-                    errors.append(
-                        f"{asql_file.name}: Syntax validation error - {error}"
-                    )
-                else:
-                    successes.append(asql_file.name)
-            except Exception as e:  # noqa: BLE001
-                # Some examples may use features not supported by all dialects
-                # or may have syntax that the preparser doesn't handle yet
-                error_str = str(e)
-                if len(error_str) > 200:
-                    error_str = error_str[:200] + "..."
-                errors.append(f"{asql_file.name}: Compilation error - {error_str}")
-
-        # Allow failures for dialect-specific features
-        # Only fail if more than 75% fail - example files are aspirational
-        total_files = len(example_asql_files)
-        if total_files > 0:
-            success_rate = len(successes) / total_files
-            # We expect at least 25% of example files to work (very lenient)
-            # because example files use advanced features
-            if success_rate < 0.25:
-                pytest.fail(
-                    f"Only {len(successes)}/{total_files} ({success_rate:.0%}) "
-                    f"example files compiled for {dialect}.\n"
-                    f"First errors:\n" + "\n".join(errors[:3])
-                )
+        if example.name in STALE_EXAMPLES:
+            with pytest.raises(ASQLSyntaxError, match="take 50"):
+                asql.transpile(example.read_text(), write=dialect)
+            return
+        for sql in asql.transpile(example.read_text(), write=dialect):
+            is_valid, error = validate_syntax(sql, dialect)
+            assert is_valid, f"{example.name} for {dialect}: {error}\n{sql}"
 
 
 class TestDialectLimitations:

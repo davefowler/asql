@@ -1,5 +1,7 @@
 site_name: Analytic SQL
-site_description: A modern, pipeline-based query language designed for analytics
+# The one sentence that says what ASQL is; README.md, pyproject.toml,
+# docs/llms.txt and docs/index.md say the same (tests/test_docs_site.py).
+site_description: ASQL is a language for analysts, readable top to bottom, for analytics and transformation queries, that compiles to plain SQL.
 site_author: Analytic SQL Contributors
 site_url: https://analyticsql.com
 
@@ -36,6 +38,9 @@ copyright: Copyright &copy; 2025 Analytic SQL Contributors
 # Theme
 theme:
   name: material
+  # overrides/main.html adds to each page's <head>: its Markdown twin, Open
+  # Graph and Twitter tags, and JSON-LD.
+  custom_dir: overrides
   palette:
     scheme: default
     primary: custom
@@ -67,6 +72,7 @@ extra_javascript:
   - https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/sql.min.js
   - https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/python.min.js
   - https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/bash.min.js
+  - static/asql-vocabulary.js
   - static/asql-lang.js
   - static/docs.js
 
@@ -100,13 +106,31 @@ markdown_extensions:
       permalink: true
       toc_depth: 2  # Only show H1 and H2 headings in TOC
 
+# What `mkdocs build --strict` (the `just docs-build` recipe) fails on: a page
+# left out of the nav, and a link to a page or a heading that does not exist.
+validation:
+  nav:
+    omitted_files: warn
+    not_found: warn
+  links:
+    not_found: warn
+    anchors: warn
+    unrecognized_links: warn
+
+# Publishes the pages as Markdown for AI agents: a .md twin beside every page
+# and llms-full.txt (docs/llms.txt is the hand-written index).
+hooks:
+  - scripts/mkdocs_agent_markdown.py
+
 # Plugins
 plugins:
   - search
   - macros:
       module_name: docs/macros
       render_by_default: false  # Don't process {{ }} as Jinja2 - only use hooks
-      show_split_pane: false  # Set to true to enable compiled SQL pane (default: false, saves build time)
+      # ASQL_SHOW_SPLIT_PANE=true in the environment adds the compiled SQL pane
+      # to every asql-play block (off by default: it compiles each block for
+      # every dialect at build time).
   # - minify:
   #     minify_html: true
 
@@ -131,6 +155,7 @@ nav:
     - Dates & Time: syntax/dates.md
     - Window Functions: syntax/window-functions.md
     - CTEs & Variables: syntax/ctes.md
+    - Definitions (def): syntax/definitions.md
     - Cohorts: syntax/cohorts.md
     - Sampling: syntax/sampling.md
     - Pivot, Unpivot & Explode: syntax/pivot-unpivot.md
@@ -144,9 +169,13 @@ nav:
     - Metrics and Relationships: concepts/semantic-layer.md
   - Reference:
     - Reference: reference/index.md
+    - Cheat Sheet: reference/cheatsheet.md
     - Functions: reference/functions.md
+    - Auto-Aliasing: reference/auto-aliasing.md
     - Operators: reference/operators.md
     - Keywords: reference/keywords.md
+    - Errors: reference/errors.md
+    - Warnings: reference/warnings.md
     - Dialect Limitations: dialect-limitations.md
     - Full Specification: spec.md
   - Coming From:
@@ -163,4 +192,5 @@ nav:
     - Design Principles: design.md
     - Syntax Decisions: learn-more/syntax-decisions.md
     - Integrating ASQL: integrating.md
+    - Extending ASQL: learn-more/plugins.md
     - Architecture: architecture.md

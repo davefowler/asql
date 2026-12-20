@@ -1,0 +1,56 @@
+{#-
+  What each page's <head> gets beyond the theme's own description and
+  canonical link: where the page's Markdown is (the twin that
+  scripts/mkdocs_agent_markdown.py writes beside it), Open Graph and Twitter
+  tags for a link preview, and JSON-LD that says what the page is.
+  tests/test_docs_site.py reads all three from the built site.
+-#}
+{% extends "base.html" %}
+
+{% block extrahead %}
+  {{ super() }}
+  {% if page %}
+    {% set description = page.meta.description or config.site_description %}
+    {#- Not page.is_homepage: the page sits in a nav section, so MkDocs does
+        not count it as top level. -#}
+    {% set home = page.file.src_uri == "index.md" %}
+    {% set title = "ASQL: Analytic SQL" if home else page.title ~ " - " ~ config.site_name %}
+    {% set site_url = config.site_url | trim("/") %}
+    <link rel="alternate" type="text/markdown" href="{{ site_url }}/{{ page.file.src_uri }}">
+    <meta property="og:type" content="{{ 'website' if home else 'article' }}">
+    <meta property="og:site_name" content="{{ config.site_name }}">
+    <meta property="og:title" content="{{ title | e }}">
+    <meta property="og:description" content="{{ description | e }}">
+    <meta property="og:url" content="{{ page.canonical_url | e }}">
+    <meta name="twitter:card" content="summary">
+    <meta name="twitter:title" content="{{ title | e }}">
+    <meta name="twitter:description" content="{{ description | e }}">
+    {% if home %}
+      {% set data = {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "ASQL",
+        "alternateName": "Analytic SQL",
+        "description": description,
+        "url": page.canonical_url,
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Any",
+        "license": "https://spdx.org/licenses/Apache-2.0",
+        "sameAs": config.repo_url,
+        "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+      } %}
+    {% else %}
+      {% set data = {
+        "@context": "https://schema.org",
+        "@type": "TechArticle",
+        "headline": page.title,
+        "description": description,
+        "url": page.canonical_url,
+        "inLanguage": "en",
+        "isPartOf": {"@type": "WebSite", "name": config.site_name, "url": site_url ~ "/"},
+        "about": {"@type": "SoftwareApplication", "name": "ASQL", "url": site_url ~ "/index.html"},
+      } %}
+    {% endif %}
+    <script type="application/ld+json">{{ data | tojson }}</script>
+  {% endif %}
+{% endblock %}

@@ -1,0 +1,45 @@
+id: channel-conversion
+category: funnel
+holdout: true
+canary: asql-eval-canary-ca8ab9b69955
+tags: [funnel, left-join, count-distinct, guaranteed-groups]
+dataset: web
+task: >
+  For each channel: the number of visitors, how many of them have signed up (at
+  least one signup event), how many have purchased (at least one purchase event),
+  and the total value of their purchases (0 when there are none). A visitor counts
+  once however many events they have. Columns: channel, visitors, signed up, purchased,
+  purchase value.
+reference:
+  sql: |
+    SELECT v.channel, COUNT(*) AS visitors,
+           COUNT(*) FILTER (WHERE EXISTS (
+             SELECT 1 FROM events AS e WHERE e.visitor_id = v.id AND e.name = 'signup'
+           )) AS signed_up,
+           COUNT(*) FILTER (WHERE EXISTS (
+             SELECT 1 FROM events AS e WHERE e.visitor_id = v.id AND e.name = 'purchase'
+           )) AS purchased,
+           COALESCE(SUM((SELECT SUM(e.value) FROM events AS e WHERE e.visitor_id = v.id)), 0)
+             AS purchase_value
+    FROM visitors AS v
+    GROUP BY v.channel
+solution: |
+  from visitors
+    &? events
+    group by visitors.channel (
+      ## visitors.id as visitors,
+      uniq(events.name = 'signup' ? visitors.id : null) as signed_up,
+      uniq(events.name = 'purchase' ? visitors.id : null) as purchased,
+      sum(events.value) ?? 0 as purchase_value
+    )
+wrong:
+  mistake: counts events, so a visitor with two signup events or two purchases counts
+    twice
+  sql: |
+    SELECT v.channel, COUNT(DISTINCT v.id) AS visitors,
+           COUNT(*) FILTER (WHERE e.name = 'signup') AS signed_up,
+           COUNT(*) FILTER (WHERE e.name = 'purchase') AS purchased,
+           COALESCE(SUM(e.value), 0) AS purchase_value
+    FROM visitors AS v
+    LEFT JOIN events AS e ON e.visitor_id = v.id
+    GROUP BY v.channel

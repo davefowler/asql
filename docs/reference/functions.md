@@ -1,6 +1,20 @@
+---
+description: "Every function ASQL adds to those of the target dialect, generated from the compiler, with other spellings and an explanation of each family."
+---
+
 # Functions Reference
 
 Complete reference of ASQL built-in functions.
+
+## Every Function
+
+The functions ASQL adds to those of the target dialect, which all work as
+well. This table is generated from the compiler's registry, so it is the list
+the installed version has; the sections after it explain each family. "Also
+written" gives other names for a function and its paren-free forms, where `x`
+is the argument (see [Function Shorthand](../concepts/shorthand.md)).
+
+<!-- asql:functions -->
 
 ## Aggregate Functions
 
@@ -22,7 +36,7 @@ Sum numeric values.
 
 ```asql
 sum(amount)                 -- Sum of amount
-sum_amount                  -- Shorthand (same as above)
+sum_amount                  -- Shorthand, in a group by (same as above)
 total(amount)               -- Alias for sum
 total amount                -- Natural language style
 ```
@@ -34,7 +48,7 @@ Calculate average.
 ```asql
 avg(price)                  -- Average price
 average(price)              -- Alias
-avg_price                   -- Shorthand
+avg_price                   -- Shorthand, in a group by
 average of price            -- Natural language
 ```
 
@@ -45,7 +59,7 @@ Find minimum value.
 ```asql
 min(date)                   -- Earliest date
 minimum(amount)             -- Smallest amount
-min_created_at              -- Shorthand
+min_created_at              -- Shorthand, in a group by
 ```
 
 ### max / maximum
@@ -55,7 +69,7 @@ Find maximum value.
 ```asql
 max(amount)                 -- Largest amount
 maximum(amount)             -- Alias
-max_created_at              -- Shorthand
+max_created_at              -- Shorthand, in a group by
 ```
 
 ---
@@ -113,7 +127,7 @@ Extract specific parts from dates (returns integers).
 ### day of week
 
 ```asql
-day of week created_at      -- 1-7 (Monday = 1)
+day of week created_at      -- 0-6 (0 = Sunday, 6 = Saturday)
 day_of_week(created_at)     -- Function style
 ```
 
@@ -162,28 +176,28 @@ Calculate time between dates.
 
 ```asql
 days(end_date - start_date)     -- Integer days between
-days_between(start, end)        -- Alternative syntax
+days_between(end, start)        -- Alternative syntax
 ```
 
 ### weeks
 
 ```asql
 weeks(end_date - start_date)    -- Integer weeks between
-weeks_between(start, end)
+weeks_between(end, start)
 ```
 
 ### months
 
 ```asql
 months(end_date - start_date)   -- Integer months between
-months_between(start, end)
+months_between(end, start)
 ```
 
 ### years
 
 ```asql
 years(end_date - start_date)    -- Integer years between
-years_between(start, end)
+years_between(end, start)
 ```
 
 ### hours
@@ -197,6 +211,8 @@ hours(end_date - start_date)    -- Integer hours between
 ## Time Since/Until Functions
 
 Calculate time elapsed since a date, or time remaining until a future date.
+
+They count the whole units elapsed, truncated toward zero, on DuckDB, PostgreSQL, Redshift, Snowflake, BigQuery, MySQL and SQLite: January 31 to February 1 is 0 months, 36 hours is 1 day. See [Dates](../syntax/dates.md) for the rule. `datediff(end, start, unit)` is the same count between two values.
 
 ### days_since / days_until
 
@@ -510,7 +526,7 @@ Explicit type conversion.
 value::INTEGER              -- Cast to integer
 value::DATE                 -- Cast to date
 value::TIMESTAMP            -- Cast to timestamp
-value::INTEGER?             -- Safe cast (NULL on failure)
+try_cast(value as INTEGER)  -- Safe cast (NULL on failure)
 ```
 
 ---
@@ -625,6 +641,24 @@ from forecasts
 ```
 
 Compiles to: `FIRST_VALUE(col) IGNORE NULLS OVER (ROWS CURRENT ROW TO UNBOUNDED FOLLOWING)`
+
+PostgreSQL, MySQL and SQLite have no `IGNORE NULLS`; `fill_forward` and `fill_backward` are refused there (`ERR-TARGET-NO-FILL`). The same result takes two steps on those targets. A running count of the value, over the fill's own window, goes up by one at each value that is not NULL, so it numbers the runs of rows that take one value; each run's value is its maximum, over the fill's partition and that count.
+
+`fill_forward(price) over (order by date)`:
+
+```asql
+from daily_prices
+  extend count(price) over (order by date) as run
+  select date, max(price) over (partition by run) as price
+```
+
+To fill backward, count over the ordering reversed: `desc` for each key, and `nulls first` where the fill has `nulls last` (and the other way round). To fill within groups, partition both windows alike. `fill_backward(price) over (partition by symbol order by date nulls last)`:
+
+```asql
+from daily_prices
+  extend count(price) over (partition by symbol order by date desc nulls first) as run
+  select symbol, date, max(price) over (partition by symbol, run) as price
+```
 
 ---
 

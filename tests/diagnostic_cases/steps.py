@@ -1,0 +1,96 @@
+"""Pipeline steps: `recurse`, the `# name` count, and a step that cannot be
+written back."""
+
+from __future__ import annotations
+
+import typing as t
+
+from sqlglot import exp
+
+from asql import ASQL, Operands, Plugin
+from asql.schema import Column, Relationship, Schema, Table
+
+
+def _a_print_hook_that_writes_nothing() -> Plugin:
+    """`positive` filters, and its `print` returns no text."""
+    plugin = Plugin("positive")
+
+    @plugin.step(
+        "positive",
+        writes=("where",),
+        parse=lambda p: Operands(least=exp.Literal.number(0)),
+        print=lambda operands, w: "",
+    )
+    def positive(lowering: t.Any, query: exp.Query, operands: t.Any) -> exp.Query:
+        return query.where(exp.column("amount") > operands.least, copy=False)
+
+    return plugin
+
+
+def _tables(tables: dict[str, tuple[str, ...]]) -> Schema:
+    schema = Schema()
+    for name, columns in tables.items():
+        schema.add_table(Table(name=name, columns={c: Column(name=c) for c in columns}))
+    return schema
+
+
+def _two_user_keys() -> Schema:
+    """orders references users twice: as buyer and as seller."""
+    schema = _tables(
+        {"orders": ("id", "buyer_id", "seller_id"), "users": ("id", "name")}
+    )
+    for column in ("buyer_id", "seller_id"):
+        schema.add_relationship(
+            Relationship(
+                from_table="orders",
+                from_column=column,
+                to_table="users",
+                to_column="id",
+                source="explicit",
+            )
+        )
+    return schema
+
+
+CASES: dict[str, dict[str, object]] = {
+    "ERR-STEP-PRINT-HOOK": {
+        "sql": "from orders positive",
+        "read": ASQL.with_plugins([_a_print_hook_that_writes_nothing()]),
+        "write": "asql",
+    },
+    "ERR-ORDER-BEFORE-SELECT-NAMES-OUTPUT": {
+        "sql": "from orders order by -total select id, amount * 2 as total",
+        "schema": _tables({"orders": ("id", "amount")}),
+    },
+    "ERR-ORDER-KEY-NEEDS-TABLE": {
+        "sql": (
+            "from orders & users on orders.buyer_id = users.id "
+            "order by name select orders.id, orders.id * 2 as name"
+        ),
+    },
+    "WARN-ORDER-READS-INPUT-COLUMN": {
+        "sql": "from orders order by created_at select id, amount as created_at",
+    },
+    "ERR-RECURSE-AFTER-STEP": {
+        "sql": "from employees order by name recurse(manager_id)",
+    },
+    "ERR-RECURSE-NEEDS-TABLE": {
+        "sql": "from (from employees) as e where id = 1 recurse(manager_id)",
+    },
+    "ERR-RECURSE-OVER-RECURSE": {
+        "sql": "from employees recurse(manager_id) stash as e recurse(manager_id)",
+    },
+    "ERR-COUNT-ENTITY-UNKNOWN": {
+        "sql": "from orders group by id (# typo)",
+        "schema": _tables({"orders": ("id", "user_id")}),
+    },
+    "ERR-COUNT-ENTITY-AMBIGUOUS": {
+        "sql": "from orders group by id (# users)",
+        "schema": _two_user_keys(),
+    },
+    # products is a table of the schema that orders has no key for.
+    "ERR-COUNT-ENTITY-NO-KEY": {
+        "sql": "from orders group by id (# products)",
+        "schema": _tables({"orders": ("id", "user_id"), "products": ("id", "name")}),
+    },
+}

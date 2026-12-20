@@ -69,7 +69,13 @@ class TestDateFunctionsCrossDialect(ASQLValidator):
     def test_relative_date_cross_dialect(self) -> None:
         """Test relative date across dialects."""
         # Just verify it compiles - exact syntax varies by dialect
-        for dialect in ["duckdb", "postgres", "mysql", "sqlite"]:
+        for dialect in ["duckdb", "postgres", "mysql"]:
             self.validate_contains(
                 "from users where created_at >= 7 days ago", "INTERVAL", dialect=dialect
             )
+        # SQLite has no INTERVAL; sqlglot prints its date modifier.
+        self.validate_contains(
+            "from users where created_at >= 7 days ago",
+            "DATETIME(CURRENT_TIMESTAMP, '-7 DAY')",
+            dialect="sqlite",
+        )

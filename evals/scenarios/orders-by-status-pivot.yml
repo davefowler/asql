@@ -1,0 +1,30 @@
+id: orders-by-status-pivot
+category: basics
+canary: asql-eval-canary-79726c803018
+tags: [pivot, reshape]
+task: >
+  One row per customer who has orders, with the number of their orders in
+  each status as a column of its own (0 when they have none in that status).
+  Columns: customer id, paid orders, pending orders, refunded orders.
+requires: ['\bpivot\b']
+reference:
+  sql: |
+    SELECT customer_id,
+           COUNT(*) FILTER (WHERE status = 'paid'),
+           COUNT(*) FILTER (WHERE status = 'pending'),
+           COUNT(*) FILTER (WHERE status = 'refunded')
+    FROM orders
+    GROUP BY customer_id
+solution: |
+  from orders
+    pivot # by status values ('paid', 'pending', 'refunded')
+    group by customer_id
+wrong:
+  mistake: a status with no orders comes out null, not 0
+  sql: |
+    SELECT customer_id,
+           SUM(CASE WHEN status = 'paid' THEN 1 END),
+           SUM(CASE WHEN status = 'pending' THEN 1 END),
+           SUM(CASE WHEN status = 'refunded' THEN 1 END)
+    FROM orders
+    GROUP BY customer_id

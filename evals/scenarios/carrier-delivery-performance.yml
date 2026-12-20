@@ -1,0 +1,38 @@
+id: carrier-delivery-performance
+category: dates
+canary: asql-eval-canary-dfe0e452c861
+tags: [dates, date-difference, nulls, conditional-count]
+dataset: freight
+task: >
+  For each carrier with at least one delivered shipment, over its shipments that
+  have been delivered: how many were delivered, how many of those were late
+  (delivered after the promised date), and the average number of days from
+  shipping to delivery. Columns: carrier name, delivered, late, average days.
+reference:
+  sql: |
+    SELECT c.name, COUNT(*) AS delivered,
+           COUNT(*) FILTER (WHERE s.delivered_on > s.promised_on) AS late,
+           AVG(s.delivered_on - s.shipped_on) AS average_days
+    FROM shipments AS s
+    JOIN carriers AS c ON c.id = s.carrier_id
+    WHERE s.delivered_on IS NOT NULL
+    GROUP BY c.name
+solution: |
+  from shipments
+    where delivered_on is not null
+    & carriers
+    group by carriers.name (
+      # as delivered,
+      count_if(shipments.delivered_on > shipments.promised_on) as late,
+      avg(days_between(shipments.delivered_on, shipments.shipped_on)) as average_days
+    )
+wrong:
+  mistake: counts every shipment as delivered, including the ones still on their
+    way
+  sql: |
+    SELECT c.name, COUNT(*) AS delivered,
+           COUNT(*) FILTER (WHERE s.delivered_on > s.promised_on) AS late,
+           AVG(s.delivered_on - s.shipped_on) AS average_days
+    FROM shipments AS s
+    JOIN carriers AS c ON c.id = s.carrier_id
+    GROUP BY c.name

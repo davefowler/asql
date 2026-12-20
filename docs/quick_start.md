@@ -1,3 +1,7 @@
+---
+description: "The main features of ASQL in one read: filtering, aggregation, ordering, dates, joins and window helpers, each with a query you can run."
+---
+
 # Quick Start
 
 Get started with Analytic SQL. This guide covers the essential language features you need to write powerful analytic queries.
@@ -247,24 +251,20 @@ select
     orders.amount
 ```
 
-### FK Dot Notation (Auto-Joins)
+### FK Dot Notation (planned)
 
-If your columns follow the `{name}_id` pattern, you can use dot notation for automatic joins:
+Dot notation that follows a `{name}_id` column to its table
+(`orders.user.name`, with the join added for you) is planned and not
+implemented: see the [language reference](spec.md#23-planned-not-implemented).
+Today the name is written to the SQL as it stands. Write the join:
 
 ```asql
--- orders has user_id column → auto-joins to users
 from orders
+& users on orders.user_id = users.id
 select
     orders.amount,
-    orders.user.name,      -- Auto LEFT JOIN via user_id
-    orders.user.email
-```
-
-This compiles to:
-```sql
-SELECT orders.amount, user_1.name, user_1.email
-FROM orders
-LEFT JOIN users AS user_1 ON orders.user_id = user_1.id
+    users.name,
+    users.email
 ```
 
 ## Window Functions

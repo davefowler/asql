@@ -1,3 +1,7 @@
+---
+description: "The naming conventions ASQL relies on to infer joins, default time columns and keys, and how to state them explicitly when a schema differs."
+---
+
 # Convention Over Configuration
 
 ASQL follows a "convention over configuration" philosophy. If you follow standard naming conventions, ASQL works automatically. If you don't, you can always be explicit.
@@ -140,10 +144,10 @@ This eliminates friction between different naming conventions:
 
 ## Function Shorthand
 
-Underscores and spaces are interchangeable in function contexts:
+Underscores and spaces are interchangeable in a function call in a `group by`. In a `select` with no `group by`, `sum_amount` is the column of that name; see [Function shorthand](shorthand.md).
 
 ```asql
--- All equivalent:
+-- All equivalent in a group by:
 sum(amount)
 sum_amount
 sum amount
@@ -275,7 +279,7 @@ from users &? orders as o on users.id = o.user_id
 | `user_id` column | Enables `.user.` traversal |
 | `created_at` column | Default time field |
 | Plural table names | Auto-pluralization in FK inference |
-| `sum_amount` | Interpreted as `sum(amount)` |
+| `sum_amount` | Interpreted as `sum(amount)` in a `group by` |
 | Case variations | Matched case-insensitively |
 | `SELECT *` with joins | Auto-expands to `table.*` for each table |
 

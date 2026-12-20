@@ -8,901 +8,173 @@ the visual_asql dialect.
 
 import json
 
+import pytest
 import sqlglot
 
-from asql.json_schema import _expression_to_asql, json_to_asql, validate_pipelines
+from asql.errors import ASQLCompilationError
+from asql.json_schema import json_to_asql, validate_pipelines
+
+
+def _asql(*transforms: dict[str, object]) -> str:
+    """The step lines of `from users` with `transforms`, a space apart."""
+    text = json_to_asql([{"from": {"table": "users"}, "transforms": list(transforms)}])
+    assert text.startswith("from users")
+    return " ".join(text[len("from users") :].split())
 
 
 class TestJsonToAsql:
-    """Tests for converting JSON representation to ASQL text."""
+    """A transform is the fields of its step, each expression ASQL text."""
 
     def test_simple_from_clause(self):
-        """Test simple FROM clause generation."""
-        query_json = {"from": {"table": "users"}, "transforms": []}
-        result = json_to_asql(query_json)
+        assert _asql() == ""
 
-        assert result == "from users"
-
-    def test_where_clause(self):
-        """Test WHERE clause generation."""
-        query_json = {
-            "from": {"table": "users"},
-            "transforms": [
+    @pytest.mark.parametrize(
+        ("transform", "written"),
+        [
+            (
+                {"type": "where", "condition": "status = 'active'"},
+                "where status = 'active'",
+            ),
+            ({"type": "having", "condition": "total > 10"}, "having total > 10"),
+            ({"type": "qualify", "condition": "rn = 1"}, "qualify rn = 1"),
+            (
                 {
-                    "id": "t0",
-                    "type": "where",
-                    "condition": {
-                        "type": "binary_op",
-                        "operator": "=",
-                        "left": {"type": "column", "name": "status"},
-                        "right": {
-                            "type": "literal",
-                            "value": "active",
-                            "data_type": "string",
-                        },
-                    },
-                }
-            ],
-        }
-        result = json_to_asql(query_json)
-
-        assert "from users" in result
-        assert "where status ==" in result
-        assert '"active"' in result
-
-    def test_having_clause(self):
-        """Test HAVING clause generation."""
-        query_json = {
-            "from": {"table": "orders"},
-            "transforms": [
-                {
-                    "type": "having",
-                    "condition": {
-                        "type": "binary_op",
-                        "operator": ">",
-                        "left": {
-                            "type": "function",
-                            "name": "SUM",
-                            "args": [{"type": "column", "name": "amount"}],
-                        },
-                        "right": {
-                            "type": "literal",
-                            "value": 1000,
-                            "data_type": "number",
-                        },
-                    },
-                }
-            ],
-        }
-        result = json_to_asql(query_json)
-        assert "having" in result
-
-    def test_qualify_clause(self):
-        """Test QUALIFY clause generation."""
-        query_json = {
-            "from": {"table": "users"},
-            "transforms": [
-                {
-                    "type": "qualify",
-                    "condition": {
-                        "type": "binary_op",
-                        "operator": "=",
-                        "left": {"type": "function", "name": "ROW_NUMBER", "args": []},
-                        "right": {"type": "literal", "value": 1, "data_type": "number"},
-                    },
-                }
-            ],
-        }
-        result = json_to_asql(query_json)
-        assert "qualify" in result
-
-    def test_join_clause(self):
-        """Test JOIN clause generation."""
-        query_json = {
-            "from": {"table": "users"},
-            "transforms": [
-                {
-                    "id": "t0",
                     "type": "join",
                     "join_type": "inner",
                     "table": "orders",
-                    "condition": {
-                        "type": "binary_op",
-                        "operator": "=",
-                        "left": {"type": "column", "name": "id"},
-                        "right": {"type": "column", "name": "user_id"},
-                    },
-                }
-            ],
-        }
-        result = json_to_asql(query_json)
-
-        assert "from users" in result
-        assert "& orders on" in result
-
-    def test_join_types(self):
-        """Test different join type symbols."""
-        join_types = [
-            ("inner", "&"),
-            ("left", "&?"),
-            ("right", "?&"),
-            ("full", "?&?"),
-            ("cross", "*"),
-        ]
-
-        for join_type, expected_symbol in join_types:
-            query_json = {
-                "from": {"table": "users"},
-                "transforms": [
-                    {
-                        "id": "t0",
-                        "type": "join",
-                        "join_type": join_type,
-                        "table": "orders",
-                        "condition": (
-                            None
-                            if join_type == "cross"
-                            else {
-                                "type": "binary_op",
-                                "operator": "=",
-                                "left": {"type": "column", "name": "id"},
-                                "right": {"type": "column", "name": "user_id"},
-                            }
-                        ),
-                    }
-                ],
-            }
-            result = json_to_asql(query_json)
-            assert f"{expected_symbol} orders" in result, (
-                f"Failed for join type {join_type}"
-            )
-
-    def test_select_clause(self):
-        """Test SELECT clause generation."""
-        query_json = {
-            "from": {"table": "users"},
-            "transforms": [
+                    "on": "a = b",
+                },
+                "& orders on a = b",
+            ),
+            (
+                {"type": "join", "join_type": "left", "table": "orders AS o"},
+                "&? orders AS o",
+            ),
+            ({"type": "join", "join_type": "right", "table": "orders"}, "?& orders"),
+            ({"type": "join", "join_type": "full", "table": "orders"}, "?&? orders"),
+            (
+                {"type": "join", "join_type": "cross", "table": "products", "on": None},
+                "cross join products",
+            ),
+            (
                 {
-                    "id": "t0",
                     "type": "select",
-                    "columns": [{"name": "name"}, {"name": "email"}],
-                }
-            ],
-        }
-        result = json_to_asql(query_json)
-
-        assert "select name, email" in result
-
-    def test_select_with_expressions(self):
-        """Test SELECT with expressions/aliases."""
-        query_json = {
-            "from": {"table": "users"},
-            "transforms": [
+                    "columns": ["id", {"expression": "upper(name)", "name": "n"}],
+                },
+                "select id, upper(name) AS n",
+            ),
+            (
+                {"type": "select", "columns": ["id"], "distinct": True},
+                "select distinct id",
+            ),
+            ({"type": "except", "columns": ["password"]}, "except password"),
+            (
                 {
-                    "id": "t0",
-                    "type": "select",
-                    "columns": [
-                        {"name": "name"},
-                        {"name": "total_amount", "expression": "SUM(amount)"},
-                    ],
-                }
-            ],
-        }
-        result = json_to_asql(query_json)
-
-        assert "SUM(amount) as total_amount" in result
-
-    def test_except_clause(self):
-        """Test EXCEPT clause generation."""
-        query_json = {
-            "from": {"table": "users"},
-            "transforms": [
-                {
-                    "type": "except",
-                    "columns": [{"name": "password"}, {"name": "internal_id"}],
-                }
-            ],
-        }
-        result = json_to_asql(query_json)
-        assert "except password, internal_id" in result
-
-    def test_group_by_clause(self):
-        """Test GROUP BY clause generation."""
-        query_json = {
-            "from": {"table": "orders"},
-            "transforms": [
-                {
-                    "id": "t0",
                     "type": "group_by",
-                    "dimensions": ["region", "category"],
-                    "aggregates": [],
-                }
-            ],
-        }
-        result = json_to_asql(query_json)
-
-        assert "group by region, category" in result
-
-    def test_group_by_with_aggregates(self):
-        """Test GROUP BY with aggregates."""
-        query_json = {
-            "from": {"table": "orders"},
-            "transforms": [
+                    "dimensions": ["country", {"expression": "month(d)", "name": "m"}],
+                },
+                "group by country, month(d) AS m",
+            ),
+            (
                 {
-                    "id": "t0",
                     "type": "group_by",
-                    "dimensions": ["region"],
+                    "dimensions": ["country"],
                     "aggregates": [
-                        {"function": "sum", "column": "amount", "alias": "total"},
-                        {"function": "count", "column": "*", "alias": "cnt"},
+                        {"expression": "count(*)", "name": "total"},
+                        "sum(x)",
                     ],
-                }
-            ],
-        }
-        result = json_to_asql(query_json)
-
-        assert "group by region" in result
-        assert "sum(amount) as total" in result
-        assert "count(*) as cnt" in result
-
-    def test_order_by_clause(self):
-        """Test ORDER BY clause generation."""
-        query_json = {
-            "from": {"table": "users"},
-            "transforms": [
+                },
+                "group by country ( count(*) AS total, sum(x) )",
+            ),
+            (
                 {
-                    "id": "t0",
                     "type": "order_by",
                     "expressions": [
-                        {"column": "name", "direction": "asc"},
-                        {"column": "created_at", "direction": "desc"},
+                        {"expression": "created_at", "direction": "desc"},
+                        "name",
+                        {"expression": "x", "nulls": "first"},
                     ],
-                }
-            ],
-        }
-        result = json_to_asql(query_json)
-
-        assert "order by name, -created_at" in result
-
-    def test_limit_clause(self):
-        """Test LIMIT clause generation."""
-        query_json = {
-            "from": {"table": "users"},
-            "transforms": [{"id": "t0", "type": "limit", "count": 100}],
-        }
-        result = json_to_asql(query_json)
-
-        assert "limit 100" in result
-
-    def test_distinct_transform(self):
-        """Test DISTINCT transform."""
-        query_json = {"from": {"table": "users"}, "transforms": [{"type": "distinct"}]}
-        result = json_to_asql(query_json)
-        assert "distinct" in result
-
-    def test_sample_transform(self):
-        """Test SAMPLE transform."""
-        query_json = {
-            "from": {"table": "users"},
-            "transforms": [{"type": "sample", "size": 1000}],
-        }
-        result = json_to_asql(query_json)
-        assert "sample 1000" in result
-
-    def test_stash_transform(self):
-        """Test STASH transform."""
-        query_json = {
-            "from": {"table": "users"},
-            "transforms": [{"type": "stash", "name": "active_users"}],
-        }
-        result = json_to_asql(query_json)
-        assert "stash as active_users" in result
-
-    def test_deduplicate_transform(self):
-        """Test DEDUPLICATE transform."""
-        query_json = {
-            "from": {"table": "events"},
-            "transforms": [
-                {"type": "deduplicate", "columns": ["user_id", "event_type"]}
-            ],
-        }
-        result = json_to_asql(query_json)
-        assert "deduplicate user_id, event_type" in result
-
-    def test_deduplicate_without_columns(self):
-        """Test DEDUPLICATE without columns."""
-        query_json = {
-            "from": {"table": "events"},
-            "transforms": [{"type": "deduplicate"}],
-        }
-        result = json_to_asql(query_json)
-        assert "deduplicate" in result
-
-    def test_extend_transform(self):
-        """Test EXTEND transform."""
-        query_json = {
-            "from": {"table": "orders"},
-            "transforms": [
-                {
-                    "type": "extend",
-                    "columns": [
-                        {"name": "tax", "expression": "amount * 0.1"},
-                        {"name": "total", "expression": "amount * 1.1"},
-                    ],
-                }
-            ],
-        }
-        result = json_to_asql(query_json)
-        assert "extend" in result
-        assert "amount * 0.1 as tax" in result
-        assert "amount * 1.1 as total" in result
-
-    def test_rename_transform(self):
-        """Test RENAME transform."""
-        query_json = {
-            "from": {"table": "users"},
-            "transforms": [
-                {
-                    "type": "rename",
-                    "mappings": [
-                        {"from": "user_name", "to": "name"},
-                        {"from": "user_email", "to": "email"},
-                    ],
-                }
-            ],
-        }
-        result = json_to_asql(query_json)
-        assert "rename" in result
-        assert "user_name as name" in result
-        assert "user_email as email" in result
-
-    def test_replace_transform(self):
-        """Test REPLACE transform."""
-        query_json = {
-            "from": {"table": "users"},
-            "transforms": [
+                },
+                "order by -created_at, name, x nulls first",
+            ),
+            ({"type": "limit", "count": 10}, "limit 10"),
+            ({"type": "limit", "count": "10", "percent": True}, "limit 10 percent"),
+            ({"type": "offset", "count": 5}, "offset 5"),
+            ({"type": "distinct"}, "distinct"),
+            ({"type": "sample", "size": "10"}, "sample 10"),
+            ({"type": "sample", "size": "10", "percent": True}, "sample 10%"),
+            (
+                {"type": "extend", "columns": [{"expression": "a + b", "name": "c"}]},
+                "extend a + b AS c",
+            ),
+            (
+                {"type": "rename", "columns": [{"column": "a", "name": "b"}]},
+                "rename a as b",
+            ),
+            (
                 {
                     "type": "replace",
-                    "columns": [{"name": "name", "expression": "UPPER(name)"}],
-                }
-            ],
-        }
-        result = json_to_asql(query_json)
-        assert "replace" in result
-        assert "name with UPPER(name)" in result
-
-    def test_explode_transform(self):
-        """Test EXPLODE transform."""
-        query_json = {
-            "from": {"table": "orders"},
-            "transforms": [{"type": "explode", "column": "items"}],
-        }
-        result = json_to_asql(query_json)
-        assert "explode items" in result
-
-    def test_per_transform(self):
-        """Test PER transform."""
-        query_json = {
-            "from": {"table": "sales"},
-            "transforms": [{"type": "per", "columns": ["region", "product"]}],
-        }
-        result = json_to_asql(query_json)
-        assert "per region, product" in result
-
-    def test_number_transform(self):
-        """Test NUMBER transform."""
-        query_json = {"from": {"table": "users"}, "transforms": [{"type": "number"}]}
-        result = json_to_asql(query_json)
-        assert "number" in result
-
-    def test_rank_transform(self):
-        """Test RANK transform."""
-        query_json = {"from": {"table": "sales"}, "transforms": [{"type": "rank"}]}
-        result = json_to_asql(query_json)
-        assert "rank" in result
-
-    def test_dense_transform(self):
-        """Test DENSE transform."""
-        query_json = {"from": {"table": "sales"}, "transforms": [{"type": "dense"}]}
-        result = json_to_asql(query_json)
-        assert "dense" in result
-
-    def test_cohort_transform(self):
-        """Test COHORT transform."""
-        query_json = {
-            "from": {"table": "events"},
-            "transforms": [
-                {
-                    "type": "cohort",
-                    "entity": "user_id",
-                    "cohort_date": "signup_date",
-                    "event_date": "event_date",
-                }
-            ],
-        }
-        result = json_to_asql(query_json)
-        assert "cohort user_id by signup_date on event_date" in result
-
-    def test_recurse_transform(self):
-        """Test RECURSE transform."""
-        query_json = {
-            "from": {"table": "employees"},
-            "transforms": [{"type": "recurse", "max_depth": 10}],
-        }
-        result = json_to_asql(query_json)
-        assert "recurse 10" in result
-
-    def test_recurse_without_depth(self):
-        """Test RECURSE without max depth."""
-        query_json = {
-            "from": {"table": "employees"},
-            "transforms": [{"type": "recurse"}],
-        }
-        result = json_to_asql(query_json)
-        assert "recurse" in result
-
-    def test_multiple_transforms(self):
-        """Test multiple transforms together."""
-        query_json = {
-            "from": {"table": "users"},
-            "transforms": [
-                {
-                    "id": "t0",
-                    "type": "where",
-                    "condition": {
-                        "type": "binary_op",
-                        "operator": "=",
-                        "left": {"type": "column", "name": "status"},
-                        "right": {
-                            "type": "literal",
-                            "value": "active",
-                            "data_type": "string",
-                        },
-                    },
+                    "columns": [{"column": "a", "expression": "a + 1"}],
                 },
+                "replace a with a + 1",
+            ),
+            (
+                {"type": "explode", "array": "tags", "name": "tag"},
+                "explode tags as tag",
+            ),
+            (
+                {"type": "raw", "asql": "per customer_id first by -created_at"},
+                "per customer_id first by -created_at",
+            ),
+            (
+                {"type": "where", "condition": {"type": "raw", "asql": "a > 1"}},
+                "where a > 1",
+            ),
+        ],
+    )
+    def test_a_transform_is_its_step(self, transform, written):
+        assert _asql(transform) == written
+
+    def test_every_written_transform_compiles(self):
+        text = json_to_asql(
+            [
                 {
-                    "id": "t1",
-                    "type": "order_by",
-                    "expressions": [{"column": "name", "direction": "asc"}],
-                },
-                {"id": "t2", "type": "limit", "count": 10},
-            ],
-        }
-        result = json_to_asql(query_json)
-
-        assert "from users" in result
-        assert "where" in result
-        assert "order by" in result
-        assert "limit 10" in result
-
-
-class TestExpressionToAsql:
-    """Tests for converting JSON expressions to ASQL text."""
-
-    def test_column_expression(self):
-        """Test column reference."""
-        expr = {"type": "column", "name": "status"}
-        result = _expression_to_asql(expr)
-
-        assert result == "status"
-
-    def test_column_with_table(self):
-        """Test column with table reference."""
-        expr = {"type": "column", "name": "status", "table": "users"}
-        result = _expression_to_asql(expr)
-
-        assert result == "users.status"
-
-    def test_string_literal(self):
-        """Test string literal."""
-        expr = {"type": "literal", "value": "active", "data_type": "string"}
-        result = _expression_to_asql(expr)
-
-        assert result == '"active"'
-
-    def test_number_literal(self):
-        """Test number literal."""
-        expr = {"type": "literal", "value": 42, "data_type": "number"}
-        result = _expression_to_asql(expr)
-
-        assert result == "42"
-
-    def test_boolean_literal(self):
-        """Test boolean literal."""
-        expr = {"type": "literal", "value": True, "data_type": "boolean"}
-        result = _expression_to_asql(expr)
-
-        assert result == "true"
-
-    def test_null_literal(self):
-        """Test null literal."""
-        expr = {"type": "literal", "value": None, "data_type": "null"}
-        result = _expression_to_asql(expr)
-        assert result == "null"
-
-    def test_binary_equality(self):
-        """Test binary equality operator."""
-        expr = {
-            "type": "binary_op",
-            "operator": "=",
-            "left": {"type": "column", "name": "status"},
-            "right": {"type": "literal", "value": "active", "data_type": "string"},
-        }
-        result = _expression_to_asql(expr)
-
-        assert result == 'status == "active"'
-
-    def test_comparison_operators(self):
-        """Test various comparison operators."""
-        operators = ["<", ">", "<=", ">=", "!="]
-
-        for op in operators:
-            expr = {
-                "type": "binary_op",
-                "operator": op,
-                "left": {"type": "column", "name": "age"},
-                "right": {"type": "literal", "value": 18, "data_type": "number"},
-            }
-            result = _expression_to_asql(expr)
-            assert f"age {op} 18" in result
-
-    def test_and_operator(self):
-        """Test AND operator."""
-        expr = {
-            "type": "binary_op",
-            "operator": "and",
-            "left": {
-                "type": "binary_op",
-                "operator": "=",
-                "left": {"type": "column", "name": "status"},
-                "right": {"type": "literal", "value": "active", "data_type": "string"},
-            },
-            "right": {
-                "type": "binary_op",
-                "operator": ">",
-                "left": {"type": "column", "name": "age"},
-                "right": {"type": "literal", "value": 18, "data_type": "number"},
-            },
-        }
-        result = _expression_to_asql(expr)
-
-        assert "and" in result
-        assert "status ==" in result
-        assert "age > 18" in result
-
-    def test_or_operator(self):
-        """Test OR operator."""
-        expr = {
-            "type": "binary_op",
-            "operator": "or",
-            "left": {
-                "type": "binary_op",
-                "operator": "=",
-                "left": {"type": "column", "name": "status"},
-                "right": {"type": "literal", "value": "active", "data_type": "string"},
-            },
-            "right": {
-                "type": "binary_op",
-                "operator": "=",
-                "left": {"type": "column", "name": "status"},
-                "right": {"type": "literal", "value": "pending", "data_type": "string"},
-            },
-        }
-        result = _expression_to_asql(expr)
-
-        assert "or" in result
-
-    def test_not_operator(self):
-        """Test NOT operator."""
-        expr = {
-            "type": "unary_op",
-            "operator": "not",
-            "operand": {
-                "type": "binary_op",
-                "operator": "=",
-                "left": {"type": "column", "name": "status"},
-                "right": {"type": "literal", "value": "deleted", "data_type": "string"},
-            },
-        }
-        result = _expression_to_asql(expr)
-        assert "not" in result
-
-    def test_is_null(self):
-        """Test IS NULL operator."""
-        expr = {
-            "type": "null_check",
-            "operator": "is null",
-            "operand": {"type": "column", "name": "email"},
-        }
-        result = _expression_to_asql(expr)
-        assert result == "email == null"
-
-    def test_is_not_null(self):
-        """Test IS NOT NULL operator."""
-        expr = {
-            "type": "null_check",
-            "operator": "is not null",
-            "operand": {"type": "column", "name": "email"},
-        }
-        result = _expression_to_asql(expr)
-        assert result == "email != null"
-
-    def test_in_operator(self):
-        """Test IN operator."""
-        expr = {
-            "type": "in",
-            "operand": {"type": "column", "name": "status"},
-            "values": [
-                {"type": "literal", "value": "active", "data_type": "string"},
-                {"type": "literal", "value": "pending", "data_type": "string"},
-            ],
-        }
-        result = _expression_to_asql(expr)
-        assert "status in" in result
-        assert '"active"' in result
-        assert '"pending"' in result
-
-    def test_not_in_operator(self):
-        """Test NOT IN operator."""
-        expr = {
-            "type": "not_in",
-            "operand": {"type": "column", "name": "status"},
-            "values": [{"type": "literal", "value": "deleted", "data_type": "string"}],
-        }
-        result = _expression_to_asql(expr)
-        assert "status not in" in result
-
-    def test_between_operator(self):
-        """Test BETWEEN operator."""
-        expr = {
-            "type": "between",
-            "operand": {"type": "column", "name": "age"},
-            "low": {"type": "literal", "value": 18, "data_type": "number"},
-            "high": {"type": "literal", "value": 65, "data_type": "number"},
-        }
-        result = _expression_to_asql(expr)
-        assert "age between 18 and 65" in result
-
-    def test_like_operator(self):
-        """Test LIKE operator (stays a LIKE pattern, never a regex)."""
-        expr = {
-            "type": "like",
-            "operand": {"type": "column", "name": "name"},
-            "pattern": {"type": "literal", "value": "%Smith%", "data_type": "string"},
-        }
-        result = _expression_to_asql(expr)
-        assert result == 'name like "%Smith%"'
-
-    def test_not_like_operator(self):
-        expr = {
-            "type": "like",
-            "negate": True,
-            "operand": {"type": "column", "name": "name"},
-            "pattern": {"type": "literal", "value": "A%", "data_type": "string"},
-        }
-        assert _expression_to_asql(expr) == 'name not like "A%"'
-
-    def test_matches_operator(self):
-        """Test MATCHES operator (regex)."""
-        expr = {
-            "type": "matches",
-            "operand": {"type": "column", "name": "name"},
-            "pattern": {"type": "literal", "value": "^J.*", "data_type": "string"},
-        }
-        assert _expression_to_asql(expr) == 'name matches "^J.*"'
-
-    def test_paren_keeps_precedence(self):
-        expr = {
-            "type": "binary",
-            "op": "AND",
-            "left": {
-                "type": "paren",
-                "expression": {
-                    "type": "binary",
-                    "op": "OR",
-                    "left": {"type": "column", "name": "a"},
-                    "right": {"type": "column", "name": "b"},
-                },
-            },
-            "right": {"type": "column", "name": "c"},
-        }
-        assert _expression_to_asql(expr) == "(a OR b) AND c"
-
-    def test_lower_precedence_child_is_parenthesized(self):
-        """A hand-built tree keeps its shape even without paren nodes."""
-        expr = {
-            "type": "binary",
-            "op": "AND",
-            "left": {
-                "type": "binary",
-                "op": "OR",
-                "left": {"type": "column", "name": "a"},
-                "right": {"type": "column", "name": "b"},
-            },
-            "right": {"type": "column", "name": "c"},
-        }
-        assert _expression_to_asql(expr) == "(a OR b) AND c"
-
-    def test_equal_precedence_right_child_keeps_grouping(self):
-        expr = {
-            "type": "binary",
-            "op": "*",
-            "left": {"type": "column", "name": "a"},
-            "right": {
-                "type": "binary",
-                "op": "/",
-                "left": {"type": "column", "name": "b"},
-                "right": {"type": "column", "name": "c"},
-            },
-        }
-        assert _expression_to_asql(expr) == "a * (b / c)"
-        expr["right"]["op"] = "*"
-        assert _expression_to_asql(expr) == "a * b * c"
-
-    def test_qualified_select_column(self):
-        query_json = {
-            "from": {"table": "a"},
-            "transforms": [
-                {"type": "select", "columns": [{"name": "my col", "source": "a"}]}
-            ],
-        }
-        assert "select a.`my col`" in json_to_asql(query_json)
-
-    def test_quoted_identifiers(self):
-        """Names that are not plain identifiers are backtick-quoted."""
-        query_json = {
-            "from": {"table": "my schema.my table", "alias": "mt"},
-            "transforms": [
-                {
-                    "type": "where",
-                    "condition": {
-                        "type": "binary",
-                        "op": "=",
-                        "left": {"type": "column", "name": "Last Name", "table": "mt"},
-                        "right": {
-                            "type": "literal",
-                            "value": "x",
-                            "data_type": "string",
-                        },
-                    },
-                },
-                {
-                    "type": "group_by",
-                    "dimensions": ["my col"],
-                    "aggregates": [
-                        {"function": "sum", "column": "the amt", "alias": "Total Amt"}
+                    "from": {"table": "users"},
+                    "transforms": [
+                        {"type": "where", "condition": "status = 'active'"},
+                        {"type": "select", "columns": ["id", "name"]},
+                        {"type": "order_by", "expressions": ["name"]},
+                        {"type": "limit", "count": 10},
                     ],
-                },
-                {
-                    "type": "order_by",
-                    "expressions": [{"column": "Total Amt", "direction": "desc"}],
-                },
-            ],
-        }
-        result = json_to_asql(query_json)
-        assert "from `my schema`.`my table` as mt" in result
-        assert 'where mt.`Last Name` == "x"' in result
-        assert "group by `my col` (" in result
-        assert "sum(`the amt`) as `Total Amt`" in result
-        assert "order by -`Total Amt`" in result
+                }
+            ]
+        )
+        assert sqlglot.transpile(text, read="asql", write="duckdb") == [
+            "SELECT id, name FROM users WHERE status = 'active' "
+            "ORDER BY name NULLS FIRST LIMIT 10"
+        ]
 
-    def test_contains_operator(self):
-        """Test CONTAINS operator."""
-        expr = {
-            "type": "contains",
-            "operand": {"type": "column", "name": "description"},
-            "value": {"type": "literal", "value": "important", "data_type": "string"},
-        }
-        result = _expression_to_asql(expr)
-        assert 'description contains "important"' in result
-
-    def test_icontains_operator(self):
-        """Test ICONTAINS operator."""
-        expr = {
-            "type": "icontains",
-            "operand": {"type": "column", "name": "description"},
-            "value": {"type": "literal", "value": "important", "data_type": "string"},
-        }
-        result = _expression_to_asql(expr)
-        assert 'description icontains "important"' in result
-
-    def test_starts_with_operator(self):
-        """Test STARTS WITH operator."""
-        expr = {
-            "type": "starts_with",
-            "operand": {"type": "column", "name": "name"},
-            "value": {"type": "literal", "value": "Dr.", "data_type": "string"},
-        }
-        result = _expression_to_asql(expr)
-        assert 'name starts with "Dr."' in result
-
-    def test_ends_with_operator(self):
-        """Test ENDS WITH operator."""
-        expr = {
-            "type": "ends_with",
-            "operand": {"type": "column", "name": "email"},
-            "value": {"type": "literal", "value": "@gmail.com", "data_type": "string"},
-        }
-        result = _expression_to_asql(expr)
-        assert 'email ends with "@gmail.com"' in result
-
-    def test_function_call(self):
-        """Test function call expression."""
-        expr = {
-            "type": "function",
-            "name": "UPPER",
-            "args": [{"type": "column", "name": "name"}],
-        }
-        result = _expression_to_asql(expr)
-        assert result == "UPPER(name)"
-
-    def test_function_with_multiple_args(self):
-        """Test function with multiple arguments."""
-        expr = {
-            "type": "function",
-            "name": "CONCAT",
-            "args": [
-                {"type": "column", "name": "first_name"},
-                {"type": "literal", "value": " ", "data_type": "string"},
-                {"type": "column", "name": "last_name"},
-            ],
-        }
-        result = _expression_to_asql(expr)
-        assert 'CONCAT(first_name, " ", last_name)' in result
-
-    def test_unknown_expression(self):
-        """Test fallback for unknown expression."""
-        expr = {"type": "unknown", "value": "some_expr"}
-        result = _expression_to_asql(expr)
-
-        assert result == "some_expr"
-
-    def test_empty_expression(self):
-        """Test empty/missing type."""
-        expr = {}
-        result = _expression_to_asql(expr)
-
-        assert result == ""
-
-
-class TestStringEscaping:
-    """Tests for string escaping to prevent injection."""
-
-    def test_double_quotes_switch_to_single_quoted_literal(self):
-        """ASQL has no backslash escapes: a value holding " is single-quoted."""
-        expr = {"type": "literal", "value": 'hello "world"', "data_type": "string"}
-        result = _expression_to_asql(expr)
-
-        assert result == "'hello \"world\"'"
-        assert (
-            sqlglot.parse_one(f"from t where a = {result}", read="asql").sql("duckdb")
-            == "SELECT * FROM t WHERE a = 'hello \"world\"'"
+    def test_a_step_after_a_star_is_set_off(self):
+        replace = {"type": "replace", "columns": [{"column": "a", "expression": "1"}]}
+        assert _asql({"type": "select", "columns": ["*"]}, replace) == (
+            "select * | replace a with 1"
         )
 
-    def test_single_quotes_are_doubled(self):
-        expr = {"type": "literal", "value": 'it\'s "x"', "data_type": "string"}
-        result = _expression_to_asql(expr)
+    @pytest.mark.parametrize(
+        "transform",
+        [
+            {"type": "select", "columns": []},
+            {"type": "order_by", "expressions": []},
+            {"type": "where", "condition": None},
+        ],
+    )
+    def test_a_step_with_nothing_to_write_is_refused(self, transform):
+        with pytest.raises(ASQLCompilationError):
+            _asql(transform)
 
-        assert result == "'it''s \"x\"'"
-        assert (
-            sqlglot.parse_one(f"from t where a = {result}", read="asql").sql("duckdb")
-            == "SELECT * FROM t WHERE a = 'it''s \"x\"'"
-        )
-
-    def test_backslashes_are_verbatim(self):
-        """Backslashes are ordinary characters in ASQL string literals."""
-        expr = {"type": "literal", "value": "path\\to\\file", "data_type": "string"}
-        result = _expression_to_asql(expr)
-
-        assert result == '"path\\to\\file"'
-
-    def test_fallback_escaping(self):
-        """Test that fallback case also quotes properly."""
-        # Test with an unknown data_type to trigger fallback
-        expr = {"type": "literal", "value": 'test "value"', "data_type": "unknown_type"}
-        result = _expression_to_asql(expr)
-
-        assert result == "'test \"value\"'"
+    def test_one_pipeline_that_is_not_in_a_list_is_refused(self):
+        with pytest.raises(ASQLCompilationError, match="a list of pipelines"):
+            json_to_asql({"from": {"table": "users"}, "transforms": []})
 
 
 class TestRoundTrip:
@@ -958,61 +230,6 @@ class TestRoundTrip:
 class TestEdgeCases:
     """Tests for edge cases and error handling."""
 
-    def test_empty_transforms(self):
-        """Test query with no transforms."""
-        query_json = {"from": {"table": "users"}, "transforms": []}
-        result = json_to_asql(query_json)
-
-        assert result == "from users"
-
-    def test_missing_from_clause(self):
-        """Test handling missing FROM clause."""
-        query_json = {"from": {}, "transforms": []}
-        result = json_to_asql(query_json)
-
-        assert "# Enter table name" in result
-
-    def test_none_condition(self):
-        """Test join without condition."""
-        query_json = {
-            "from": {"table": "users"},
-            "transforms": [
-                {
-                    "id": "t0",
-                    "type": "join",
-                    "join_type": "cross",
-                    "table": "products",
-                    "condition": None,
-                }
-            ],
-        }
-        result = json_to_asql(query_json)
-
-        assert "* products" in result
-        assert "on" not in result
-
-    def test_empty_columns_list(self):
-        """Test SELECT with empty columns list."""
-        query_json = {
-            "from": {"table": "users"},
-            "transforms": [{"id": "t0", "type": "select", "columns": []}],
-        }
-        result = json_to_asql(query_json)
-
-        # Should not add select line for empty columns
-        assert "select" not in result or "select " not in result
-
-    def test_empty_order_expressions(self):
-        """Test ORDER BY with empty expressions."""
-        query_json = {
-            "from": {"table": "users"},
-            "transforms": [{"id": "t0", "type": "order_by", "expressions": []}],
-        }
-        result = json_to_asql(query_json)
-
-        # Should not add order by line for empty expressions
-        assert "order by" not in result
-
 
 class TestArrayFormat:
     """Tests for the new array format (multiple pipelines, CTEs, set operations)."""
@@ -1066,16 +283,7 @@ class TestArrayFormat:
                 "transforms": [
                     {
                         "type": "where",
-                        "condition": {
-                            "type": "binary_op",
-                            "operator": "=",
-                            "left": {"type": "column", "name": "status"},
-                            "right": {
-                                "type": "literal",
-                                "value": "active",
-                                "data_type": "string",
-                            },
-                        },
+                        "condition": "status = 'active'",
                     }
                 ],
             },
@@ -1149,17 +357,6 @@ class TestArrayFormat:
 
         assert "EXCEPT" in result
 
-    def test_backward_compatible_with_single_dict(self):
-        """Test backward compatibility with legacy single dict format."""
-        query_json = {
-            "from": {"table": "users"},
-            "transforms": [{"type": "limit", "count": 5}],
-        }
-        result = json_to_asql(query_json)
-
-        assert "from users" in result
-        assert "limit 5" in result
-
     def test_cte_with_transforms_and_final_query(self):
         """Test full CTE pattern with transforms.
 
@@ -1174,16 +371,7 @@ class TestArrayFormat:
                 "transforms": [
                     {
                         "type": "where",
-                        "condition": {
-                            "type": "binary_op",
-                            "operator": ">",
-                            "left": {"type": "column", "name": "created_at"},
-                            "right": {
-                                "type": "literal",
-                                "value": "2024-01-01",
-                                "data_type": "string",
-                            },
-                        },
+                        "condition": "created_at > '2024-01-01'",
                     }
                 ],
             },
@@ -1195,7 +383,7 @@ class TestArrayFormat:
                         "type": "group_by",
                         "dimensions": ["customer_id"],
                         "aggregates": [
-                            {"function": "count", "column": "*", "alias": "order_count"}
+                            {"expression": "count(*)", "name": "order_count"}
                         ],
                     }
                 ],
@@ -1295,3 +483,28 @@ class TestPipelineValidation:
         """Test validation handles empty pipelines list."""
         errors = validate_pipelines([])
         assert any("No pipelines provided" in e for e in errors)
+
+
+class TestNothingIsSkipped:
+    """What the reader does not know is an error, not a shorter query. (It used
+    to skip unknown transforms and expressions, and carried branches for
+    transform types no writer produces, some of them not valid ASQL.)"""
+
+    def test_unknown_transform_type_raises(self):
+        with pytest.raises(
+            ASQLCompilationError, match="Unknown transform type 'cohort'"
+        ):
+            json_to_asql([{"from": {"table": "t"}, "transforms": [{"type": "cohort"}]}])
+
+    def test_missing_source_raises(self):
+        with pytest.raises(ASQLCompilationError, match="no source"):
+            json_to_asql([{"transforms": []}])
+        with pytest.raises(ASQLCompilationError, match="no pipeline"):
+            json_to_asql([])
+
+    def test_raw_carries_any_step(self):
+        pipeline = {
+            "from": {"table": "t"},
+            "transforms": [{"type": "raw", "asql": "per a first by -b"}],
+        }
+        assert json_to_asql([pipeline]) == "from t\n  per a first by -b"

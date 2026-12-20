@@ -1,0 +1,30 @@
+id: latest-scan-per-shipment
+category: latest-per-group
+canary: asql-eval-canary-3da8946d810f
+tags: [per-first, deduplicate, tie-break]
+dataset: freight
+task: >
+  The current status of each shipment: the status of its most recent scan. When
+  two scans of a shipment have the same timestamp, the one with the higher scan
+  id is the later one. Columns: shipment id, status, scanned at.
+requires: ['\bper\b[^\n]*\bfirst by\b|\bdeduplicate by\b']
+reference:
+  sql: |
+    SELECT shipment_id, status, scanned_at
+    FROM scans
+    QUALIFY ROW_NUMBER() OVER (
+      PARTITION BY shipment_id ORDER BY scanned_at DESC, id DESC
+    ) = 1
+solution: |
+  from scans
+    per shipment_id first by -scanned_at, -id
+    select shipment_id, status, scanned_at
+wrong:
+  mistake: joins back on the latest timestamp, so a shipment with two scans at that
+    moment has two rows
+  sql: |
+    SELECT s.shipment_id, s.status, s.scanned_at
+    FROM scans AS s
+    JOIN (
+      SELECT shipment_id, MAX(scanned_at) AS latest FROM scans GROUP BY shipment_id
+    ) AS m ON m.shipment_id = s.shipment_id AND m.latest = s.scanned_at

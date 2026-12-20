@@ -1,0 +1,38 @@
+id: fix-missing-relationship
+category: fix-query
+canary: asql-eval-canary-79fac3491346
+tags: [diagnostic, fix-query, join, join-inference, multi-join]
+task: >
+  The query in {given} is rejected with an error. Fix it so that it returns the
+  total amount received in payments from each customer who has paid
+  anything. Columns: customer name, amount received.
+given: |
+  from payments
+    & customers
+    group by customers.name (sum(payments.amount) as received)
+given_sql: |
+  SELECT c.name, SUM(p.amount) AS received
+  FROM payments AS p
+  JOIN customers AS c ON c.id = p.customer_id
+  GROUP BY c.name
+expect_diagnostics: [ERR-JOIN-NO-RELATIONSHIP]
+reference:
+  sql: |
+    SELECT c.name, SUM(p.amount) AS received
+    FROM payments AS p
+    JOIN orders AS o ON o.id = p.order_id
+    JOIN customers AS c ON c.id = o.customer_id
+    GROUP BY c.name
+solution: |
+  from payments
+    & orders
+    & customers
+    group by customers.name (sum(payments.amount) as received)
+wrong:
+  mistake: starts from customers with left joins, so a customer who paid nothing gets a row
+  sql: |
+    SELECT c.name, SUM(p.amount) AS received
+    FROM customers AS c
+    LEFT JOIN orders AS o ON o.customer_id = c.id
+    LEFT JOIN payments AS p ON p.order_id = o.id
+    GROUP BY c.name

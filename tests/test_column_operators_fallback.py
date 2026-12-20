@@ -111,6 +111,64 @@ class TestExceptOperatorWithoutSchema:
             or "MySQL" in error_msg
         )
 
+    @pytest.mark.parametrize("dialect", NO_EXCLUDE_DIALECTS)
+    @pytest.mark.parametrize(
+        ("query", "columns"),
+        [
+            (
+                "from users select id, name, password_hash stash as s\n"
+                "from s except password_hash",
+                "SELECT id, name FROM s",
+            ),
+            (
+                "from (from users select id, name, password_hash) as s "
+                "except password_hash",
+                "SELECT id, name FROM (",
+            ),
+            (
+                "from users select id, name, password_hash stash as s\n"
+                "from s join t on s.id = t.id select s.* except (name), t.k",
+                "SELECT s.id, s.password_hash, t.k FROM s",
+            ),
+        ],
+    )
+    def test_except_over_rows_the_query_names_needs_no_schema(
+        self, dialect: str, query: str, columns: str
+    ) -> None:
+        """A stage or a subquery of the statement says its columns."""
+        assert columns in transpile(query, dialect=dialect)
+
+    @pytest.mark.parametrize(
+        ("query", "columns"),
+        [
+            # The listed columns are named as the stage wrote them:
+            # `"Foo"` unquoted is PostgreSQL's `foo`, another column.
+            (
+                "from t select `Foo`, foo, z stash as s\nfrom s except foo",
+                'SELECT "Foo", z FROM s',
+            ),
+            (
+                "from t select `Foo`, foo, z stash as s\nfrom s except `Foo`",
+                "SELECT foo, z FROM s",
+            ),
+            # Unquoted, the two spellings are one column there.
+            (
+                "from t select Foo, z stash as s\nfrom s except foo",
+                "SELECT z FROM s",
+            ),
+            (
+                "from t select a, b stash as `My S`\n"
+                "from `My S` join u on `My S`.a = u.a "
+                "select `My S`.* except (b), u.k",
+                'SELECT "My S".a, u.k FROM "My S"',
+            ),
+        ],
+    )
+    def test_the_listed_columns_are_named_as_the_stage_wrote_them(
+        self, query: str, columns: str
+    ) -> None:
+        assert columns in transpile(query, dialect="postgres")
+
     @pytest.mark.parametrize("dialect", EXCLUDE_DIALECTS)
     def test_except_without_schema_works_for_supported_dialects(
         self, dialect: str

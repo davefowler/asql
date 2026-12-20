@@ -452,6 +452,27 @@ button:disabled {
     font-size: 13px;
 }
 
+#error.warning-banner {
+    margin: 0;
+    padding: 10px 12px;
+    font-size: 13px;
+    background: #fff8e1;
+    color: #5f4300;
+    border-bottom: 1px solid #f0d58c;
+}
+
+#error.warning-banner .warning-item + .warning-item {
+    margin-top: 8px;
+}
+
+#error.warning-banner .warning-title {
+    font-weight: 600;
+}
+
+#error.warning-banner a {
+    color: inherit;
+}
+
 #error.error-banner {
     margin: 0;
     border-radius: 0;
@@ -459,6 +480,11 @@ button:disabled {
     position: sticky;
     top: 0;
     z-index: 5;
+}
+
+#error .error-fix {
+    margin-top: 4px;
+    font-style: italic;
 }
 
 #error .error-title {
@@ -477,15 +503,6 @@ button:disabled {
     background: rgba(0, 0, 0, 0.03);
     padding: 8px;
     border-radius: 4px;
-}
-
-.detected-dialect {
-    font-size: 11px;
-    color: #999;
-    font-style: italic;
-    padding: 8px 16px;
-    background: #f8f9fa;
-    border-top: 1px solid #dadce0;
 }
 
 /* ========== Modal ========== */

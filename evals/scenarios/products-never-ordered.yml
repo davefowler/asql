@@ -1,0 +1,21 @@
+id: products-never-ordered
+category: basics
+canary: asql-eval-canary-5e78aca2d8e4
+tags: [join, left-join, anti-join]
+task: >
+  The products that appear on no order line. Columns: product name.
+reference:
+  sql: |
+    SELECT name FROM products
+    WHERE id NOT IN (SELECT product_id FROM order_items)
+solution: |
+  from products
+    &? order_items
+    where order_items.id is null
+    select products.name
+wrong:
+  mistake: joins on inequality, which keeps every product
+  sql: |
+    SELECT DISTINCT p.name
+    FROM products AS p
+    JOIN order_items AS i ON i.product_id <> p.id

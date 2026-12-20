@@ -1,5 +1,7 @@
 """Tests for auto-aliasing functionality."""
 
+from __future__ import annotations
+
 from asql.config import ASQLConfig, CompileSettings
 
 from .fixtures import transpile
@@ -19,7 +21,7 @@ class TestPhase1PrefixBased:
     def test_custom_prefix_via_set(self):
         """Test custom prefix via SET statement."""
         asql = """
-        SET sum_alias_prefix = 'total';
+        SET alias_prefixes.sum = 'total';
         from orders select sum(amount)
         """
         sql = transpile(asql)
@@ -165,18 +167,6 @@ class TestEdgeCases:
 class TestConfigLoading:
     """Test configuration loading from YAML and SET statements."""
 
-    def test_flat_yaml_format(self):
-        """Test flat YAML format: sum_alias_prefix: 'total'."""
-        config_dict = {
-            "compile": {
-                "sum_alias_prefix": "total",
-                "count_alias_prefix": "num",
-            }
-        }
-        config = ASQLConfig.from_dict(config_dict)
-        assert config.compile.alias_prefixes["sum"] == "total"
-        assert config.compile.alias_prefixes["count"] == "num"
-
     def test_nested_yaml_format(self):
         """Test nested YAML format: alias_prefixes: {sum: 'total'}."""
         config_dict = {
@@ -196,7 +186,7 @@ class TestConfigLoading:
         config_dict = {
             "compile": {
                 "alias_template": "{prefix}_{col}",
-                "count_alias_template": "{prefix}",
+                "alias_templates": {"count": "{prefix}"},
             }
         }
         config = ASQLConfig.from_dict(config_dict)
@@ -206,7 +196,7 @@ class TestConfigLoading:
     def test_set_statement_parsing(self):
         """Test SET statement parsing for alias config."""
         asql = """
-        SET sum_alias_prefix = 'total';
+        SET alias_prefixes.sum = 'total';
         SET alias_template = '{prefix}_{col}';
         from orders select sum(amount)
         """
@@ -487,3 +477,34 @@ class TestTemplateFilters:
         sql = transpile(asql, settings=settings)
         # Note: double underscore may be collapsed to single
         assert "sum" in sql.lower() and "amount" in sql.lower()
+
+
+# P4 ---------------------------------------------------------------------------
+def test_auto_alias_stays_out_of_function_arguments() -> None:
+    assert transpile('from t select concat(upper(first), " ", last) as n') == (
+        "SELECT UPPER(first) || ' ' || last AS n FROM t"
+    )
+
+
+def test_auto_alias_stays_out_of_string_operator_arguments() -> None:
+    assert transpile("from t where name contains lower(other)") == (
+        "SELECT * FROM t WHERE STRPOS(name, LOWER(other)) > 0"
+    )
+
+
+def test_auto_alias_stays_out_of_in_lists_and_explode() -> None:
+    assert transpile('from t where name in (lower(a), "b")') == (
+        "SELECT * FROM t WHERE name IN (LOWER(a), 'b')"
+    )
+    assert transpile("from posts explode split(tags_csv, ',') as tag select tag") == (
+        "SELECT tag FROM posts CROSS JOIN UNNEST(STR_SPLIT(tags_csv, ',')) AS tag(tag)"
+    )
+
+
+def test_auto_alias_still_names_projections_and_pivot_aggregates() -> None:
+    assert transpile("from t select upper(name)") == (
+        "SELECT UPPER(name) AS upper_name FROM t"
+    )
+    assert "AS sum_amount" in transpile(
+        'from orders pivot sum(amount) by status values ("a", "b") group by customer_id'
+    )

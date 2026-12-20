@@ -3,16 +3,50 @@
 Converts SQLGlot AST back to ASQL syntax.
 """
 
+from __future__ import annotations
+
 import typing as t
 
 from sqlglot import exp
 from sqlglot.generator import Generator
+from sqlglot.optimizer.scope import find_all_in_scope
+from sqlglot.transforms import eliminate_window_clause
 
-from asql.functions import ALIAS_FUNC_META, unit_function_arg
+from asql import date_differences, expressions as own
+from asql.core.diagnostics import DiagnosticDef
+from asql.core.macros import nested_too_deeply
+from asql.core.pipeline import PIPELINE_META, Pipeline, Step, comments_in
+from asql.core.provenance import (
+    DEFINITIONS_META,
+    SETTINGS_META,
+    origin_of,
+    written,
+)
+from asql.core.steps import NAME_SLOT, SOURCE_SLOTS, Stage
+from asql.dialect import diagnostics as dx, language
+from asql.dialect.division import settle_divisions
+from asql.dialect.precedence import parenthesise
+from asql.dialect.staging import (
+    HIDES_HELPERS_OF,
+    PipelineStage,
+    find_stage,
+    stage_order,
+)
+from asql.errors import ASQLCompilationError
+from asql.functions import (
+    ALIAS_FUNC_META,
+    DATE_DIFF_UNITS,
+    DATE_TRUNC_FUNCS,
+    OVER_META,
+    unit_function_arg,
+)
+
+if t.TYPE_CHECKING:
+    from asql.core import Registry
 
 # ASQL's `month(x)` truncates, so sqlglot's extraction nodes must not print as
 # `MONTH(x)`. Value: (documented `<unit> of <period>` spelling, EXTRACT part).
-_EXTRACTION_SPELLINGS: dict[type[exp.Expr], tuple[str | None, str]] = {
+EXTRACTION_SPELLINGS: dict[type[exp.Expr], tuple[str | None, str]] = {
     exp.Month: ("month of year", "MONTH"),
     exp.Quarter: ("quarter of year", "QUARTER"),
     exp.Day: ("day of month", "DAY"),
@@ -31,23 +65,23 @@ _TRUNC_UNIT_FUNCTIONS = frozenset(
 )
 
 
-def _extraction_sql(generator: Generator, expression: exp.Expr) -> str:
-    spelling, part = _EXTRACTION_SPELLINGS[type(expression)]
+def extraction_sql(expression: exp.Expr, generator: Generator) -> str:
+    spelling, part = EXTRACTION_SPELLINGS[type(expression)]
     arg = expression.this
     if spelling and isinstance(arg, exp.Column):
         return f"{spelling} {generator.sql(arg)}"
     return f"EXTRACT({part} FROM {generator.sql(arg)})"
 
 
-def _paren_sql(generator: Generator, expression: exp.Paren) -> str:
+def paren_sql(expression: exp.Paren, generator: Generator) -> str:
     written = expression.meta.get(ALIAS_FUNC_META)  # shifted Sunday week
     if written:
         return f"{written}({generator.sql(unit_function_arg(expression))})"
     return generator.paren_sql(expression)
 
 
-def _trunc_sql(
-    generator: Generator, expression: exp.DateTrunc | exp.TimestampTrunc
+def trunc_sql(
+    expression: exp.DateTrunc | exp.TimestampTrunc, generator: Generator
 ) -> str:
     unit = expression.args["unit"]
     if isinstance(unit, exp.WeekStart):
@@ -59,11 +93,283 @@ def _trunc_sql(
         )
     else:
         name = unit.name.lower()
-    if expression.args.get("zone") is None and (
-        name in _TRUNC_UNIT_FUNCTIONS or name.startswith("week_") or name == "week"
+    # What ASQL read as `date_trunc('month', x)` stays that: the column is
+    # named after the function that was written.
+    as_written = getattr(generator, "_recorded", False) and (
+        ALIAS_FUNC_META not in expression.meta
+    )
+    if (
+        not as_written
+        and expression.args.get("zone") is None
+        and (
+            name in _TRUNC_UNIT_FUNCTIONS or name.startswith("week_") or name == "week"
+        )
     ):
         return f"{name}({generator.sql(expression.this)})"
     return generator.function_fallback_sql(expression)
+
+
+# The SELECT clauses `select_sql` prints. Any other clause on a query raises:
+# printing the query without it would change what it returns.
+_PRINTED_SELECT_ARGS = frozenset(
+    {
+        "with_",
+        "expressions",
+        "distinct",
+        "from_",
+        "joins",
+        "where",
+        "group",
+        "having",
+        "qualify",
+        "windows",
+        "order",
+        "limit",
+        "offset",
+    }
+)
+_SELECT_CLAUSE_NAMES = {
+    "hint": "an optimizer hint",
+    "into": "SELECT INTO",
+    "match": "MATCH_RECOGNIZE",
+    "laterals": "LATERAL VIEW",
+    "connect": "CONNECT BY",
+    "pivots": "PIVOT",
+    "prewhere": "PREWHERE",
+    "distribute": "DISTRIBUTE BY",
+    "sort": "SORT BY",
+    "cluster": "CLUSTER BY",
+    "locks": "FOR UPDATE / FOR SHARE",
+    "sample": "TABLESAMPLE on a query",
+    "settings": "SETTINGS",
+    "format": "FORMAT",
+    "options": "OPTION (...)",
+    "for_": "FOR XML / FOR JSON",
+    "exclude": "SELECT ... EXCLUDE",
+    "operation_modifiers": "SELECT modifiers",
+}
+# Nodes whose `safe` flag is a TRY_ function (on `||`, CONCAT and `/` the
+# flag is about NULL and zero handling instead) and that print without it.
+_TRY_VARIANTS = (
+    exp.Decrypt,
+    exp.DecryptRaw,
+    exp.JSONCast,
+    exp.ParseJSON,
+    exp.StrToDate,
+    exp.StrToTime,
+    exp.ToBinary,
+    exp.ToBoolean,
+    exp.ToFile,
+    exp.ToNumber,
+    exp.TsOrDsToDate,
+    exp.TsOrDsToTime,
+)
+_WRITE_ON = "Write the join with ON, naming the table each column comes from."
+
+
+def no_spelling(
+    what: str,
+    instead: str,
+    definition: DiagnosticDef | None = None,
+    node: exp.Expr | None = None,
+) -> ASQLCompilationError:
+    """The error for SQL that ASQL cannot say: never print the query without it.
+
+    `definition` is the code for this kind of clause (`ERR-NO-ASQL-SPELLING`
+    when it has none of its own); `node`, when given, places the error.
+    """
+    return ASQLCompilationError.from_code(
+        definition or dx.NO_ASQL_SPELLING, node=node, clause=what, advice=instead
+    )
+
+
+def _source_identifier(source: exp.Expr) -> exp.Identifier | None:
+    """The name columns of a FROM or JOIN source are qualified with."""
+    alias = source.args.get("alias")
+    if isinstance(alias, exp.TableAlias) and isinstance(alias.this, exp.Identifier):
+        return alias.this
+    if isinstance(source, exp.Table) and isinstance(source.this, exp.Identifier):
+        return source.this
+    return None
+
+
+def _unqualified_star(projection: exp.Expr) -> bool:
+    """`*`, `* EXCLUDE (...)`, `COLUMNS(*)`; not `t.*` and not `COUNT(*)`."""
+    return any(
+        not isinstance(star.parent, (exp.Column, exp.Count))
+        for star in projection.find_all(exp.Star)
+    )
+
+
+def using_to_on(select: exp.Select) -> None:
+    """Rewrite `JOIN u USING (a)` as `JOIN u ON t.a = u.a`, in place.
+
+    ASQL joins take a condition. USING also merges the two columns into one,
+    so a bare `a` elsewhere in the query is qualified with the side whose
+    value it has. An unqualified `*` has no such rewrite: over USING it
+    returns the merged column once, over ON once per table (and for RIGHT and
+    FULL joins the first of the two is NULL where the merged one is not), so
+    it is refused. `t.*` and `count(*)` mean the same either way.
+    """
+    for index, join in enumerate(select.args.get("joins") or []):
+        using = join.args.get("using")
+        if not using:
+            continue
+        if any(_unqualified_star(projection) for projection in select.expressions):
+            raise no_spelling(
+                "SELECT * over a JOIN ... USING, which returns the USING column once",
+                "List the columns in the SELECT, or write the join with ON.",
+                dx.SQL_JOIN_USING,
+                join,
+            )
+        from_ = select.args.get("from_")
+        left = _source_identifier(from_.this) if from_ else None
+        right = _source_identifier(join.this)
+        if index > 0 or left is None or right is None:
+            # With several tables before it, USING does not say which one
+            # the column is read from.
+            raise no_spelling(
+                "USING on a join that follows another join",
+                _WRITE_ON,
+                dx.SQL_JOIN_USING,
+                join,
+            )
+        names = {identifier.name.lower() for identifier in using}
+        merged = [
+            column
+            for column in find_all_in_scope(select, exp.Column)
+            if not column.table and column.name.lower() in names
+        ]
+        side = join.side.upper()
+        if merged and side == "FULL":
+            raise no_spelling(
+                "a column merged by FULL JOIN ... USING",
+                f"Write `coalesce({left.name}.{merged[0].name}, "
+                f"{right.name}.{merged[0].name})` and join with ON.",
+                dx.SQL_JOIN_USING,
+                join,
+            )
+        owner = right if side == "RIGHT" else left
+        for column in merged:
+            column.set("table", owner.copy())
+        join.set("using", None)
+        join.set(
+            "on",
+            exp.and_(
+                *(
+                    exp.column(identifier.copy(), table=left.copy()).eq(
+                        exp.column(identifier.copy(), table=right.copy())
+                    )
+                    for identifier in using
+                )
+            ),
+        )
+
+
+def null_ordering(expression: exp.Ordered) -> str:
+    """` nulls first` / ` nulls last` when it is not what ASQL does anyway.
+
+    ASQL sorts NULL as the smallest value: first ascending, last descending.
+    sqlglot's parsers record the source dialect's default on the node, so a
+    PostgreSQL `ORDER BY a` (NULLs last) prints its ordering.
+    """
+    nulls_first = expression.args.get("nulls_first")
+    if nulls_first is None or bool(nulls_first) is not bool(
+        expression.args.get("desc")
+    ):
+        return ""
+    return " nulls first" if nulls_first else " nulls last"
+
+
+def ordered_text(key: str, descending: bool, nulls: str, prefix: bool = True) -> str:
+    """One sort key: `-key` (or `key DESC`, when not `prefix`) for
+    descending, and `nulls`, which is "" or what `null_ordering` gives."""
+    if descending and prefix:
+        # `--y` would start a comment
+        return f"-({key}){nulls}" if key.startswith("-") else f"-{key}{nulls}"
+    # A leading `-` is read as descending, whatever follows the key.
+    key = f"({key})" if key.startswith("-") else key
+    return f"{key} DESC{nulls}" if descending else f"{key}{nulls}"
+
+
+def printed(
+    registry: t.Any,
+    definition: t.Any,
+    operands: t.Any,
+    writer: t.Any,
+    checked: bool = True,
+) -> list[str] | None:
+    """The lines a step's registration prints `operands` as, written with
+    `writer`; None when it does not say how the step is written. Operands
+    that are not the step's (`checked`: unless they are a transform of the
+    JSON, which its reader checks) and a `print` that gives no text are
+    the registration's mistake."""
+    hook = registry.hook(definition)
+    if checked and (wanted := definition.wrong(operands)):
+        raise hook.of("operands").wrong(operands, wanted)
+    # A hook's result is not known to be lines of text.
+    lines: t.Any = hook.of("`print` hook").call(definition.lines, operands, writer)
+    if lines is None:
+        return None
+    found: list[t.Any] = list(lines)
+    other = [line for line in found if not isinstance(line, str)]
+    if other or not found or not all(line.strip() for line in found):
+        raise ASQLCompilationError.from_code(
+            dx.STEP_PRINT_HOOK,
+            step=definition.keyword.lower(),
+            why=f"it returned {type(other[0]).__name__}, not text: return a str"
+            if other
+            else "it returned no text",
+        )
+    return found
+
+
+def comment_lines(texts: t.Iterable[str]) -> list[str]:
+    """Comments on lines of their own, as `-- text`: any text is one, line
+    by line."""
+    return [f"-- {line.strip()}" for text in texts for line in text.splitlines()]
+
+
+def with_comments(lines: list[str], comments: t.Sequence[str]) -> list[str]:
+    """The lines of a step (or of a source) with its comments: after the
+    last line, where the parser keeps a comment with the step on that
+    line, each as `/* text */` (never `-- text`: what follows on the line,
+    a `union`, would be in it). One rule says which text a block comment
+    holds: text with no `/*`, no `*/` and no newline. When a comment of
+    the step is any other text, they all go on lines of their own before
+    the step, so that they stay in the order written."""
+    if not comments:
+        return lines
+    if not lines or any(
+        mark in text for text in comments for mark in ("/*", "*/", "\n", "\r")
+    ):
+        return [*comment_lines(comments), *lines]
+    blocks = "".join(f" /* {text} */" for text in comments)
+    return [*lines[:-1], lines[-1] + blocks]
+
+
+# The words a `*` takes as its own when they follow it.
+_STAR_MODIFIERS = ("replace", "rename", "except", "exclude")
+
+
+def set_off(before: str, step: list[str]) -> list[str]:
+    """The lines of a step, set off by a `|` where it has to be to follow
+    the line `before`: it starts with a symbol (`& t`), which the expression
+    before it would take for an operator, or follows a `*`, which would
+    take its word for a star modifier (`select * replace ...`). (A step
+    that follows one of its own kind is given "" for `before`: `& a on x`
+    reads up to the `& b` after it.)"""
+    step = [line for line in step if line]
+    # (Comments of the step may be on lines before it.)
+    at = next((i for i, line in enumerate(step) if not line.startswith("--")), None)
+    if at is None or not before.strip():
+        return step
+    first = step[at]
+    if not (first[0].isalpha() or first[0] == "_") or (
+        before.rstrip().endswith("*") and first.split()[0] in _STAR_MODIFIERS
+    ):
+        return [*step[:at], f"| {first}", *step[at + 1 :]]
+    return step
 
 
 class ASQLGenerator(Generator):
@@ -90,6 +396,75 @@ class ASQLGenerator(Generator):
     - Pipeline-style formatting with newlines between stages
     """
 
+    # `day of week d` counts from 0 (Sunday); SQL that counts from 1 prints
+    # as `(DAY_OF_WEEK(d) + 1)`.
+    DAYOFWEEK_ZERO_BASED = True
+
+    # Integer division is `a div b`. Without it sqlglot writes a division and
+    # a cast, `(a / b)::BIGINT`, which rounds where `//` truncates.
+    INT_DIV_OPERATOR = "div"
+
+    # The steps, and how each is written; `bind` sets it.
+    REGISTRY: t.ClassVar[Registry]
+
+    # Set while a statement is written that is still the tree the parser
+    # read: each pipeline in it is written from the steps that were read.
+    _recorded = False
+    # Set while a statement whose carried orders are written out is printed.
+    _written_out = False
+
+    def sql(
+        self,
+        expression: str | exp.Expr | None,
+        key: str | None = None,
+        comment: bool = True,
+    ) -> str:
+        # What was written as a call or a word operator (`days_since(x)`,
+        # `a contains b`, a `def`) is spelled as written, not as the SQL it
+        # expanded to.
+        if key is None and self._recorded and isinstance(expression, exp.Expr):
+            origin = origin_of(expression)
+            if origin:
+                text = origin.spell(self.sql)
+                if over := expression.meta.get(OVER_META):
+                    text += f" over {self.sql(exp.column(over))}"
+                return text
+        return super().sql(expression, key, comment)
+
+    def generate(self, expression: exp.Expr, copy: bool = True) -> str:
+        """`expression` as ASQL, after the `SET` and `def` lines it was read
+        under.
+
+        A statement the ASQL parser read, and nothing changed since
+        (`asql.core.provenance.written`), is written from its pipelines:
+        each step from the operands it was read with. Any other tree is
+        first read as steps (`asql.core.steps.Stage`), and those are
+        written the same way.
+        """
+        try:
+            if not isinstance(expression, exp.Query):
+                # A part of a statement.
+                return super().generate(expression, copy=copy)
+            before = lines_before(expression)
+            outer, self._recorded = self._recorded, written(expression) is not None
+            try:
+                text = Generator.generate(self, expression, copy=copy)
+            finally:
+                self._recorded = outer
+            return "\n".join([*before, text])
+        except RecursionError:
+            # sqlglot prints the tree on the Python stack.
+            raise nested_too_deeply() from None
+
+    # What a step's `print` writes with (`asql.core.hooks.StepDef`).
+
+    def name(self, node: exp.Expr) -> str:
+        return self.sql(node)
+
+    @staticmethod
+    def word(value: str, _: t.Collection[str]) -> str:
+        return value
+
     def maybe_comment(
         self,
         sql: str,
@@ -112,9 +487,18 @@ class ASQLGenerator(Generator):
         if not comments or isinstance(expression, self.EXCLUDE_COMMENTS):
             return sql
 
-        comments_sql = " ".join(
-            f"/*{self.sanitize_comment(comment)}*/" for comment in comments if comment
-        )
+        if sql:
+            comments_sql = "\n".join(
+                comment_lines(text for c in comments if (text := c.strip()))
+            )
+        else:
+            # A statement that is only comments (after a `;`): a line
+            # comment alone is read as no statement at all.
+            comments_sql = " ".join(
+                f"/*{self.sanitize_comment(comment)}*/"
+                for comment in comments
+                if comment
+            )
 
         if not comments_sql:
             return sql
@@ -131,26 +515,14 @@ class ASQLGenerator(Generator):
             return self.dialect.settings.get(name, default)
         return default
 
-    TRANSFORMS: t.ClassVar[dict[type[exp.Expr], t.Callable[..., str]]] = {
-        **Generator.TRANSFORMS,
-        **dict.fromkeys(_EXTRACTION_SPELLINGS, _extraction_sql),
-        exp.DateTrunc: _trunc_sql,
-        exp.TimestampTrunc: _trunc_sql,
-        exp.Paren: _paren_sql,
-    }
-
-    # Join symbols for ASQL output
-    # Maps (side, kind) combinations to ASQL syntax
-    JOIN_SYMBOLS: dict[str, str] = {
-        "INNER": "&",
-        "LEFT": "&?",
-        "LEFT OUTER": "&?",
-        "RIGHT": "?&",
-        "RIGHT OUTER": "?&",
-        "FULL": "?&?",
-        "FULL OUTER": "?&?",
-        "CROSS": "cross join",
-    }
+    # Per-node spellings come from the registry (asql/stdlib/spellings.py
+    # for the built-in ones); `bind` installs them.
+    @classmethod
+    def for_registry(cls, registry: Registry) -> type[ASQLGenerator]:
+        """A generator class with `registry`'s spellings."""
+        extended = type(cls.__name__, (cls,), {})
+        bind(extended, registry)
+        return extended
 
     def count_sql(self, expression: exp.Count) -> str:
         """Generate count syntax based on settings.
@@ -164,7 +536,26 @@ class ASQLGenerator(Generator):
         this = expression.this
         is_star = isinstance(this, exp.Star) or this is None
 
-        if count_style == "hash" and is_star:
+        # `# FILTER(WHERE ...)` and `# OVER (...)` do not parse; COUNT(*)
+        # before them does. Nor does `#` inside SQL's PIVOT(...), or before
+        # `*` (`#*` is the count) and a word operator (`# contains` counts
+        # a column of that name).
+        operand: exp.Expr = expression
+        parent = expression.parent
+        if isinstance(parent, exp.Lower):  # `a icontains b` is on two LOWERs
+            operand, parent = parent, parent.parent
+        # FILTER and OVER are written straight after the count itself;
+        # an operator's left operand may be the LOWER around it.
+        filtered = (
+            isinstance(expression.parent, (exp.Filter, exp.Window))
+            or (
+                isinstance(parent, (exp.Mul, own.TextMatch, own.Matches))
+                and parent.this is operand
+            )
+            or (expression.find_ancestor(exp.Pivot, exp.Query) or expression).key
+            == "pivot"
+        )
+        if count_style == "hash" and is_star and not filtered:
             return "#"
         else:
             # Standard count function
@@ -189,6 +580,7 @@ class ASQLGenerator(Generator):
         args = [self.sql(e) for e in all_args]
 
         if coalesce_style == "operator" and len(args) == 2:
+            # Its parentheses, and its operands', are `parenthesise`'s.
             return f"{args[0]} ?? {args[1]}"
         else:
             return f"COALESCE({', '.join(args)})"
@@ -214,17 +606,71 @@ class ASQLGenerator(Generator):
         If descending="prefix" (default): -col
         If descending="suffix": col DESC
         """
+        if expression.args.get("with_fill"):
+            raise no_spelling(
+                "ORDER BY ... WITH FILL", "Use `spine by` to fill gaps in a series."
+            )
         descending_style = self._get_setting("descending", "prefix")
         col = self.sql(expression, "this")
-        desc = expression.args.get("desc")
+        nulls = null_ordering(expression)
 
-        if desc:
-            if descending_style == "prefix":
-                return f"-{col}"
-            else:
-                return f"{col} DESC"
-        else:
-            return col
+        # A position is written `2 desc`, as SQL has it.
+        position = isinstance(expression.this, exp.Literal) and expression.this.is_int
+        return ordered_text(
+            col,
+            bool(expression.args.get("desc")),
+            nulls,
+            prefix=descending_style == "prefix" and not position,
+        )
+
+    def window_sql(self, expression: exp.Window) -> str:
+        inner = expression.this
+        if (
+            isinstance(expression.parent, exp.Window)
+            and isinstance(inner, exp.FirstValue)
+            and expression.args.get("order")
+            and not any(
+                value
+                for key, value in expression.args.items()
+                if key not in ("this", "order")
+            )
+        ):
+            # `first(x order by y) over k`, before a pass has made one
+            # window of the two: a second OVER after `FIRST_VALUE(x) OVER
+            # (ORDER BY y)` does not read.
+            keys = self.expressions(expression.args["order"], flat=True)
+            return f"first({self.sql(inner, 'this')} order by {keys})"
+        return super().window_sql(expression)
+
+    def if_sql(self, expression: exp.If) -> str:
+        # IF(c, a, b) reads back as the same node; CASE WHEN would come
+        # back as another, which some targets print differently (IFF).
+        return self.func(
+            "IF",
+            expression.this,
+            expression.args.get("true"),
+            expression.args.get("false"),
+        )
+
+    def groupconcat_sql(self, expression: exp.GroupConcat) -> str:
+        """`STRING_AGG(x, sep ORDER BY k)`, the spelling the ASQL parser reads
+        back; the default (`GROUP_CONCAT(x ORDER BY k, sep)`) comes back with
+        the separator as a second sort key."""
+        extras = {
+            key
+            for key, value in expression.args.items()
+            if value and key not in ("this", "separator")
+        }
+        if extras:
+            return self.function_fallback_sql(expression)
+        value = expression.this
+        order = ""
+        if isinstance(value, exp.Order):
+            order = f" ORDER BY {self.expressions(value, flat=True)}"
+            value = value.this
+        separator = self.sql(expression, "separator")
+        separator = f", {separator}" if separator else ""
+        return f"STRING_AGG({self.sql(value)}{separator}{order})"
 
     def cast_sql(self, expression: exp.Cast, safe_prefix: str | None = None) -> str:
         """Generate ASQL cast syntax based on settings.
@@ -232,18 +678,173 @@ class ASQLGenerator(Generator):
         If cast="double_colon" (default): x::TYPE
         If cast="function": CAST(x AS TYPE)
 
-        Note: safe_prefix (for TRY_CAST) is intentionally ignored - ASQL uses
-        the same syntax for both CAST and TRY_CAST, leaving error handling
-        to the target dialect during compilation.
+        TRY_CAST (BigQuery's SAFE_CAST) returns NULL where CAST fails, and
+        `::` is a plain cast, so it always prints as TRY_CAST(x AS TYPE).
         """
         cast_style = self._get_setting("cast", "double_colon")
         expr_sql = self.sql(expression, "this")
         type_sql = self.sql(expression, "to")
 
+        if safe_prefix:
+            return f"{safe_prefix}CAST({expr_sql} AS {type_sql})"
         if cast_style == "function":
             return f"CAST({expr_sql} AS {type_sql})"
         else:
             return f"{expr_sql}::{type_sql}"
+
+    def datediff_sql(self, expression: exp.Expr) -> str:
+        """Keep what a date difference counts (see `asql.date_differences`).
+
+        ASQL's `datediff(end, start, unit)` is the whole units elapsed. One
+        that counts the unit boundaries crossed (Dec 31 to Jan 1 is 1 year)
+        is, in ASQL, the difference of the two values truncated to the unit:
+        `DATEDIFF(year(end), year(start), YEAR)`.
+        """
+        what = date_differences.counts(expression)
+        unit_node = expression.args.get("unit")
+        end, start = expression.this, expression.expression
+        if what == date_differences.TARGET:
+            return self.func("DATEDIFF", end, start, unit_node)
+        if what is None and expression.meta.get(date_differences.EITHER_FORM_META):
+            written = expression.sql(
+                dialect=expression.meta.get(date_differences.READ_META)
+            )
+            raise no_spelling(
+                f"a DATEDIFF in days that may be either of two forms ({written})",
+                "`datediff(end, start)` counts the dates crossed and "
+                "`datediff(DAY, start, end)` the whole days, and they are "
+                "told apart by where the values stand in the SQL, which a "
+                "bare keyword does not record: write `current_date()` with "
+                "its parentheses. Or write it in ASQL: "
+                "`datediff(day(end), day(start), day)` for the dates "
+                "crossed, `datediff(end, start, day)` for the whole days.",
+            )
+        if what is None:
+            raise no_spelling(
+                "a date difference that is not known to count whole units "
+                "or unit boundaries "
+                # As the dialect it was read from writes it; sqlglot's
+                # generic form when that is not known.
+                f"({expression.sql(dialect=expression.meta.get(date_differences.READ_META))})",
+                "`asql.transpile(sql, read=<dialect>, write='asql')` knows "
+                "what the DATEDIFF of DuckDB, Snowflake, Redshift, BigQuery, "
+                "MySQL, SQL Server, ClickHouse, Databricks and Spark counts. "
+                "Otherwise write `datediff(end, start, month)` for "
+                "the whole months elapsed, or "
+                "`datediff(month(end), month(start), month)` for the month "
+                "boundaries crossed.",
+            )
+        start_day = None
+        if isinstance(unit_node, exp.WeekStart):
+            # BigQuery's WEEK (Sunday) and WEEK(MONDAY) say where a week starts.
+            unit, start_day = "WEEK", unit_node.name.upper()
+        elif unit_node is None:
+            unit = "DAY"
+        else:
+            unit = date_differences.date_diff_unit(unit_node.name) or (
+                unit_node.name.upper()
+            )
+            if unit in ("ISOWEEK", "WEEKISO"):
+                unit, start_day = "WEEK", "MONDAY"
+        plain = unit_node and exp.var(unit)
+        if unit in date_differences.SUBSECOND_UNITS:
+            return self.func("DATEDIFF", end, start, plain)
+        if what == date_differences.WHOLE:
+            if unit not in DATE_DIFF_UNITS:
+                raise no_spelling(
+                    f"the whole {unit.lower()}s elapsed between two values",
+                    "ASQL counts whole seconds, minutes, hours, days, weeks, "
+                    "months and years: write it from one of those "
+                    "(`datediff(end, start, month) / 3` for quarters).",
+                )
+            return self.func("DATEDIFF", end, start, plain)
+        if unit == "WEEK" and start_day is None:
+            # Where a plain WEEK begins is the source database's rule.
+            start_day = expression.meta.get(date_differences.WEEK_META)
+        truncation = f"WEEK_{start_day}" if start_day else unit
+        if start_day == "DAY":
+            # DuckDB: the midnights crossed, over seven.
+            truncation = "DAY"
+        if unit == "WEEK" and start_day is None:
+            # A plain WEEK starts on the source database's own day
+            # (Snowflake: a session parameter), which the node does not say.
+            raise no_spelling(
+                "a difference in weeks that counts week boundaries "
+                "(DATEDIFF(..., WEEK))",
+                "Write `datediff(end, start, week)` for the whole weeks "
+                "elapsed, or the difference of the truncated dates, "
+                "`datediff(week(end), week(start), week)`, for the weeks "
+                "crossed from the week start ASQL uses (`week_sunday(x)` "
+                "and `week_monday(x)` name one).",
+            )
+        if truncation not in DATE_TRUNC_FUNCS:
+            named = (
+                f"weeks that start on {start_day.capitalize()} (WEEK({start_day}))"
+                if start_day
+                else f"{unit.lower()}s"
+            )
+            raise no_spelling(
+                f"a difference that counts the boundaries of {named}",
+                "ASQL truncates to a second, minute, hour, day, month, "
+                "quarter or year, and to a week that starts on Sunday or "
+                "Monday (`week_sunday(x)`, `week_monday(x)`); the boundaries "
+                "crossed are the difference of the truncated values, "
+                "`datediff(month(end), month(start), month)`.",
+            )
+        truncate = DATE_TRUNC_FUNCS[truncation]
+        return self.func(
+            "DATEDIFF", truncate([end.copy()]), truncate([start.copy()]), plain
+        )
+
+    def _other_difference_sql(self, expression: exp.Func) -> str:
+        """TIMESTAMPDIFF, DATETIME_DIFF and Redshift's DATEDIFF node, read
+        from another dialect: a date difference by what it counts there, and
+        refused when that is not known (printed by name it would swap its
+        operands and mean something else on each target). Written in ASQL it
+        is the call it was."""
+        if date_differences.COUNTS_META not in expression.meta:
+            return self.function_fallback_sql(expression)
+        return self.datediff_sql(expression)
+
+    def datetimediff_sql(self, expression: exp.DatetimeDiff) -> str:
+        return self._other_difference_sql(expression)
+
+    def timestampdiff_sql(self, expression: exp.TimestampDiff) -> str:
+        return self._other_difference_sql(expression)
+
+    def tsordsdiff_sql(self, expression: exp.TsOrDsDiff) -> str:
+        return self._other_difference_sql(expression)
+
+    def preprocess(self, expression: exp.Expr) -> exp.Expr:
+        """Refuse the TRY_/SAFE variants that would print as the failing form.
+
+        sqlglot keeps `TRY_TO_NUMBER(x)` as the plain function's node with
+        `safe` set, and prints these without it: the query would raise where
+        the original returned NULL. TRY_CAST has a spelling (see `cast_sql`).
+        """
+        expression = super().preprocess(expression)
+        settle_divisions(expression)
+        parenthesise(
+            expression,
+            coalesce_operator=self._get_setting("coalesce", "operator") == "operator",
+            cast_operator=self._get_setting("cast", "double_colon") != "function",
+        )
+        for node in expression.walk():
+            if isinstance(node, exp.SafeFunc):
+                raise no_spelling(
+                    "BigQuery's SAFE. prefix",
+                    "Guard the argument instead, for example with `when`.",
+                    dx.SQL_SAFE_FUNCTION,
+                    node,
+                )
+            if isinstance(node, _TRY_VARIANTS) and node.args.get("safe"):
+                raise no_spelling(
+                    f"the TRY_ (or SAFE_) variant of {node.sql_name()}",
+                    "Use TRY_CAST(x AS type) where a cast will do.",
+                    dx.SQL_SAFE_FUNCTION,
+                    node,
+                )
+        return expression
 
     def with_sql(self, expression: exp.With) -> str:
         """Convert CTEs to stash statements for ASQL output.
@@ -254,26 +855,147 @@ class ASQLGenerator(Generator):
 
         from cte
 
+        `stash as` has nowhere to put RECURSIVE, a column list or
+        [NOT] MATERIALIZED, and after a set operation it names the last
+        branch: a WITH clause that has one keeps SQL's shape,
+        which ASQL also reads:
+
+        with recursive cte(n) as (
+        ...
+        )
+
         Comments on the WITH clause are preserved at the start of output.
         """
-        cte_parts: list[str] = []
+        if self._recorded and isinstance(expression.parent, exp.SetOperation):
+            # The stages of the branches are written by their pipelines;
+            # this is the WITH written before the first of them, if any.
+            record = expression.parent.meta.get(PIPELINE_META)
+            if not isinstance(record, Pipeline) or record.with_ is None:
+                return ""
+            if record.source is not expression.parent:
+                return ""  # written with the pipeline (`set_operations`)
+            return self._with_clause_sql(record.with_, record.with_.expressions) + "\n"
+        for arg, name in (("search", "SEARCH"), ("cycle", "CYCLE")):
+            if expression.args.get(arg):
+                raise no_spelling(
+                    f"the {name} clause of a recursive CTE",
+                    "Track the path in a column of the CTE.",
+                )
+        ctes = [cte for cte in expression.expressions if isinstance(cte, exp.CTE)]
+        if _kept_in_sql_shape(expression):
+            return self.maybe_comment(
+                self._with_clause_sql(expression, ctes), expression, separated=True
+            )
 
-        for cte in expression.expressions:
-            if isinstance(cte, exp.CTE):
-                cte_alias = cte.alias
-                cte_query = cte.this
-
-                # Generate the inner query
-                inner_sql = self.sql(cte_query)
-
-                # Format as: inner_query stash as cte_name
-                cte_name = self.sql(cte_alias) if cte_alias else ""
-                cte_parts.append(f"{inner_sql} stash as {cte_name}")
-
-        result = "\n\n".join(cte_parts)
+        written: list[str] = []
+        index = 0
+        while index < len(ctes):
+            cte = stashed = ctes[index]
+            index += 1
+            if index < len(ctes) and self._names_the_rows_of(ctes[index], cte):
+                # `stash as s` of rows sorted by a key they do not have: the
+                # pipeline goes on from the compiler's stage, `s` is its rows.
+                # Printed as the user wrote it, `... stash as s` and the steps
+                # after it, which read back the same (see `stash`).
+                stashed = ctes[index]
+                index += 1
+            inner_sql = self.sql(cte.this)
+            reader = ctes[index].this if index < len(ctes) else expression.parent
+            # The stage's name is a step too: `stash as name`.
+            named = " ".join(self._raised_lines(NAME_SLOT, stashed))
+            # More steps of this pipeline may follow its `stash as`.
+            gap = "\n" if self.read_in_order(reader) is cte else "\n\n"
+            written.append(f"{inner_sql} {named}{gap}")
+        result = "".join(written).rstrip("\n")
 
         # Preserve comments from the WITH clause (e.g., header comments before CTEs)
         return self.maybe_comment(result, expression, separated=True)
+
+    @staticmethod
+    def _names_the_rows_of(cte: exp.CTE, previous: exp.CTE) -> bool:
+        """`cte` is what `stash as s` names when the rows were sorted by a
+        key they do not have (`staging.HIDES_HELPERS_OF`): the rows of the
+        stage `previous`, which the pipeline goes on reading."""
+        return (
+            isinstance(cte.this, exp.Select)
+            and cte.this.meta.get(HIDES_HELPERS_OF) == previous.alias
+        )
+
+    @classmethod
+    def _stage_continued(cls, ctes: list[exp.CTE]) -> exp.CTE | None:
+        """The CTE a SELECT after `ctes` goes on from: the last, or the one
+        before it when the last names its rows (`_names_the_rows_of`)."""
+        if len(ctes) > 1 and cls._names_the_rows_of(ctes[-1], ctes[-2]):
+            return ctes[-2]
+        return ctes[-1] if ctes else None
+
+    @staticmethod
+    def _goes_on_from(
+        select: exp.Expr, cte: exp.CTE | None, named: str | None = None
+    ) -> bool:
+        """Whether `select` is printed as the steps after `cte`, in one
+        pipeline with it: `select` reads the rows of the stage `cte` (one
+        the compiler closed, or a `stash as` of the user's) in their order
+        (`staging.ORDER_OF_STAGE`). Printed as `stash as name` and the
+        steps after it, the order is recorded again when the text is read;
+        `from name` would start a pipeline over a table, whose rows have
+        no order. `named`: the `stash as` that names `cte`'s rows, which
+        `select` reads `cte` as (`FROM __tmp1 AS s`)."""
+        if not isinstance(select, exp.Select) or not isinstance(cte, exp.CTE):
+            return False
+        from_ = select.args.get("from_")
+        name = stage_order(select)
+        return (
+            name is not None
+            and cte.alias == name
+            and not cte.args["alias"].columns
+            and cte.args.get("materialized") is None
+            and from_ is not None
+            and isinstance(from_.this, exp.Table)
+            and from_.this.name == name
+            and (not from_.this.alias or from_.this.alias == named)
+            and not from_.this.db
+        )
+
+    def _with_clause_sql(self, expression: exp.With, ctes: list[exp.CTE]) -> str:
+        """`with [recursive] name(columns) as [materialized] ( query ), ...`."""
+        parts: list[str] = []
+        for cte in ctes:
+            alias = cte.args["alias"]
+            name = self.sql(alias, "this")
+            if alias.columns:
+                name += f"({', '.join(self.sql(column) for column in alias.columns)})"
+            materialized = cte.args.get("materialized")
+            hint = (
+                ""
+                if materialized is None
+                else "materialized "
+                if materialized
+                else "not materialized "
+            )
+            parts.append(f"{name} as {hint}(\n{self.sql(cte.this)}\n)")
+        keyword = "with recursive" if expression.args.get("recursive") else "with"
+        return f"{keyword} " + ",\n".join(parts)
+
+    def read_in_order(self, select: exp.Expr | None) -> exp.CTE | None:
+        """The stage `select` is written as the steps after, behind its
+        `stash as`: the one it reads in the order of its rows
+        (`_goes_on_from`). None in a WITH that keeps SQL's shape."""
+        if not isinstance(select, exp.Select):
+            return None
+        parent = select.parent
+        if isinstance(parent, exp.CTE):
+            with_ = parent.parent
+            ctes = list(with_.expressions) if isinstance(with_, exp.With) else []
+            before = ctes[: ctes.index(parent)] if parent in ctes else []
+        else:
+            with_ = select.args.get("with_")
+            before = list(with_.expressions) if with_ is not None else []
+        if not before or not isinstance(with_, exp.With) or _kept_in_sql_shape(with_):
+            return None
+        last = self._stage_continued(before)
+        named = before[-1].alias if last is not before[-1] else None
+        return last if self._goes_on_from(select, last, named) else None
 
     def from_sql(self, expression: exp.From) -> str:
         """Generate ASQL-style FROM clause (lowercase 'from')."""
@@ -292,138 +1014,266 @@ class ASQLGenerator(Generator):
             where condition
             group by col1, col2
             select col1, col2, agg1
-        """
-        # Get components - note SQLGlot uses from_ (underscore) due to Python reserved word
-        from_ = expression.args.get("from_")
-        where = expression.args.get("where")
-        group = expression.args.get("group")
-        order = expression.args.get("order")
-        limit = expression.args.get("limit")
-        having = expression.args.get("having")
-        with_ = expression.args.get("with_")
-        distinct = expression.args.get("distinct")
 
-        # Build FROM clause first
+        Every clause of the query is printed, rewritten into something ASQL
+        has (a named WINDOW is inlined, USING becomes ON, DISTINCT ON becomes
+        `per ... first by`), or refused by name. None is left out.
+        """
+        for arg, value in expression.args.items():
+            if value and arg not in _PRINTED_SELECT_ARGS:
+                name = (
+                    f"SELECT AS {expression.text('kind').upper()}"
+                    if arg == "kind"
+                    else _SELECT_CLAUSE_NAMES.get(arg, arg.upper())
+                )
+                raise no_spelling(name, "Keep this query in SQL.")
+
+        record = expression.meta.get(PIPELINE_META)
+        if self._recorded and isinstance(record, Pipeline):
+            # (Its own comments are written before it: `maybe_comment`.)
+            return "\n".join(self.pipeline_lines(record, expression.comments))
+
+        # The CTE this SELECT is the body of names the stage.
+        cte = expression.parent
+        stage_name: str | None = cte.alias if isinstance(cte, exp.CTE) else None
+        with_ = expression.args.get("with_")
+        if not self._written_out and (
+            (with_ is not None and _kept_in_sql_shape(with_))
+            or reads_a_subquery_in_order(expression)
+        ):
+            # No pipeline goes on from a stage there (nor from a subquery a
+            # plugin's step read), so the order a SELECT reads one in is
+            # written out, as the compiler writes it.
+            written_out, _ = language.installed().written_out(
+                expression, self._get_setting("schema")
+            )
+            if written_out is not expression:
+                self._written_out = True
+                try:
+                    return self.select_sql(t.cast(exp.Select, written_out))
+                finally:
+                    self._written_out = False
+
+        # Whether this SELECT is more steps of the stage before it (asked of
+        # the tree as given: a copy has no stage before it).
+        goes_on = self.read_in_order(expression) is not None
+        joins = expression.args.get("joins") or []
+        if expression.args.get("windows") or any(j.args.get("using") for j in joins):
+            # Rewritten on a copy: `generate(copy=False)` prints the caller's tree.
+            expression = expression.copy()
+            eliminate_window_clause(expression)
+            using_to_on(expression)
+
         parts: list[str] = []
 
-        # Handle CTEs first if present (separated by blank lines)
-        if with_:
-            cte_sql = self.with_sql(with_)
-            parts.append(cte_sql)
-            # Add blank line separator before main query
-            parts.append("")
+        # CTEs first, each a pipeline that ends in `stash as`, a blank line
+        # between them and the query.
+        # ... unless this SELECT is more steps of the last one.
+        if with_ := expression.args.get("with_"):
+            parts.append(self.with_sql(with_))
+            if not goes_on:
+                parts.append("")
+        stage = PipelineStage(expression, self.REGISTRY, name=stage_name)
+        return "\n".join([*parts, *self.stage_lines(stage, source=not goes_on)])
 
-        # FROM clause - output "from table"
-        if from_:
-            table_sql = self.sql(from_.this)  # Get just the table expression
-            parts.append(f"from {table_sql}")
+    def stage_lines(
+        self, stage: Stage, source: bool = True, more: t.Sequence[Step] = ()
+    ) -> list[str]:
+        """A SELECT as the lines of a pipeline: it is read as steps
+        (`asql.core.steps`), and each is written from its operands, with
+        the steps in `more` after them."""
+        # The steps are found before the source is written: one found on
+        # the source (a pivot over a subquery) says what the source is.
+        steps = [
+            step
+            for slot, node in stage.pieces()
+            if not stage.is_taken(node)
+            for step in self._raised(stage, slot, node)
+        ]
+        written = self.steps_lines([*steps, *more])
+        if stage.source is None or not source:
+            return written
+        left = stage.source_left()
+        first = self.commented(
+            [left] if left is not None else [], lambda: [f"from {self.sql(left)}"]
+        )
+        return [*first, *written]
 
-        # Handle joins - each join on its own line, indented
-        joins = expression.args.get("joins")
-        if joins:
-            for join in joins:
-                join_sql = self.join_sql(join)
-                parts.append(join_sql)
+    def _raised(self, stage: Stage, slot: str, node: exp.Expr) -> list[Step]:
+        """The steps that `node`, in `slot` of `stage`, is."""
+        stage.take_node(node)
+        steps = stage.raised(slot, node)
+        if steps is None:
+            if slot in SOURCE_SLOTS:
+                stage.release(node)  # printed with the source, as SQL
+                return []
+            raise no_spelling(f"this {node.key.upper()}", "Keep this query in SQL.")
+        return steps
 
-        # WHERE clause
-        if where:
-            where_cond = self.sql(where.this)
-            parts.append(f"where {where_cond}")
+    def steps_lines(self, steps: t.Iterable[Step]) -> list[str]:
+        """Steps as lines, each set off from the one before where it has
+        to be (`set_off`). A step `def` is one step, its call, as it was
+        written."""
+        found: list[str] = []
+        calls: set[int] = set()
+        before: Step | None = None
+        for step in steps:
+            if step.call is None:
+                lines = self.step_lines(step)
+            elif id(step.call) not in calls:
+                calls.add(id(step.call))
+                lines = [step.call.text]
+            else:
+                continue
+            # A join reads up to the join after it.
+            follows = before is not None and before.definition.json == (
+                step.definition.json
+            )
+            found += set_off("" if follows or not found else found[-1], lines)
+            before = step
+        return found
 
-        # GROUP BY clause
-        if group:
-            group_cols = ", ".join(self.sql(e) for e in group.expressions)
-            parts.append(f"group by {group_cols}")
+    def _raised_lines(self, slot: str, node: exp.Expr) -> list[str]:
+        """A node on its own (a join, the name of a stage) as its step."""
+        stage = Stage(exp.Select(), self.REGISTRY)
+        return self.steps_lines(self._raised(stage, slot, node))
 
-        # HAVING clause (note: ASQL typically uses WHERE after GROUP BY)
-        if having:
-            having_cond = self.sql(having.this)
-            parts.append(f"having {having_cond}")
-
-        # SELECT columns (only if not SELECT *)
-        select_expressions = expression.expressions
-        is_select_star = (
-            len(select_expressions) == 1
-            and isinstance(select_expressions[0], exp.Star)
-            and not select_expressions[0].args.get(
-                "except_"
-            )  # Star with EXCEPT needs select
+    def step_lines(self, step: Step) -> list[str]:
+        """One step, from its operands: as its registration prints them,
+        or its text as it was read when the registration does not say."""
+        return self.commented(
+            (),
+            lambda: (
+                printed(self.REGISTRY, step.definition, step.operands, self)
+                or [step.text]
+            ),
+            step.said(),
         )
 
-        # Handle DISTINCT - check if it's a simple DISTINCT (not DISTINCT ON)
-        # Note: DISTINCT ON (col1, col2) is PostgreSQL-specific and falls back to
-        # standard SQL generation. ASQL only uses "distinct" for simple DISTINCT.
-        distinct_keyword = ""
-        if distinct and not distinct.args.get("on"):
-            distinct_keyword = "distinct "
+    def commented(
+        self,
+        nodes: t.Iterable[exp.Expr],
+        write: t.Callable[[], t.Iterable[str]],
+        own: t.Iterable[str] = (),
+    ) -> list[str]:
+        """The lines `write` gives for `nodes`, their comments after the
+        last line: the parser keeps a comment at the end of a line with
+        the step on it. (sqlglot writes one beside its node, inside the
+        expression.)"""
+        comments = comments_in(nodes, own) if self.comments else []
+        was, self.comments = self.comments, False
+        try:
+            lines = list(write())
+        finally:
+            self.comments = was
+        lines = with_comments(lines, comments)
+        return lines
 
-        if not is_select_star and select_expressions:
-            # Format columns - if many columns, put each on its own line
-            col_strs = [self.sql(e) for e in select_expressions]
-            if len(col_strs) > 3:
-                # Multi-line format with indented columns
-                cols = ",\n    ".join(col_strs)
-                parts.append(f"select {distinct_keyword}{cols}")
-            else:
-                cols = ", ".join(col_strs)
-                parts.append(f"select {distinct_keyword}{cols}")
-        elif distinct_keyword and is_select_star:
-            # SELECT DISTINCT * → select distinct *
-            parts.append(f"select {distinct_keyword}*")
+    def pipeline_lines(
+        self, record: Pipeline, said: t.Sequence[str] | None = None
+    ) -> list[str]:
+        """A pipeline the parser read: what came before its `from` (the
+        pipeline a `stash as` ended, a WITH clause), its source, and its
+        steps."""
+        found: list[str] = []
+        if record.before is not None:
+            found += [*self.pipeline_lines(record.before), ""]
+        # The comments that lead a pipeline are on its source, which the
+        # steps were not lowered onto when a `stash as` closed it.
+        if self.comments and record.source.comments and not said:
+            found += comment_lines(
+                text for c in record.source.comments if (text := c.strip())
+            )
+        if record.with_ is not None:
+            ctes = list(record.with_.expressions)
+            found.append(self._with_clause_sql(record.with_, ctes))
+        source = record.source
+        if record.from_first and isinstance(source, exp.Select):
+            # Its joins, sample or pivot are steps.
+            stage = PipelineStage(source, self.REGISTRY)
+            return found + self.stage_lines(stage, more=record.steps)
+        return [*found, self.sql(source), *self.steps_lines(record.steps)]
 
-        # ORDER BY clause
-        if order:
-            order_cols = ", ".join(self.sql(e) for e in order.expressions)
-            parts.append(f"order by {order_cols}")
+    def set_operations(self, expression: exp.SetOperation) -> str:
+        record = expression.meta.get(PIPELINE_META)
+        if (
+            self._recorded
+            and isinstance(record, Pipeline)
+            and record.source is not expression
+        ):
+            # What a step made of the pipeline (a plugin's).
+            return "\n".join(self.pipeline_lines(record, expression.comments))
+        return super().set_operations(expression)
 
-        # LIMIT clause
-        if limit:
-            limit_val = self.sql(limit.expression)
-            parts.append(f"limit {limit_val}")
+    def query_modifiers(self, expression: exp.Expr, *sqls: str) -> str:
+        if (
+            self._recorded
+            and isinstance(expression, exp.SetOperation)
+            and isinstance(expression.expression.meta.get(PIPELINE_META), Pipeline)
+        ):
+            # What follows the last branch was read as its steps, and is
+            # written with them.
+            return "".join(sqls)
+        return super().query_modifiers(expression, *sqls)
 
-        # OFFSET clause
-        offset = expression.args.get("offset")
-        if offset:
-            offset_val = self.sql(offset.expression)
-            parts.append(f"offset {offset_val}")
+    def join_sql(self, expression: exp.Join, join_op: str | None = None) -> str:
+        """A join on its own, as its step writes it (`& t on ...`)."""
+        return "\n".join(self._raised_lines("joins", expression))
 
-        return "\n".join(parts)
 
-    def join_sql(self, expression: exp.Join) -> str:
-        """Generate ASQL join syntax with symbols.
+def lines_before(statement: exp.Expr) -> list[str]:
+    """The `SET` and `def` lines `statement` was read under, as written,
+    each `SET` after the definitions that were read before it: they are no
+    part of its tree, and it does not mean the same without them."""
+    definitions = statement.meta.get(DEFINITIONS_META) or ()
+    settings = statement.meta.get(SETTINGS_META) or ()
+    found: list[str] = []
+    for index in range(len(definitions) + 1):
+        found += [f"{text};" for after, text in settings if after == index]
+        found += definitions[index : index + 1]
+    return found
 
-        Converts SQL joins to ASQL notation:
-        - INNER JOIN → &
-        - LEFT [OUTER] JOIN → &?
-        - RIGHT [OUTER] JOIN → ?&
-        - FULL [OUTER] JOIN → ?&?
-        - CROSS JOIN → cross join
-        - Other (NATURAL, SEMI, ANTI) → fall back to SQL syntax
-        """
-        kind = (expression.args.get("kind") or "").upper()
-        side = (expression.args.get("side") or "").upper()
 
-        # Build the key for lookup: "LEFT OUTER", "RIGHT", "INNER", etc.
-        if side and kind:
-            lookup_key = f"{side} {kind}"
-        elif side:
-            lookup_key = side
-        elif kind:
-            lookup_key = kind
-        else:
-            lookup_key = "INNER"  # Default to INNER JOIN
+def _spelling(fn: t.Callable[[t.Any, t.Any], str | None]) -> t.Callable[..., str]:
+    """A registered spelling as a sqlglot TRANSFORMS entry: the node printed
+    by `fn`, or the default way when `fn` declines."""
 
-        # Look up ASQL symbol, fall back to standard SQL syntax for unsupported types
-        join_word = self.JOIN_SYMBOLS.get(lookup_key)
-        if join_word is None:
-            # Unsupported join type - use SQL syntax (NATURAL JOIN, SEMI JOIN, etc.)
-            join_word = f"{lookup_key} join".strip().lower()
+    def transform(generator: Generator, expression: exp.Expr) -> str:
+        written = fn(expression, generator)
+        if written is not None:
+            return written
+        default = getattr(generator, f"{expression.key}_sql", None)
+        if default is not None:
+            return t.cast(str, default(expression))
+        return generator.function_fallback_sql(t.cast(exp.Func, expression))
 
-        # Get the join table
-        table_sql = self.sql(expression.this)
+    return transform
 
-        # Get the ON condition
-        on = expression.args.get("on")
-        on_sql = f" on {self.sql(on)}" if on else ""
 
-        return f"{join_word} {table_sql}{on_sql}"
+def bind(cls: type[ASQLGenerator], registry: Registry) -> None:
+    """Install `registry`'s spellings on `cls`, and the registry itself:
+    its steps say how each is written."""
+    cls.REGISTRY = registry
+    cls.TRANSFORMS = {
+        **Generator.TRANSFORMS,
+        **{node: _spelling(fn) for node, fn in registry.spellings().items()},
+    }
+
+
+def reads_a_subquery_in_order(select: exp.Select) -> bool:
+    """Whether `select` reads, in its order, the rows of a subquery of its
+    FROM (a plugin's step that wrapped the query it was given)."""
+    name = stage_order(select)
+    stage = find_stage(select, name) if name else None
+    return stage is not None and not isinstance(stage.parent, exp.CTE)
+
+
+def _kept_in_sql_shape(with_: exp.With) -> bool:
+    """A WITH clause ASQL prints in SQL's shape (see `with_sql`)."""
+    return bool(with_.args.get("recursive")) or any(
+        cte.args["alias"].columns
+        or cte.args.get("materialized") is not None
+        # `stash as` after a set operation would name its last branch only
+        or isinstance(cte.this, exp.SetOperation)
+        for cte in with_.expressions
+    )

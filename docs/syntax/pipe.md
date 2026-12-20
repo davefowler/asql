@@ -1,3 +1,7 @@
+---
+description: "How an ASQL query is built: it starts with from, and each following step (where, group by, select, order by, limit) reads the result of the one before."
+---
+
 # Pipe Syntax
 
 ASQL uses a pipe-based query structure where data flows from top to bottom. This matches how you think about transformations and makes complex queries easier to read and write.

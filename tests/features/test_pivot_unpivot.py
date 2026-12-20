@@ -5,7 +5,7 @@ SQLGlot then generates dialect-specific SQL (or drops unsupported syntax).
 
 Pivot syntax:
 - pivot agg(col) by pivot_col values ('a', 'b') → exp.Pivot AST
-- pivot agg(col) by pivot_col → dynamic pivot (no IN clause)
+- pivot agg(col) by pivot_col → refused: a pivot that finds its own values is not implemented
 
 Unpivot syntax:
 - unpivot col1, col2, col3 into name_col, value_col → exp.Pivot(unpivot=True)
@@ -14,6 +14,8 @@ Note: SQLGlot handles PIVOT generation for each dialect. Some dialects (postgres
 don't support PIVOT and SQLGlot will drop it with a warning. This is SQLGlot behavior,
 not something ASQL attempts to fix with fallback transforms.
 """
+
+import pytest
 
 from ..validator import ASQLValidator
 
@@ -45,35 +47,29 @@ class TestPivotParsing(ASQLValidator):
             dialect="bigquery",
         )
 
-    def test_pivot_parses_for_postgres(self) -> None:
-        """PostgreSQL: PIVOT parses but SQLGlot may not generate it.
+    def test_pivot_raises_for_postgres(self) -> None:
+        """PostgreSQL has no PIVOT: the query is refused, not compiled without it."""
+        import asql
+        from asql.errors import ASQLDialectError
 
-        SQLGlot drops PIVOT for postgres (it doesn't support native PIVOT).
-        This is expected SQLGlot behavior - we don't add a fallback transform.
-        """
-        # Just verify it compiles without error - validate_contains with no
-        # substrings just checks compilation succeeds and returns the SQL
-        self.validate_contains(
-            "from sales pivot sum(amount) by category values ('A', 'B')",
-            dialect="postgres",
-        )
-        # We don't assert specific output - SQLGlot handles (or drops) PIVOT
+        with pytest.raises(ASQLDialectError, match="PIVOT"):
+            asql.transpile(
+                "from sales pivot sum(amount) by category values ('A', 'B')",
+                write="postgres",
+            )
 
 
-class TestDynamicPivot(ASQLValidator):
-    """Test dynamic pivot (without explicit values)."""
+class TestDynamicPivot:
+    """A pivot without explicit values is refused: it compiled to
+    `PIVOT(SUM(amount) FOR category)`, which no database reads."""
 
-    def test_dynamic_pivot_duckdb(self) -> None:
-        """DuckDB supports dynamic pivot natively."""
-        self.validate_contains(
-            "from sales pivot sum(amount) by category", "PIVOT", dialect="duckdb"
-        )
+    @pytest.mark.parametrize("dialect", ["duckdb", "snowflake"])
+    def test_dynamic_pivot_is_refused(self, dialect: str) -> None:
+        import asql
+        from asql.errors import ASQLCompilationError
 
-    def test_dynamic_pivot_snowflake(self) -> None:
-        """Snowflake supports dynamic pivot natively."""
-        self.validate_contains(
-            "from sales pivot sum(amount) by category", "PIVOT", dialect="snowflake"
-        )
+        with pytest.raises(ASQLCompilationError, match="ERR-NOT-IMPLEMENTED"):
+            asql.transpile("from sales pivot sum(amount) by category", write=dialect)
 
 
 class TestUnpivot(ASQLValidator):
@@ -180,16 +176,17 @@ class TestPivotGroupByExecution:
                 dialect="duckdb",
             )
 
-    def test_pivot_group_by_with_select_list_is_an_error(self) -> None:
-        import pytest
-
-        from asql.errors import ASQLCompilationError
-
+    def test_select_after_pivot_group_by_reads_the_pivoted_rows(self) -> None:
+        """It was an error ("select list"): a step after a grouped pivot had
+        nowhere to go. The pivot is now a stage the step reads."""
         from ..fixtures import transpile
 
-        with pytest.raises(ASQLCompilationError, match="select list"):
-            transpile(
-                "from orders pivot sum(amount) by status values ('a') "
-                "group by customer_id select customer_id",
-                dialect="duckdb",
-            )
+        assert transpile(
+            "from orders pivot sum(amount) by status values ('a') "
+            "group by customer_id select customer_id",
+            dialect="duckdb",
+        ) == (
+            "WITH __tmp1 AS (SELECT * FROM (SELECT customer_id, amount, status "
+            "FROM orders) PIVOT(SUM(amount) AS sum_amount FOR status IN ('a'))) "
+            "SELECT customer_id FROM __tmp1"
+        )

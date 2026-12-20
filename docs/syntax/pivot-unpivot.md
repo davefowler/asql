@@ -1,3 +1,7 @@
+---
+description: "How to reshape data in ASQL: pivot turns row values into columns, unpivot turns columns into rows, and explode turns array elements into rows."
+---
+
 # Pivot, Unpivot & Explode
 
 ASQL provides operators for reshaping data between wide and long formats, and for expanding arrays into rows.
@@ -36,6 +40,36 @@ SELECT *
 FROM (SELECT customer_id, amount, status FROM orders)
 PIVOT (SUM(amount) FOR status IN ('pending', 'shipped', 'delivered'))
 ```
+
+The pivot columns are named after the value and the aggregate:
+`pending_sum_amount`, `shipped_sum_amount`, `delivered_sum_amount` (with `#`:
+`pending_num`). Later steps read them by those names:
+
+```asql
+from orders
+  pivot sum(amount) by status values ('pending', 'shipped')
+  group by customer_id
+  where pending_sum_amount > 0
+  select customer_id, pending_sum_amount as pending
+```
+
+### After Other Steps
+
+`pivot` and `unpivot` may follow joins, filters and a `select`. The rows so far
+become a stage, and the pivot reads it:
+
+```asql
+from orders
+  & customers on orders.customer_id = customers.id
+  where orders.amount > 0
+  pivot sum(amount) by status values ('pending', 'shipped')
+  group by region
+```
+
+After a join the stage holds every column of the joined tables, so the pivot
+and its `group by` name columns without their table (`region`, not
+`customers.region`); a qualified name is `ERR-CLOSED-STAGE-REFERENCE`. Put a
+`select` before the pivot when two tables share a column name.
 
 ### Without Aggregation (MAX)
 
@@ -225,6 +259,7 @@ from posts
 | Snowflake | `CROSS JOIN LATERAL FLATTEN(INPUT => tags) AS tag` |
 | PostgreSQL | `CROSS JOIN LATERAL unnest(tags) AS tag` |
 | DuckDB | `CROSS JOIN UNNEST(tags) AS t(tag)` |
+| SQLite | refused (`ERR-TARGET-NO-EXPLODE`): no arrays; keep the elements in a table of their own and join it |
 
 ### Use Cases
 

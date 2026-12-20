@@ -1,0 +1,46 @@
+id: plan-seats-and-invoiced
+category: fanout
+canary: asql-eval-canary-e3589b1071b5
+tags: [fanout, join, left-join, group-by]
+dataset: billing
+task: >
+  For each plan that has subscriptions: the number of subscriptions on it, the total
+  seats across them, and the total amount invoiced on them, leaving out void invoices
+  (0 when nothing was invoiced). Seats belong to a subscription, not to an invoice.
+  Columns: plan name, subscriptions, seats, invoiced.
+reference:
+  sql: |
+    SELECT p.name, COUNT(*) AS subscriptions, SUM(s.seats) AS seats,
+           COALESCE(SUM(i.invoiced), 0) AS invoiced
+    FROM subscriptions AS s
+    JOIN plans AS p ON p.id = s.plan_id
+    LEFT JOIN (
+      SELECT subscription_id, SUM(amount_due) AS invoiced
+      FROM invoices
+      WHERE status <> 'void'
+      GROUP BY subscription_id
+    ) AS i ON i.subscription_id = s.id
+    GROUP BY p.name
+solution: |
+  from subscriptions
+    & plans
+    &? (
+      from invoices
+        where status != 'void'
+        group by subscription_id (sum(amount_due) as invoiced)
+    ) as billed on billed.subscription_id = subscriptions.id
+    group by plans.name (
+      # as subscriptions,
+      sum(subscriptions.seats) as seats,
+      sum(billed.invoiced) ?? 0 as invoiced
+    )
+wrong:
+  mistake: joins the invoices before summing, so a subscription's seats count once
+    per invoice
+  sql: |
+    SELECT p.name, COUNT(DISTINCT s.id) AS subscriptions, SUM(s.seats) AS seats,
+           COALESCE(SUM(i.amount_due), 0) AS invoiced
+    FROM subscriptions AS s
+    JOIN plans AS p ON p.id = s.plan_id
+    LEFT JOIN invoices AS i ON i.subscription_id = s.id AND i.status <> 'void'
+    GROUP BY p.name

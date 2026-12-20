@@ -43,8 +43,8 @@ from .fixtures import transpile
         ),
         (
             "from t where a in (from u group by a (sum(x) as total) where total > 0 select a)",
-            "SELECT * FROM t WHERE a IN (WITH __tmp2 AS (SELECT a, SUM(x) AS total "
-            "FROM u GROUP BY a) SELECT a FROM __tmp2 WHERE total > 0)",
+            "SELECT * FROM t WHERE a IN (WITH __tmp1 AS (SELECT a, SUM(x) AS total "
+            "FROM u GROUP BY a) SELECT a FROM __tmp1 WHERE total > 0)",
         ),
         (
             "from t where a in (\n  from u\n  where b\n  select a\n)",

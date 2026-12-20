@@ -3,6 +3,8 @@
 Tests ASQL compilation targeting SQLite dialect.
 """
 
+import pytest
+
 from ..validator import ASQLValidator
 
 
@@ -120,13 +122,16 @@ class TestSQLitePivot(ASQLValidator):
 
     target_dialect = "sqlite"
 
-    def test_pivot_compiles(self) -> None:
-        """Test pivot compiles without error (SQLGlot may drop PIVOT for SQLite)."""
-        # PIVOT parses but SQLGlot drops it for SQLite - just verify compilation works
-        self.validate_contains(
-            "from sales pivot sum(amount) by category values ('A', 'B')",
-            "sales",  # At minimum, the table name should be present
-        )
+    def test_pivot_raises(self) -> None:
+        """SQLite has no PIVOT: the query is refused, not compiled without it."""
+        import asql
+        from asql.errors import ASQLDialectError
+
+        with pytest.raises(ASQLDialectError, match="PIVOT"):
+            asql.transpile(
+                "from sales pivot sum(amount) by category values ('A', 'B')",
+                write=self.target_dialect,
+            )
 
 
 class TestSQLiteWhen(ASQLValidator):

@@ -6,13 +6,11 @@ DATE and column operators can't expand on dialects without EXCLUDE.
 
 from __future__ import annotations
 
-import asyncio
-
 from asql.playground.app import CompileRequest, api_compile
 
 
 def compile_(query: str, dialect: str) -> dict[str, str]:
-    return asyncio.run(api_compile(CompileRequest(asql=query, dialect=dialect)))
+    return api_compile(CompileRequest(asql=query, dialect=dialect))
 
 
 def test_bigquery_month_arithmetic_on_a_timestamp_column() -> None:

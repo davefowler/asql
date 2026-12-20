@@ -8,3 +8,7 @@ Review the current branch the way a PR reviewer would, then fix what you confirm
 3. Re-run `just check`.
 4. Report: what was found, what was fixed, what was skipped and why, and
    anything that should be called out as still unsupported in the PR description.
+
+This is the author's pass. It does not replace the independent review every
+PR needs: after the PR is open, run `just pr-review <number> --post`
+(AGENTS.md, "Independent review").

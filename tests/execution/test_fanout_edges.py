@@ -6,6 +6,7 @@ import duckdb
 import pytest
 
 import asql
+from asql.errors import ASQLCompilationError
 
 from .test_execution import _fanout_schema
 
@@ -48,13 +49,15 @@ def test_collapsed_join_does_not_warn_about_multiplying(con) -> None:
     assert dict(con.sql(sql).fetchall()) == {10: 12.0}
 
 
-def test_skipped_protection_still_warns_about_inflation(con) -> None:
-    sql = _sql(
-        _JOIN + "group by orders.customer_id, order_items.item_id "
-        "(sum(orders.shipping_cost) as s)"
-    )
-    assert "protection skipped" in sql
-    assert "join to order_items multiplies rows" in sql
+def test_skipped_protection_raises_about_inflation(con) -> None:
+    """Was `..._still_warns_...`: the query compiled with a comment only. A
+    proven fan-out that stays next to an aggregate it inflates is an error
+    (audit 2026-11-30, P14)."""
+    with pytest.raises(ASQLCompilationError, match="SUM\\(orders.shipping_cost\\)"):
+        _sql(
+            _JOIN + "group by orders.customer_id, order_items.item_id "
+            "(sum(orders.shipping_cost) as s)"
+        )
 
 
 def test_stage2_protection_sees_through_group_key_aliases(con) -> None:

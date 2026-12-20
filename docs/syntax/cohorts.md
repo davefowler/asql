@@ -1,3 +1,7 @@
+---
+description: "How to write cohort and retention queries in ASQL: assigning each entity a cohort, counting periods since it started, and computing retention."
+---
+
 # Cohort Analysis
 
 Cohort analysis groups users by a shared characteristic (usually when they "started") and tracks their behavior over time. ASQL's features make cohort queries simple and readable.
@@ -181,9 +185,9 @@ ASQL provides date difference functions for period calculation:
 
 | Function | Returns |
 |----------|---------|
-| `months_between(date1, date2)` | Months between dates |
-| `weeks_between(date1, date2)` | Weeks between dates |
-| `days_between(date1, date2)` | Days between dates |
+| `months_between(later, earlier)` | Whole months from `earlier` to `later` |
+| `weeks_between(later, earlier)` | Whole weeks |
+| `days_between(later, earlier)` | Whole days |
 
 Or use explicit arithmetic:
 ```asql
@@ -250,4 +254,4 @@ order by cohort, period
 
 - [Window Functions](window-functions.md) - `first()`, `running_sum()`, and other functions useful for cohorts
 - [Date Functions](dates.md) - `month()`, `week()`, date arithmetic
-- [Spine (Gap Filling)](../spec.md#spine-by-gap-filling) - Ensuring complete time series
+- [Spine (Gap Filling)](../spec.md#64-spine-gap-filling) - Ensuring complete time series

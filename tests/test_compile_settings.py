@@ -9,9 +9,11 @@ Tests the settings system which allows configuration via:
 import pytest
 import sqlglot
 
+import asql
 from asql import CompileSettings
-from asql.config import KNOWN_COMPILE_SETTINGS, ASQLConfig
+from asql.config import ASQLConfig
 from asql.dialect import ASQL
+from asql.errors import ASQLError
 
 from .fixtures import transpile
 
@@ -118,15 +120,16 @@ class TestInlineSetStatements:
 
         assert asql.settings.get("extend_dialect") == "snowflake"
 
-    def test_inline_set_dialect_alias(self):
-        """Test SET dialect = '...' is aliased to extend_dialect."""
+    def test_inline_set_dialect_is_refused(self):
+        """`SET dialect` was read as `extend_dialect` and left the target as
+        it was; the reference describes it as setting the target."""
+        from asql.errors import ASQLCompilationError
+
         asql = ASQL()
-
         query = "SET dialect = 'bigquery'; from orders"
-        sqlglot.transpile(query, read=asql, write="postgres")
-
-        # "dialect" is aliased to "extend_dialect"
-        assert asql.settings.get("extend_dialect") == "bigquery"
+        with pytest.raises(ASQLCompilationError, match="ERR-NOT-IMPLEMENTED"):
+            sqlglot.transpile(query, read=asql, write="postgres")
+        assert asql.settings.get("extend_dialect") != "bigquery"
 
     def test_inline_set_multiple(self):
         """Test multiple SET statements."""
@@ -143,10 +146,10 @@ class TestInlineSetStatements:
         assert asql.settings.get("extend_dialect") == "postgres"
 
     def test_inline_set_alias_prefix(self):
-        """Test SET {func}_alias_prefix updates alias_prefixes dict."""
+        """Test SET alias_prefixes.{func} updates alias_prefixes dict."""
         asql = ASQL()
 
-        query = "SET count_alias_prefix = 'num'; from orders"
+        query = "SET alias_prefixes.count = 'num'; from orders"
         sqlglot.transpile(query, read=asql, write="postgres")
 
         prefixes = asql.settings.get("alias_prefixes", {})
@@ -168,19 +171,19 @@ class TestSettingsValidation:
     """Test validation of SET statement values."""
 
     def test_invalid_week_start_raises_error(self):
-        """Invalid week_start value should raise ValueError."""
+        """An invalid week_start value in SET is a coded error."""
         asql = ASQL()
 
         query = "SET week_start = 'wednesday'; from orders"
-        with pytest.raises(ValueError, match="must be 'monday' or 'sunday'"):
+        with pytest.raises(ASQLError, match="must be 'monday' or 'sunday'"):
             sqlglot.transpile(query, read=asql, write="postgres")
 
     def test_invalid_equality_raises_error(self):
-        """Invalid equality value should raise ValueError."""
+        """An invalid equality value in SET is a coded error."""
         asql = ASQL()
 
         query = "SET equality = 'triple'; from orders"
-        with pytest.raises(ValueError, match="must be 'single' or 'double'"):
+        with pytest.raises(ASQLError, match="must be 'single' or 'double'"):
             sqlglot.transpile(query, read=asql, write="postgres")
 
     def test_valid_week_start_values(self):
@@ -304,11 +307,48 @@ class TestASQLConfigWithCompileSettings:
         assert d["compile"]["week_start"] == "sunday"
 
 
-class TestKnownSettings:
-    """Test the KNOWN_COMPILE_SETTINGS registry."""
+class TestDialectSubclass:
+    """asql.transpile() treats any ASQL subclass as ASQL, whatever its name."""
 
-    def test_known_settings_contains_expected(self):
-        """Test that KNOWN_COMPILE_SETTINGS has expected entries."""
-        assert "week_start" in KNOWN_COMPILE_SETTINGS
-        assert "dialect" in KNOWN_COMPILE_SETTINGS
-        assert "fanout_protection" in KNOWN_COMPILE_SETTINGS
+    # Postgres has no same-row alias reuse, so the compile stage adds a CTE chain.
+    QUERY = "from t select a + 1 as b, b + 1 as c"
+
+    def test_subclass_instance_gets_compile_stage_passes(self):
+        class Extended(ASQL):
+            pass
+
+        (sql,) = asql.transpile(self.QUERY, read=Extended(), write="postgres")
+        assert sql.startswith("WITH ")
+
+    def test_subclass_type_is_accepted(self):
+        class Extended(ASQL):
+            pass
+
+        (sql,) = asql.transpile(self.QUERY, read=Extended, write="postgres")
+        assert sql.startswith("WITH ")
+
+    def test_subclass_instance_is_not_mutated_by_inline_set(self):
+        class Extended(ASQL):
+            pass
+
+        dialect = Extended()
+        asql.transpile("SET week_start = 'sunday'; from orders", read=dialect)
+        assert dialect.settings.get("week_start") == "monday"
+
+
+class TestInlineSetAffectsParsing:
+    """A SET governs the parsing of later statements, not only their passes."""
+
+    def test_relative_date_type_set_inline(self):
+        (sql,) = asql.transpile(
+            "SET relative_date_type = 'date'; from t where d > 7 days ago"
+        )
+        assert "CURRENT_DATE" in sql
+
+    def test_set_applies_from_that_point_on(self):
+        before, after = asql.transpile(
+            "from t where d > 7 days ago; "
+            "SET relative_date_type = 'date'; from t where d > 7 days ago"
+        )
+        assert "CURRENT_TIMESTAMP" in before
+        assert "CURRENT_DATE" in after

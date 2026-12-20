@@ -10,164 +10,72 @@ import json
 
 import pytest
 import sqlglot
-from sqlglot.schema import MappingSchema
 
-from asql.visual_dialect import VisualASQLGenerator
+from asql.errors import ASQLCompilationError
 
 
 class TestJSONToSQL:
     """Test JSON input -> SQL output."""
 
+    @staticmethod
+    def _sql(*transforms: dict[str, object]) -> str:
+        pipelines = [{"from": {"table": "users"}, "transforms": list(transforms)}]
+        return sqlglot.transpile(
+            json.dumps(pipelines), read="visual_asql", write="postgres"
+        )[0]
+
     def test_simple_from(self):
-        """Test simple FROM clause."""
-        json_input = '{"from": {"table": "users"}, "transforms": []}'
-        sql = sqlglot.transpile(json_input, read="visual_asql", write="postgres")[0]
-        assert "FROM" in sql.upper() and "USERS" in sql.upper()
+        assert self._sql() == "SELECT * FROM users"
 
     def test_where_condition(self):
-        """Test WHERE with condition."""
-        json_input = json.dumps(
-            {
-                "from": {"table": "users"},
-                "transforms": [
-                    {
-                        "type": "where",
-                        "condition": {
-                            "type": "binary_op",
-                            "operator": "=",
-                            "left": {"type": "column", "name": "status"},
-                            "right": {
-                                "type": "literal",
-                                "value": "active",
-                                "data_type": "string",
-                            },
-                        },
-                    }
-                ],
-            }
-        )
-        sql = sqlglot.transpile(json_input, read="visual_asql", write="postgres")[0]
-        assert "WHERE" in sql.upper()
-        assert "status" in sql.lower()
-        assert "'active'" in sql
+        sql = self._sql({"type": "where", "condition": "status = 'active'"})
+        assert sql == "SELECT * FROM users WHERE status = 'active'"
 
-    def test_limit(self):
-        """Test LIMIT clause."""
-        json_input = json.dumps(
-            {"from": {"table": "users"}, "transforms": [{"type": "limit", "count": 10}]}
+    def test_limit_and_offset(self):
+        # A number is as good as its text.
+        sql = self._sql(
+            {"type": "limit", "count": 10}, {"type": "offset", "count": "20"}
         )
-        sql = sqlglot.transpile(json_input, read="visual_asql", write="postgres")[0]
-        assert "LIMIT 10" in sql.upper()
-
-    def test_offset(self):
-        """Test OFFSET clause."""
-        json_input = json.dumps(
-            {
-                "from": {"table": "users"},
-                "transforms": [
-                    {"type": "limit", "count": 10},
-                    {"type": "offset", "count": 20},
-                ],
-            }
-        )
-        sql = sqlglot.transpile(json_input, read="visual_asql", write="postgres")[0]
-        assert "LIMIT 10" in sql.upper()
-        assert "OFFSET 20" in sql.upper()
+        assert sql == "SELECT * FROM users LIMIT 10 OFFSET 20"
 
     def test_order_by(self):
-        """Test ORDER BY clause."""
-        json_input = json.dumps(
+        sql = self._sql(
             {
-                "from": {"table": "users"},
-                "transforms": [
-                    {
-                        "type": "order_by",
-                        "expressions": [
-                            {"column": "name", "direction": "asc"},
-                            {"column": "created_at", "direction": "desc"},
-                        ],
-                    }
-                ],
+                "type": "order_by",
+                "expressions": [{"expression": "name", "direction": "desc"}, "id"],
             }
         )
-        sql = sqlglot.transpile(json_input, read="visual_asql", write="postgres")[0]
-        assert "ORDER BY" in sql.upper()
-        assert "DESC" in sql.upper()
+        assert (
+            sql == "SELECT * FROM users ORDER BY name DESC NULLS LAST, id NULLS FIRST"
+        )
 
     def test_join(self):
-        """Test JOIN clause."""
-        json_input = json.dumps(
+        sql = self._sql(
             {
-                "from": {"table": "users"},
-                "transforms": [
-                    {
-                        "type": "join",
-                        "join_type": "left",
-                        "table": "orders",
-                        "condition": {
-                            "type": "binary_op",
-                            "operator": "=",
-                            "left": {"type": "column", "name": "id"},
-                            "right": {"type": "column", "name": "user_id"},
-                        },
-                    }
-                ],
+                "type": "join",
+                "join_type": "left",
+                "table": "orders",
+                "on": "users.id = orders.user_id",
             }
         )
-        sql = sqlglot.transpile(json_input, read="visual_asql", write="postgres")[0]
-        assert "JOIN" in sql.upper()
-        assert "orders" in sql.lower()
+        assert "LEFT JOIN orders ON users.id = orders.user_id" in sql
 
     def test_group_by(self):
-        """Test GROUP BY clause."""
-        json_input = json.dumps(
+        sql = self._sql(
             {
-                "from": {"table": "orders"},
-                "transforms": [
-                    {
-                        "type": "group_by",
-                        "dimensions": ["user_id"],
-                        "aggregates": [
-                            {"function": "sum", "column": "amount", "alias": "total"}
-                        ],
-                    }
-                ],
+                "type": "group_by",
+                "dimensions": ["region"],
+                "aggregates": [{"expression": "sum(amount)", "name": "total"}],
             }
         )
-        sql = sqlglot.transpile(json_input, read="visual_asql", write="postgres")[0]
-        assert "GROUP BY" in sql.upper()
+        assert sql == "SELECT region, SUM(amount) AS total FROM users GROUP BY region"
 
-    def test_combined_transforms(self):
-        """Test multiple transforms together."""
-        json_input = json.dumps(
-            {
-                "from": {"table": "users"},
-                "transforms": [
-                    {
-                        "type": "where",
-                        "condition": {
-                            "type": "binary_op",
-                            "operator": "=",
-                            "left": {"type": "column", "name": "status"},
-                            "right": {
-                                "type": "literal",
-                                "value": "active",
-                                "data_type": "string",
-                            },
-                        },
-                    },
-                    {
-                        "type": "order_by",
-                        "expressions": [{"column": "name", "direction": "asc"}],
-                    },
-                    {"type": "limit", "count": 10},
-                ],
-            }
-        )
-        sql = sqlglot.transpile(json_input, read="visual_asql", write="postgres")[0]
-        assert "WHERE" in sql.upper()
-        assert "ORDER BY" in sql.upper()
-        assert "LIMIT" in sql.upper()
+    def test_what_was_written_is_read_back(self):
+        query = "from users where status = 'active' order by -name limit 10"
+        (written,) = sqlglot.transpile(query, read="asql", write="visual_asql")
+        assert sqlglot.transpile(
+            written, read="visual_asql", write="postgres"
+        ) == sqlglot.transpile(query, read="asql", write="postgres")
 
 
 def get_first_pipeline(json_out: str):
@@ -200,7 +108,7 @@ class TestSQLToJSON:
 
         where_transforms = [t for t in result["transforms"] if t["type"] == "where"]
         assert len(where_transforms) == 1
-        assert where_transforms[0]["condition"]["op"] == "="
+        assert where_transforms[0]["condition"] == "id = 1"
 
     def test_limit_extracted(self):
         """Test LIMIT clause is extracted."""
@@ -211,7 +119,7 @@ class TestSQLToJSON:
 
         limit_transforms = [t for t in result["transforms"] if t["type"] == "limit"]
         assert len(limit_transforms) == 1
-        assert limit_transforms[0]["count"] == 10
+        assert limit_transforms[0]["count"] == "10"
 
     def test_offset_extracted(self):
         """Test OFFSET clause is extracted."""
@@ -224,7 +132,7 @@ class TestSQLToJSON:
 
         offset_transforms = [t for t in result["transforms"] if t["type"] == "offset"]
         assert len(offset_transforms) == 1
-        assert offset_transforms[0]["count"] == 20
+        assert offset_transforms[0]["count"] == "20"
 
     def test_order_by_extracted(self):
         """Test ORDER BY clause is extracted."""
@@ -237,7 +145,7 @@ class TestSQLToJSON:
 
         order_transforms = [t for t in result["transforms"] if t["type"] == "order_by"]
         assert len(order_transforms) == 1
-        assert order_transforms[0]["expressions"][0]["column"] == "name"
+        assert order_transforms[0]["expressions"][0]["expression"] == "name"
         assert order_transforms[0]["expressions"][0]["direction"] == "desc"
 
     def test_join_extracted(self):
@@ -268,227 +176,33 @@ class TestSQLToJSON:
         assert "region" in group_transforms[0]["dimensions"]
 
 
-class TestRoundtrip:
-    """Test roundtrip JSON -> SQL -> JSON."""
+class TestConditions:
+    """A condition is carried as ASQL text, and means what the SQL did."""
 
-    def test_basic_roundtrip(self):
-        """Test basic query roundtrip."""
-        original_json = {
-            "from": {"table": "users"},
-            "transforms": [
-                {
-                    "type": "where",
-                    "condition": {
-                        "type": "binary_op",
-                        "operator": "=",
-                        "left": {"type": "column", "name": "status"},
-                        "right": {
-                            "type": "literal",
-                            "value": "active",
-                            "data_type": "string",
-                        },
-                    },
-                },
-                {"type": "limit", "count": 10},
-            ],
-        }
-
-        # JSON -> SQL
-        sql = sqlglot.transpile(
-            json.dumps(original_json), read="visual_asql", write="postgres"
-        )[0]
-
-        # SQL -> JSON
-        result_json = sqlglot.transpile(sql, read="postgres", write="visual_asql")[0]
-        result = get_first_pipeline(result_json)
-
-        # Verify key elements preserved
-        assert result["from"]["table"] == "users"
-
-        where_transforms = [t for t in result["transforms"] if t["type"] == "where"]
-        assert len(where_transforms) == 1
-
-        limit_transforms = [t for t in result["transforms"] if t["type"] == "limit"]
-        assert len(limit_transforms) == 1
-        assert limit_transforms[0]["count"] == 10
-
-
-class TestOutputColumnsWithSchema:
-    """Test output_columns tracking with schema."""
-
-    @pytest.fixture
-    def schema(self) -> MappingSchema:
-        """Create test schema."""
-        return MappingSchema(
-            {
-                "users": {
-                    "id": "INT",
-                    "name": "VARCHAR",
-                    "email": "VARCHAR",
-                    "status": "VARCHAR",
-                },
-                "orders": {
-                    "id": "INT",
-                    "user_id": "INT",
-                    "amount": "DECIMAL",
-                    "created_at": "TIMESTAMP",
-                },
-            }
-        )
-
-    def test_from_output_columns(self, schema: MappingSchema) -> None:
-        """Test output_columns in FROM clause."""
-        ast = sqlglot.parse_one("SELECT * FROM users", read="postgres")
-        gen = VisualASQLGenerator(schema=schema)
-        result = get_first_pipeline(gen.generate(ast))
-
-        output_cols = result["from"]["output_columns"]
-        assert len(output_cols) == 4
-
-        # Column names are unqualified for single-table queries (no JOINs)
-        col_names = {c["name"] for c in output_cols}
-        assert col_names == {"id", "name", "email", "status"}
-
-        # Check types
-        id_col = next(c for c in output_cols if c["name"] == "id")
-        assert id_col["type"] == "INT"
-
-    def test_where_preserves_columns(self, schema: MappingSchema) -> None:
-        """Test WHERE doesn't change output columns."""
-        ast = sqlglot.parse_one("SELECT * FROM users WHERE id = 1", read="postgres")
-        gen = VisualASQLGenerator(schema=schema)
-        result = get_first_pipeline(gen.generate(ast))
-
-        from_cols = result["from"]["output_columns"]
-        where_transforms = [t for t in result["transforms"] if t["type"] == "where"]
-        where_cols = where_transforms[0]["output_columns"]
-
-        # Same columns before and after WHERE
-        assert len(from_cols) == len(where_cols)
-
-    def test_join_accumulates_columns(self, schema: MappingSchema) -> None:
-        """Test JOIN adds columns from joined table."""
-        ast = sqlglot.parse_one(
-            "SELECT * FROM users JOIN orders ON users.id = orders.user_id",
-            read="postgres",
-        )
-        gen = VisualASQLGenerator(schema=schema)
-        result = get_first_pipeline(gen.generate(ast))
-
-        from_cols = result["from"]["output_columns"]
-        join_transforms = [t for t in result["transforms"] if t["type"] == "join"]
-        join_cols = join_transforms[0]["output_columns"]
-
-        # FROM has 4 columns, JOIN adds 4 more = 8 total
-        assert len(from_cols) == 4
-        assert len(join_cols) == 8
-
-    def test_group_by_changes_columns(self, schema: MappingSchema) -> None:
-        """Test GROUP BY changes output columns to dimensions + aggregates."""
-        ast = sqlglot.parse_one(
-            "SELECT name, SUM(amount) as total FROM users JOIN orders ON users.id = orders.user_id GROUP BY name",
-            read="postgres",
-        )
-        gen = VisualASQLGenerator(schema=schema)
-        result = get_first_pipeline(gen.generate(ast))
-
-        group_transforms = [t for t in result["transforms"] if t["type"] == "group_by"]
-        group_cols = group_transforms[0]["output_columns"]
-
-        # Should have dimension (name) + aggregate (total)
-        assert len(group_cols) == 2
-        col_names = {c["name"] for c in group_cols}
-        assert col_names == {"name", "total"}
-
-
-class TestExpressionToJSON:
-    """Test expression conversion to JSON."""
-
-    def test_column_expression(self):
-        """Test column reference."""
-        json_out = sqlglot.transpile(
-            "SELECT * FROM users WHERE name = 'test'",
-            read="postgres",
-            write="visual_asql",
-        )[0]
-        result = get_first_pipeline(json_out)
-
-        condition = result["transforms"][0]["condition"]
-        assert condition["left"]["type"] == "column"
-        assert condition["left"]["name"] == "name"
-
-    def test_literal_string(self):
-        """Test string literal."""
-        json_out = sqlglot.transpile(
-            "SELECT * FROM users WHERE status = 'active'",
-            read="postgres",
-            write="visual_asql",
-        )[0]
-        result = get_first_pipeline(json_out)
-
-        condition = result["transforms"][0]["condition"]
-        assert condition["right"]["type"] == "literal"
-        assert condition["right"]["value"] == "active"
-        assert condition["right"]["data_type"] == "string"
-
-    def test_literal_number(self):
-        """Test numeric literal."""
-        json_out = sqlglot.transpile(
-            "SELECT * FROM users WHERE id = 42", read="postgres", write="visual_asql"
-        )[0]
-        result = get_first_pipeline(json_out)
-
-        condition = result["transforms"][0]["condition"]
-        assert condition["right"]["type"] == "literal"
-        assert condition["right"]["value"] == 42
-        assert condition["right"]["data_type"] == "number"
-
-    def test_comparison_operators(self):
-        """Test various comparison operators."""
-        operators = [
-            ("=", "="),
-            ("!=", "!="),
-            ("<", "<"),
-            (">", ">"),
-            ("<=", "<="),
-            (">=", ">="),
-        ]
-
-        for sql_op, expected_op in operators:
-            json_out = sqlglot.transpile(
-                f"SELECT * FROM users WHERE id {sql_op} 1",
-                read="postgres",
-                write="visual_asql",
-            )[0]
-            result = get_first_pipeline(json_out)
-            condition = result["transforms"][0]["condition"]
-            assert condition["op"] == expected_op, f"Failed for operator {sql_op}"
-
-    def test_logical_and(self):
-        """Test AND operator."""
-        json_out = sqlglot.transpile(
-            "SELECT * FROM users WHERE id = 1 AND status = 'active'",
-            read="postgres",
-            write="visual_asql",
-        )[0]
-        result = get_first_pipeline(json_out)
-
-        condition = result["transforms"][0]["condition"]
-        assert condition["type"] == "binary"
-        assert condition["op"] == "AND"
-
-    def test_logical_or(self):
-        """Test OR operator."""
-        json_out = sqlglot.transpile(
-            "SELECT * FROM users WHERE id = 1 OR status = 'active'",
-            read="postgres",
-            write="visual_asql",
-        )[0]
-        result = get_first_pipeline(json_out)
-
-        condition = result["transforms"][0]["condition"]
-        assert condition["type"] == "binary"
-        assert condition["op"] == "OR"
+    @pytest.mark.parametrize(
+        "condition",
+        [
+            "name = 'test'",
+            "age > 18",
+            "a = 1 AND b = 2",
+            "a = 1 OR b = 2",
+            "email IS NULL",
+            "NOT email IS NULL",
+            "age BETWEEN 18 AND 65",
+            "status IN ('a', 'b')",
+            "(a = 1 OR b = 2) AND c = 3",
+            "NOT (a = 1 AND (b = 2 OR c = 3))",
+            "name LIKE 'A%'",
+            "UPPER(name) = 'X'",
+        ],
+    )
+    def test_condition_keeps_its_meaning(self, condition: str) -> None:
+        sql = f"SELECT * FROM users WHERE {condition}"
+        (written,) = sqlglot.transpile(sql, read="postgres", write="visual_asql")
+        (where,) = get_first_pipeline(written)["transforms"]
+        assert where["type"] == "where" and isinstance(where["condition"], str)
+        (back,) = sqlglot.transpile(written, read="visual_asql", write="postgres")
+        assert back == sqlglot.transpile(sql, read="postgres", write="postgres")[0]
 
 
 class TestErrorCases:
@@ -504,29 +218,31 @@ class TestErrorCases:
 
     def test_empty_transforms_array(self):
         """Test empty transforms array."""
-        json_input = json.dumps({"from": {"table": "users"}, "transforms": []})
+        json_input = json.dumps([{"from": {"table": "users"}, "transforms": []}])
         sql = sqlglot.transpile(json_input, read="visual_asql", write="postgres")[0]
         assert "FROM" in sql.upper()
         assert "users" in sql.lower()
 
     def test_missing_from_table(self):
         """Test missing from table raises error."""
-        json_input = json.dumps({"from": {}, "transforms": []})
+        json_input = json.dumps([{"from": {}, "transforms": []}])
         # Missing table name causes parse error
         with pytest.raises((ValueError, Exception)):
             sqlglot.transpile(json_input, read="visual_asql", write="postgres")
 
     def test_malformed_transform(self):
-        """Test malformed transform is skipped gracefully."""
+        """An unknown transform is an error: skipping it would compile a
+        different query than the JSON describes."""
         json_input = json.dumps(
-            {
-                "from": {"table": "users"},
-                "transforms": [{"type": "nonexistent_transform"}],
-            }
+            [
+                {
+                    "from": {"table": "users"},
+                    "transforms": [{"type": "nonexistent_transform"}],
+                }
+            ]
         )
-        # Unknown transform types are skipped
-        result = sqlglot.transpile(json_input, read="visual_asql", write="postgres")
-        assert result is not None
+        with pytest.raises(ASQLCompilationError, match="nonexistent_transform"):
+            sqlglot.transpile(json_input, read="visual_asql", write="postgres")
 
 
 class TestHavingClause:
@@ -577,191 +293,6 @@ class TestMultipleJoins:
         assert join_transforms[1]["join_type"] == "inner"
 
 
-class TestNullConditions:
-    """Test IS NULL / IS NOT NULL handling."""
-
-    def test_is_null(self):
-        """Test IS NULL condition extraction."""
-        json_out = sqlglot.transpile(
-            "SELECT * FROM users WHERE email IS NULL",
-            read="postgres",
-            write="visual_asql",
-        )[0]
-        result = get_first_pipeline(json_out)
-
-        condition = result["transforms"][0]["condition"]
-        assert condition["type"] == "null_check"
-        assert condition["operator"] == "is null"
-        assert condition["operand"]["name"] == "email"
-
-    def test_is_not_null(self):
-        """Test IS NOT NULL condition extraction."""
-        json_out = sqlglot.transpile(
-            "SELECT * FROM users WHERE email IS NOT NULL",
-            read="postgres",
-            write="visual_asql",
-        )[0]
-        result = get_first_pipeline(json_out)
-
-        condition = result["transforms"][0]["condition"]
-        assert condition["type"] == "null_check"
-        assert condition["operator"] == "is not null"
-        assert condition["operand"]["name"] == "email"
-
-
-class TestBetweenConditions:
-    """Test BETWEEN clause handling."""
-
-    def test_between_numbers(self):
-        """Test BETWEEN with numeric values."""
-        json_out = sqlglot.transpile(
-            "SELECT * FROM orders WHERE amount BETWEEN 100 AND 500",
-            read="postgres",
-            write="visual_asql",
-        )[0]
-        result = get_first_pipeline(json_out)
-
-        condition = result["transforms"][0]["condition"]
-        assert condition["type"] == "between"
-        assert condition["operand"]["name"] == "amount"
-        assert condition["low"]["value"] == 100
-        assert condition["high"]["value"] == 500
-
-    def test_between_strings(self):
-        """Test BETWEEN with string values."""
-        json_out = sqlglot.transpile(
-            "SELECT * FROM users WHERE name BETWEEN 'A' AND 'M'",
-            read="postgres",
-            write="visual_asql",
-        )[0]
-        result = get_first_pipeline(json_out)
-
-        condition = result["transforms"][0]["condition"]
-        assert condition["type"] == "between"
-        assert condition["low"]["value"] == "A"
-        assert condition["high"]["value"] == "M"
-
-
-class TestInConditions:
-    """Test IN clause handling."""
-
-    def test_in_with_numbers(self):
-        """Test IN with numeric values."""
-        json_out = sqlglot.transpile(
-            "SELECT * FROM users WHERE id IN (1, 2, 3)",
-            read="postgres",
-            write="visual_asql",
-        )[0]
-        result = get_first_pipeline(json_out)
-
-        condition = result["transforms"][0]["condition"]
-        assert condition["type"] == "in"
-        assert condition["operand"]["name"] == "id"
-        assert len(condition["values"]) == 3
-        assert condition["values"][0]["value"] == 1
-
-    def test_in_with_strings(self):
-        """Test IN with string values."""
-        json_out = sqlglot.transpile(
-            "SELECT * FROM users WHERE status IN ('active', 'pending', 'approved')",
-            read="postgres",
-            write="visual_asql",
-        )[0]
-        result = get_first_pipeline(json_out)
-
-        condition = result["transforms"][0]["condition"]
-        assert condition["type"] == "in"
-        assert len(condition["values"]) == 3
-        values = [v["value"] for v in condition["values"]]
-        assert "active" in values
-        assert "pending" in values
-
-
-class TestNestedConditions:
-    """Test nested/complex condition handling."""
-
-    def test_parenthesized_or(self):
-        """Test parenthesized OR within AND."""
-        json_out = sqlglot.transpile(
-            "SELECT * FROM users WHERE status = 'active' AND (role = 'admin' OR role = 'superuser')",
-            read="postgres",
-            write="visual_asql",
-        )[0]
-        result = get_first_pipeline(json_out)
-
-        condition = result["transforms"][0]["condition"]
-        assert condition["type"] == "binary"
-        assert condition["op"] == "AND"
-        # Right side is the parenthesized OR condition
-        assert condition["right"]["type"] == "paren"
-        assert condition["right"]["expression"]["op"] == "OR"
-
-    def test_deeply_nested(self):
-        """Test deeply nested conditions."""
-        json_out = sqlglot.transpile(
-            "SELECT * FROM users WHERE (a = 1 AND b = 2) OR (c = 3 AND d = 4)",
-            read="postgres",
-            write="visual_asql",
-        )[0]
-        result = get_first_pipeline(json_out)
-
-        condition = result["transforms"][0]["condition"]
-        assert condition["type"] == "binary"
-        assert condition["op"] == "OR"
-        assert condition["left"]["type"] == "paren"
-        assert condition["left"]["expression"]["op"] == "AND"
-        assert condition["right"]["expression"]["op"] == "AND"
-
-    def test_not_condition(self):
-        """Test NOT operator."""
-        json_out = sqlglot.transpile(
-            "SELECT * FROM users WHERE NOT (status = 'deleted')",
-            read="postgres",
-            write="visual_asql",
-        )[0]
-        result = get_first_pipeline(json_out)
-
-        condition = result["transforms"][0]["condition"]
-        assert condition["type"] == "unary_op"
-        assert condition["operator"] == "not"
-
-
-class TestLikeConditions:
-    """Test LIKE clause handling."""
-
-    def test_like_pattern(self):
-        """Test LIKE with pattern."""
-        json_out = sqlglot.transpile(
-            "SELECT * FROM users WHERE name LIKE '%john%'",
-            read="postgres",
-            write="visual_asql",
-        )[0]
-        result = get_first_pipeline(json_out)
-
-        condition = result["transforms"][0]["condition"]
-        assert condition["type"] == "like"
-        assert condition["operand"]["name"] == "name"
-        assert condition["pattern"]["value"] == "%john%"
-
-
-class TestFunctionConditions:
-    """Test function call handling in conditions."""
-
-    def test_function_in_condition(self):
-        """Test function call in WHERE condition."""
-        json_out = sqlglot.transpile(
-            "SELECT * FROM users WHERE UPPER(name) = 'JOHN'",
-            read="postgres",
-            write="visual_asql",
-        )[0]
-        result = get_first_pipeline(json_out)
-
-        condition = result["transforms"][0]["condition"]
-        assert condition["type"] == "binary"
-        assert condition["left"]["type"] == "function"
-        assert condition["left"]["name"] == "UPPER"
-
-
 class TestASQLSpecificFeatures:
     """Test ASQL-specific features through visual_asql."""
 
@@ -786,36 +317,17 @@ class TestASQLSpecificFeatures:
     def test_json_to_asql_to_sql(self):
         """Test JSON -> ASQL -> SQL chain."""
         json_input = json.dumps(
-            {
-                "from": {"table": "users"},
-                "transforms": [
-                    {
-                        "type": "where",
-                        "condition": {
-                            "type": "binary_op",
-                            "operator": "=",
-                            "left": {"type": "column", "name": "status"},
-                            "right": {
-                                "type": "literal",
-                                "value": "active",
-                                "data_type": "string",
-                            },
-                        },
-                    }
-                ],
-            }
+            [
+                {
+                    "from": {"table": "users"},
+                    "transforms": [{"type": "where", "condition": "status = 'active'"}],
+                }
+            ]
         )
-
-        # JSON -> ASQL
         asql_out = sqlglot.transpile(json_input, read="visual_asql", write="asql")[0]
-        assert "from users" in asql_out.lower()
-        assert "where" in asql_out.lower()
-
-        # ASQL -> SQL
+        assert asql_out.split() == ["from", "users", "where", "status", "=", "'active'"]
         sql_out = sqlglot.transpile(asql_out, read="asql", write="postgres")[0]
-        assert "SELECT" in sql_out.upper()
-        assert "FROM" in sql_out.upper() and "USERS" in sql_out.upper()
-        assert "WHERE" in sql_out.upper()
+        assert sql_out == "SELECT * FROM users WHERE status = 'active'"
 
 
 class TestArrayFormat:
@@ -923,3 +435,54 @@ class TestArrayFormat:
         assert result[0]["name"] == "active"
         assert result[1]["name"] == "orders_2024"
         assert result[2]["name"] is None  # Main query
+
+
+class TestTranspileToVisualKeepsTheWrittenForm:
+    """`asql.transpile(q, write=VisualASQL)` is `sqlglot.transpile(q,
+    read=ASQL, write=VisualASQL)`: the JSON holds the query as written. The
+    compile-stage passes prepare SQL for a target; there is none here."""
+
+    QUERIES = (
+        "from orders spine by month(created_at) (sum(amount) as revenue)",
+        "from orders group by region (sum(amount) as revenue) "
+        "select region, revenue, revenue * 2 as doubled",
+        "from orders per customer_id first by -created_at limit 3",
+    )
+
+    @pytest.mark.parametrize("query", QUERIES)
+    def test_same_json_as_sqlglot(self, query):
+        import asql
+        from asql import ASQL, VisualASQL
+
+        through_asql = asql.transpile(query, write=VisualASQL)
+        assert through_asql == sqlglot.transpile(query, read=ASQL, write=VisualASQL)
+        assert through_asql == asql.transpile(query, write="visual_asql")
+
+    def test_a_plugin_rewrite_is_not_applied(self):
+        from sqlglot import exp
+
+        import asql
+        from asql import ASQL, VisualASQL
+
+        plugin = asql.Plugin("limits")
+
+        @plugin.rewrite()
+        def default_limit(ast, ctx):
+            if isinstance(ast, exp.Select) and not ast.args.get("limit"):
+                return ast.limit(1000)
+
+        query = "from orders spine by month(created_at) (sum(amount) as revenue)"
+        dialect = ASQL.with_plugins([plugin])
+        visual = VisualASQL.with_plugins([plugin])
+        assert "LIMIT 1000" in asql.transpile(query, plugins=[plugin])[0]
+        (written,) = asql.transpile(query, plugins=[plugin], write=visual)
+        assert written == sqlglot.transpile(query, read=dialect, write=visual)[0]
+        (stage,) = json.loads(written)
+        assert [step["type"] for step in stage["transforms"]] == ["spine"]
+
+    def test_asql_text_too(self):
+        import asql
+
+        query = "from orders spine by month(created_at) (sum(amount) as revenue)"
+        (text,) = asql.transpile(query, write="asql")
+        assert "spine by month(created_at)" in text and "GENERATE_SERIES" not in text

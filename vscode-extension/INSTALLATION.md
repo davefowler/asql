@@ -139,5 +139,5 @@
 ## Next Steps
 
 - Read the [README.md](README.md) for usage instructions
-- Check out [ASQL documentation](https://github.com/asql-lang/asql) for language features
-- Try the [interactive playground](https://github.com/asql-lang/asql#playground)
+- Check out [ASQL documentation](https://github.com/davefowler/asql) for language features
+- Try the [interactive playground](https://github.com/davefowler/asql#playground)

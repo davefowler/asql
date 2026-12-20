@@ -1,3 +1,7 @@
+---
+description: "The preferred style for ASQL in documentation and examples: layout, casing, which of several accepted spellings to use, and the formatter settings."
+---
+
 # ASQL Style Guide
 
 This guide defines the preferred style for ASQL code examples and documentation. It covers both configurable "pretty" settings and preferred syntax patterns.
@@ -20,7 +24,7 @@ In the docs, there are two ASQL fenced code block types:
 - **Snippet-only (no compilation)**: use ` ```asql `
 - **Runnable mini-playground (compiled to SQL)**: use ` ```asql-play `
 
-`asql-play` blocks **must** be valid ASQL queries (typically starting with `from` or `with`). Documentation builds will fail if an `asql-play` block doesn't compile.
+`asql-play` blocks **must** be valid ASQL queries (typically starting with `from` or `with`). The test suite compiles each one (`tests/test_docs_examples.py`) and runs it on DuckDB (`tests/test_docs_execute.py`).
 
 ```asql
 -- Snippet-only (syntax reference)
@@ -40,7 +44,7 @@ from orders
 
 ## Part 1: Configurable Style Settings
 
-These settings are controlled by `StyleConfig` in `asql/config.py` and affect output formatting when generating ASQL via `sqlglot.transpile(..., write='asql')`.
+These are the `style` settings declared in `asql/stdlib/settings.py` (`StyleConfig` in `asql/config.py` reads them from there, as does `style:` in `asql.config.yaml`). They affect output formatting when generating ASQL via `sqlglot.transpile(..., write='asql')`.
 
 ### Equality Operator
 
@@ -443,7 +447,7 @@ from sales
 
 **Key insight**: The underscore form is **declarative** - you're declaring what the output column will be named, and then you can reference it consistently. However, this benefit only applies when you're NOT using `as` to rename the column. When aliasing, use space or parens form instead.
 
-**Note**: All three forms are equivalent and produce the same result. The underscore form (`sum_amount`) is preferred for its declarative continuity when not aliasing, but space (`sum amount`) and parens (`sum(amount)`) are preferred when using `as` aliases.
+**Note**: In a `group by` all three forms are equivalent and produce the same result; in a `select` with no `group by`, `sum_amount` is the column of that name. The underscore form (`sum_amount`) is preferred for its declarative continuity when not aliasing, but space (`sum amount`) and parens (`sum(amount)`) are preferred when using `as` aliases.
 
 **Clarification for documentation**: While parens form is acceptable for clarity in documentation, prefer underscore form (`sum_amount`) when not using `as` aliases to demonstrate the declarative benefit. Use parens form when aliasing or when showing complex expressions.
 
@@ -612,7 +616,7 @@ where created_at >= "2025-01-10"
 -- Preferred (ASQL functions)
 select prior(revenue) as prev_revenue
 select running_sum(amount) as cumulative
-select arg_max(order_id, order_date) as latest_order_id
+select arg_max(order_id, order_date) over (partition by customer_id) as latest_order_id
 
 -- Also works (SQL window functions)
 select lag(revenue, 1) over (order by date) as prev_revenue
@@ -626,16 +630,15 @@ select sum(amount) over (order by date rows unbounded preceding) as cumulative
 ### Max/Min: `max()`/`min()` over `greatest()`/`least()`
 
 **Preferred**: `max()`, `min()` for multiple values
-**Alternative**: `greatest()`, `least()` (SQL style, also accepted)
+**SQL's own**: `greatest()`, `least()` are passed to the database, whose rule for NULL they follow
 
 ```asql
 -- Preferred
 select max(price1, price2, price3) as highest_price
 select min(start_date, end_date) as earliest_date
 
--- Also works (SQL style)
+-- SQL's function, with no rule of ASQL's: NULL for a NULL argument on MySQL, BigQuery and Oracle
 select greatest(price1, price2, price3) as highest_price
-select least(start_date, end_date) as earliest_date
 ```
 
 **Rationale**: `max()` and `min()` are more intuitive and consistent with aggregation functions.
@@ -708,10 +711,10 @@ where delivery_date = DATEADD(day, 3, order_date)
 | **FK traversal** | `.owner.name` | Explicit joins | Leverages conventions |
 | **Date literals** | `@2025-01-10` | `"2025-01-10"` | Clearer type |
 | **Window helpers** | `prior()`, `running_sum()` | `LAG()`, `SUM() OVER()` | More concise |
-| **Max/Min** | `max()`, `min()` | `greatest()`, `least()` | More intuitive |
+| **Max/Min** | `max()`, `min()` | `greatest()`, `least()` | Ignore NULL on every database |
 | **Column ops** | `except`, `rename` | Explicit SELECT | More concise |
 | **Date arithmetic** | `+ 7 days` | `DATEADD()`, `INTERVAL` | More readable |
-| **Function shorthand** | `sum_amount` (no alias) / `sum amount` or `sum(amount)` (with alias) | All equivalent | Underscore preferred when not aliasing |
+| **Function shorthand** | `sum_amount` (no alias) / `sum amount` or `sum(amount)` (with alias) | All equivalent in a `group by` | Underscore preferred when not aliasing |
 | **Count shorthand** | `# amount` or `# of amount` | `#(amount)`, `#_amount` | Space form preferred; underscore NOT preferred |
 
 ---
@@ -738,6 +741,6 @@ This style guide applies to **documentation and examples**. In practice:
 
 ## Related Documentation
 
-- [Configuration System](https://github.com/davefowler/asql/blob/main/asql/config.py) - StyleConfig implementation
+- [Settings](https://github.com/davefowler/asql/blob/main/asql/stdlib/settings.py) - where every setting is declared; [`asql/config.py`](https://github.com/davefowler/asql/blob/main/asql/config.py) reads the config file against them
 - [Language Specification](spec.md) - Full ASQL syntax reference
 - [Quick Start](quick_start.md) - Getting started with ASQL

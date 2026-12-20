@@ -1,3 +1,7 @@
+---
+description: "ASQL for dbt users: how an ASQL query fits inside a dbt model, and which dbt and dbt_utils patterns the language has built in."
+---
+
 # ASQL for dbt Users
 
 ASQL integrates naturally with dbt. The simplest way to think about it:
@@ -160,9 +164,9 @@ Converts to lowercase, replaces non-alphanumeric characters with hyphens, and tr
 
 **Not implemented yet**. (This is a plausible future convenience wrapper for schema-aligned unions.)
 
-### `safe_cast()` → (future) `::type?` (and defaults with `??`)
+### `safe_cast()` → `try_cast()` (and defaults with `??`)
 
-Safe casts are **not implemented yet**. For now, use dialect-specific SQL (`TRY_CAST`, `SAFE_CAST`) directly.
+The `::type?` form is **not implemented yet**. Write `try_cast(value as integer)`: ASQL compiles it to the target's own form (`TRY_CAST`, BigQuery's `SAFE_CAST`), so there is no need to write the dialect's function yourself. PostgreSQL, MySQL and SQLite have no such cast and raise `ERR-TARGET-NO-TRY-CAST`; see [Dialect Limitations](../dialect-limitations.md).
 
 ### `coalesce()` → `??`
 
@@ -337,9 +341,9 @@ first_name ?? nickname ?? 'Unknown'
 
 === "ASQL"
     ```asql
-    -- Not implemented yet; use dialect-specific SQL for now
-    -- TRY_CAST(value AS INTEGER)  -- Snowflake
-    -- SAFE_CAST(value AS INT64)   -- BigQuery
+    -- One spelling; NULL where the cast fails
+    try_cast(value as integer)
+    try_cast(value as integer) ?? 0
     ```
 
 ---

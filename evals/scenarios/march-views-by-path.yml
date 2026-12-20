@@ -1,0 +1,27 @@
+id: march-views-by-path
+category: dates
+holdout: true
+canary: asql-eval-canary-88aa83b74841
+tags: [dates, timestamp-bounds, filter, group-by]
+dataset: web
+task: >
+  The number of page views of each page during March 2025, counting every view whether
+  or not it has a visitor. Columns: path, page views.
+reference:
+  sql: |
+    SELECT path, COUNT(*) AS page_views
+    FROM page_views
+    WHERE viewed_at >= TIMESTAMP '2025-03-01' AND viewed_at < TIMESTAMP '2025-04-01'
+    GROUP BY path
+solution: |
+  from page_views
+    where viewed_at >= @2025-03-01 and viewed_at < @2025-04-01
+    group by path (# as page_views)
+wrong:
+  mistake: ends the range at the date 31 March, which as a timestamp is midnight,
+    so the views during that day are left out
+  sql: |
+    SELECT path, COUNT(*) AS page_views
+    FROM page_views
+    WHERE viewed_at BETWEEN DATE '2025-03-01' AND DATE '2025-03-31'
+    GROUP BY path

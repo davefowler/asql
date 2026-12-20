@@ -15,7 +15,7 @@ import sqlglot
 
 import asql
 from asql.dialect import ASQL
-from asql.errors import ASQLCompilationError
+from asql.errors import ASQLCompilationError, ASQLError
 
 DIALECTS = ("duckdb", "postgres", "snowflake", "bigquery")
 
@@ -349,7 +349,7 @@ def test_kwarg_week_start_unknown_raises() -> None:
 
 
 def test_set_week_start_unknown_raises() -> None:
-    with pytest.raises(ValueError, match="week_start"):
+    with pytest.raises(ASQLError, match="ERR-SETTING-VALUE.*week_start"):
         _sql(
             "SET week_start = 'tuesday';\nfrom orders select week(created_at)", "duckdb"
         )
@@ -370,7 +370,12 @@ def _extract_sql(part: str, column: str, dialect: str) -> str:
     [
         ("day of year", dict.fromkeys(DIALECTS, "DAYOFYEAR") | {"postgres": "DOY"}),
         ("day of month", dict.fromkeys(DIALECTS, "DAY")),
-        ("week of year", dict.fromkeys(DIALECTS, "WEEK")),
+        # The ISO week, under the name each dialect has for it.
+        (
+            "week of year",
+            dict.fromkeys(DIALECTS, "WEEK")
+            | {"snowflake": "WEEKISO", "bigquery": "ISOWEEK"},
+        ),
         ("month of year", dict.fromkeys(DIALECTS, "MONTH")),
         ("quarter of year", dict.fromkeys(DIALECTS, "QUARTER")),
     ],
@@ -563,7 +568,7 @@ def test_week_sunday_spine_with_where_bounds() -> None:
     ]
 
 
-def test_visual_json_renders_unit_functions_as_function_nodes() -> None:
+def test_visual_json_spells_unit_functions_as_written() -> None:
     out = json.loads(
         sqlglot.transpile(
             "from orders where week_sunday(created_at) >= @2025-01-01 "
@@ -574,10 +579,6 @@ def test_visual_json_renders_unit_functions_as_function_nodes() -> None:
     )
     steps = out[0]["transforms"]
     where = next(step for step in steps if step["type"] == "where")["condition"]
-    assert where["left"] == {
-        "type": "function",
-        "name": "week_sunday",
-        "args": [{"type": "column", "name": "created_at"}],
-    }
+    assert where.startswith("week_sunday(created_at) >= ")
     select = next(step for step in steps if step["type"] == "select")
     assert select["columns"][0]["expression"] == "week_sunday(created_at)"

@@ -1,0 +1,43 @@
+id: first-subscription-cohort-retention
+category: cohort
+holdout: true
+canary: asql-eval-canary-fe73eed0f715
+tags: [cohort, retention, two-level-aggregation, date-truncation]
+dataset: billing
+task: >
+  An account's cohort is the month in which its first subscription started. For
+  each cohort: the number of accounts in it, and how many of those accounts have
+  a subscription that is active today (no end date), whichever of their subscriptions
+  that is. Give the cohort as the first day of its month. Columns: cohort, accounts,
+  still active.
+reference:
+  sql: |
+    WITH firsts AS (
+      SELECT account_id, MIN(started_on) AS first_start,
+             BOOL_OR(ended_on IS NULL) AS active
+      FROM subscriptions
+      GROUP BY account_id
+    )
+    SELECT CAST(DATE_TRUNC('month', first_start) AS DATE) AS cohort,
+           COUNT(*) AS accounts, COUNT(*) FILTER (WHERE active) AS still_active
+    FROM firsts
+    GROUP BY 1
+solution: |
+  from subscriptions
+    group by account_id (
+      min(started_on) as first_start,
+      count_if(ended_on is null) as active_subscriptions
+    )
+    group by month(first_start) as cohort (
+      # as accounts,
+      count_if(active_subscriptions > 0) as still_active
+    )
+wrong:
+  mistake: puts every subscription in the month it started, so an account that came
+    back or upgraded is in two cohorts
+  sql: |
+    SELECT CAST(DATE_TRUNC('month', started_on) AS DATE) AS cohort,
+           COUNT(DISTINCT account_id) AS accounts,
+           COUNT(DISTINCT account_id) FILTER (WHERE ended_on IS NULL) AS still_active
+    FROM subscriptions
+    GROUP BY 1

@@ -1,0 +1,46 @@
+id: sessions-per-visitor
+category: sessionization
+canary: asql-eval-canary-0a5180eac911
+tags: [sessionization, window, prior, partition]
+dataset: web
+task: >
+  A session is a run of one visitor's page views in which each view comes no more
+  than 30 minutes after the one before it; a view more than 30 minutes after the
+  visitor's previous view starts a new session. Leave out the views that have no
+  visitor. For each visitor: the number of sessions. Columns: visitor id, sessions.
+reference:
+  sql: |
+    SELECT visitor_id,
+           COUNT(*) FILTER (
+             WHERE previous_at IS NULL OR viewed_at > previous_at + INTERVAL 30 MINUTE
+           ) AS sessions
+    FROM (
+      SELECT visitor_id, viewed_at,
+             LAG(viewed_at) OVER (PARTITION BY visitor_id ORDER BY viewed_at) AS previous_at
+      FROM page_views
+      WHERE visitor_id IS NOT NULL
+    )
+    GROUP BY visitor_id
+solution: |
+  from page_views
+    where visitor_id is not null
+    order by viewed_at
+    extend prior(viewed_at) over (partition by visitor_id) as previous_at
+    group by visitor_id (
+      sum(previous_at is null or viewed_at > previous_at + interval 30 minute ? 1 : 0)
+        as sessions
+    )
+wrong:
+  mistake: starts a new session at exactly 30 minutes, which is still the same session
+  sql: |
+    SELECT visitor_id,
+           COUNT(*) FILTER (
+             WHERE previous_at IS NULL OR viewed_at >= previous_at + INTERVAL 30 MINUTE
+           ) AS sessions
+    FROM (
+      SELECT visitor_id, viewed_at,
+             LAG(viewed_at) OVER (PARTITION BY visitor_id ORDER BY viewed_at) AS previous_at
+      FROM page_views
+      WHERE visitor_id IS NOT NULL
+    )
+    GROUP BY visitor_id

@@ -1,0 +1,18 @@
+id: newsletter-only-emails
+category: basics
+canary: asql-eval-canary-83256f99f04e
+tags: [set-operations, except]
+task: >
+  The newsletter addresses that do not belong to any customer.
+  Columns: email.
+requires: ['\bexcept\b']
+reference:
+  sql: SELECT email FROM newsletter EXCEPT SELECT email FROM customers
+solution: |
+  (from newsletter select email)
+  except
+  (from customers select email)
+wrong:
+  mistake: subtracts the wrong way round
+  sql: |
+    SELECT email FROM customers EXCEPT SELECT email FROM newsletter

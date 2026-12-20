@@ -1,0 +1,42 @@
+id: fix-claimed-shipments-cost
+category: fix-query
+holdout: true
+canary: asql-eval-canary-e67d93a3c778
+tags: [diagnostic, fix-query, fanout, subquery]
+dataset: freight
+task: >
+  The query in {given} is rejected with an error. Write a query that answers what
+  it was meant to: for each carrier, the total freight cost of its shipments that
+  drew at least one claim of more than 50. A shipment counts once however many such
+  claims it has. Columns: carrier id, freight cost.
+given: |
+  from shipments
+    & claims
+    where claims.amount > 50
+    group by shipments.carrier_id (sum(shipments.freight_cost) as freight_cost)
+given_sql: |
+  SELECT shipments.carrier_id, SUM(shipments.freight_cost) AS freight_cost
+  FROM shipments
+  JOIN claims ON claims.shipment_id = shipments.id
+  WHERE claims.amount > 50
+  GROUP BY shipments.carrier
+expect_diagnostics: [ERR-FANOUT-UNPROTECTED]
+reference:
+  sql: |
+    SELECT carrier_id, SUM(freight_cost) AS freight_cost
+    FROM shipments
+    WHERE id IN (SELECT shipment_id FROM claims WHERE amount > 50)
+    GROUP BY carrier_id
+solution: |
+  from shipments
+    where id in (from claims where amount > 50 select shipment_id)
+    group by carrier_id (sum(freight_cost) as freight_cost)
+wrong:
+  mistake: joins the claims, so a shipment with two such claims has its cost counted
+    twice
+  sql: |
+    SELECT s.carrier_id, SUM(s.freight_cost) AS freight_cost
+    FROM shipments AS s
+    JOIN claims AS c ON c.shipment_id = s.id
+    WHERE c.amount > 50
+    GROUP BY s.carrier_id

@@ -7,18 +7,55 @@ packages = ["asql"]
 
 [project]
 name = "asql"
-version = "0.2.0"
-description = "Analytic SQL - A modern, pipeline-based query language"
+version = "0.3.0"
+description = "ASQL (Analytic SQL): a language for analysts, readable top to bottom, for analytics and transformation queries, that compiles to plain SQL"
 readme = "README.md"
 requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Dave Fowler" }]
+keywords = ["sql", "analytics", "pipeline", "dbt", "transpiler", "query-language", "sqlglot"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: SQL",
+    "Topic :: Database",
+    "Topic :: Database :: Front-Ends",
+    "Topic :: Scientific/Engineering :: Information Analysis",
+    "Topic :: Software Development :: Compilers",
+    "Typing :: Typed",
+]
 dependencies = [
     # asql subclasses sqlglot's private Parser/Generator surface; a new major
-    # is a migration, not a re-lock.
-    "sqlglot>=30.24.0,<31.0.0",
+    # is a migration, not a re-lock. The floor is the release the suite was
+    # last run on: a minor has changed what compiled SQL means before
+    # (30.41: which subscripts move between array bases).
+    "sqlglot>=30.41.0,<31.0.0",
     "jinja2>=3.0.0",
-    "inflect>=7.0.0",
+    # The rules under asql/inflection.py (singular and plural of table
+    # names): no dependencies, a few milliseconds to import. A new major may
+    # change what a rule gives, and so the keys ASQL guesses.
+    "pluralizer>=2.0.0,<3",
     "pyyaml>=6.0.0",
 ]
+
+[project.urls]
+Homepage = "https://analyticsql.com"
+Documentation = "https://analyticsql.com"
+Source = "https://github.com/davefowler/asql"
+Issues = "https://github.com/davefowler/asql/issues"
+Changelog = "https://github.com/davefowler/asql/blob/main/CHANGELOG.md"
+
+[project.scripts]
+asql = "asql.cli:main"
 
 [project.optional-dependencies]
 dev = [
@@ -68,6 +105,9 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+markers = [
+    "slow: the whole of a matrix `just test` runs a sample of (`just slow`)",
+]
 
 [tool.mypy]
 python_version = "3.11"

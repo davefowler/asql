@@ -24,7 +24,7 @@ SUPPORTED_DIALECTS: list[str] = [
 DIALECT_LIMITATIONS: dict[str, list[str]] = {
     # MySQL doesn't support QUALIFY or slice syntax
     "mysql": ["qualify_clause", "slice_syntax"],
-    # Redshift has limited window function support
+    # Redshift: list comprehensions
     "redshift": ["list_comprehension"],
     # Trino doesn't support QUALIFY natively (though SQLGlot can transpile)
     "trino": ["qualify_clause"],

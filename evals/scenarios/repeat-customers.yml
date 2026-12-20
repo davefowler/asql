@@ -1,0 +1,26 @@
+id: repeat-customers
+category: basics
+canary: asql-eval-canary-d4079e25f114
+tags: [group-by, filter-after-group]
+task: >
+  Customers with at least 2 paid orders, and how many paid orders each has.
+  Columns: customer id, paid orders.
+reference:
+  sql: |
+    SELECT customer_id, COUNT(*) AS paid_orders
+    FROM orders
+    WHERE status = 'paid'
+    GROUP BY customer_id
+    HAVING COUNT(*) >= 2
+solution: |
+  from orders
+    where status = 'paid'
+    group by customer_id (# as paid_orders)
+    where paid_orders >= 2
+wrong:
+  mistake: counts orders of every status
+  sql: |
+    SELECT customer_id, COUNT(*) AS paid_orders
+    FROM orders
+    GROUP BY customer_id
+    HAVING COUNT(*) >= 2

@@ -1,0 +1,57 @@
+id: session-summary
+category: sessionization
+holdout: true
+canary: asql-eval-canary-3247ccc20a93
+tags: [sessionization, window, running-total, two-level-aggregation]
+dataset: web
+task: >
+  A session is a run of one visitor's page views in which each view comes no more
+  than 30 minutes after the one before it; a view more than 30 minutes after the
+  visitor's previous view starts a new session. Leave out the views that have no
+  visitor. One row per session: the visitor, when the session started (its first
+  view), the number of page views in it, and its length in minutes from the first
+  view to the last (0 for a single view). Columns: visitor id, session start, page
+  views, minutes.
+reference:
+  sql: |
+    WITH flagged AS (
+      SELECT visitor_id, viewed_at,
+             CASE WHEN LAG(viewed_at) OVER w IS NULL
+                    OR viewed_at > LAG(viewed_at) OVER w + INTERVAL 30 MINUTE
+                  THEN 1 ELSE 0 END AS starts
+      FROM page_views
+      WHERE visitor_id IS NOT NULL
+      WINDOW w AS (PARTITION BY visitor_id ORDER BY viewed_at)
+    ), numbered AS (
+      SELECT *, SUM(starts) OVER (PARTITION BY visitor_id ORDER BY viewed_at) AS session_number
+      FROM flagged
+    )
+    SELECT visitor_id, MIN(viewed_at) AS session_start, COUNT(*) AS page_views,
+           DATE_DIFF('minute', MIN(viewed_at), MAX(viewed_at)) AS minutes
+    FROM numbered
+    GROUP BY visitor_id, session_number
+solution: |
+  from page_views
+    where visitor_id is not null
+    order by viewed_at
+    extend prior(viewed_at) over (partition by visitor_id) as previous_at
+    extend
+      (previous_at is null or viewed_at > previous_at + interval 30 minute) ? 1 : 0
+        as starts
+    order by viewed_at
+    extend running_sum(starts) over (partition by visitor_id) as session_number
+    group by visitor_id, session_number (
+      min(viewed_at) as session_start,
+      # as page_views,
+      minutes_between(max(viewed_at), min(viewed_at)) as minutes
+    )
+    select visitor_id, session_start, page_views, minutes
+wrong:
+  mistake: treats a visitor's calendar day as the session, which splits a session
+    that crosses midnight and merges two on the same day
+  sql: |
+    SELECT visitor_id, MIN(viewed_at) AS session_start, COUNT(*) AS page_views,
+           DATE_DIFF('minute', MIN(viewed_at), MAX(viewed_at)) AS minutes
+    FROM page_views
+    WHERE visitor_id IS NOT NULL
+    GROUP BY visitor_id, CAST(viewed_at AS DATE)

@@ -1,3 +1,7 @@
+---
+description: "The ASQL sample step for random samples: a fixed number of rows, a percentage of the table, or a sample of each group."
+---
+
 # Sampling
 
 ASQL provides intuitive syntax for random sampling, essential for exploratory data analysis and working with large datasets.
@@ -30,20 +34,26 @@ from orders
 
 This returns approximately 10% of the rows, randomly selected.
 
-**Generated SQL (using SQL standard TABLESAMPLE):**
+**Generated SQL (PostgreSQL):**
 
 ```sql
-SELECT * FROM orders TABLESAMPLE BERNOULLI(10)
+SELECT * FROM orders TABLESAMPLE BERNOULLI (10)
 ```
 
 ### Dialect Variations
 
+A percentage is written with the target's `TABLESAMPLE`:
+
 | Dialect | SQL Output |
 |---------|------------|
-| PostgreSQL/Redshift | `TABLESAMPLE BERNOULLI(10)` or `TABLESAMPLE SYSTEM(10)` |
-| BigQuery | `TABLESAMPLE SYSTEM(10 PERCENT)` |
-| Snowflake | `SAMPLE (10)` |
-| DuckDB | `USING SAMPLE 10%` |
+| PostgreSQL, Snowflake, Trino | `TABLESAMPLE BERNOULLI (10)` |
+| DuckDB, BigQuery, SQL Server | `TABLESAMPLE BERNOULLI (10 PERCENT)` |
+| Spark, Databricks | `TABLESAMPLE (10 PERCENT)` |
+| Redshift, MySQL, SQLite | refused (`ERR-TARGET-UNSUPPORTED`): they have no `TABLESAMPLE` |
+
+On a target without `TABLESAMPLE`, sample a number of rows instead
+(`sample 100`), which is `ORDER BY` a random number with a `LIMIT` and works
+everywhere.
 
 ## Stratified Sampling
 

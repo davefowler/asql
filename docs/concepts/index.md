@@ -1,3 +1,7 @@
+---
+description: "The ideas behind ASQL and the design values that decide its syntax: pipeline order, conventions, shorthand, complete groups and safe joins."
+---
+
 # Concepts
 
 This section explains the core ideas and design values behind ASQL.
