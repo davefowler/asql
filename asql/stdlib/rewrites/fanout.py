@@ -26,6 +26,7 @@ from sqlglot import exp
 
 from asql.core.hooks import find_aggregates, is_aggregate
 from asql.errors import ASQLCompilationError
+from asql.relations import table_in
 from asql.stdlib.diagnostics.fanout import FANOUT_COUNT_STAR, FANOUT_UNPROTECTED
 from asql.stdlib.diagnostics.fanout_columns import FANOUT_COLUMN_UNDECIDED
 
@@ -76,12 +77,19 @@ class _Scope:
     the owner is `_UNDECIDED`, never a guess.
     """
 
-    def __init__(self, query: exp.Select, schema: t.Any) -> None:
+    def __init__(
+        self, query: exp.Select, schema: t.Any, target: str | None = None
+    ) -> None:
         self.query = query
         # alias -> table name, for plain-table sources
         self.tables: dict[str, str] = {}
         # alias -> schema table with a known column list, else None
         self._known: dict[str, t.Any] = {}
+        # alias -> schema table, whether or not it lists columns
+        self.listed: dict[str, t.Any] = {}
+        # alias -> (as written, as the schema spells it), for a table the
+        # schema lists only in another case than the target reads it in
+        self.other_case: dict[str, tuple[str, str]] = {}
 
         from_clause = _select_from(query)
         sources = [from_clause.this] if from_clause else []
@@ -97,7 +105,11 @@ class _Scope:
             table = None
             if isinstance(source, exp.Table):
                 self.tables[alias] = source.name.lower()
-                table = schema.get_table(source.name)
+                table = self.listed[alias] = table_in(schema, source, target)
+                other = schema.get_table(source.name) if table is None else None
+                if other is not None and other.spelling != source.name:
+                    # `Orders` where the target keeps a table's case.
+                    self.other_case[alias] = (source.name, other.spelling)
             self._known[alias] = table if table is not None and table.columns else None
 
         self._output_names = {
@@ -192,7 +204,7 @@ def _protect_select(
     if not _own_aggregates(query):
         return
 
-    scope = _Scope(query, settings.schema)
+    scope = _Scope(query, settings.schema, ctx.target if ctx else None)
     edges = _find_edges(query, scope, settings.schema)
     if not edges:
         return
@@ -368,19 +380,15 @@ def _find_edges(query: exp.Select, scope: _Scope, schema: t.Any) -> list[_Edge]:
                         break
             if edge is None:
                 continue
-            many_table = joined_table if edge.joined_is_many else other_table
+            many = scope.listed.get(
+                joined_alias if edge.joined_is_many else other_alias
+            )
             # A unique-declared FK column makes the relationship 1:1.
-            if not _fk_declared_unique(schema, many_table, edge.fk_column):
+            if not (many and many.is_column_unique(edge.fk_column)):
                 edges.append(edge)
             break
 
     return edges
-
-
-def _fk_declared_unique(schema: t.Any, table_name: str, fk_column: str) -> bool:
-    """A unique-declared FK column makes the relationship 1:1 - no fanout possible."""
-    table = schema.get_table(table_name)
-    return bool(table and table.is_column_unique(fk_column))
 
 
 def _is_own_aggregate(node: exp.Expr, query: exp.Select) -> bool:
@@ -476,6 +484,8 @@ def _require_decidable(query: exp.Select, scope: _Scope, edges: list[_Edge]) -> 
             if candidates
             else "the schema lists it for none of the joined tables"
         )
+        for written, listed in scope.other_case.values():
+            where = f"`{written}` is not a table the schema lists; it lists `{listed}`"
         edge = edges[0]
         raise ASQLCompilationError.from_code(
             FANOUT_COLUMN_UNDECIDED,

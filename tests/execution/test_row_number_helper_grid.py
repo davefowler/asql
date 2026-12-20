@@ -309,8 +309,13 @@ def test_a_schema_object_keeps_the_spelling_through_a_dict() -> None:
             "from ev as e (a, b, c, d, f, g) stash as s\nfrom s per a first by -b",
             SCHEMA,
         ),
-        # A table of another schema is not the one the schema lists.
-        ("from s.ev per user_id first by -id", SCHEMA),
+        # A table of another schema is not one of two the schema lists by
+        # that name. (Where it lists one `ev`, `s.ev` is that table to every
+        # pass: `tests/test_relations.py`.)
+        (
+            "from s.ev per user_id first by -id",
+            {"tables": {**SCHEMA["tables"], "old.ev": {"columns": ["id"]}}},
+        ),
     ],
 )
 def test_what_the_columns_cannot_be_known_of_is_refused(
