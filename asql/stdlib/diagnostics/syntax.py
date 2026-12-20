@@ -274,6 +274,26 @@ ORDERED_PICK_KEYS = plugin.diagnostic(
     ),
 )
 
+WHEN_BARE_VALUE = plugin.diagnostic(
+    "ERR-WHEN-BARE-VALUE",
+    title="A value where a `when` branch needs a test",
+    message=(
+        "`{found}` in a `when` branch joins the value `{value}` with `and`, "
+        "`or` or `not`, which tests nothing; write {instead}"
+    ),
+    fix=(
+        "Write {instead}. For one of several values write `in`, as in `in (2, 3) then`."
+    ),
+    doc=(
+        "A branch of `when` is one value, compared with the left side of the "
+        "first branch (`when n is 1 then 'one', 2 then 'two'`), or a "
+        "condition. In a condition every side of `and`, `or` and `not` is a "
+        "test: a comparison, or a column or call that is a boolean. A "
+        "number or string there is not compared with anything, and `2 or 3` "
+        "is true for every row, so it is refused."
+    ),
+)
+
 INVALID_DATE_LITERAL = plugin.diagnostic(
     "ERR-INVALID-DATE-LITERAL",
     title="A date literal that is not a date",

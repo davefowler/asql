@@ -327,6 +327,59 @@ def test_a_parse_stage_warning_reaches_the_result() -> None:
     assert _codes(asql.compile("from t", plugins=[plugin])) == ["WARN-ACME-SEEN"]
 
 
+def test_a_warning_said_twice_about_one_node_is_reported_once() -> None:
+    plugin = Plugin("acme")
+    wide = plugin.diagnostic(
+        "WARN-ACME-WIDE",
+        title="Table is wide",
+        message="{table} is wide",
+        fix="Select the columns you need.",
+        doc="Shows that a pass may meet a node twice and report it once.",
+    )
+
+    @plugin.check()
+    def twice(ast: exp.Expr, ctx: asql.Context) -> None:
+        for _ in range(2):
+            for table in ast.find_all(exp.Table):
+                ctx.warn(wide, node=table, table=table.name)
+
+    # One table met twice: one warning.
+    assert _codes(asql.compile("from a", plugins=[plugin])) == ["WARN-ACME-WIDE"]
+    # Two tables: a warning each, in the order they were first met.
+    joined = asql.compile("from a join b on a.id = b.id", plugins=[plugin])
+    assert [w.message for w in joined.warnings] == ["a is wide", "b is wide"]
+
+
+def test_a_warning_is_reported_once_a_statement_not_once_a_compile() -> None:
+    plugin = Plugin("acme")
+    # No node and no field: the two statements' warnings are equal in every
+    # way, so only the statement they are about keeps them apart.
+    slow = plugin.diagnostic(
+        "WARN-ACME-SLOW",
+        title="Slow",
+        message="This will be slow",
+        fix="Add a limit.",
+        doc="Shows that what one statement reported does not silence the next.",
+    )
+
+    @plugin.check()
+    def twice(ast: exp.Expr, ctx: asql.Context) -> None:
+        ctx.warn(slow)
+        ctx.warn(slow)
+
+    assert _codes(asql.compile("from a", plugins=[plugin])) == ["WARN-ACME-SLOW"]
+    both = asql.compile("from a; from a", plugins=[plugin])
+    assert _codes(both) == ["WARN-ACME-SLOW", "WARN-ACME-SLOW"]
+
+
+def test_a_defined_step_used_twice_warns_once_about_its_one_position() -> None:
+    step = "order by id replace id with 100 - id limit 3"
+    (once,) = asql.compile(f"def s3() = {step}; from t s3() s3()").warnings
+    assert once.code == "WARN-ORDER-READS-INPUT-COLUMN"
+    # Written out twice, they are two places in the query: two warnings.
+    assert _codes(asql.compile(f"from t {step} {step}")) == [once.code, once.code]
+
+
 def test_warn_refuses_an_undeclared_code() -> None:
     plugin = Plugin("acme")
     stray = DiagnosticDef(

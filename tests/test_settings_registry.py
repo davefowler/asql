@@ -664,3 +664,71 @@ class TestAnUnknownSettingIsRefused:
     def test_a_plugin_s_setting_without_the_plugin(self):
         with pytest.raises(ValueError, match="unknown setting `compile.labels`"):
             ASQLConfig.from_dict({"compile": {"labels": {"tax": "VAT"}}})
+
+
+class TestPresetsChangeWhatIsWritten:
+    """A preset is read by the ASQL writer: `sql-compat` prints the SQL
+    spellings, and the text it prints means what the default's does."""
+
+    SQL = (
+        "SELECT COUNT(*) AS n, COALESCE(a, 'x') AS b, CAST(c AS INT) AS d "
+        "FROM t WHERE s = 'it' GROUP BY a, c ORDER BY a DESC"
+    )
+
+    def written(self, **style: str) -> str:
+        from asql.dialect import ASQL
+        from asql.transpile import transpile_sql
+
+        (text,) = transpile_sql(self.SQL, read="duckdb", write=ASQL(**style))
+        return text
+
+    def test_the_default_writes_the_asql_spellings(self):
+        text = self.written(**PRESETS["default"])
+        for spelling in ("# AS n", "a ?? 'x'", "c::INT", "order by -a"):
+            assert spelling in text, text
+
+    def test_sql_compat_writes_the_sql_spellings(self):
+        text = self.written(**PRESETS["sql-compat"])
+        for spelling in ("COUNT(*)", "COALESCE(a, 'x')", "CAST(c AS INT)", "a DESC"):
+            assert spelling in text, text
+        for spelling in ("#", "??", "::"):
+            assert spelling not in text, text
+
+    @pytest.mark.parametrize("preset", sorted(PRESETS))
+    def test_what_a_preset_writes_compiles_to_the_same_query(self, preset):
+        (compiled,) = asql.transpile(self.written(**PRESETS[preset]), write="duckdb")
+        (default,) = asql.transpile(self.written(), write="duckdb")
+        assert sqlglot.parse_one(compiled, read="duckdb") == sqlglot.parse_one(
+            default, read="duckdb"
+        )
+
+    @pytest.mark.parametrize(
+        ("setting", "sql", "asql_spelling", "sql_spelling"),
+        [
+            ("count", "SELECT COUNT(*) AS n FROM t", "#", "COUNT(*)"),
+            ("coalesce", "SELECT COALESCE(a, b) AS c FROM t", "??", "COALESCE("),
+            ("cast", "SELECT CAST(a AS INT) AS c FROM t", "::", "CAST("),
+            ("descending", "SELECT * FROM t ORDER BY a DESC", "-a", "a DESC"),
+        ],
+    )
+    def test_each_setting_of_the_preset_is_the_one_that_changes_its_spelling(
+        self, setting, sql, asql_spelling, sql_spelling
+    ):
+        from asql.dialect import ASQL
+        from asql.transpile import transpile_sql
+
+        value = PRESETS["sql-compat"][setting]
+        (default,) = transpile_sql(sql, read="duckdb", write=ASQL())
+        (compat,) = transpile_sql(sql, read="duckdb", write=ASQL(**{setting: value}))
+        assert asql_spelling in default and sql_spelling not in default
+        assert sql_spelling in compat and asql_spelling not in compat
+
+    @pytest.mark.xfail(
+        strict=True,
+        reason='the `quotes` style setting is declared (default "double") and '
+        "read by no writer: a string is printed in single quotes whatever it says, "
+        "so the `quotes` entry of `sql-compat` changes nothing",
+    )
+    def test_the_quotes_setting_chooses_the_string_quotes(self):
+        assert "'it'" in self.written(quotes="single")
+        assert '"it"' in self.written(quotes="double")

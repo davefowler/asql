@@ -9,14 +9,10 @@ from __future__ import annotations
 import duckdb
 import pytest
 
-import asql
 from asql.errors import ASQLCompilationError, ASQLDialectError, ASQLResolutionError
+from tests.conftest import compile_
 
 from .fixtures import transpile
-
-
-def compile_(query: str, write: str = "duckdb", **settings: object) -> str:
-    return asql.transpile(query, write=write, **settings)[0]
 
 
 def rows(sql: str, setup: str) -> list[tuple]:

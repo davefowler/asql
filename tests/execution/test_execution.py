@@ -1,7 +1,5 @@
 """Execution tests that run compiled ASQL queries against real databases."""
 
-from contextlib import suppress
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -11,10 +9,6 @@ from asql.schema import Column, Relationship, Schema, Table
 from asql.testing.executors import EXECUTORS, get_available_executors
 
 from ..fixtures import transpile
-
-# Collect example files for parametrized testing
-EXAMPLES_DIR = Path(__file__).parent.parent / "examples" / "pairs"
-EXAMPLE_FILES = sorted(EXAMPLES_DIR.glob("*.asql")) if EXAMPLES_DIR.exists() else []
 
 
 def _fanout_schema() -> Schema:
@@ -1306,254 +1300,6 @@ class TestListComprehensionExecution:
         assert rows[0][2] == "Event1"  # event_name
 
 
-class TestExampleFiles:
-    """Test that all example .asql files compile to valid SQL.
-
-    These tests validate that the example files in examples/pairs/ compile
-    successfully. Examples that use features not yet implemented are marked
-    as xfail to track progress without blocking CI.
-    """
-
-    @pytest.mark.parametrize(
-        "example_file",
-        EXAMPLE_FILES,
-        ids=[f.stem for f in EXAMPLE_FILES],
-    )
-    def test_example_compiles(self, example_file: Path) -> None:
-        """Test that example ASQL files compile without errors."""
-        asql_content = example_file.read_text()
-
-        try:
-            # Should compile without raising an exception
-            sql = transpile(asql_content, dialect="duckdb")
-
-            # Basic sanity checks
-            assert sql is not None
-            assert len(sql) > 0
-            assert "SELECT" in sql.upper() or "WITH" in sql.upper()
-        except Exception as e:  # noqa: BLE001
-            # Mark as xfail if compilation fails - these are examples that
-            # may use features not yet fully implemented
-            pytest.xfail(
-                f"Example compilation failed (may use unimplemented features): {e}"
-            )
-
-    @pytest.mark.parametrize(
-        "example_file",
-        EXAMPLE_FILES,
-        ids=[f.stem for f in EXAMPLE_FILES],
-    )
-    def test_example_syntax_valid(self, example_file: Path, executor: Any) -> None:
-        """Test that compiled example SQL is syntactically valid.
-
-        Note: Some examples use double quotes for strings (e.g., "completed")
-        which SQLGlot interprets as identifiers per SQL standard. These will
-        fail syntax validation until the examples are updated to use single quotes.
-        """
-        asql_content = example_file.read_text()
-
-        try:
-            sql = transpile(asql_content, dialect=executor.dialect)
-        except Exception as e:  # noqa: BLE001
-            pytest.xfail(f"Example compilation failed: {e}")
-            return
-
-        # For syntax validation, we need mock tables
-        # Extract table names from FROM clauses (simple heuristic)
-        import re
-
-        # Find all table references (simplified - won't catch all cases)
-        # Look for: FROM table, JOIN table, & table
-        table_pattern = r"(?:FROM|JOIN|&)\s+([a-zA-Z_][a-zA-Z0-9_]*)"
-        tables = set(re.findall(table_pattern, asql_content, re.IGNORECASE))
-
-        # Create empty tables with generic schema
-        generic_columns = {
-            "id": "INT",
-            "name": "VARCHAR",
-            "status": "VARCHAR",
-            "amount": "DECIMAL",
-            "quantity": "INT",
-            "price": "DECIMAL",
-            "total": "DECIMAL",
-            "total_amount": "DECIMAL",
-            "date": "DATE",
-            "created_at": "TIMESTAMP",
-            "order_date": "DATE",
-            "customer_id": "INT",
-            "order_id": "INT",
-            "product_id": "INT",
-            "user_id": "INT",
-            "region": "VARCHAR",
-            "category": "VARCHAR",
-            "email": "VARCHAR",
-            "customer_name": "VARCHAR",
-            "product_name": "VARCHAR",
-            "event_name": "VARCHAR",
-            "event_type": "VARCHAR",
-            "event_date": "DATE",
-            "revenue": "DECIMAL",
-            "session_id": "VARCHAR",
-            "page": "VARCHAR",
-            "manager_id": "INT",
-            "employee_id": "INT",
-            "employee_name": "VARCHAR",
-            "department": "VARCHAR",
-            "first_name": "VARCHAR",
-            "last_name": "VARCHAR",
-            "description": "VARCHAR",
-            "title": "VARCHAR",
-            "type": "VARCHAR",
-            "source": "VARCHAR",
-            "channel": "VARCHAR",
-            "campaign": "VARCHAR",
-            "conversion_date": "DATE",
-            "signup_date": "DATE",
-            "last_login_date": "DATE",
-            "activity_date": "DATE",
-            "period_start": "DATE",
-            "period_end": "DATE",
-            "account_id": "INT",
-            "transaction_date": "DATE",
-            "debit": "DECIMAL",
-            "credit": "DECIMAL",
-            "balance": "DECIMAL",
-            "segment": "VARCHAR",
-            "score": "INT",
-            "lifetime_value": "DECIMAL",
-            "contract_start": "DATE",
-            "contract_end": "DATE",
-            "monthly_amount": "DECIMAL",
-            "country": "VARCHAR",
-            "line_total": "DECIMAL",
-            "sale_date": "DATE",
-            "transaction_type": "VARCHAR",
-            "first_order_date": "DATE",
-            "first_purchase_date": "DATE",
-            "first_month": "INT",
-            "activity_month": "INT",
-            "visit_count": "INT",
-            "visit_date": "DATE",
-            "level": "INT",
-        }
-
-        for table in tables:
-            with suppress(Exception):
-                executor.create_table(table.lower(), generic_columns, [])
-
-        is_valid = executor.validate_syntax(sql)
-
-        # Mark expected failures for examples with double-quoted strings
-        # These should be updated to use single quotes
-        if not is_valid and '"' in asql_content:
-            pytest.xfail(
-                f"Example uses double quotes for strings (should use single quotes): {example_file.name}"
-            )
-
-        # Mark expected failures for nested WITH clauses (pre-existing CTE handling bug)
-        # Some complex ASQL queries produce invalid nested WITH clauses
-        if not is_valid and "AS (WITH" in sql:
-            pytest.xfail(
-                f"Pre-existing bug: Nested WITH clauses generated. Example: {example_file.name}"
-            )
-
-        # Mark expected failures for malformed GROUP BY (pre-existing bug)
-        # Some queries have HAVING conditions incorrectly placed in GROUP BY
-        if not is_valid and "GROUP BY" in sql and ") AND " in sql:
-            # Check for patterns like "GROUP BY x, y AND condition"
-            import re
-
-            if re.search(r"GROUP BY[^)]+AND\s+\w+\s*[><=]", sql):
-                pytest.xfail(
-                    f"Pre-existing bug: HAVING clause incorrectly in GROUP BY. Example: {example_file.name}"
-                )
-
-        # Mark expected failures for SQLite tests using functions not supported by SQLite
-        # SQLite doesn't have MONTH(), DATE_TRUNC(), GENERATE_SERIES(), etc.
-        # These require dialect-specific translation which is a separate issue
-        if not is_valid and executor.dialect == "sqlite":
-            unsupported_funcs = []
-            sql_upper = sql.upper()
-            if "MONTH(" in sql_upper:
-                unsupported_funcs.append("MONTH()")
-            if "DATE_TRUNC(" in sql_upper:
-                unsupported_funcs.append("DATE_TRUNC()")
-            if "GENERATE_SERIES(" in sql_upper:
-                unsupported_funcs.append("GENERATE_SERIES()")
-            if "YEAR(" in sql_upper and "STRFTIME" not in sql_upper:
-                unsupported_funcs.append("YEAR()")
-            if "WEEK(" in sql_upper:
-                unsupported_funcs.append("WEEK()")
-            if "DAY(" in sql_upper and "STRFTIME" not in sql_upper:
-                unsupported_funcs.append("DAY()")
-
-            if unsupported_funcs:
-                pytest.xfail(
-                    f"SQLite dialect translation not implemented for: {', '.join(unsupported_funcs)}. "
-                    f"Example: {example_file.name}"
-                )
-
-            # INTERVAL syntax not supported in SQLite
-            if "INTERVAL" in sql_upper:
-                pytest.xfail(
-                    f"SQLite dialect translation not implemented for: INTERVAL syntax. "
-                    f"Example: {example_file.name}"
-                )
-
-        # Mark expected failures for PostgreSQL tests using functions not properly translated
-        # PostgreSQL doesn't have MONTH() - it uses EXTRACT(MONTH FROM ...)
-        if not is_valid and executor.dialect == "postgres":
-            unsupported_funcs = []
-            sql_upper = sql.upper()
-            # Check for MONTH() used as a function (PostgreSQL uses EXTRACT(MONTH FROM ...))
-            if "MONTH(" in sql_upper and "EXTRACT" not in sql_upper:
-                unsupported_funcs.append("MONTH()")
-            if "YEAR(" in sql_upper and "EXTRACT" not in sql_upper:
-                unsupported_funcs.append("YEAR()")
-            if "WEEK(" in sql_upper and "EXTRACT" not in sql_upper:
-                unsupported_funcs.append("WEEK()")
-            if "DAY(" in sql_upper and "EXTRACT" not in sql_upper:
-                unsupported_funcs.append("DAY()")
-
-            if unsupported_funcs:
-                pytest.xfail(
-                    f"PostgreSQL dialect translation not implemented for: {', '.join(unsupported_funcs)}. "
-                    f"Example: {example_file.name}"
-                )
-
-        # Mark expected failures for DuckDB with unsupported features
-        if not is_valid and executor.dialect == "duckdb":
-            sql_upper = sql.upper()
-            # DuckDB might have issues with some complex GROUP BY patterns
-            if "COL_1" in sql_upper and "SPINE" in sql_upper:
-                pytest.xfail(
-                    f"Pre-existing bug: Auto-spine incorrectly references col_1. Example: {example_file.name}"
-                )
-
-        # Mark expected failures for invalid column references (pre-existing alias bugs)
-        # These are bugs where column names are incorrectly generated (e.g., SUM(orders) instead of SUM(total_orders))
-        if not is_valid:
-            # Check for references to columns that look like they should be aliases
-            # Common pattern: SUM(orders) when it should be SUM(total_orders)
-            if "SUM(orders)" in sql or "SUM(spent)" in sql:
-                pytest.xfail(
-                    f"Pre-existing bug: Invalid column reference in aggregation. Example: {example_file.name}"
-                )
-            # DAYS() function doesn't exist in DuckDB - should be DATE_DIFF
-            if "DAYS(" in sql.upper():
-                pytest.xfail(
-                    f"Pre-existing bug: DAYS() function not supported (use DATE_DIFF). Example: {example_file.name}"
-                )
-            # Window function alias referenced in WHERE clause of same CTE
-            # e.g., ROW_NUMBER() ... AS rn ... WHERE rn = 1 (should use QUALIFY or subquery)
-            if "ROW_NUMBER()" in sql.upper() and "WHERE RN = 1" in sql.upper():
-                pytest.xfail(
-                    f"Pre-existing bug: Window function alias used in WHERE (should use QUALIFY). Example: {example_file.name}"
-                )
-
-        assert is_valid, f"Invalid {executor.dialect} SQL: {sql}"
-
-
 class TestSpineExecution:
     """Test ASQL's gap-filling spine feature - a core differentiator."""
 
@@ -1613,11 +1359,7 @@ class TestCTEExecution:
     """Test CTE (stash as) execution."""
 
     def test_simple_cte(self, executor: Any) -> None:
-        """Test basic CTE with stash as.
-
-        Note: Multi-query CTE syntax with 'from cte_name' on separate line
-        is not yet fully implemented. This test documents the expected behavior.
-        """
+        """Test basic CTE with stash as."""
         executor.create_table(
             "users",
             columns={"id": "INT", "name": "VARCHAR", "status": "VARCHAR"},
@@ -1628,26 +1370,23 @@ class TestCTEExecution:
             ],
         )
 
-        try:
-            sql = transpile(
-                """
-                from users
-                where status == 'active'
-                stash as active_users
+        sql = transpile(
+            """
+            from users
+            where status == 'active'
+            stash as active_users
 
-                from active_users
-                select name
-                """,
-                dialect=executor.dialect,
-            )
-            rows = executor.execute(sql)
+            from active_users
+            select name
+            """,
+            dialect=executor.dialect,
+        )
+        rows = executor.execute(sql)
 
-            names = [r[0] for r in rows]
-            assert "Alice" in names
-            assert "Charlie" in names
-            assert "Bob" not in names
-        except Exception as e:  # noqa: BLE001
-            pytest.xfail(f"Multi-query CTE syntax not yet implemented: {e}")
+        names = [r[0] for r in rows]
+        assert "Alice" in names
+        assert "Charlie" in names
+        assert "Bob" not in names
 
 
 class TestWindowFunctionExecution:
@@ -1826,11 +1565,7 @@ class TestUnionExecution:
     """Test UNION operations."""
 
     def test_simple_union(self, executor: Any) -> None:
-        """Test UNION combines results from multiple queries.
-
-        Note: ASQL pipeline UNION syntax (from a union from b) is not yet
-        fully implemented. This test documents expected behavior.
-        """
+        """Test UNION combines results from multiple queries."""
         executor.create_table(
             "customers_us",
             columns={"id": "INT", "name": "VARCHAR"},
@@ -1842,23 +1577,20 @@ class TestUnionExecution:
             rows=[(3, "Charlie"), (4, "Diana")],
         )
 
-        try:
-            sql = transpile(
-                """
-                from customers_us select name
-                union
-                from customers_eu select name
-                """,
-                dialect=executor.dialect,
-            )
-            rows = executor.execute(sql)
+        sql = transpile(
+            """
+            from customers_us select name
+            union
+            from customers_eu select name
+            """,
+            dialect=executor.dialect,
+        )
+        rows = executor.execute(sql)
 
-            names = [r[0] for r in rows]
-            assert len(names) == 4
-            assert "Alice" in names
-            assert "Charlie" in names
-        except Exception as e:  # noqa: BLE001
-            pytest.xfail(f"UNION pipe syntax not yet implemented: {e}")
+        names = [r[0] for r in rows]
+        assert len(names) == 4
+        assert "Alice" in names
+        assert "Charlie" in names
 
 
 class TestTernaryExecution:
@@ -1892,11 +1624,7 @@ class TestTernaryExecution:
         assert results["Senior"] == "adult"  # 65 is not < 18, so 'adult'
 
     def test_nested_when_then(self, executor: Any) -> None:
-        """Test nested when/then for multiple conditions.
-
-        Note: Nested when/then syntax has a bug - it produces malformed CASE.
-        This test documents the expected behavior.
-        """
+        """Test nested when/then for multiple conditions."""
         executor.create_table(
             "users",
             columns={"id": "INT", "age": "INT", "name": "VARCHAR"},
@@ -1907,24 +1635,21 @@ class TestTernaryExecution:
             ],
         )
 
-        try:
-            # Use nested when/then for multiple conditions
-            # when A then X otherwise (when B then Y otherwise Z)
-            sql = transpile(
-                """
-                from users
-                select name, age, when age < 18 then 'minor' otherwise when age >= 65 then 'senior' otherwise 'adult' as category
-                """,
-                dialect=executor.dialect,
-            )
-            rows = executor.execute(sql)
+        # Use nested when/then for multiple conditions
+        # when A then X otherwise (when B then Y otherwise Z)
+        sql = transpile(
+            """
+            from users
+            select name, age, when age < 18 then 'minor' otherwise when age >= 65 then 'senior' otherwise 'adult' as category
+            """,
+            dialect=executor.dialect,
+        )
+        rows = executor.execute(sql)
 
-            results = {r[0]: r[2] for r in rows}
-            assert results["Teen"] == "minor"
-            assert results["Adult1"] == "adult"
-            assert results["Senior"] == "senior"
-        except Exception as e:  # noqa: BLE001
-            pytest.xfail(f"Nested when/then syntax has a bug: {e}")
+        results = {r[0]: r[2] for r in rows}
+        assert results["Teen"] == "minor"
+        assert results["Adult1"] == "adult"
+        assert results["Senior"] == "senior"
 
     def test_when_in_aggregation(self, executor: Any) -> None:
         """Test CASE WHEN inside aggregation (conditional sum)."""

@@ -97,14 +97,10 @@ class TestStashAsErrors:
             transpile("from users stash revenue")
 
     @pytest.mark.xfail(
-        reason="SQLGlot parses 'stash as X' as alias expression, passes through"
+        strict=True,
+        reason="a statement that starts with `stash as` is read as the column "
+        "`stash` under an alias and compiles to `stash AS revenue`, which is no query",
     )
     def test_stash_as_at_start(self) -> None:
-        """Test stash as without a preceding query.
-
-        Note: The SQLGlot parser interprets 'stash as revenue' as an aliased
-        column expression (stash AS revenue), which passes through.
-        This is technically valid SQL even if semantically nonsensical.
-        """
         with pytest.raises(ASQLSyntaxError):
             transpile("stash as revenue")
