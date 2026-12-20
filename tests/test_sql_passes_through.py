@@ -223,7 +223,31 @@ def comes_back_otherwise() -> dict[tuple[str, str], str]:
 # What this change makes of a round trip, where the base branch made
 # something else of it: (function, dialect) → (the outcome now, why). An
 # outcome of None is a round trip that now gives sqlglot's tree.
+_ARG_MAX_WAS_A_WINDOW = (
+    "ARG_MAX / ARG_MIN read from SQL is the aggregate again: the call was "
+    "read as ASQL's `arg_max`, then a FIRST_VALUE() OVER"
+)
+_NO_ARG_MAX = "the aggregate again, which the target has no form of"
+
 CHANGED_HERE: dict[tuple[str, str], tuple[str | None, str]] = {
+    **{
+        (name, dialect): (None, _ARG_MAX_WAS_A_WINDOW)
+        for name in ("ArgMax", "ArgMin")
+        for dialect in ("duckdb", "snowflake", "bigquery")
+    },
+    **{
+        (name, dialect): ("ERR-TARGET-NO-ARG-MAX", _NO_ARG_MAX)
+        for name in ("ArgMax", "ArgMin")
+        for dialect in ("mysql", "sqlite")
+    },
+    ("ArgMax", "postgres"): (
+        "SELECT (ARRAY_AGG(a ORDER BY expression DESC NULLS LAST))[1] AS x FROM t",
+        _ARG_MAX_WAS_A_WINDOW + "; PostgreSQL has no ARG_MAX",
+    ),
+    ("ArgMin", "postgres"): (
+        "SELECT (ARRAY_AGG(a ORDER BY expression ASC))[1] AS x FROM t",
+        _ARG_MAX_WAS_A_WINDOW + "; PostgreSQL has no ARG_MIN",
+    ),
     ("ConvertTimezone", "sqlite"): (
         "ERR-TARGET-NO-TIME-ZONES",
         "sqlglot writes AT TIME ZONE for SQLite, which does not parse it",

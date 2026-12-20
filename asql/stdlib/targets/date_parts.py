@@ -101,7 +101,8 @@ def types_on_copy(
         for node in typed.walk()
         if _TYPED_ID in node.meta
     }
-    return [found[i] for i in range(len(nodes))]
+    # A node qualifying replaced (a column of an UNPIVOT) has no type here.
+    return [found.get(i) for i in range(len(nodes))]
 
 
 def _is_relative_date(node: exp.Expr) -> bool:

@@ -371,7 +371,7 @@ def test_asql_written_out_is_still_checked_as_a_query(write: str) -> None:
         sql.replace(
             "where order_items.quantity > 1 ",
             "where order_items.quantity > 1 "
-            "and orders.status ends with random()::TEXT ",
+            "and orders.customer_id ends with random()::TEXT ",
         ),
     ):
         with pytest.raises(ASQLCompilationError) as refused:

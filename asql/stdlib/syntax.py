@@ -157,15 +157,26 @@ def _pivot(p: ASQLParser) -> exp.Pivot | None:
         values = p._parse_csv(p._parse_primary)
         p._match_r_paren()
 
+    if not values:
+        # PIVOT with no IN list is DuckDB's alone, and its columns depend on
+        # the data: nothing after it can be checked.
+        raise ASQLCompilationError.at_node(
+            dx.NOT_IMPLEMENTED,
+            pivot_col,
+            p.sql,
+            what="`pivot ... by` without `values`, a pivot that finds its own columns,",
+            instead="List the values that become columns: `pivot "
+            f"{agg_expr.sql(dialect=p.dialect) if agg_expr else '<aggregate>'} by "
+            f"{pivot_col.sql(dialect=p.dialect)} values ('a', 'b')`.",
+        )
+
     # A bare column pivots its value as-is (spec: "non-aggregate pivot uses
     # MAX"), which also works for strings; SUM would reject them.
     if isinstance(agg_expr, exp.Column):
         agg_expr = exp.Max(this=agg_expr)
 
     # Build the Pivot expression matching SQLGlot's structure
-    fields: list[exp.Expr] = (
-        [exp.In(this=pivot_col, expressions=values)] if values else [pivot_col]
-    )
+    fields: list[exp.Expr] = [exp.In(this=pivot_col, expressions=values)]
     return p.expression(exp.Pivot(expressions=[agg_expr], fields=fields, unpivot=False))
 
 
@@ -815,6 +826,7 @@ def null_equality(
     `== null` becomes `IS NULL`
     """
     eq = parse_next(parse_is=parse_is)
+    _reject_comparison_chain(p, eq)
     if not isinstance(eq, (exp.EQ, exp.NEQ)):
         return eq
 
@@ -826,6 +838,60 @@ def null_equality(
     else:
         return eq
     return exp.Is(this=this, expression=null, negate=isinstance(eq, exp.NEQ))
+
+
+_COMPARISONS = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE)
+
+
+def _reject_comparison_chain(p: ASQLParser, node: exp.Expr | None) -> None:
+    """`1 < x < 10`, `a > 1 & b > 1` (`&` binds tighter than `>`): a
+    comparison with a comparison for an operand, not in parentheses."""
+    if not isinstance(node, _COMPARISONS):
+        return
+    inner = next(
+        (
+            side
+            for side in (node.this, node.expression)
+            if isinstance(side, _COMPARISONS)
+        ),
+        None,
+    )
+    if inner is None:
+        return
+    bitwise = any(
+        isinstance(side, exp.BitwiseAnd)
+        for side in (node.this, node.expression, inner.this, inner.expression)
+    )
+    raise ASQLCompilationError.at_node(
+        dx.COMPARISON_CHAIN,
+        node,
+        p.sql,
+        written=node.sql(dialect=p.dialect),
+        reading=": `&` inside an expression is the bitwise operator, and "
+        "binds tighter than a comparison"
+        if bitwise
+        else "",
+        remedy="Write `and` between two conditions."
+        if bitwise
+        else "Write two conditions joined with `and` (`1 < x and x < 10`), "
+        "or put the comparison that is meant as a value in parentheses: "
+        f"`({inner.sql(dialect=p.dialect)})`.",
+    )
+
+
+def is_a_value(
+    p: ASQLParser, parse_next: Next, this: exp.Expr | None
+) -> exp.Expr | None:
+    """`x is 'a'` is `x = 'a'`, and `x is not 'a'` is `x != 'a'`, as in a
+    `when` branch. `is null`, `is true` and `is false` stay SQL's IS."""
+    parsed = parse_next(this)
+    test = parsed.this if isinstance(parsed, exp.Not) else parsed
+    if not isinstance(test, exp.Is) or isinstance(
+        test.expression, (exp.Null, exp.Boolean)
+    ):
+        return parsed
+    compare = exp.NEQ if isinstance(parsed, exp.Not) else exp.EQ
+    return compare(this=test.this, expression=test.expression)
 
 
 def _interval(p: t.Any, unit: str, number: str) -> exp.Interval:
@@ -1057,6 +1123,7 @@ def row_number(p: ASQLParser, parse_next: Next) -> exp.Expr | None:
 
 plugin.syntax("_parse_assignment")(ternary)
 plugin.syntax("_parse_equality")(null_equality)
+plugin.syntax("_parse_is")(is_a_value)
 plugin.syntax("_parse_bitwise")(dangling_coalesce)
 plugin.syntax("_parse_factor")(date_arithmetic)
 plugin.syntax("_parse_unary")(row_number)

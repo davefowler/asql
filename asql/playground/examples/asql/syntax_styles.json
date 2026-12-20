@@ -7,7 +7,7 @@
   {
     "title": "When to Use Each Style",
     "desc": "Guidelines for underscore vs space vs parens",
-    "query": "-- UNDERSCORE: when not aliasing, want declarative continuity\n-- What you write (sum_amount) = what the output column is named\nfrom sales\n  group by region (sum_amount)\n  order by -sum_amount;\n\n-- SPACE or PARENS: when using 'as' alias\nfrom sales\n  group by region (\n    sum amount as revenue,\n    avg(price) as avg_price\n  );\n\n-- PARENS: required for multiple arguments or complex expressions\nfrom sales\n  select\n    max(price, cost) as highest,\n    sum(amount * quantity) as total"
+    "query": "-- UNDERSCORE: when not aliasing, want declarative continuity\n-- What you write (sum_amount) = what the output column is named\nfrom sales\n  group by region (sum_amount)\n  order by -sum_amount;\n\n-- SPACE or PARENS: when using 'as' alias\nfrom sales\n  group by region (\n    sum amount as revenue,\n    avg(price) as avg_price\n  );\n\n-- PARENS: required for multiple arguments or complex expressions\nfrom sales\n  select\n    max(price, amount) as highest,\n    sum(amount * quantity) as total"
   },
   {
     "title": "Count Shorthand Styles",

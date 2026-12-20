@@ -414,26 +414,25 @@ class TestArgMaxMinFunctions:
     """Tests for arg_max() and arg_min() ClickHouse-style functions."""
 
     def test_arg_max(self) -> None:
-        """Test arg_max() function - get value where the ordering column is maximum."""
+        """arg_max() is an aggregate wherever it is written: one row for the table."""
         asql = """
         from orders
-            select customer_id, arg_max(order_id, order_date) as latest_order_id
+            select arg_max(order_id, order_date) as latest_order_id
         """
         sql = transpile(asql)
-        sql_upper = sql.upper()
-        assert "FIRST_VALUE" in sql_upper
-        assert "ORDER BY" in sql_upper
+        assert (
+            sql == "SELECT ARG_MAX(order_id, order_date) AS latest_order_id FROM orders"
+        )
 
     def test_arg_min(self) -> None:
-        """Test arg_min() function - get value where the ordering column is minimum."""
+        """arg_min() over a partition is the window aggregate."""
         asql = """
         from orders
-            select customer_id, arg_min(order_id, order_date) as earliest_order_id
+            select customer_id,
+                arg_min(order_id, order_date) over (partition by customer_id) as earliest
         """
         sql = transpile(asql)
-        sql_upper = sql.upper()
-        assert "FIRST_VALUE" in sql_upper
-        assert "ORDER BY" in sql_upper
+        assert "ARG_MIN(order_id, order_date) OVER (PARTITION BY customer_id)" in sql
 
 
 class TestFirstLastInGroupBy:

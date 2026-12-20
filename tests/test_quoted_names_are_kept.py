@@ -16,13 +16,15 @@ from sqlglot import exp
 
 import asql
 from asql.errors import ASQLError
-from asql.schema import Schema
+from asql.schema import Column, Schema
 
 # PostgreSQL has no EXCLUDE: a star with one needs the table's columns.
 SCHEMA = Schema.from_dict(
     {
         "tables": {
-            "t": {"columns": [{"name": n} for n in ("id", "a", "d", "x", "tags")]},
+            "t": {
+                "columns": [{"name": n} for n in ("id", "a", "d", "x", "tags", "Foo")]
+            },
             "u": {"columns": [{"name": n} for n in ("id", "c")]},
         }
     }
@@ -133,9 +135,9 @@ def test_a_group_key_through_fanout_protection_stays_quoted(target: str) -> None
         "from order_items ?& orders on order_items.order_id = orders.order_id "
         "group by orders.`Region` ( sum(orders.shipping_cost) as ship )"
     )
-    (sql,) = asql.transpile(
-        query, write=target, schema=_fanout_schema(), fanout_protection=True
-    )
+    schema = _fanout_schema()
+    schema.tables["orders"].add_column(Column(name="Region"))
+    (sql,) = asql.transpile(query, write=target, schema=schema, fanout_protection=True)
     assert "__fanout_stage2" in sql
     unquoted = [
         identifier.sql(target)

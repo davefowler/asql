@@ -33,6 +33,8 @@ from asql.dialect.diagnostics import (
     MISSING_NAME as MISSING_NAME,
     MISSING_NUMBER as MISSING_NUMBER,
     MISSING_OPEN_PAREN as MISSING_OPEN_PAREN,
+    NOT_A_QUERY as NOT_A_QUERY,
+    NOT_IMPLEMENTED as NOT_IMPLEMENTED,
     ORDER_NOT_KEPT as ORDER_NOT_KEPT,
     SCHEMA_SET_INLINE as SCHEMA_SET_INLINE,
     SETTING_NOT_INLINE as SETTING_NOT_INLINE,
@@ -199,6 +201,57 @@ PER_OPERATION = plugin.diagnostic(
         "`per <columns>` names the groups and must be followed by what "
         "happens inside each one: `first by` / `last by` keep a single row, "
         "`number by`, `rank by` and `dense rank by` add a column."
+    ),
+)
+
+COMPARISON_CHAIN = plugin.diagnostic(
+    "ERR-COMPARISON-CHAIN",
+    title="A comparison whose operand is a comparison",
+    message="`{written}` compares the result of a comparison{reading}",
+    fix="{remedy}",
+    doc=(
+        "`1 < x < 10` is `(1 < x) < 10` in SQL: a boolean compared with 10, "
+        "which some databases refuse and others answer. `a > 1 & b > 1` is "
+        "the same shape, because `&` inside an expression is the bitwise "
+        "operator and binds tighter than `>`: `a > (1 & b) > 1`. Conditions "
+        "are joined with `and`; a comparison that is meant as a value is "
+        "written in parentheses, `(a > 1) = flag`."
+    ),
+)
+
+GROUP_KEY_OR_CALL = plugin.diagnostic(
+    "ERR-GROUP-KEY-OR-CALL",
+    title="A name before a parenthesis that reads two ways",
+    message=(
+        "`{name} ({inside})` after `{after}` reads two ways: the key "
+        "`{name}` and an aggregate block, or a call to a function `{name}`; "
+        "neither `{name}` nor `{inner}` is a function ASQL knows"
+    ),
+    fix=(
+        "For a key and a block, name the aggregate: `{after} {name} "
+        "({inside} as total)`. For a call, name the key: `{after} "
+        "{name}({inside}) as key`."
+    ),
+    doc=(
+        "A parenthesis that ends `group by` is the aggregate block unless "
+        "the word before it is a function. A function of the database's own "
+        "is not known to ASQL, so `group by region (median_of(amount))` can "
+        "be the key `region` with the database's aggregate `median_of`, or "
+        "the database's function `region` called on `median_of(amount)`. "
+        "An alias decides: inside the parentheses it makes them a block, "
+        "after them a key."
+    ),
+)
+
+STASH_NAME_TAKEN = plugin.diagnostic(
+    "ERR-STASH-NAME-TAKEN",
+    title="Two stashes of one name",
+    message="`stash as {name}`: the query already has a CTE named `{name}`",
+    fix="Give this stash another name, for example `stash as {name}2`.",
+    doc=(
+        "`stash as name` names the rows so far as a CTE. Two CTEs of one "
+        "query cannot share a name: the database refuses the WITH clause, "
+        "or reads one of them where the other was meant."
     ),
 )
 

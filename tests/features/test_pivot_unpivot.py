@@ -5,7 +5,7 @@ SQLGlot then generates dialect-specific SQL (or drops unsupported syntax).
 
 Pivot syntax:
 - pivot agg(col) by pivot_col values ('a', 'b') → exp.Pivot AST
-- pivot agg(col) by pivot_col → dynamic pivot (no IN clause)
+- pivot agg(col) by pivot_col → refused: a pivot that finds its own values is not implemented
 
 Unpivot syntax:
 - unpivot col1, col2, col3 into name_col, value_col → exp.Pivot(unpivot=True)
@@ -59,20 +59,17 @@ class TestPivotParsing(ASQLValidator):
             )
 
 
-class TestDynamicPivot(ASQLValidator):
-    """Test dynamic pivot (without explicit values)."""
+class TestDynamicPivot:
+    """A pivot without explicit values is refused: it compiled to
+    `PIVOT(SUM(amount) FOR category)`, which no database reads."""
 
-    def test_dynamic_pivot_duckdb(self) -> None:
-        """DuckDB supports dynamic pivot natively."""
-        self.validate_contains(
-            "from sales pivot sum(amount) by category", "PIVOT", dialect="duckdb"
-        )
+    @pytest.mark.parametrize("dialect", ["duckdb", "snowflake"])
+    def test_dynamic_pivot_is_refused(self, dialect: str) -> None:
+        import asql
+        from asql.errors import ASQLCompilationError
 
-    def test_dynamic_pivot_snowflake(self) -> None:
-        """Snowflake supports dynamic pivot natively."""
-        self.validate_contains(
-            "from sales pivot sum(amount) by category", "PIVOT", dialect="snowflake"
-        )
+        with pytest.raises(ASQLCompilationError, match="ERR-NOT-IMPLEMENTED"):
+            asql.transpile("from sales pivot sum(amount) by category", write=dialect)
 
 
 class TestUnpivot(ASQLValidator):

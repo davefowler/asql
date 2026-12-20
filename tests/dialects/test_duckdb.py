@@ -148,10 +148,6 @@ class TestDuckDBPivot(ASQLValidator):
             "from sales pivot sum(amount) by category values ('A', 'B')", "PIVOT"
         )
 
-    def test_dynamic_pivot(self) -> None:
-        """Test dynamic pivot - DuckDB supports this natively."""
-        self.validate_contains("from sales pivot sum(amount) by category", "PIVOT")
-
 
 class TestDuckDBWhen(ASQLValidator):
     """DuckDB WHEN conditional tests."""

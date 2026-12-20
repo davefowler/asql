@@ -160,7 +160,22 @@ def ranking(operation: str) -> t.Callable[[Lowering, exp.Select, Operands], exp.
 def read_spine(p: ASQLParser) -> Grouping:
     if not p._match_text_seq("BY"):
         p.raise_coded(dx.MISSING_KEYWORD, keyword="by", after="`spine`")
-    return grouping.read_keys_and_block(p, "spine by")
+    read = grouping.read_keys_and_block(p, "spine by")
+    for key in read.dimensions:
+        if isinstance(key, exp.Anonymous) and key.name.lower() == "guarantee":
+            column = (
+                key.expressions[0].sql(dialect=p.dialect) if key.expressions else "x"
+            )
+            raise ASQLCompilationError.at_node(
+                dx.NOT_IMPLEMENTED,
+                key,
+                p.sql,
+                what="`guarantee(...)`, a spine over a list of values,",
+                instead=f"Write `spine by {column}`, which fills in every value "
+                f"the column has; values it never has can come from a table "
+                "of them, joined with `?&`.",
+            )
+    return read
 
 
 def spine_by(lowering: Lowering, query: exp.Select, written: Grouping) -> exp.Select:

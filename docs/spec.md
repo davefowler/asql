@@ -82,8 +82,9 @@ A column can name its table: `users.name`.
 ### Planned / not implemented (section 2)
 
 **Planned: a singular table name.** `user.name` for a column of `users` is
-not resolved; the name is written to the SQL as it stands, and the database
-refuses it.
+not resolved. With a schema that lists the table's columns it is refused
+(`ERR-UNKNOWN-COLUMN`, which names `users.name`); without one the name is
+written to the SQL as it stands, and the database refuses it.
 
 <!-- spec: planned singular-table-name -->
 ```asql
@@ -1051,8 +1052,9 @@ from users
 ```
 
 **Planned: `running amount`** as a shorthand for `running_sum(amount)`.
-Today the two words are read as a column `running` named `amount`, and the
-database refuses the column. Write `running_sum(amount)`.
+Today the two words are read as a column `running` named `amount`: with a
+schema that lists the table's columns it is refused (`ERR-UNKNOWN-COLUMN`),
+without one the database refuses the column. Write `running_sum(amount)`.
 
 <!-- spec: planned running-shorthand -->
 ```asql
@@ -1165,10 +1167,9 @@ Today it is `ERR-SYNTAX`: a query starts with `from`.
 Sum of revenue by region
 ```
 
-**Planned: `rollup(...)` and `cube(...)` as grouping keys.** Today the word
-is read as a column and the SQL that comes out is not valid on any database
-(no error from the compiler). Write one `group by` per level and combine
-them.
+**Planned: `rollup(...)` and `cube(...)` as grouping keys.** Refused today
+(`ERR-NOT-IMPLEMENTED`). Write the query SELECT-first, where
+`GROUP BY ROLLUP (...)` is SQL's own, or one `group by` per level.
 
 <!-- spec: planned rollup-and-cube -->
 ```asql
@@ -1177,9 +1178,8 @@ from sales
 ```
 
 **Planned: explicit values with `guarantee()`**, to say exactly which values
-a spine has. Today the call is passed to the database as a function it does
-not have (no error from the compiler). Use the column itself with `spine
-by`: it takes the distinct values the data has.
+a spine has. Refused today (`ERR-NOT-IMPLEMENTED`). Use the column itself
+with `spine by`: it takes the distinct values the data has.
 
 <!-- spec: planned guarantee -->
 ```asql
@@ -1446,9 +1446,10 @@ the dotted forms of 7.7 and 7.9). A column named `{name}_id` is meant to let
 (`order_items.order.user.name`), through a role key
 (`accounts.manager.name` for `manager_user_id`) and to the same table
 (`employees.manager.manager.name`), as a `LEFT JOIN` that is reused by every
-reference. Today no join is added: the dotted name is written to the SQL as
-it stands and the database refuses it (no error from the compiler). Write
-the join.
+reference. Today no join is added. With a schema that lists the columns of
+the tables read, the name is refused (`ERR-UNKNOWN-COLUMN`); without one it
+is written to the SQL as it stands and the database refuses it. Write the
+join.
 
 <!-- spec: planned dot-traversal -->
 ```asql
@@ -1850,9 +1851,10 @@ Not implemented; see below.
 
 ### Planned / not implemented (section 9)
 
-**Planned: `&` between conditions as `and`.** Today `&` inside a condition
-is SQL's bitwise operator, written to the SQL as it stands (no error from
-the compiler): DuckDB refuses it, SQLite computes it. Write `and` (or `&&`).
+**Planned: `&` between conditions as `and`.** `&` inside an expression is
+SQL's bitwise operator, which binds tighter than a comparison, so
+`a = 1 & b >= 2` is `a = (1 & b) >= 2`: a comparison of a comparison,
+refused today (`ERR-COMPARISON-CHAIN`). Write `and` (or `&&`).
 
 <!-- spec: planned ampersand-as-and -->
 ```asql
@@ -2026,8 +2028,9 @@ named `__tmpN`, `__o` or `_oN`.
 ### Planned / not implemented (section 11)
 
 **Planned: `SET dialect`.** The target is meant to be settable from the
-query. Today `SET dialect = '...'` is accepted and does nothing: the SQL is
-written for the `write=` target, as if the line were not there.
+query. Today `SET dialect = '...'` is refused (`ERR-NOT-IMPLEMENTED`): the
+target is the `write=` argument (`--to` on the command line). To read
+another database's functions in the query, write `SET extend_dialect`.
 
 <!-- spec: planned set-dialect -->
 ```asql
@@ -2037,10 +2040,9 @@ from orders
 ```
 
 **Planned: a stash read by a later statement.** A CTE stashed in one
-statement is meant to be readable in the ones after its `;`. Today the later
-statement is compiled on its own, with no CTE, and the database does not
-find the table (no error from the compiler). Leave the `;` out, so the
-`from` continues the statement.
+statement is meant to be readable in the ones after its `;`. Today a later
+statement that reads it is refused (`ERR-NOT-IMPLEMENTED`). Leave the `;`
+out, so the `from` continues the statement.
 
 <!-- spec: planned stash-across-statements -->
 ```asql
@@ -2273,9 +2275,8 @@ from orders
 ### Planned / not implemented (section 13)
 
 **Planned: a dynamic pivot**, whose columns are the values the data has.
-Today `pivot` needs its `values (...)` list; without one the SQL has a
-`PIVOT` with no list, which the database refuses (no error from the
-compiler).
+Today `pivot` needs its `values (...)` list; without one it is refused
+(`ERR-NOT-IMPLEMENTED`).
 
 <!-- spec: planned dynamic-pivot -->
 ```asql
@@ -2600,9 +2601,9 @@ schema without regard to case or to the style of the name (`firstName` for
 for it: databases use snake_case, frontends camelCase, APIs PascalCase, and
 matching them by hand is a common source of errors; the risk is a hidden
 typo, or a database that has both `UserId` and `user_id`. Today names are
-written as they stand (section 18.1), with or without a schema, and a name
-the database does not have is refused by the database (no error from the
-compiler).
+written as they stand (section 18.1). A column that the schema's tables do
+not have under any case is refused (`ERR-UNKNOWN-COLUMN`); without a schema
+it is the database that refuses it.
 
 <!-- spec: planned case-safe-names -->
 ```asql
@@ -2839,32 +2840,32 @@ arrives.
 
 | Feature | Section | Today |
 |---|---|---|
-| A singular table name, `user.name` for `users.name` <!-- singular-table-name --> | 2.2 | Passed through; the database refuses the name |
+| A singular table name, `user.name` for `users.name` <!-- singular-table-name --> | 2.2 | Refused with a schema: `ERR-UNKNOWN-COLUMN`; without one, passed through and the database refuses the name |
 | `project` for `select` <!-- project --> | 3 | Refused: `ERR-UNKNOWN-STEP` |
 | `string agg(...)` with a space <!-- string-agg-with-a-space --> | 4.13 | Refused: `ERR-UNCLOSED` |
 | Auto-aliases `num_distinct_<col>`, `first_<col>`, `row_num` <!-- auto-alias-names --> | 5.1 | Named `num_<col>`, `arg_max_<col>`, and not named |
 | A query as a question, `# of users`, `Sum of amount from sales` <!-- count-of-table --> | 5.5 | Refused: `ERR-UNEXPECTED-TOKEN` |
-| `running amount` for `running_sum(amount)` <!-- running-shorthand --> | 5.7 | Passed through as a column `running` named `amount` |
+| `running amount` for `running_sum(amount)` <!-- running-shorthand --> | 5.7 | Read as a column `running` named `amount`: `ERR-UNKNOWN-COLUMN` with a schema |
 | `first by` / `last by` without `per` <!-- first-without-per --> | 5.7 | Refused: `ERR-SYNTAX` |
 | `rollup by`, `bucket by`, `aggregate by` for `group by` <!-- group-by-synonyms --> | 6.1 | Refused: `ERR-SYNTAX` |
 | Natural language grouping, `Sum of revenue by region` <!-- natural-language-grouping --> | 6.3 | Refused: `ERR-SYNTAX` |
-| `rollup(...)` and `cube(...)` as grouping keys <!-- rollup-and-cube --> | 6 | Passed through as SQL no database accepts |
-| `guarantee(column, [values])` in a spine <!-- guarantee --> | 6.4 | Passed through as a function the database does not have |
-| Dot notation for foreign-key traversal, `orders.user.name` <!-- dot-traversal --> | 7.5–7.9 | Passed through; no join is added and the database refuses the name |
+| `rollup(...)` and `cube(...)` as grouping keys <!-- rollup-and-cube --> | 6 | Refused: `ERR-NOT-IMPLEMENTED` |
+| `guarantee(column, [values])` in a spine <!-- guarantee --> | 6.4 | Refused: `ERR-NOT-IMPLEMENTED` |
+| Dot notation for foreign-key traversal, `orders.user.name` <!-- dot-traversal --> | 7.5–7.9 | Refused with a schema: `ERR-UNKNOWN-COLUMN`; without one, passed through and the database refuses the name |
 | A default time field (`created_at`, or `default_time:`) | 8.12 | Nothing reads it |
-| `&` between conditions as `and` <!-- ampersand-as-and --> | 9.2 | Passed through as SQL's bitwise `&` |
+| `&` between conditions as `and` <!-- ampersand-as-and --> | 9.2 | Refused: `ERR-COMPARISON-CHAIN` |
 | `if` for `where` <!-- if-as-where --> | 9.3 | Refused: `ERR-UNKNOWN-STEP` |
-| `SET dialect = '...'` <!-- set-dialect --> | 11.1 | Accepted and ignored: the target is `write=` |
-| A stash read by a statement after its `;` <!-- stash-across-statements --> | 11.2 | The later statement has no CTE; the database does not find the table |
+| `SET dialect = '...'` <!-- set-dialect --> | 11.1 | Refused: `ERR-NOT-IMPLEMENTED` |
+| A stash read by a statement after its `;` <!-- stash-across-statements --> | 11.2 | Refused: `ERR-NOT-IMPLEMENTED` |
 | `set name = <query>` | 11.1 | Not parsed |
-| A dynamic pivot (no `values` list) <!-- dynamic-pivot --> | 13.3 | Passed through as a `PIVOT` with no list |
+| A dynamic pivot (no `values` list) <!-- dynamic-pivot --> | 13.3 | Refused: `ERR-NOT-IMPLEMENTED` |
 | `unpivot` on a target without `UNPIVOT` | 13.3 | Refused: `ERR-TARGET-UNSUPPORTED` |
 | `date_spine(...)` and `series(...)` as table sources | 13.4 | Not parsed |
 | `union(...)` with schema alignment | 13.5 | Not parsed |
 | A window over a group column, `first(x) over cohort` <!-- window-over-a-group-column --> | 14.4 | Refused: `ERR-MISSING-KEYWORD` |
 | A model format with `default_time` and `links` | 15 | Nothing reads it |
 | Nested result shapes, `select { ... }` <!-- nested-results --> | 16 | Refused: `ERR-SYNTAX` |
-| Case-safe names, `firstName` for `first_name` <!-- case-safe-names --> | 18 | Passed through as written |
+| Case-safe names, `firstName` for `first_name` <!-- case-safe-names --> | 18 | Passed through as written; an unknown column is `ERR-UNKNOWN-COLUMN` with a schema |
 
 Designs that never were part of this page are in `docs/spec_future.md` in the repository.
 

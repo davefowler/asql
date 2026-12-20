@@ -371,6 +371,7 @@ class ASQLParser(Parser):
 
         # Process statements: extract SETs, apply transforms
         result: list[exp.Expr | None] = []
+        stashed: set[str] = set()
         for stmt in statements:
             if stmt is None:
                 result.append(stmt)
@@ -379,6 +380,7 @@ class ASQLParser(Parser):
                 # (_parse_statement); neither is SQL to emit.
                 pass
             else:
+                self._reject_stash_of_another_statement(stmt, stashed)
                 # Apply ASQL transforms
                 transformed = self._apply_asql_transforms(stmt)
                 record = stmt.meta.get(WRITTEN_META)
@@ -436,8 +438,19 @@ class ASQLParser(Parser):
             else:
                 value = value_expr.sql().strip("\"'")
 
-            # "dialect" is an alias for "extend_dialect"
-            name, key = key, "extend_dialect" if key == "dialect" else key
+            if key == "dialect":
+                # It was read as `extend_dialect`, and the target stayed
+                # what the caller gave.
+                self.raise_coded(
+                    dx.NOT_IMPLEMENTED,
+                    error=ASQLCompilationError,
+                    what="`SET dialect`, the target set from the query,",
+                    instead="Give the target where the query is compiled: "
+                    "`asql.transpile(query, write='postgres')`, `asql compile "
+                    "--dialect postgres`. For SQL of another dialect inside "
+                    f"the query, write `SET extend_dialect = '{value}'`.",
+                )
+            name = key
             declared = self.REGISTRY.settings.get(key)
             if declared is None:
                 self.raise_coded(dx.UNKNOWN_SETTING, setting=written)
@@ -611,9 +624,35 @@ class ASQLParser(Parser):
         ):
             return this
         explicit_as = bool(self._curr and self._curr.token_type == TokenType.ALIAS)
+        at = self._curr
         aliased = super()._parse_alias(this, explicit=explicit)
         if explicit_as and aliased is this:
             self.raise_coded(dx.MISSING_NAME, what="a name", after="as")
+        if isinstance(aliased, exp.Aliases) and not explicit_as:
+            # `name (a, b)`: sqlglot reads a list of column aliases with no
+            # `as`. ASQL has no such form; the name is a word that takes no
+            # parenthesis here.
+            name = this.name.lower() if isinstance(this, exp.Column) else ""
+            if name in ("rollup", "cube"):
+                keys = ", ".join(
+                    key.sql(dialect=self.dialect) for key in aliased.expressions
+                )
+                self.raise_coded(
+                    dx.NOT_IMPLEMENTED,
+                    at,
+                    ASQLCompilationError,
+                    what=f"`{name}(...)` as a grouping key",
+                    instead="Write the query SELECT-first, where SQL's own "
+                    f"GROUP BY is read: `select {keys}, count(*) as n from "
+                    f"<table> group by {name} ({keys})`; or one `group by` "
+                    "per level, joined with `union all`.",
+                )
+            self.raise_coded(
+                dx.UNEXPECTED_TOKEN,
+                at,
+                found="'('",
+                expected="a comma, an operator or the next pipeline step",
+            )
         return aliased
 
     @staticmethod
@@ -916,6 +955,34 @@ class ASQLParser(Parser):
                 statement.meta[SETTINGS_META] = list(self._settings_written)
             statement.meta[WRITTEN_META] = Written()
         return statement
+
+    def _reject_stash_of_another_statement(
+        self, statement: exp.Expr, stashed_before: set[str]
+    ) -> None:
+        """`... stash as x; from x`: a CTE is its statement's, and the next
+        statement would read a table `x` that is not there. `stashed_before`
+        holds the names the statements before this one stashed, and gets
+        this one's."""
+        own = {cte.alias_or_name.lower() for cte in statement.find_all(exp.CTE)}
+        for table in statement.find_all(exp.Table):
+            name = table.name.lower()
+            if name in stashed_before and name not in own and not table.db:
+                raise ASQLCompilationError.at_node(
+                    dx.NOT_IMPLEMENTED,
+                    table,
+                    self.sql,
+                    what=f"Reading `{table.name}`, stashed by an earlier statement,",
+                    instead=f"Continue the statement that stashes "
+                    f"`{table.name}`: remove the `;` and the steps between "
+                    f"`stash as {table.name}` and `from {table.name}`, which "
+                    "a new `from` after a stash starts a pipeline that can "
+                    "read it.",
+                )
+        stashed_before |= {
+            cte.alias_or_name.lower()
+            for cte in statement.find_all(exp.CTE)
+            if cte.meta.get(staging.STAGE)
+        }
 
     # ------------------------------------------------------------------
     # def name(a, b) = expression

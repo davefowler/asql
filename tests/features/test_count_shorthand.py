@@ -338,7 +338,7 @@ class TestCountEntityInference(ASQLValidator):
     def test_schema_table_name_over_unknown_source_keeps_column_count(self) -> None:
         for query in (
             "from orders stash as base select # users",
-            "from orders extend amount * 2 as dbl group by status ( # users )",
+            "from orders stash as base group by status ( # users )",
         ):
             sql = _t(query)
             assert "COUNT(users)" in sql and "DISTINCT" not in sql, sql

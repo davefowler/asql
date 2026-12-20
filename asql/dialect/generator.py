@@ -12,7 +12,7 @@ from sqlglot.generator import Generator
 from sqlglot.optimizer.scope import find_all_in_scope
 from sqlglot.transforms import eliminate_window_clause
 
-from asql import date_differences
+from asql import date_differences, expressions as own
 from asql.core.diagnostics import DiagnosticDef
 from asql.core.macros import nested_too_deeply
 from asql.core.pipeline import PIPELINE_META, Pipeline, Step, comments_in
@@ -24,6 +24,7 @@ from asql.core.provenance import (
 )
 from asql.core.steps import NAME_SLOT, SOURCE_SLOTS, Stage
 from asql.dialect import diagnostics as dx, language
+from asql.dialect.precedence import parenthesise
 from asql.dialect.staging import (
     HIDES_HELPERS_OF,
     PipelineStage,
@@ -388,21 +389,6 @@ _CAST_OPERAND_ATOMS = (
 )
 
 
-# What `a ?? b` has as an operand without parentheses, and what holds one
-# without them.
-_COALESCE_OPERANDS = (*_CAST_OPERAND_ATOMS, exp.Func, exp.Window)
-_HOLDS_AN_EXPRESSION = (
-    exp.Alias,
-    exp.Query,
-    exp.Paren,
-    exp.Where,
-    exp.Having,
-    exp.Qualify,
-    exp.Func,
-    exp.Tuple,
-)
-
-
 def _is_single_call(text: str) -> bool:
     """Whether `text` is one word or one call `name(...)`, as opposed to an
     operator spelling (`a ?? b`, `7 days ago`) or `f(a) ?? g(b)`."""
@@ -602,10 +588,20 @@ class ASQLGenerator(Generator):
         this = expression.this
         is_star = isinstance(this, exp.Star) or this is None
 
-        # `# FILTER(WHERE ...)` does not parse; COUNT(*) FILTER(...) does.
-        # Nor does `#` inside SQL's PIVOT(...).
+        # `# FILTER(WHERE ...)` and `# OVER (...)` do not parse; COUNT(*)
+        # before them does. Nor does `#` inside SQL's PIVOT(...), or before
+        # `*` (`#*` is the count) and a word operator (`# contains` counts
+        # a column of that name).
+        operand: exp.Expr = expression
+        parent = expression.parent
+        if isinstance(parent, exp.Lower):  # `a icontains b` is on two LOWERs
+            operand, parent = parent, parent.parent
         filtered = (
-            isinstance(expression.parent, exp.Filter)
+            isinstance(expression.parent, (exp.Filter, exp.Window))
+            or (
+                isinstance(parent, (exp.Mul, own.TextMatch, own.Matches))
+                and parent.this is operand
+            )
             or (expression.find_ancestor(exp.Pivot, exp.Query) or expression).key
             == "pivot"
         )
@@ -634,21 +630,8 @@ class ASQLGenerator(Generator):
         args = [self.sql(e) for e in all_args]
 
         if coalesce_style == "operator" and len(args) == 2:
-            # `??` binds loosest of the operators: an operand that is one is
-            # set in parentheses, and so is the whole under another.
-            left, right = (
-                text if isinstance(arg, _COALESCE_OPERANDS) else f"({text})"
-                for arg, text in zip(all_args, args, strict=True)
-            )
-            written = f"{left} ?? {right}"
-            parent = expression.parent
-            # `a ?? b ?? c` reads from the left.
-            alone = parent is None or (
-                parent.this is expression
-                if isinstance(parent, exp.Coalesce)
-                else isinstance(parent, _HOLDS_AN_EXPRESSION)
-            )
-            return written if alone else f"({written})"
+            # Its parentheses, and its operands', are `parenthesise`'s.
+            return f"{args[0]} ?? {args[1]}"
         else:
             return f"COALESCE({', '.join(args)})"
 
@@ -890,6 +873,9 @@ class ASQLGenerator(Generator):
         the original returned NULL. TRY_CAST has a spelling (see `cast_sql`).
         """
         expression = super().preprocess(expression)
+        parenthesise(
+            expression, self._get_setting("coalesce", "operator") == "operator"
+        )
         for node in expression.walk():
             if isinstance(node, exp.SafeFunc):
                 raise no_spelling(

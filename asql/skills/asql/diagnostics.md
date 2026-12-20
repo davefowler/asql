@@ -97,6 +97,13 @@ A name from before a stage boundary. A step that reads the result of the steps b
 - Message: `{written}` cannot be read here: the steps before it were closed into a stage, {why}
 - Fix: {advice}
 
+### ERR-COMPARISON-CHAIN
+
+A comparison whose operand is a comparison. `1 < x < 10` is `(1 < x) < 10` in SQL: a boolean compared with 10, which some databases refuse and others answer. `a > 1 & b > 1` is the same shape, because `&` inside an expression is the bitwise operator and binds tighter than `>`: `a > (1 & b) > 1`. Conditions are joined with `and`; a comparison that is meant as a value is written in parentheses, `(a > 1) = flag`.
+
+- Message: `{written}` compares the result of a comparison{reading}
+- Fix: {remedy}
+
 ### ERR-COUNT-ENTITY-AMBIGUOUS
 
 `# table` could count more than one key. `# users` counts distinct users by the column of the query that identifies one. When `users` is in the query under two aliases, or two columns reference it (a buyer and a seller), each gives a different count.
@@ -222,6 +229,13 @@ A join would inflate an aggregate. The schema says one row of a table matches ma
 
 - Message: Fanout: {aggregate} would count each {tables} row once per matching {many} row ({many}.{fk_column} references {one}), and the query cannot be rewritten to prevent it: {reason}
 - Fix: {advice} Write `SET fanout_protection = false;` before the query to keep the joined-row result.
+
+### ERR-GROUP-KEY-OR-CALL
+
+A name before a parenthesis that reads two ways. A parenthesis that ends `group by` is the aggregate block unless the word before it is a function. A function of the database's own is not known to ASQL, so `group by region (median_of(amount))` can be the key `region` with the database's aggregate `median_of`, or the database's function `region` called on `median_of(amount)`. An alias decides: inside the parentheses it makes them a block, after them a key.
+
+- Message: `{name} ({inside})` after `{after}` reads two ways: the key `{name}` and an aggregate block, or a call to a function `{name}`; neither `{name}` nor `{inner}` is a function ASQL knows
+- Fix: For a key and a block, name the aggregate: `{after} {name} ({inside} as total)`. For a call, name the key: `{after} {name}({inside}) as key`.
 
 ### ERR-HAVING-WITHOUT-GROUP
 
@@ -413,6 +427,20 @@ SQL that ASQL cannot spell. Converting SQL to ASQL met a clause ASQL has no synt
 
 - Message: Cannot write this SQL as ASQL: there is no ASQL spelling for {clause}
 - Fix: {advice}
+
+### ERR-NOT-A-QUERY
+
+A statement that is an expression, not a query. A statement is a pipeline (`from orders ...`), a SQL statement, a `SET` or a `def`. Text that reads as a column, a call or an operator on its own (`month(created_at)`, `stash as x` with no query before it, `a + b`) would be handed to the database as it is, where it is not a statement.
+
+- Message: `{written}` is an expression, not a query: it reads no table
+- Fix: Start the query with `from <table>` and put the expression in a step: `from orders select {written}`.
+
+### ERR-NOT-IMPLEMENTED
+
+A spelling the compiler does not implement. The language reference describes some features as planned: `rollup(...)` and `cube(...)` as grouping keys, `guarantee(...)` in a spine, a `pivot` that finds its own values, `SET dialect`, a `stash` read by a later statement. Each was once read as something else (a column and its aliases, an unknown function, a clause the database refuses) and emitted. They are refused until they exist, and the fix names what gives the same rows today.
+
+- Message: {what} is not implemented
+- Fix: {instead}
 
 ### ERR-NOW-ARGUMENTS
 
@@ -659,6 +687,13 @@ A TRY_ or SAFE function. `TRY_TO_NUMBER(x)` and BigQuery's `SAFE.` prefix return
 - Message: `{column}` in except/rename/replace {problem}: the joined tables are {tables}
 - Fix: With a join, say which of {tables} the column belongs to: the steps `except <table>.{column}`, `rename <table>.{column} as <name>` and `replace <table>.{column} with <expression>`, or `* rename (<table>.{column} as <name>)` in a select. A REPLACE on a star goes on the star of its table: `<table>.* replace (<expression> as {column})`.
 
+### ERR-STASH-NAME-TAKEN
+
+Two stashes of one name. `stash as name` names the rows so far as a CTE. Two CTEs of one query cannot share a name: the database refuses the WITH clause, or reads one of them where the other was meant.
+
+- Message: `stash as {name}`: the query already has a CTE named `{name}`
+- Fix: Give this stash another name, for example `stash as {name}2`.
+
 ### ERR-STEP-AFTER-BARE-GROUP
 
 A step that reads the output of a bare `group by`. `group by region` without an aggregate block does not yet say which columns the grouped query has. A step that works on those columns has to come after something that names them.
@@ -869,6 +904,13 @@ A token that does not belong where it is. A step's expressions were read and som
 - Message: {name}() counts the whole {unit}s between two dates, written as their difference, and was given {arguments}
 - Fix: Write `{name}(end - start)`, or the same as `datediff(end, start, {unit})` or `{name}_between(end, start)`. To truncate a date to its {unit}, the function is `{unit}(d)`.
 
+### ERR-UNKNOWN-COLUMN
+
+A column none of the tables read has. The query was compiled with a schema that lists the columns of every table a SELECT reads, and none of them has this one. It is checked where that is certain: a SELECT that reads tables of the schema only (no CTE, subquery, pivot or unnested list), for a name that is not an alias of that SELECT. `orders.user.name`, a column reached through a foreign key, is one such name: join the table and write `users.name`.
+
+- Message: `{column}` is not a column of {tables}
+- Fix: {remedy}
+
 ### ERR-UNKNOWN-SETTING
 
 SET names a setting ASQL does not have. `SET name = value;` before a query sets a compiler option for the statements that follow. It is not passed to the database, so a name ASQL does not declare would do nothing; it is reported instead.
@@ -882,6 +924,13 @@ A word where a pipeline step was expected. A query is `from` and a list of steps
 
 - Message: `{word}` is not a pipeline step; `{step}` is
 - Fix: Write `{step}` in place of `{word}`.
+
+### ERR-UNKNOWN-TABLE
+
+A table the schema does not have. The query was compiled with a schema, and reads a table that is not in it but is one or two letters from one that is: `from ordrs` beside a table `orders`, `from order` for `orders`. A table that is near no name of the schema is not reported: a schema need not list every table of the database.
+
+- Message: The schema has no table `{table}`; the nearest it has is `{nearest}`
+- Fix: Write `{nearest}`.
 
 ### ERR-WINDOW-NEEDS-ORDER
 

@@ -23,7 +23,7 @@ from asql.dialect.staging import (
     has_aggregate,
     unwrap_spine,
 )
-from asql.errors import ASQLError, ASQLSyntaxError
+from asql.errors import ASQLCompilationError, ASQLError, ASQLSyntaxError
 from asql.stdlib.diagnostics import syntax as dx
 from asql.stdlib.operands import Grouping
 
@@ -74,15 +74,20 @@ def _keys_and_block(
     if block is None:
         _reject_unclosed(p, after)
         keys = expression_list(p, after)
+        _reject_key_or_call(p, keys[-1], after)
         return keys, None
 
-    keys = (
-        p.parse_within(block, lambda: expression_list(p, after))
-        if block > p._index
-        else []
-    )
-    if not keys:
-        p.raise_coded(dx.MISSING_EXPRESSION, what="a column or expression", after=after)
+    if block == p._index:
+        # One parenthesis is the whole step: a key written in parentheses,
+        # `group by (a + b)`. What does not read as one is a block with no
+        # keys before it.
+        keys = p._try_parse(lambda: expression_list(p, after)) or []
+        if not keys:
+            p.raise_coded(
+                dx.MISSING_EXPRESSION, what="a column or expression", after=after
+            )
+        return keys, None
+    keys = p.parse_within(block, lambda: expression_list(p, after))
     if p._index != block:
         p.unexpected("a comma or the aggregate block")
     p._match(TokenType.L_PAREN)
@@ -96,6 +101,28 @@ def _keys_and_block(
             dx.UNCLOSED, closer=")", opened=f"the aggregate block of `{after}`"
         )
     return keys, aggregates
+
+
+def _reject_key_or_call(p: ASQLParser, key: exp.Expr, after: str) -> None:
+    """`region (nosuch(amount))` was read as a call to `region`. With an
+    argument that is a call to another function ASQL does not know, it may
+    as well be the key `region` and a block with the database's own
+    aggregate: the query has to say which."""
+    if not isinstance(key, exp.Anonymous):
+        return  # a function ASQL knows, a name under an alias, a qualified call
+    inner = next(
+        (arg for arg in key.expressions if isinstance(arg, exp.Anonymous)), None
+    )
+    if inner is not None:
+        raise ASQLCompilationError.at_node(
+            dx.GROUP_KEY_OR_CALL,
+            key,
+            p.sql,
+            name=key.name,
+            inner=inner.name,
+            inside=", ".join(arg.sql(dialect=p.dialect) for arg in key.expressions),
+            after=after,
+        )
 
 
 def _reject_unclosed(p: ASQLParser, after: str) -> None:
@@ -155,6 +182,8 @@ def _block_start(p: ASQLParser) -> int | None:
     if start == p._index:
         return start  # a block with no keys; the caller reports it
     before = tokens[start - 1]
+    if before.token_type == TokenType.COMMA:
+        return None  # `a, (b + c)`: a key in parentheses
     word = before.token_type in _WORD or (
         before.text.replace("_", "").isalnum()
         and not before.text[0].isdigit()

@@ -242,11 +242,14 @@ Get the value of one column where another column is at its maximum or minimum:
 
 ```asql
 from orders
-  select
-    customer_id,
+  group by customer_id (
     arg_max(order_id, order_date) as latest_order_id,
     arg_min(order_id, order_date) as earliest_order_id
+  )
 ```
+
+They are aggregates, like `max`: in a `select` without a group they give one
+row for the table, and with `over (partition by ...)` a value on every row.
 
 This returns:
 - `latest_order_id`: The order_id where order_date is maximum

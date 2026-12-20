@@ -2,7 +2,7 @@
 
 ASQL currently provides **one** way to create CTEs (Common Table Expressions): `stash as`.
 
-`SET` is reserved for **compiler settings** (e.g. `SET dialect = 'postgres';`) and does **not** define CTEs.
+`SET` is reserved for **compiler settings** (e.g. `SET week_start = 'sunday';`) and does **not** define CTEs.
 
 ## Why CTEs Are Often Unnecessary
 
@@ -75,7 +75,6 @@ from regional_revenue
 Use `SET` statements to control compiler behavior:
 
 ```asql
-SET dialect = 'postgres';
 SET week_start = 'sunday';
 
 from orders

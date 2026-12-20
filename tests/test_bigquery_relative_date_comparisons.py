@@ -20,7 +20,8 @@ import asql
 
 SCHEMA: dict[str, Any] = {
     "tables": {
-        "t": {"columns": {"c": "TIMESTAMP", "d": "DATE", "x": "DATETIME"}},
+        # `u`: a column whose type the schema does not give.
+        "t": {"columns": {"c": "TIMESTAMP", "d": "DATE", "x": "DATETIME", "u": None}},
     }
 }
 

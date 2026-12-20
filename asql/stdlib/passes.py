@@ -18,10 +18,13 @@ from sqlglot import exp
 from asql.core import Context, Plugin, macros
 from asql.core.passes import NO_TARGET
 from asql.core.targets import expand_for_target
+from asql.errors import ASQLCompilationError
+from asql.stdlib.diagnostics.syntax import NOT_A_QUERY
 from asql.stdlib.rewrites import (
     carried_order,
     comprehension,
     group_aliases,
+    unknown_names,
     window_order,
 )
 from asql.stdlib.rewrites.alias_reuse import apply_alias_reuse
@@ -167,6 +170,15 @@ _compile(
 _compile(
     "semantic_references",
     lambda ast, ctx: resolve_semantic_references(ast, ctx.compile),
+)
+# A name the schema does not have, on the query as the user wrote it: after
+# the metrics and attributes of a semantic graph are columns, before any
+# pass gives the query columns and CTEs of the compiler's own.
+_compile(
+    "unknown_names",
+    lambda ast, ctx: unknown_names.check_names(ast, ctx.schema),
+    after=["semantic_references"],
+    before=["carried_order", "fanout", "spine", "alias_reuse"],
 )
 # What ASQL spells itself, in the target's SQL: `contains`, `starts with`
 # and `ends with`, `max(a, b)`, `matches`, slices. After the metrics are in
@@ -343,6 +355,21 @@ _compile(
     targets=["postgres"],
     after=["carried_order_helpers", "column_operators", "qualify_paging"],
 )
+
+
+def _reject_expression(ast: exp.Expr, ctx: Context) -> exp.Expr | None:
+    """A whole statement that is an expression (`month(d)`, `stash as x`
+    with no query before it): sqlglot reads one, and no database runs one.
+    Checked where a query is compiled; `sqlglot.parse_one(text, read="asql")`
+    still reads an expression."""
+    if isinstance(ast, (exp.Condition, exp.Alias, exp.Star)):
+        raise ASQLCompilationError.from_code(
+            NOT_A_QUERY, node=ast, written=ast.sql(dialect="asql")
+        )
+    return None
+
+
+_compile("statement", _reject_expression)
 
 
 def _strip_comments(ast: exp.Expr, ctx: Context) -> exp.Expr | None:

@@ -76,26 +76,26 @@ class Planned:
 
 
 PLANNED = {
-    "singular-table-name": Planned("2.2", "rejected"),
+    "singular-table-name": Planned("2.2", "ERR-UNKNOWN-COLUMN"),
     "project": Planned("3", "ERR-UNKNOWN-STEP"),
     "string-agg-with-a-space": Planned("4.13", "ERR-UNCLOSED"),
-    "running-shorthand": Planned("5.7", "rejected"),
+    "running-shorthand": Planned("5.7", "ERR-UNKNOWN-COLUMN"),
     "first-without-per": Planned("5.7", "ERR-SYNTAX"),
     "auto-alias-names": Planned("5.1", "rejected"),
     "count-of-table": Planned("5.5", "ERR-UNEXPECTED-TOKEN"),
     "group-by-synonyms": Planned("6.1", "ERR-SYNTAX"),
     "natural-language-grouping": Planned("6.3", "ERR-SYNTAX"),
-    "rollup-and-cube": Planned("6", "rejected"),
-    "guarantee": Planned("6.4", "rejected"),
-    "dot-traversal": Planned("7.5", "rejected"),
-    "ampersand-as-and": Planned("9.2", "rejected"),
+    "rollup-and-cube": Planned("6", "ERR-NOT-IMPLEMENTED"),
+    "guarantee": Planned("6.4", "ERR-NOT-IMPLEMENTED"),
+    "dot-traversal": Planned("7.5", "ERR-UNKNOWN-COLUMN"),
+    "ampersand-as-and": Planned("9.2", "ERR-COMPARISON-CHAIN"),
     "if-as-where": Planned("9.3", "ERR-UNKNOWN-STEP"),
-    "set-dialect": Planned("11.1", "ignored"),
-    "stash-across-statements": Planned("11.2", "rejected"),
-    "dynamic-pivot": Planned("13.3", "rejected"),
+    "set-dialect": Planned("11.1", "ERR-NOT-IMPLEMENTED"),
+    "stash-across-statements": Planned("11.2", "ERR-NOT-IMPLEMENTED"),
+    "dynamic-pivot": Planned("13.3", "ERR-NOT-IMPLEMENTED"),
     "window-over-a-group-column": Planned("14.4", "ERR-MISSING-KEYWORD"),
     "nested-results": Planned("16", "ERR-SYNTAX"),
-    "case-safe-names": Planned("18.1", "rejected"),
+    "case-safe-names": Planned("18.1", "ERR-UNKNOWN-COLUMN"),
 }
 
 _FENCE = re.compile(

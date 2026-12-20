@@ -376,6 +376,39 @@ CLOSED_STAGE_REFERENCE = skeleton.diagnostic(
     ),
 )
 
+NOT_A_QUERY = skeleton.diagnostic(
+    "ERR-NOT-A-QUERY",
+    title="A statement that is an expression, not a query",
+    message="`{written}` is an expression, not a query: it reads no table",
+    fix=(
+        "Start the query with `from <table>` and put the expression in a "
+        "step: `from orders select {written}`."
+    ),
+    doc=(
+        "A statement is a pipeline (`from orders ...`), a SQL statement, a "
+        "`SET` or a `def`. Text that reads as a column, a call or an "
+        "operator on its own (`month(created_at)`, `stash as x` with no "
+        "query before it, `a + b`) would be handed to the database as it "
+        "is, where it is not a statement."
+    ),
+)
+
+NOT_IMPLEMENTED = skeleton.diagnostic(
+    "ERR-NOT-IMPLEMENTED",
+    title="A spelling the compiler does not implement",
+    message="{what} is not implemented",
+    fix="{instead}",
+    doc=(
+        "The language reference describes some features as planned: "
+        "`rollup(...)` and `cube(...)` as grouping keys, `guarantee(...)` in "
+        "a spine, a `pivot` that finds its own values, `SET dialect`, a "
+        "`stash` read by a later statement. Each was once read as something "
+        "else (a column and its aliases, an unknown function, a clause the "
+        "database refuses) and emitted. They are refused until they exist, "
+        "and the fix names what gives the same rows today."
+    ),
+)
+
 # =============================================================================
 # SQL → ASQL: what the generator has no way to write
 # =============================================================================

@@ -17,6 +17,6 @@
   {
     "title": "Spine with Filters",
     "desc": "Gap-fill respects WHERE clause date bounds",
-    "query": "-- WHERE clauses help determine spine range\n-- Spine fills gaps within the filtered date range\nfrom sales\n  where sale_date between @2024-01-01 and @2024-06-30\n    and region = \"North America\"\n  spine by month(sale_date) (\n    sum_revenue,\n    avg_order_value\n  )"
+    "query": "-- WHERE clauses help determine spine range\n-- Spine fills gaps within the filtered date range\nfrom sales\n  where sale_date between @2024-01-01 and @2024-06-30\n    and region = \"North America\"\n  spine by month(sale_date) (\n    sum_revenue,\n    avg_amount\n  )"
   }
 ]

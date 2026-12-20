@@ -491,11 +491,10 @@ def _arg_extreme(is_max: bool) -> t.Callable[[t.Any], exp.Expr]:
         value, key = seq_get(args, 0), seq_get(args, 1)
         if not value or not key:
             return exp.Anonymous(this=name, expressions=args)
-        if p.in_aggregate_block:
-            return (exp.ArgMax if is_max else exp.ArgMin)(this=value, expression=key)
-        order = exp.Order(expressions=[exp.Ordered(this=key, desc=is_max)])
-        window = exp.Window(this=exp.FirstValue(this=value), order=order)
-        return remember_call(name, args, window)
+        # An aggregate wherever it is written, as `sum` is: one row for
+        # the table in a `select`, one a group in a block, a window before
+        # `over`.
+        return (exp.ArgMax if is_max else exp.ArgMin)(this=value, expression=key)
 
     return parse
 
