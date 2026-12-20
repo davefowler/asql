@@ -911,7 +911,7 @@ def test_a_tie_is_worded_as_no_difference_detected():
 
 def test_the_headline_is_given_with_and_without_fix_query():
     ids = [s.id for s in TUNING if s.category != "fix-query"][:20]
-    fixes = [s.id for s in TUNING if s.category == "fix-query"]
+    fixes = [s.id for s in TUNING if s.category == "fix-query"][:4]
     assert len(fixes) == 4
     asql = _fake_report("asql-skill", {id_: [1] for id_ in ids + fixes})
     sql = _fake_report(

@@ -122,7 +122,7 @@ A round is one command, and the comparison is written at the end:
 just evals --arm asql-skill --arm sql --arm asql-nodocs --arm asql-spec --reps 3 --jobs 4
 ```
 
-That is 48 tuning scenarios × 3 repetitions × 4 arms = 576 agent sessions
+That is 49 tuning scenarios × 3 repetitions × 4 arms = 588 agent sessions
 (144 per arm), each followed by the exit survey unless `--no-survey` is given.
 The arms run one after the other; to spread a round over several days run one
 arm at a time with `--out` and compare the files afterwards:
