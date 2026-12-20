@@ -131,6 +131,36 @@ _AFTER_A_NAME = frozenset(
         TokenType.OR,
     }
 )
+# After a word, what says it is an operand and no step: those, and the
+# words between two operands. (A star only before what it multiplies:
+# `selct *` is every column.)
+_AFTER_AN_OPERAND = (_AFTER_A_NAME - {TokenType.STAR}) | {
+    TokenType.IS,
+    TokenType.IN,
+    TokenType.NOT,
+    TokenType.LIKE,
+    TokenType.ILIKE,
+    TokenType.BETWEEN,
+}
+_MULTIPLIED = frozenset(
+    {TokenType.VAR, TokenType.NUMBER, TokenType.L_PAREN, TokenType.IDENTIFIER}
+)
+
+
+def _is_operand(parser: ASQLParser, index: int) -> bool:
+    """Whether what follows the word at token `index` makes it one side of
+    an operator: `orders > 5`, `extent * 2`."""
+    tokens = parser._tokens
+    if index + 1 >= len(tokens):
+        return False
+    following = tokens[index + 1].token_type
+    if following != TokenType.STAR:
+        return following in _AFTER_AN_OPERAND
+    return (
+        index + 2 < len(tokens)
+        and tokens[index + 2].token_type in _MULTIPLIED
+        and not _starts_step(parser, index + 2)
+    )
 
 
 def _starts_step(parser: ASQLParser, index: int) -> bool:
@@ -144,12 +174,11 @@ def _starts_step(parser: ASQLParser, index: int) -> bool:
 
 def _foreign_step(
     parser: ASQLParser, index: int, stopped: int
-) -> tuple[int, ASQLSyntaxError] | None:
+) -> ASQLSyntaxError | None:
     """ERR-FOREIGN-STEP for the word at token `index`, when it is another
     language's word for a step and stands where that step can: not where
     a step, a comma or an operator follows it, which is where it is a
-    name, and only where the step written there is read. With what
-    writing the step comes to."""
+    name, and only where the step written there is read."""
     tokens = parser._tokens
     # (`sort\n by`: one token, reported on one line.)
     word = " ".join(_written(parser, index).split())
@@ -186,7 +215,7 @@ def _foreign_step(
     # query (`summarize by k (...)`), whatever the step says of the word
     # for where it is not.
     fix = replaced if read == _PARSES and not foreign.write else foreign.fix
-    error = t.cast(
+    return t.cast(
         ASQLSyntaxError,
         parser.coded_error(
             dx.FOREIGN_STEP,
@@ -196,7 +225,6 @@ def _foreign_step(
             fix=fix or replaced,
         ),
     )
-    return read, error
 
 
 def misspelt_from(parser: ASQLParser, index: int) -> ASQLSyntaxError | None:
@@ -349,7 +377,8 @@ def misspelt_step(parser: ASQLParser, error: ParseError) -> ASQLSyntaxError | No
     Another language's word may be a name, and the word after it the
     misspelt step (`users top wher a > 1`): it is, where that word's step
     takes what follows it. Where it does not (`filter status = 1`, and
-    `stash` for `status`), the word after is the operand it looks like."""
+    `stash` for `status`), or an operator follows the word (`filter orders
+    > 5`), the word after is the operand it looks like."""
     if getattr(error, "code", None) not in _UNPLACED:
         return None
     stopped = _position(parser, error)
@@ -364,14 +393,15 @@ def misspelt_step(parser: ASQLParser, error: ParseError) -> ASQLSyntaxError | No
         if index <= start or tokens[index - 1].token_type == TokenType.FROM:
             continue
         if foreign := _foreign_step(parser, index, stopped):
-            if index == stopped:
-                return foreign[1]
-            after = _misspelt(parser, stopped, None, stopped)
+            # `filter orders > 5`: before an operator, the word after is
+            # an operand, however near a step word it is.
+            operand = index == stopped or _is_operand(parser, stopped)
+            after = None if operand else _misspelt(parser, stopped, None, stopped)
             # (`distinct` is a step of ASQL too: what follows it is none
             # of its own.)
             if after and (after[0] != _NOT_TAKEN or _starts_step(parser, index)):
                 return after[1]
-            return foreign[1]
+            return foreign
         if misspelt := _misspelt(parser, index, None, stopped):
             return misspelt[1]
     if start < stopped and (misspelt := _misspelt(parser, start, [_FROM], stopped)):

@@ -497,3 +497,49 @@ def test_a_word_cannot_be_the_first_word_of_a_step(word: str) -> None:
     _step(plugin, "tail", (word,))
     with pytest.raises(ValueError, match=f"`{word}` is a step"):
         asql.compile("from t", plugins=[plugin])
+
+
+@pytest.mark.parametrize(
+    ("query", "word"),
+    [
+        ("from users filter orders > 5", "filter"),
+        ("from users filter selected = true", "filter"),
+        ("from users filter grouped = 1", "filter"),
+        ("from users filter wheres = 1", "filter"),
+        ("from users filter havings > 1", "filter"),
+        ("from users filter excerpt is null", "filter"),
+        ("from users filter orders in (1, 2)", "filter"),
+        ("from users filter orders.total > 5", "filter"),
+        ("from users derive extent = 1", "derive"),
+        ("from users mutate extent = 1", "mutate"),
+        ("from users derive extent * 2 as d", "derive"),
+        ("from users sort orders, name", "sort"),
+    ],
+)
+def test_a_column_near_a_step_word_before_an_operator_is_an_operand(
+    query: str, word: str
+) -> None:
+    """`orders > 5` is a condition: no step is followed by an operator."""
+    error = _error(query)
+    assert (error.code, error.diagnostic.fields["word"]) == (CODE, word)
+    assert "in place of" in error.diagnostic.fix
+    step = error.diagnostic.fields["step"]
+    assert asql.transpile(query.replace(f" {word} ", f" {step} "))
+
+
+@pytest.mark.parametrize(
+    ("query", "word"),
+    [
+        ("from users top wher a > 1", "wher"),
+        # A star, and a sign, start what a step takes.
+        ("from users top selct *", "selct"),
+        ("from users top selct -a", "selct"),
+        ("from users top oder by -a", "oder by"),
+    ],
+)
+def test_a_misspelt_step_before_its_operand_is_the_misspelt_step(
+    query: str, word: str
+) -> None:
+    error = _error(query)
+    assert error.code == "ERR-UNKNOWN-STEP"
+    assert error.diagnostic.fields["word"] == word
