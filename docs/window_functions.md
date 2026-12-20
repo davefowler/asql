@@ -242,11 +242,17 @@ Get the value of one column where another column is at its maximum or minimum:
 
 ```asql
 from orders
-  select
-    customer_id,
+  group by customer_id (
     arg_max(order_id, order_date) as latest_order_id,
     arg_min(order_id, order_date) as earliest_order_id
+  )
 ```
+
+In an aggregate block they are aggregates, one value a group. Before `over`
+they are a window, that value on every row of the partition:
+`arg_max(order_id, order_date) over (partition by customer_id)`. A bare call
+in a `select`, with neither, is refused (`ERR-PICK-OUTSIDE-GROUP`): the
+query does not say which rows it is the value of.
 
 This returns:
 - `latest_order_id`: The order_id where order_date is maximum

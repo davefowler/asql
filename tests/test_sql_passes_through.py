@@ -134,6 +134,8 @@ COMPILED_OTHERWISE: dict[str, str] = {
         "SQLite has no time zones: ERR-TARGET-NO-TIME-ZONES (this change); "
         "sqlglot writes AT TIME ZONE, which SQLite does not parse"
     ),
+    "ArgMax": "ASQL's `arg_max`: with no group and no `over`, ERR-PICK-OUTSIDE-GROUP",
+    "ArgMin": "ASQL's `arg_min`: with no group and no `over`, ERR-PICK-OUTSIDE-GROUP",
     "Lag": "a window function with no ORDER BY is ERR-WINDOW-NEEDS-ORDER",
     "Lead": "a window function with no ORDER BY is ERR-WINDOW-NEEDS-ORDER",
 }
@@ -223,12 +225,23 @@ def comes_back_otherwise() -> dict[tuple[str, str], str]:
 # What this change makes of a round trip, where the base branch made
 # something else of it: (function, dialect) → (the outcome now, why). An
 # outcome of None is a round trip that now gives sqlglot's tree.
+_ARG_MAX_ALONE = (
+    "ARG_MAX / ARG_MIN over the whole table: ASQL's `arg_max` is written in "
+    "an aggregate block or before `over`, and the SELECT has neither. It "
+    "was read as FIRST_VALUE() OVER, a value on every row"
+)
+
 CHANGED_HERE: dict[tuple[str, str], tuple[str | None, str]] = {
     ("IsAscii", "sqlite"): (
         "SELECT (NOT a GLOB CAST(3052136531624942890 AS TEXT)) AS x FROM t",
         "the same query without the parentheses the printer put around the "
         "number in `x'...'::TEXT`; SQLite's hex literal is still read as a number",
     ),
+    **{
+        (name, dialect): ("ERR-PICK-OUTSIDE-GROUP", _ARG_MAX_ALONE)
+        for name in ("ArgMax", "ArgMin")
+        for dialect in TARGETS
+    },
     ("ConvertTimezone", "sqlite"): (
         "ERR-TARGET-NO-TIME-ZONES",
         "sqlglot writes AT TIME ZONE for SQLite, which does not parse it",

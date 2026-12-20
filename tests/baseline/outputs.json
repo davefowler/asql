@@ -4731,24 +4731,24 @@
    "from t\nselect * EXCEPT (a, c), a + 1 AS c stash as _alias0_0\n\nfrom _alias0_0\nselect *, c AS z stash as _alias0_1\n\nfrom _alias0_1"
   ]
  },
- "arg_min_outside_group": {
+ "arg_min_before_over": {
   "duckdb": [
-   "SELECT customer_id, FIRST_VALUE(id) OVER (ORDER BY d ASC) AS first, FIRST_VALUE(id) OVER (ORDER BY d DESC) AS last FROM orders"
+   "SELECT customer_id, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d ASC) AS first, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d DESC) AS last FROM orders"
   ],
   "postgres": [
-   "SELECT customer_id, FIRST_VALUE(id) OVER (ORDER BY d ASC) AS first, FIRST_VALUE(id) OVER (ORDER BY d DESC NULLS LAST) AS last FROM orders"
+   "SELECT customer_id, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d ASC) AS first, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d DESC NULLS LAST) AS last FROM orders"
   ],
   "snowflake": [
-   "SELECT customer_id, FIRST_VALUE(id) OVER (ORDER BY d ASC) AS first, FIRST_VALUE(id) OVER (ORDER BY d DESC NULLS LAST) AS last FROM orders"
+   "SELECT customer_id, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d ASC) AS first, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d DESC NULLS LAST) AS last FROM orders"
   ],
   "bigquery": [
-   "SELECT customer_id, FIRST_VALUE(id) OVER (ORDER BY d IS NULL, d ASC) AS first, FIRST_VALUE(id) OVER (ORDER BY d DESC) AS last FROM orders"
+   "SELECT customer_id, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d IS NULL, d ASC) AS first, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d DESC) AS last FROM orders"
   ],
   "mysql": [
-   "SELECT customer_id, FIRST_VALUE(id) OVER (ORDER BY CASE WHEN d IS NULL THEN 1 ELSE 0 END, d ASC) AS first, FIRST_VALUE(id) OVER (ORDER BY d DESC) AS last FROM orders"
+   "SELECT customer_id, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY CASE WHEN d IS NULL THEN 1 ELSE 0 END, d ASC) AS first, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d DESC) AS last FROM orders"
   ],
   "asql<-duckdb": [
-   "from orders\nselect customer_id, FIRST_VALUE(id) OVER (ORDER BY d nulls last) AS first, FIRST_VALUE(id) OVER (ORDER BY -d) AS last"
+   "from orders\nselect customer_id, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d nulls last) AS first, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY -d) AS last"
   ]
  },
  "sql_replace_twice_reading": {
@@ -5127,6 +5127,104 @@
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
    "from t\nselect * EXCEPT (a, c), c + 1 AS c"
+  ]
+ },
+ "subscript_first_element": {
+  "duckdb": [
+   "SELECT a[1] AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT a[1] AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT a[0] AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT a[OFFSET(0)] AS x FROM t"
+  ],
+  "mysql": [
+   "SELECT a[0] AS x FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect a[0] AS x"
+  ]
+ },
+ "subscript_nested": {
+  "duckdb": [
+   "WITH __tmp1 AS (SELECT a[1][2] AS x FROM t) SELECT * FROM __tmp1 WHERE a[3] > 1"
+  ],
+  "postgres": [
+   "WITH __tmp1 AS (SELECT a[1][2] AS x FROM t) SELECT * FROM __tmp1 WHERE a[3] > 1"
+  ],
+  "snowflake": [
+   "WITH __tmp1 AS (SELECT a[0][1] AS x FROM t) SELECT * FROM __tmp1 WHERE a[2] > 1"
+  ],
+  "bigquery": [
+   "WITH __tmp1 AS (SELECT a[OFFSET(0)][OFFSET(1)] AS x FROM t) SELECT * FROM __tmp1 WHERE a[OFFSET(2)] > 1"
+  ],
+  "mysql": [
+   "WITH __tmp1 AS (SELECT a[0][1] AS x FROM t) SELECT * FROM __tmp1 WHERE a[2] > 1"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect a[0][1] AS x stash as __tmp1\n\nfrom __tmp1\nwhere a[2] > 1"
+  ]
+ },
+ "subscript_of_an_array": {
+  "duckdb": [
+   "SELECT [10, 20, 30][2] AS x FROM t"
+  ],
+  "postgres": [
+   "SELECT (ARRAY[10, 20, 30])[2] AS x FROM t"
+  ],
+  "snowflake": [
+   "SELECT [10, 20, 30][1] AS x FROM t"
+  ],
+  "bigquery": [
+   "SELECT [10, 20, 30][OFFSET(1)] AS x FROM t"
+  ],
+  "mysql": "ERROR ASQLDialectError",
+  "asql<-duckdb": [
+   "from t\nselect ARRAY(10, 20, 30)[1] AS x"
+  ]
+ },
+ "subscript_key_and_slice": {
+  "duckdb": [
+   "SELECT m['k'] AS v, SUBSTRING(name, 1, 3) AS n FROM t"
+  ],
+  "postgres": [
+   "SELECT m['k'] AS v, SUBSTRING(name FROM 1 FOR 3) AS n FROM t"
+  ],
+  "snowflake": [
+   "SELECT m['k'] AS v, SUBSTRING(name, 1, 3) AS n FROM t"
+  ],
+  "bigquery": [
+   "SELECT m['k'] AS v, SUBSTRING(name, 1, 3) AS n FROM t"
+  ],
+  "mysql": [
+   "SELECT m['k'] AS v, SUBSTRING(name, 1, 3) AS n FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect m['k'] AS v, SUBSTRING(name, 1, 3) AS n"
+  ]
+ },
+ "subscript_computed_and_negative": {
+  "duckdb": [
+   "SELECT a[i] AS x, a[-1] AS y FROM t"
+  ],
+  "postgres": [
+   "SELECT a[i] AS x, a[-1] AS y FROM t"
+  ],
+  "snowflake": [
+   "SELECT a[i] AS x, a[-1] AS y FROM t"
+  ],
+  "bigquery": [
+   "SELECT a[i] AS x, a[-1] AS y FROM t"
+  ],
+  "mysql": [
+   "SELECT a[i] AS x, a[-1] AS y FROM t"
+  ],
+  "asql<-duckdb": [
+   "from t\nselect a[i] AS x, a[-1] AS y"
   ]
  },
  "own_DayOfMonth_on_column": {
@@ -7147,26 +7245,6 @@
   ],
   "asql<-duckdb": [
    "from orders\nwhere (amount - discount) > 0\ngroup by region\nselect region, SUM((amount - discount)) AS net_revenue, SUM(discount) AS discounts stash as __tmp1\n\nfrom __tmp1\nextend (discounts / NULLIF(net_revenue, 0)) AS discount_rate stash as __tmp2\n\nfrom __tmp2\norder by -net_revenue"
-  ]
- },
- "docs:README.md#1": {
-  "duckdb": [
-   "SELECT * FROM users"
-  ],
-  "postgres": [
-   "SELECT * FROM users"
-  ],
-  "snowflake": [
-   "SELECT * FROM users"
-  ],
-  "bigquery": [
-   "SELECT * FROM users"
-  ],
-  "mysql": [
-   "SELECT * FROM users"
-  ],
-  "asql<-duckdb": [
-   "from users"
   ]
  },
  "docs:coming-from/dbt.md#1": {

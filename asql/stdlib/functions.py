@@ -287,8 +287,8 @@ for _aggregate in _AGGREGATES:
         category="aggregate",
         args=[_aggregate.takes],
         returns=_aggregate.gives,
-        doc=f"{_aggregate.doc}; also written `{_written} amount` or "
-        f"`{_written}_amount`."
+        doc=f"{_aggregate.doc}; also written `{_written} amount`, and "
+        f"`{_written}_amount` in a `group by`."
         + (
             f" With several arguments, `{_written}(a, b)`, the "
             f"{'largest' if _aggregate.node is exp.Max else 'smallest'} of them "
@@ -477,9 +477,7 @@ def _last(p: t.Any) -> exp.Expr:
     # FIRST_VALUE over the reversed ordering.
     for ordered in order_expressions:
         ordered.set("desc", not bool(ordered.args.get("desc")))
-    return exp.Window(
-        this=exp.FirstValue(this=value), order=exp.Order(expressions=order_expressions)
-    )
+    return grouping.pick_window("last", value, order_expressions)
 
 
 def _arg_extreme(is_max: bool) -> t.Callable[[t.Any], exp.Expr]:
@@ -492,9 +490,11 @@ def _arg_extreme(is_max: bool) -> t.Callable[[t.Any], exp.Expr]:
         if not value or not key:
             return exp.Anonymous(this=name, expressions=args)
         if p.in_aggregate_block:
-            return (exp.ArgMax if is_max else exp.ArgMin)(this=value, expression=key)
-        order = exp.Order(expressions=[exp.Ordered(this=key, desc=is_max)])
-        window = exp.Window(this=exp.FirstValue(this=value), order=order)
+            return grouping.pick_aggregate(name, value, key, is_max)
+        # Outside a block it is a window until the whole query is read
+        # (`settle_picks`): what it is depends on the `over` or the GROUP
+        # BY that may follow.
+        window = grouping.pick_window(name, value, [exp.Ordered(this=key, desc=is_max)])
         return remember_call(name, args, window)
 
     return parse

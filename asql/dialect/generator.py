@@ -544,6 +544,8 @@ class ASQLGenerator(Generator):
         parent = expression.parent
         if isinstance(parent, exp.Lower):  # `a icontains b` is on two LOWERs
             operand, parent = parent, parent.parent
+        # FILTER and OVER are written straight after the count itself;
+        # an operator's left operand may be the LOWER around it.
         filtered = (
             isinstance(expression.parent, (exp.Filter, exp.Window))
             or (

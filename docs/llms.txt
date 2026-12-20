@@ -24,7 +24,7 @@ Every page of this site is also served as Markdown: replace `.html` with `.md` i
 - [Window functions](https://analyticsql.com/syntax/window-functions.md): `per`, `running_sum`, `prior`
 - [CTEs](https://analyticsql.com/syntax/ctes.md): `stash as`
 - [Definitions](https://analyticsql.com/syntax/definitions.md): `def name(args) = ...`
-- [Function shorthand](https://analyticsql.com/concepts/shorthand.md): `sum(amount)`, `sum amount`, `sum_amount`
+- [Function shorthand](https://analyticsql.com/concepts/shorthand.md): `sum(amount)`, `sum amount`, and `sum_amount` in a `group by`
 - [Pipe semantics](https://analyticsql.com/concepts/pipe-semantics.md): what each step reads
 - [The fan-out problem](https://analyticsql.com/concepts/fanout.md): aggregates over joins, and what ASQL does about them
 
