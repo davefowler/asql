@@ -9,8 +9,12 @@ compared.
 
 from __future__ import annotations
 
+import sqlite3
+
 import duckdb
 import pytest
+import sqlglot
+from sqlglot import exp
 
 import asql
 from asql.errors import ASQLError
@@ -70,11 +74,49 @@ REFUSED: dict[str, tuple[str, str, str]] = {
         "from orders spine by status ( # as n )",
     ),
     "a stash read after a semicolon": (
-        "from orders group by region (sum(amount) as revenue) stash as by_region "
-        "order by -revenue limit 2; from by_region select region",
+        "from orders group by region (sum(amount) as revenue) stash as by_region; "
+        "from by_region select region",
         "ERR-NOT-IMPLEMENTED",
         "from orders group by region (sum(amount) as revenue) stash as by_region "
         "from by_region select region",
+    ),
+    "a stash read after a semicolon and more steps": (
+        "from orders group by region (sum(amount) as revenue) stash as by_region "
+        "order by -revenue limit 2; from by_region select region",
+        "ERR-NOT-IMPLEMENTED",
+        # What followed the stash has to go, or come before it.
+        "from orders group by region (sum(amount) as revenue) stash as by_region "
+        "from by_region select region",
+    ),
+    "a list in parentheses after an expression": (
+        "from orders select amount + 1 (id, status)",
+        "ERR-UNEXPECTED-TOKEN",
+        "from orders select amount + 1, id, status",
+    ),
+    "a list in parentheses after a call": (
+        "from orders select abs(amount) (id, status)",
+        "ERR-UNEXPECTED-TOKEN",
+        "from orders select abs(amount), id, status",
+    ),
+    "a row of keys": (
+        "from orders group by (region, status) (sum(amount) as total)",
+        "ERR-MISSING-EXPRESSION",
+        "from orders group by region, status (sum(amount) as total)",
+    ),
+    "a row among the keys": (
+        "from orders group by id, (region, status)",
+        "ERR-MISSING-EXPRESSION",
+        "from orders group by id, region, status",
+    ),
+    "a row as a spine key": (
+        "from orders spine by (region, status) (# as n)",
+        "ERR-MISSING-EXPRESSION",
+        "from orders spine by region, status (# as n)",
+    ),
+    "arg_max with no group and no over": (
+        "from orders select arg_max(id, amount) as top",
+        "ERR-PICK-OUTSIDE-GROUP",
+        "from orders group by region (arg_max(id, amount) as top)",
     ),
     "stash as the first word": (
         "stash as x",
@@ -129,21 +171,55 @@ def test_refused_with_a_code_whose_fix_compiles(
     _rows(db, fix)
 
 
+def test_a_refusal_whose_fix_is_prose_names_no_query() -> None:
+    """`stash as x` alone: no one rewrite is what was meant."""
+    with pytest.raises(ASQLError) as refusal:
+        asql.transpile("stash as x")
+    fix = refusal.value.diagnostic.fix  # type: ignore[union-attr]
+    assert fix and "`from <table>`" in fix and "stash" not in fix
+
+
+def test_both_forms_the_fix_for_a_bare_arg_max_offers_run(
+    db: duckdb.DuckDBPyConnection,
+) -> None:
+    with pytest.raises(ASQLError) as refusal:
+        asql.transpile("from orders select arg_max(id, amount) as top")
+    fix = refusal.value.diagnostic.fix  # type: ignore[union-attr]
+    assert fix is not None
+    block = "group by <key> (arg_max(id, amount) as <name>)"
+    window = "arg_max(id, amount) over (partition by <key>)"
+    assert f"`{block}`" in fix and f"`{window}`" in fix
+    fill = {"<key>": "user_id", "<name>": "top"}
+    for text, value in fill.items():
+        block, window = block.replace(text, value), window.replace(text, value)
+    assert sorted(_rows(db, f"from orders {block}")) == [(1, 2), (2, 4), (3, 5)]
+    assert sorted(_rows(db, f"from orders select id, {window} as top")) == [
+        (1, 2),
+        (2, 2),
+        (3, 4),
+        (4, 4),
+        (5, 5),
+        (6, 5),
+    ]
+
+
 def test_the_other_reading_of_a_key_before_a_parenthesis_compiles() -> None:
     # `region (nosuch(amount))`: the fix offers both readings.
     call = asql.transpile("from orders group by region(product(amount)) as k")[0]
-    assert "REGION(PRODUCT(amount)) AS k" in call
+    key = sqlglot.parse_one(call, read="duckdb").selects[0]
+    assert key.alias == "k" and isinstance(key.this, exp.Anonymous)
+    assert key.this.name.upper() == "REGION"
 
 
 # id -> (query, the query that is known to mean the same)
 MEANS: dict[str, tuple[str, str]] = {
     "is a value is equality": (
-        "from orders where status is 'active' select id order by id",
-        "from orders where status = 'active' select id order by id",
+        "from orders where status is 'active' select id",
+        "from orders where status = 'active' select id",
     ),
-    "is not a value": (
-        "from orders where status is not 'active' select id order by id",
-        "from orders where status != 'active' select id order by id",
+    "is not a value is not-equal, which no null is": (
+        "from orders where status is not 'active' select id",
+        "select * from (values (2), (6))",
     ),
     "is a number": (
         "from orders where amount is 10 select id",
@@ -151,43 +227,44 @@ MEANS: dict[str, tuple[str, str]] = {
     ),
     "is null stays is null": (
         "from orders where status is null select id",
-        "select id from orders where status is null",
+        "select 4",
     ),
     "is not null": (
-        "from orders where region is not null select id order by id",
-        "select id from orders where not region is null order by id",
+        "from orders where region is not null select id",
+        "select id from orders where id <> 5",
     ),
     "is in a when": (
-        "from orders select id, when status is 'active' then 1 otherwise 0 as a "
-        "order by id",
-        "from orders select id, when status = 'active' then 1 otherwise 0 as a "
-        "order by id",
+        "from orders select id, when status is 'active' then 1 otherwise 0 as a",
+        "from orders select id, when status = 'active' then 1 otherwise 0 as a",
     ),
     "limit skip, count": (
-        "from orders order by id limit 1, 2",
-        "from orders order by id limit 2 offset 1",
+        "from orders order by id limit 1, 2 select id",
+        "select * from (values (2), (3))",
     ),
     "limit skip, count after an offset": (
-        "from orders order by id offset 1 limit 1, 2",
-        "from orders order by id offset 2 limit 2",
-    ),
-    "arg_min outside a group is one row": (
-        "from orders select arg_min(id, amount) as low, arg_max(id, amount) as top",
-        "select 6 as low, 5 as top",
+        "from orders order by id offset 1 limit 1, 2 select id",
+        "select * from (values (3), (4))",
     ),
     "arg_max over a partition": (
-        "from orders select id, arg_max(id, amount) over (partition by user_id) "
-        "as top order by id",
+        "from orders select id, arg_max(id, amount) over (partition by user_id) as top",
         "select * from (values (1, 2), (2, 2), (3, 4), (4, 4), (5, 5), (6, 5))",
     ),
     "an unknown function inside an aggregate is the database's": (
-        "from orders group by region (sum(abs(amount)) as total) order by region",
-        "select region, sum(amount) as total from orders group by region "
-        "order by region",
+        "from orders group by region (sum(abs(amount)) as total)",
+        "select region, sum(amount) as total from orders group by region",
     ),
     "a key in parentheses": (
-        "from orders group by (amount + 1) select 1 as one order by 1 limit 1",
-        "select 1 as one",
+        "from orders group by (amount % 20)",
+        "select * from (values (0), (10))",
+    ),
+    "a key in parentheses with a block": (
+        "from orders group by (amount % 20) (# as n)",
+        "select * from (values (0, 3), (10, 3))",
+    ),
+    "a key in parentheses after another": (
+        "from orders group by user_id, (amount % 20) (# as n)",
+        "select * from (values (1, 10, 1), (1, 0, 1), (2, 10, 1), (2, 0, 1), "
+        "(3, 10, 1), (3, 0, 1))",
     ),
 }
 
@@ -195,132 +272,45 @@ MEANS: dict[str, tuple[str, str]] = {
 @pytest.mark.parametrize("case", MEANS)
 def test_means(case: str, db: duckdb.DuckDBPyConnection) -> None:
     query, same = MEANS[case]
-    assert _rows(db, query) == _rows(db, same)
+    assert sorted(_rows(db, query), key=repr) == sorted(_rows(db, same), key=repr)
+
+
+@pytest.mark.parametrize("target", ["duckdb", "sqlite"])
+def test_is_not_a_value_leaves_out_the_null_row_on_every_database(target: str) -> None:
+    """`status is not 'active'` is SQL's `<>`. SQLite's own `IS NOT`, which
+    the text once reached it as, is true for a null."""
+    (sql,) = asql.transpile(
+        "from orders where status is not 'active' select id order by id", write=target
+    )
+    connection = sqlite3.connect(":memory:") if target == "sqlite" else duckdb.connect()
+    for statement in SEED.split(";"):
+        if statement.strip():
+            connection.execute(statement)
+    assert [row[0] for row in connection.execute(sql).fetchall()] == [2, 6]
 
 
 @pytest.mark.parametrize("target", ["duckdb", "postgres", "sqlite", "snowflake"])
 def test_limit_skip_is_written_as_offset_on_every_target(target: str) -> None:
     sql = asql.transpile("from orders limit 5, 10", write=target)[0]
-    assert sql.endswith("LIMIT 10 OFFSET 5"), sql
+    tree = sqlglot.parse_one(sql, read=target)
+    assert tree.args["limit"].expression.sql() == "10"
+    assert tree.args["offset"].expression.sql() == "5"
 
 
-# -- with a schema ---------------------------------------------------------------
+# -- crashes -----------------------------------------------------------------------
 
 SCHEMA = {
     "tables": {
         "orders": {
             "columns": {
                 "id": "INT",
-                "user_id": "INT",
                 "amount": "INT",
                 "status": "TEXT",
                 "region": "TEXT",
-                "d": "DATE",
             }
-        },
-        "users": {"columns": {"id": "INT", "name": "TEXT", "country": "TEXT"}},
+        }
     }
 }
-
-# id -> (query, code, what the fix names, the query the fix says to write)
-UNKNOWN: dict[str, tuple[str, str, str, str]] = {
-    "a misspelt table": (
-        "from ordrs select id",
-        "ERR-UNKNOWN-TABLE",
-        "`orders`",
-        "from orders select id",
-    ),
-    "a singular table": (
-        "from user select name",
-        "ERR-UNKNOWN-TABLE",
-        "`users`",
-        "from users select name",
-    ),
-    "a misspelt joined table": (
-        "from orders & usrs on orders.user_id = usrs.id select orders.id",
-        "ERR-UNKNOWN-TABLE",
-        "`users`",
-        "from orders & users on orders.user_id = users.id select orders.id",
-    ),
-    "a misspelt column": (
-        "from orders select amont",
-        "ERR-UNKNOWN-COLUMN",
-        "`amount`",
-        "from orders select amount",
-    ),
-    "a misspelt column in a filter": (
-        "from orders where staus = 'active' select id",
-        "ERR-UNKNOWN-COLUMN",
-        "`status`",
-        "from orders where status = 'active' select id",
-    ),
-    "a column of another table": (
-        "from orders group by country (sum(amount) as total)",
-        "ERR-UNKNOWN-COLUMN",
-        "join that table",
-        "from orders & users group by users.country (sum(amount) as total)",
-    ),
-    "a qualified column the table lacks": (
-        "from orders & users select orders.name",
-        "ERR-UNKNOWN-COLUMN",
-        "`orders`",
-        "from orders & users select users.name",
-    ),
-    "a singular table name before a column": (
-        "from users select user.name",
-        "ERR-UNKNOWN-COLUMN",
-        "`users.name`",
-        "from users select users.name",
-    ),
-    "a column reached through a foreign key": (
-        "from orders select orders.user.name",
-        "ERR-UNKNOWN-COLUMN",
-        "join that table",
-        "from orders & users select users.name",
-    ),
-}
-
-
-@pytest.mark.parametrize("case", UNKNOWN)
-def test_a_name_the_schema_lacks_is_refused(case: str) -> None:
-    query, code, named, fixed = UNKNOWN[case]
-    with pytest.raises(ASQLError) as refused:
-        asql.transpile(query, write="duckdb", schema=SCHEMA, infer_join_keys=True)
-    assert refused.value.code == code, str(refused.value)
-    assert named in str(refused.value)
-    assert asql.transpile(fixed, write="duckdb", schema=SCHEMA, infer_join_keys=True)
-    # Without a schema it is not known.
-    assert asql.transpile(query, write="duckdb", infer_join_keys=True)
-
-
-# What the schema does not decide is left to the database.
-NOT_KNOWN_TO_BE_WRONG = [
-    "from events select anything",  # a table it does not list, near none
-    "from orders group by region (sum(amount) as total) where total > 5",
-    "from orders select amount * 2 as double order by double",
-    "from orders stash as s select id, amount as a where a > 1",
-    "from (from orders select id as k) select k",
-    "from orders where id in (from users select id) select amount",
-    "from users select id, (from orders where orders.user_id = users.id select sum(amount)) as t",
-    "from orders & users select orders.id, users.name, country",
-    "from orders as o select o.id, o.amount",
-    "from orders select count(distinct orders) as n",
-    "from orders select list_transform([1, 2], x -> x + amount) as l",
-    "from orders pivot sum(amount) by status values ('active', 'closed')",
-    "from orders unpivot id, amount into k, v select k, v",
-    "from orders group by month(d) (sum(amount) as total) order by month_d",
-    "from orders per user_id first by -amount",
-    "SELECT *, ROW_NUMBER() OVER w AS n FROM orders WINDOW w AS (PARTITION BY region)",
-    "SELECT o.id, x.v FROM orders AS o, UNNEST([1, 2]) AS x(v)",
-]
-
-
-@pytest.mark.parametrize("query", NOT_KNOWN_TO_BE_WRONG)
-def test_what_the_schema_does_not_decide_compiles(query: str) -> None:
-    assert asql.transpile(query, write="duckdb", schema=SCHEMA, infer_join_keys=True)
-
-
-# -- crashes -----------------------------------------------------------------------
 
 
 def test_a_text_operator_after_unpivot_compiles_with_typed_columns() -> None:
@@ -329,7 +319,8 @@ def test_a_text_operator_after_unpivot_compiles_with_typed_columns() -> None:
         write="duckdb",
         schema=SCHEMA,
     )
-    assert "UNPIVOT" in sql
+    pivot = sqlglot.parse_one(sql, read="duckdb").find(exp.Pivot)
+    assert pivot is not None and pivot.args.get("unpivot")
 
 
 def test_an_aliased_week_spine_runs(db: duckdb.DuckDBPyConnection) -> None:
@@ -341,8 +332,6 @@ def test_an_aliased_week_spine_runs(db: duckdb.DuckDBPyConnection) -> None:
 
 # (SQL, the dialect it is read with, the code it is refused with)
 SQL_REFUSED = [
-    ("SELECT a / b AS r FROM t", "postgres", "ERR-NO-ASQL-SPELLING"),
-    ("SELECT a / b AS r FROM t", "sqlite", "ERR-NO-ASQL-SPELLING"),
     ("SELECT a[SAFE_OFFSET(0)] AS r FROM t", "bigquery", "ERR-SQL-SAFE-FUNCTION"),
     ("SELECT a[SAFE_ORDINAL(1)] AS r FROM t", "bigquery", "ERR-SQL-SAFE-FUNCTION"),
     ("SELECT j[0] AS r FROM t", "postgres", "ERR-NO-ASQL-SPELLING"),
@@ -356,36 +345,3 @@ def test_sql_asql_would_mean_otherwise_is_refused(
     with pytest.raises(ASQLError) as refused:
         asql.transpile(sql, read=dialect, write="asql")
     assert refused.value.code == code, str(refused.value)
-
-
-# (SQL, the dialect on both sides): the division it was, when read back.
-SQL_KEEPS_ITS_DIVISION = [
-    ("SELECT CAST(a AS DOUBLE PRECISION) / b AS r FROM t", "postgres"),
-    ("SELECT a / 2.0 AS r FROM t", "postgres"),
-    ("SELECT CAST(a AS INT) / CAST(b AS INT) AS r FROM t", "postgres"),
-    ("SELECT a / b AS r FROM t", "duckdb"),
-    ("SELECT a // b AS r FROM t", "duckdb"),
-    ("SELECT a / b AS r FROM t", "mysql"),
-    ("SELECT a[OFFSET(0)] AS r FROM t", "bigquery"),
-    ("SELECT a[1] AS r FROM t", "postgres"),
-]
-
-
-@pytest.mark.parametrize(("sql", "dialect"), SQL_KEEPS_ITS_DIVISION)
-def test_sql_read_and_written_back_divides_as_it_did(sql: str, dialect: str) -> None:
-    import sqlglot
-
-    (written,) = asql.transpile(sql, read=dialect, write="asql")
-    (back,) = asql.transpile(written, write=dialect)
-    con = duckdb.connect()
-    con.execute("create table t (a int, b int)")
-    con.execute("insert into t values (7, 2), (-7, 2), (6, 3)")
-    if "[" in sql:
-        assert sqlglot.parse_one(back, read=dialect) == sqlglot.parse_one(
-            sql, read=dialect
-        )
-        return
-    as_duckdb = [
-        sqlglot.transpile(s, read=dialect, write="duckdb")[0] for s in (sql, back)
-    ]
-    assert con.execute(as_duckdb[0]).fetchall() == con.execute(as_duckdb[1]).fetchall()

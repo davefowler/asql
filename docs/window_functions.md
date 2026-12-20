@@ -248,8 +248,11 @@ from orders
   )
 ```
 
-They are aggregates, like `max`: in a `select` without a group they give one
-row for the table, and with `over (partition by ...)` a value on every row.
+In an aggregate block they are aggregates, one value a group. Before `over`
+they are a window, that value on every row of the partition:
+`arg_max(order_id, order_date) over (partition by customer_id)`. A bare call
+in a `select`, with neither, is refused (`ERR-PICK-OUTSIDE-GROUP`): the
+query does not say which rows it is the value of.
 
 This returns:
 - `latest_order_id`: The order_id where order_date is maximum

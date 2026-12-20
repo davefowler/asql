@@ -82,9 +82,8 @@ A column can name its table: `users.name`.
 ### Planned / not implemented (section 2)
 
 **Planned: a singular table name.** `user.name` for a column of `users` is
-not resolved. With a schema that lists the table's columns it is refused
-(`ERR-UNKNOWN-COLUMN`, which names `users.name`); without one the name is
-written to the SQL as it stands, and the database refuses it.
+not resolved; the name is written to the SQL as it stands, and the database
+refuses it.
 
 <!-- spec: planned singular-table-name -->
 ```asql
@@ -136,7 +135,7 @@ from users
 - `=` - equals (also accepts `==`)
 - `!=` - not equals
 - `<`, `>`, `<=`, `>=` - comparison
-- `is`, `is not` - null checks
+- `is`, `is not` - null checks (`x is null`, `x is not true`). Before any other value `is` is `=` and `is not` is `!=`: `status is not "deleted"` is SQL's `<>`, which is not true for a row whose `status` is null, on every database
 - `in`, `not in` - membership
 
 **Note**: Both `=` and `==` work for equality. `=` is preferred as it's standard SQL, but `==` is accepted for those coming from programming languages.
@@ -428,7 +427,7 @@ from orders
 
 **Operators supported:**
 - `is` / `=` - equality
-- `is not` / `!=` - inequality
+- `is not` / `!=` - inequality (SQL's `<>`: a null value is not "not equal", so its row takes a later branch)
 - `<`, `>`, `<=`, `>=` - comparisons
 - `in (values)` - multiple value match
 
@@ -966,6 +965,16 @@ from orders
   )
 ```
 
+In an aggregate block (or a SQL `SELECT` with a `GROUP BY`) they are
+aggregates. Before `over (...)` they are a window: the value on every row of
+the partition. With neither, the call is refused (`ERR-PICK-OUTSIDE-GROUP`).
+
+<!-- spec: error ERR-PICK-OUTSIDE-GROUP -->
+```asql
+from orders
+  select arg_max(order_id, order_date) as latest_order_id
+```
+
 #### prior() / next() (Simplified LAG/LEAD)
 
 ```asql
@@ -1052,9 +1061,8 @@ from users
 ```
 
 **Planned: `running amount`** as a shorthand for `running_sum(amount)`.
-Today the two words are read as a column `running` named `amount`: with a
-schema that lists the table's columns it is refused (`ERR-UNKNOWN-COLUMN`),
-without one the database refuses the column. Write `running_sum(amount)`.
+Today the two words are read as a column `running` named `amount`, and the
+database refuses the column. Write `running_sum(amount)`.
 
 <!-- spec: planned running-shorthand -->
 ```asql
@@ -1446,10 +1454,9 @@ the dotted forms of 7.7 and 7.9). A column named `{name}_id` is meant to let
 (`order_items.order.user.name`), through a role key
 (`accounts.manager.name` for `manager_user_id`) and to the same table
 (`employees.manager.manager.name`), as a `LEFT JOIN` that is reused by every
-reference. Today no join is added. With a schema that lists the columns of
-the tables read, the name is refused (`ERR-UNKNOWN-COLUMN`); without one it
-is written to the SQL as it stands and the database refuses it. Write the
-join.
+reference. Today no join is added: the dotted name is written to the SQL as
+it stands and the database refuses it (no error from the compiler). Write
+the join.
 
 <!-- spec: planned dot-traversal -->
 ```asql
@@ -2601,9 +2608,9 @@ schema without regard to case or to the style of the name (`firstName` for
 for it: databases use snake_case, frontends camelCase, APIs PascalCase, and
 matching them by hand is a common source of errors; the risk is a hidden
 typo, or a database that has both `UserId` and `user_id`. Today names are
-written as they stand (section 18.1). A column that the schema's tables do
-not have under any case is refused (`ERR-UNKNOWN-COLUMN`); without a schema
-it is the database that refuses it.
+written as they stand (section 18.1), with or without a schema, and a name
+the database does not have is refused by the database (no error from the
+compiler).
 
 <!-- spec: planned case-safe-names -->
 ```asql
@@ -2840,18 +2847,18 @@ arrives.
 
 | Feature | Section | Today |
 |---|---|---|
-| A singular table name, `user.name` for `users.name` <!-- singular-table-name --> | 2.2 | Refused with a schema: `ERR-UNKNOWN-COLUMN`; without one, passed through and the database refuses the name |
+| A singular table name, `user.name` for `users.name` <!-- singular-table-name --> | 2.2 | Passed through; the database refuses the name |
 | `project` for `select` <!-- project --> | 3 | Refused: `ERR-UNKNOWN-STEP` |
 | `string agg(...)` with a space <!-- string-agg-with-a-space --> | 4.13 | Refused: `ERR-UNCLOSED` |
 | Auto-aliases `num_distinct_<col>`, `first_<col>`, `row_num` <!-- auto-alias-names --> | 5.1 | Named `num_<col>`, `arg_max_<col>`, and not named |
 | A query as a question, `# of users`, `Sum of amount from sales` <!-- count-of-table --> | 5.5 | Refused: `ERR-UNEXPECTED-TOKEN` |
-| `running amount` for `running_sum(amount)` <!-- running-shorthand --> | 5.7 | Read as a column `running` named `amount`: `ERR-UNKNOWN-COLUMN` with a schema |
+| `running amount` for `running_sum(amount)` <!-- running-shorthand --> | 5.7 | Passed through as a column `running` named `amount` |
 | `first by` / `last by` without `per` <!-- first-without-per --> | 5.7 | Refused: `ERR-SYNTAX` |
 | `rollup by`, `bucket by`, `aggregate by` for `group by` <!-- group-by-synonyms --> | 6.1 | Refused: `ERR-SYNTAX` |
 | Natural language grouping, `Sum of revenue by region` <!-- natural-language-grouping --> | 6.3 | Refused: `ERR-SYNTAX` |
 | `rollup(...)` and `cube(...)` as grouping keys <!-- rollup-and-cube --> | 6 | Refused: `ERR-NOT-IMPLEMENTED` |
 | `guarantee(column, [values])` in a spine <!-- guarantee --> | 6.4 | Refused: `ERR-NOT-IMPLEMENTED` |
-| Dot notation for foreign-key traversal, `orders.user.name` <!-- dot-traversal --> | 7.5–7.9 | Refused with a schema: `ERR-UNKNOWN-COLUMN`; without one, passed through and the database refuses the name |
+| Dot notation for foreign-key traversal, `orders.user.name` <!-- dot-traversal --> | 7.5–7.9 | Passed through; no join is added and the database refuses the name |
 | A default time field (`created_at`, or `default_time:`) | 8.12 | Nothing reads it |
 | `&` between conditions as `and` <!-- ampersand-as-and --> | 9.2 | Refused: `ERR-COMPARISON-CHAIN` |
 | `if` for `where` <!-- if-as-where --> | 9.3 | Refused: `ERR-UNKNOWN-STEP` |
@@ -2865,7 +2872,7 @@ arrives.
 | A window over a group column, `first(x) over cohort` <!-- window-over-a-group-column --> | 14.4 | Refused: `ERR-MISSING-KEYWORD` |
 | A model format with `default_time` and `links` | 15 | Nothing reads it |
 | Nested result shapes, `select { ... }` <!-- nested-results --> | 16 | Refused: `ERR-SYNTAX` |
-| Case-safe names, `firstName` for `first_name` <!-- case-safe-names --> | 18 | Passed through as written; an unknown column is `ERR-UNKNOWN-COLUMN` with a schema |
+| Case-safe names, `firstName` for `first_name` <!-- case-safe-names --> | 18 | Passed through as written |
 
 Designs that never were part of this page are in `docs/spec_future.md` in the repository.
 

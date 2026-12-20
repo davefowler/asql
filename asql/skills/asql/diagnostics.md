@@ -433,7 +433,7 @@ SQL that ASQL cannot spell. Converting SQL to ASQL met a clause ASQL has no synt
 A statement that is an expression, not a query. A statement is a pipeline (`from orders ...`), a SQL statement, a `SET` or a `def`. Text that reads as a column, a call or an operator on its own (`month(created_at)`, `stash as x` with no query before it, `a + b`) would be handed to the database as it is, where it is not a statement.
 
 - Message: `{written}` is an expression, not a query: it reads no table
-- Fix: Start the query with `from <table>` and put the expression in a step: `from orders select {written}`.
+- Fix: Start the statement with `from <table>`; an expression belongs in one of the steps after it.
 
 ### ERR-NOT-IMPLEMENTED
 
@@ -504,6 +504,13 @@ first/last in an aggregate block with several ordering keys. Inside an aggregate
 
 - Message: Expected `first`, `last`, `number`, `rank` or `dense rank` after the columns of `per`, found {found}
 - Fix: Say what to do within each group: `per user_id first by -created_at` keeps one row, `per user_id number by created_at` numbers them.
+
+### ERR-PICK-OUTSIDE-GROUP
+
+arg_max / arg_min with no group and no `over`. `arg_max(x, k)` is `x` on the row where `k` is largest, among a group of rows. In an aggregate block the group is the block's; before `over (...)` it is the window's. A bare call in a `select` was compiled as a window over every row, which returns the same value on each: neither the one row an aggregate gives nor a value per group.
+
+- Message: `{call}` is outside an aggregate block and has no `over`: it is one value for a group of rows, and the query does not say which rows
+- Fix: For one value a group, write it in an aggregate block: `group by <key> ({call} as <name>)`. For that value on every row, say over which rows: `{call} over (partition by <key>)`.
 
 ### ERR-PIVOT-GROUP-KEY-NOT-COLUMN
 
@@ -904,13 +911,6 @@ A token that does not belong where it is. A step's expressions were read and som
 - Message: {name}() counts the whole {unit}s between two dates, written as their difference, and was given {arguments}
 - Fix: Write `{name}(end - start)`, or the same as `datediff(end, start, {unit})` or `{name}_between(end, start)`. To truncate a date to its {unit}, the function is `{unit}(d)`.
 
-### ERR-UNKNOWN-COLUMN
-
-A column none of the tables read has. The query was compiled with a schema that lists the columns of every table a SELECT reads, and none of them has this one. It is checked where that is certain: a SELECT that reads tables of the schema only (no CTE, subquery, pivot or unnested list), for a name that is not an alias of that SELECT. `orders.user.name`, a column reached through a foreign key, is one such name: join the table and write `users.name`.
-
-- Message: `{column}` is not a column of {tables}
-- Fix: {remedy}
-
 ### ERR-UNKNOWN-SETTING
 
 SET names a setting ASQL does not have. `SET name = value;` before a query sets a compiler option for the statements that follow. It is not passed to the database, so a name ASQL does not declare would do nothing; it is reported instead.
@@ -924,13 +924,6 @@ A word where a pipeline step was expected. A query is `from` and a list of steps
 
 - Message: `{word}` is not a pipeline step; `{step}` is
 - Fix: Write `{step}` in place of `{word}`.
-
-### ERR-UNKNOWN-TABLE
-
-A table the schema does not have. The query was compiled with a schema, and reads a table that is not in it but is one or two letters from one that is: `from ordrs` beside a table `orders`, `from order` for `orders`. A table that is near no name of the schema is not reported: a schema need not list every table of the database.
-
-- Message: The schema has no table `{table}`; the nearest it has is `{nearest}`
-- Fix: Write `{nearest}`.
 
 ### ERR-WHEN-BARE-VALUE
 

@@ -20,13 +20,7 @@ from asql.errors import ASQLDialectError
 SCHEMA: dict[str, Any] = {
     "tables": {
         "t": {
-            "columns": {
-                "c": "TIMESTAMP",
-                "d": "DATE",
-                "x": "DATETIME",
-                "n": "INT64",
-                "u": None,  # a column whose type the schema does not give
-            }
+            "columns": {"c": "TIMESTAMP", "d": "DATE", "x": "DATETIME", "n": "INT64"}
         },
     }
 }

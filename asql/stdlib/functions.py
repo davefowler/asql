@@ -477,9 +477,7 @@ def _last(p: t.Any) -> exp.Expr:
     # FIRST_VALUE over the reversed ordering.
     for ordered in order_expressions:
         ordered.set("desc", not bool(ordered.args.get("desc")))
-    return exp.Window(
-        this=exp.FirstValue(this=value), order=exp.Order(expressions=order_expressions)
-    )
+    return grouping.pick_window("last", value, order_expressions)
 
 
 def _arg_extreme(is_max: bool) -> t.Callable[[t.Any], exp.Expr]:
@@ -491,10 +489,13 @@ def _arg_extreme(is_max: bool) -> t.Callable[[t.Any], exp.Expr]:
         value, key = seq_get(args, 0), seq_get(args, 1)
         if not value or not key:
             return exp.Anonymous(this=name, expressions=args)
-        # An aggregate wherever it is written, as `sum` is: one row for
-        # the table in a `select`, one a group in a block, a window before
-        # `over`.
-        return (exp.ArgMax if is_max else exp.ArgMin)(this=value, expression=key)
+        if p.in_aggregate_block:
+            return (exp.ArgMax if is_max else exp.ArgMin)(this=value, expression=key)
+        # Outside a block it is a window until the whole query is read
+        # (`settle_picks`): what it is depends on the `over` or the GROUP
+        # BY that may follow.
+        window = grouping.pick_window(name, value, [exp.Ordered(this=key, desc=is_max)])
+        return remember_call(name, args, window)
 
     return parse
 

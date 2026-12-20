@@ -315,10 +315,10 @@ def test_grade_compile_error_without_code(connection):
 
 def test_grade_execution_error(connection):
     result = grade(
-        BY_ID["filter-paid-shipping"], "from nowhere select no_such_column", connection
+        BY_ID["filter-paid-shipping"], "from orders select no_such_column", connection
     )
     assert result.outcome == "execution_error"
-    assert "nowhere" in result.detail
+    assert "no_such_column" in result.detail
 
 
 def test_grade_compiler_crash_is_a_compile_error_marked_as_a_bug(

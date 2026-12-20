@@ -316,12 +316,10 @@ def _fields(template: str) -> set[str]:
 # they cannot be. A join with no relationship: the example condition and
 # whether `infer_join_keys` would help depend on why the convention gave none.
 # A spelling that is not implemented has its own replacement; a comparison
-# chain is two conditions or a value in parentheses, by what was chained; an
-# unknown column has a nearest name, or none.
+# chain is two conditions or a value in parentheses, by what was chained.
 _FIX_HAS_ITS_OWN_FIELDS = {
     "ERR-NOT-IMPLEMENTED",
     "ERR-COMPARISON-CHAIN",
-    "ERR-UNKNOWN-COLUMN",
     "ERR-JOIN-NO-RELATIONSHIP",
     "ERR-TARGET-NO-TRY-CAST",
     "ERR-ORDER-NOT-KEPT",

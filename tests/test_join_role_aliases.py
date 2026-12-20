@@ -377,12 +377,10 @@ OFFERS: dict[str, tuple[str, dict[str, t.Any], list[tuple[str, str]]]] = {
         {"schema": KEYED},
         [(r"e\.g\. `(join .+? on .+?)`, or define", "from {left} {offer}")],
     ),
-    # The example it offers joins on `users.id`, which this schema says
-    # `users` does not have: the offer is not checked.
     "ERR-JOIN-NO-RELATIONSHIP, no id": (
         "from {left} & {right}",
         {"schema": NO_ID, "infer_join_keys": True},
-        [],
+        [(r"e\.g\. `(join .+? on .+?)`, or define", "from {left} {offer}")],
     ),
     "ERR-JOIN-KEY-NOT-FOUND": (
         "from {left} & {right} on foo_id",

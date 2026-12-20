@@ -381,8 +381,8 @@ NOT_A_QUERY = skeleton.diagnostic(
     title="A statement that is an expression, not a query",
     message="`{written}` is an expression, not a query: it reads no table",
     fix=(
-        "Start the query with `from <table>` and put the expression in a "
-        "step: `from orders select {written}`."
+        "Start the statement with `from <table>`; an expression belongs in "
+        "one of the steps after it."
     ),
     doc=(
         "A statement is a pipeline (`from orders ...`), a SQL statement, a "

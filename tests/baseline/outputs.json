@@ -4731,22 +4731,24 @@
    "from t\nselect * EXCEPT (a, c), a + 1 AS c stash as _alias0_0\n\nfrom _alias0_0\nselect *, c AS z stash as _alias0_1\n\nfrom _alias0_1"
   ]
  },
- "arg_min_outside_group": {
+ "arg_min_before_over": {
   "duckdb": [
-   "SELECT ARG_MIN(id, d) AS first, ARG_MAX(id, d) AS last FROM orders"
+   "SELECT customer_id, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d ASC) AS first, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d DESC) AS last FROM orders"
   ],
   "postgres": [
-   "SELECT (ARRAY_AGG(id ORDER BY d ASC))[1] AS first, (ARRAY_AGG(id ORDER BY d DESC NULLS LAST))[1] AS last FROM orders"
+   "SELECT customer_id, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d ASC) AS first, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d DESC NULLS LAST) AS last FROM orders"
   ],
   "snowflake": [
-   "SELECT MIN_BY(id, d) AS first, MAX_BY(id, d) AS last FROM orders"
+   "SELECT customer_id, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d ASC) AS first, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d DESC NULLS LAST) AS last FROM orders"
   ],
   "bigquery": [
-   "SELECT MIN_BY(id, d) AS first, MAX_BY(id, d) AS last FROM orders"
+   "SELECT customer_id, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d IS NULL, d ASC) AS first, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d DESC) AS last FROM orders"
   ],
-  "mysql": "ERROR ASQLDialectError",
+  "mysql": [
+   "SELECT customer_id, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY CASE WHEN d IS NULL THEN 1 ELSE 0 END, d ASC) AS first, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d DESC) AS last FROM orders"
+  ],
   "asql<-duckdb": [
-   "from orders\nselect ARG_MIN(id, d) AS first, ARG_MAX(id, d) AS last"
+   "from orders\nselect customer_id, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY d nulls last) AS first, FIRST_VALUE(id) OVER (PARTITION BY customer_id ORDER BY -d) AS last"
   ]
  },
  "sql_replace_twice_reading": {
@@ -6907,20 +6909,20 @@
  },
  "playground:spine:Spine with Filters": {
   "duckdb": [
-   "WITH spine_col_0_spine AS (/* Date spine for month(sale_date) - ensures all months in range appear */ SELECT DATE_TRUNC('MONTH', d) AS spine_col_0_key FROM GENERATE_SERIES(CAST(DATE_TRUNC('MONTH', CAST(CAST('2024-01-01' AS DATE) AS DATE)) AS DATE), CAST(CAST('2024-06-30' AS DATE) AS DATE), INTERVAL '1' MONTH) AS t(d)) /* WHERE clauses help determine spine range */ /* Spine fills gaps within the filtered date range */ SELECT spine_col_0_spine.spine_col_0_key AS month_sale_date, SUM(revenue) AS sum_revenue, AVG(amount) AS avg_amount FROM spine_col_0_spine LEFT JOIN sales ON spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM DATE_TRUNC('MONTH', sale_date) AND (sale_date BETWEEN CAST('2024-01-01' AS DATE) AND CAST('2024-06-30' AS DATE) AND region = 'North America') GROUP BY spine_col_0_spine.spine_col_0_key"
+   "WITH spine_col_0_spine AS (/* Date spine for month(sale_date) - ensures all months in range appear */ SELECT DATE_TRUNC('MONTH', d) AS spine_col_0_key FROM GENERATE_SERIES(CAST(DATE_TRUNC('MONTH', CAST(CAST('2024-01-01' AS DATE) AS DATE)) AS DATE), CAST(CAST('2024-06-30' AS DATE) AS DATE), INTERVAL '1' MONTH) AS t(d)) /* WHERE clauses help determine spine range */ /* Spine fills gaps within the filtered date range */ SELECT spine_col_0_spine.spine_col_0_key AS month_sale_date, SUM(revenue) AS sum_revenue, AVG(order_value) AS avg_order_value FROM spine_col_0_spine LEFT JOIN sales ON spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM DATE_TRUNC('MONTH', sale_date) AND (sale_date BETWEEN CAST('2024-01-01' AS DATE) AND CAST('2024-06-30' AS DATE) AND region = 'North America') GROUP BY spine_col_0_spine.spine_col_0_key"
   ],
   "postgres": [
-   "WITH spine_col_0_spine AS (/* Date spine for month(sale_date) - ensures all months in range appear */ SELECT DATE_TRUNC('MONTH', CAST(d AS DATE)) AS spine_col_0_key FROM GENERATE_SERIES(CAST(DATE_TRUNC('MONTH', CAST(CAST('2024-01-01' AS DATE) AS DATE)) AS DATE), CAST(CAST('2024-06-30' AS DATE) AS DATE), INTERVAL '1 MONTH') AS d) /* WHERE clauses help determine spine range */ /* Spine fills gaps within the filtered date range */ SELECT spine_col_0_spine.spine_col_0_key AS month_sale_date, SUM(revenue) AS sum_revenue, AVG(amount) AS avg_amount FROM spine_col_0_spine LEFT JOIN sales ON spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM DATE_TRUNC('MONTH', sale_date) AND (sale_date BETWEEN DATE('2024-01-01') AND DATE('2024-06-30') AND region = 'North America') GROUP BY spine_col_0_spine.spine_col_0_key"
+   "WITH spine_col_0_spine AS (/* Date spine for month(sale_date) - ensures all months in range appear */ SELECT DATE_TRUNC('MONTH', CAST(d AS DATE)) AS spine_col_0_key FROM GENERATE_SERIES(CAST(DATE_TRUNC('MONTH', CAST(CAST('2024-01-01' AS DATE) AS DATE)) AS DATE), CAST(CAST('2024-06-30' AS DATE) AS DATE), INTERVAL '1 MONTH') AS d) /* WHERE clauses help determine spine range */ /* Spine fills gaps within the filtered date range */ SELECT spine_col_0_spine.spine_col_0_key AS month_sale_date, SUM(revenue) AS sum_revenue, AVG(order_value) AS avg_order_value FROM spine_col_0_spine LEFT JOIN sales ON spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM DATE_TRUNC('MONTH', sale_date) AND (sale_date BETWEEN DATE('2024-01-01') AND DATE('2024-06-30') AND region = 'North America') GROUP BY spine_col_0_spine.spine_col_0_key"
   ],
   "snowflake": [
-   "WITH spine_col_0_spine AS (/* Date spine for month(sale_date) - ensures all months in range appear */ SELECT DISTINCT DATE_TRUNC('MONTH', DATEADD(MONTH, SEQ4(), CAST(CAST('2024-01-01' AS DATE) AS DATE))) AS spine_col_0_key FROM TABLE(GENERATOR(ROWCOUNT => 10000)) WHERE DATE_TRUNC('MONTH', DATEADD(MONTH, SEQ4(), CAST(CAST('2024-01-01' AS DATE) AS DATE))) <= CAST('2024-06-30' AS DATE)) /* WHERE clauses help determine spine range */ /* Spine fills gaps within the filtered date range */ SELECT spine_col_0_spine.spine_col_0_key AS month_sale_date, SUM(revenue) AS sum_revenue, AVG(amount) AS avg_amount FROM spine_col_0_spine LEFT JOIN sales ON spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM DATE_TRUNC('MONTH', sale_date) AND (sale_date BETWEEN DATE('2024-01-01') AND DATE('2024-06-30') AND region = 'North America') GROUP BY spine_col_0_spine.spine_col_0_key"
+   "WITH spine_col_0_spine AS (/* Date spine for month(sale_date) - ensures all months in range appear */ SELECT DISTINCT DATE_TRUNC('MONTH', DATEADD(MONTH, SEQ4(), CAST(CAST('2024-01-01' AS DATE) AS DATE))) AS spine_col_0_key FROM TABLE(GENERATOR(ROWCOUNT => 10000)) WHERE DATE_TRUNC('MONTH', DATEADD(MONTH, SEQ4(), CAST(CAST('2024-01-01' AS DATE) AS DATE))) <= CAST('2024-06-30' AS DATE)) /* WHERE clauses help determine spine range */ /* Spine fills gaps within the filtered date range */ SELECT spine_col_0_spine.spine_col_0_key AS month_sale_date, SUM(revenue) AS sum_revenue, AVG(order_value) AS avg_order_value FROM spine_col_0_spine LEFT JOIN sales ON spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM DATE_TRUNC('MONTH', sale_date) AND (sale_date BETWEEN DATE('2024-01-01') AND DATE('2024-06-30') AND region = 'North America') GROUP BY spine_col_0_spine.spine_col_0_key"
   ],
   "bigquery": [
-   "WITH spine_col_0_spine AS (/* Date spine for month(sale_date) - ensures all months in range appear */ SELECT DISTINCT DATE_TRUNC(d, MONTH) AS spine_col_0_key FROM UNNEST(GENERATE_DATE_ARRAY(CAST('2024-01-01' AS DATE), DATE(CAST('2024-06-30' AS DATE)), INTERVAL '1' DAY)) AS d) /* WHERE clauses help determine spine range */ /* Spine fills gaps within the filtered date range */ SELECT spine_col_0_spine.spine_col_0_key AS month_sale_date, SUM(revenue) AS sum_revenue, AVG(amount) AS avg_amount FROM spine_col_0_spine LEFT JOIN sales ON spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM DATE_TRUNC(sale_date, MONTH) AND (sale_date BETWEEN DATE('2024-01-01') AND DATE('2024-06-30') AND region = 'North America') GROUP BY spine_col_0_spine.spine_col_0_key"
+   "WITH spine_col_0_spine AS (/* Date spine for month(sale_date) - ensures all months in range appear */ SELECT DISTINCT DATE_TRUNC(d, MONTH) AS spine_col_0_key FROM UNNEST(GENERATE_DATE_ARRAY(CAST('2024-01-01' AS DATE), DATE(CAST('2024-06-30' AS DATE)), INTERVAL '1' DAY)) AS d) /* WHERE clauses help determine spine range */ /* Spine fills gaps within the filtered date range */ SELECT spine_col_0_spine.spine_col_0_key AS month_sale_date, SUM(revenue) AS sum_revenue, AVG(order_value) AS avg_order_value FROM spine_col_0_spine LEFT JOIN sales ON spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM DATE_TRUNC(sale_date, MONTH) AND (sale_date BETWEEN DATE('2024-01-01') AND DATE('2024-06-30') AND region = 'North America') GROUP BY spine_col_0_spine.spine_col_0_key"
   ],
   "mysql": "ERROR ASQLDialectError",
   "asql<-duckdb": [
-   "from GENERATE_SERIES(month('2024-01-01'::DATE::DATE)::DATE, '2024-06-30'::DATE::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine /* WHERE clauses help determine spine range */ /* Spine fills gaps within the filtered date range */\n\nfrom spine_col_0_spine\n&? sales on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(sale_date) AND (sale_date BETWEEN '2024-01-01'::DATE AND '2024-06-30'::DATE AND region = 'North America')\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_sale_date, SUM(revenue) AS sum_revenue, AVG(amount) AS avg_amount"
+   "from GENERATE_SERIES(month('2024-01-01'::DATE::DATE)::DATE, '2024-06-30'::DATE::DATE, INTERVAL '1' MONTH) AS t(d)\nselect month(d) AS spine_col_0_key stash as spine_col_0_spine /* WHERE clauses help determine spine range */ /* Spine fills gaps within the filtered date range */\n\nfrom spine_col_0_spine\n&? sales on spine_col_0_spine.spine_col_0_key IS NOT DISTINCT FROM month(sale_date) AND (sale_date BETWEEN '2024-01-01'::DATE AND '2024-06-30'::DATE AND region = 'North America')\ngroup by spine_col_0_spine.spine_col_0_key\nselect spine_col_0_spine.spine_col_0_key AS month_sale_date, SUM(revenue) AS sum_revenue, AVG(order_value) AS avg_order_value"
   ]
  },
  "playground:syntax_styles:Aggregate Shorthand Styles": {
@@ -6959,32 +6961,32 @@
   "duckdb": [
    "/* UNDERSCORE: when not aliasing, want declarative continuity */ /* What you write (sum_amount) = what the output column is named */ SELECT region, SUM(amount) AS sum_amount FROM sales GROUP BY region ORDER BY sum_amount DESC",
    "/* SPACE or PARENS: when using 'as' alias */ SELECT region, SUM(amount) AS revenue, AVG(price) AS avg_price FROM sales GROUP BY region",
-   "/* PARENS: required for multiple arguments or complex expressions */ SELECT GREATEST(price, amount) AS highest, SUM(amount * quantity) AS total FROM sales"
+   "/* PARENS: required for multiple arguments or complex expressions */ SELECT GREATEST(price, cost) AS highest, SUM(amount * quantity) AS total FROM sales"
   ],
   "postgres": [
    "/* UNDERSCORE: when not aliasing, want declarative continuity */ /* What you write (sum_amount) = what the output column is named */ SELECT region, SUM(amount) AS sum_amount FROM sales GROUP BY region ORDER BY sum_amount DESC NULLS LAST",
    "/* SPACE or PARENS: when using 'as' alias */ SELECT region, SUM(amount) AS revenue, AVG(price) AS avg_price FROM sales GROUP BY region",
-   "/* PARENS: required for multiple arguments or complex expressions */ SELECT GREATEST(price, amount) AS highest, SUM(amount * quantity) AS total FROM sales"
+   "/* PARENS: required for multiple arguments or complex expressions */ SELECT GREATEST(price, cost) AS highest, SUM(amount * quantity) AS total FROM sales"
   ],
   "snowflake": [
    "/* UNDERSCORE: when not aliasing, want declarative continuity */ /* What you write (sum_amount) = what the output column is named */ SELECT region, SUM(amount) AS sum_amount FROM sales GROUP BY region ORDER BY sum_amount DESC NULLS LAST",
    "/* SPACE or PARENS: when using 'as' alias */ SELECT region, SUM(amount) AS revenue, AVG(price) AS avg_price FROM sales GROUP BY region",
-   "/* PARENS: required for multiple arguments or complex expressions */ SELECT GREATEST_IGNORE_NULLS(price, amount) AS highest, SUM(amount * quantity) AS total FROM sales"
+   "/* PARENS: required for multiple arguments or complex expressions */ SELECT GREATEST_IGNORE_NULLS(price, cost) AS highest, SUM(amount * quantity) AS total FROM sales"
   ],
   "bigquery": [
    "/* UNDERSCORE: when not aliasing, want declarative continuity */ /* What you write (sum_amount) = what the output column is named */ SELECT region, SUM(amount) AS sum_amount FROM sales GROUP BY region ORDER BY sum_amount DESC",
    "/* SPACE or PARENS: when using 'as' alias */ SELECT region, SUM(amount) AS revenue, AVG(price) AS avg_price FROM sales GROUP BY region",
-   "/* PARENS: required for multiple arguments or complex expressions */ SELECT GREATEST(COALESCE(price, amount), COALESCE(amount, price)) AS highest, SUM(amount * quantity) AS total FROM sales"
+   "/* PARENS: required for multiple arguments or complex expressions */ SELECT GREATEST(COALESCE(price, cost), COALESCE(cost, price)) AS highest, SUM(amount * quantity) AS total FROM sales"
   ],
   "mysql": [
    "/* UNDERSCORE: when not aliasing, want declarative continuity */ /* What you write (sum_amount) = what the output column is named */ SELECT region, SUM(amount) AS sum_amount FROM sales GROUP BY region ORDER BY sum_amount DESC",
    "/* SPACE or PARENS: when using 'as' alias */ SELECT region, SUM(amount) AS revenue, AVG(price) AS avg_price FROM sales GROUP BY region",
-   "/* PARENS: required for multiple arguments or complex expressions */ SELECT GREATEST(COALESCE(price, amount), COALESCE(amount, price)) AS highest, SUM(amount * quantity) AS total FROM sales"
+   "/* PARENS: required for multiple arguments or complex expressions */ SELECT GREATEST(COALESCE(price, cost), COALESCE(cost, price)) AS highest, SUM(amount * quantity) AS total FROM sales"
   ],
   "asql<-duckdb": [
    "-- UNDERSCORE: when not aliasing, want declarative continuity\n-- What you write (sum_amount) = what the output column is named\nfrom sales\ngroup by region\nselect region, SUM(amount) AS sum_amount\norder by -sum_amount",
    "-- SPACE or PARENS: when using 'as' alias\nfrom sales\ngroup by region\nselect region, SUM(amount) AS revenue, AVG(price) AS avg_price",
-   "-- PARENS: required for multiple arguments or complex expressions\nfrom sales\nselect GREATEST(price, amount) AS highest, SUM(amount * quantity) AS total"
+   "-- PARENS: required for multiple arguments or complex expressions\nfrom sales\nselect GREATEST(price, cost) AS highest, SUM(amount * quantity) AS total"
   ]
  },
  "playground:syntax_styles:Count Shorthand Styles": {
@@ -7278,7 +7280,7 @@
    "SELECT *, MD5(CONCAT(COALESCE(CAST(user_id AS CHAR), ''), '||', COALESCE(CAST(order_id AS CHAR), ''))) AS order_key FROM orders"
   ],
   "asql<-duckdb": [
-   "from orders\nselect *, MD5(user_id::TEXT ?? '' || '||' || (order_id::TEXT ?? '')) AS order_key"
+   "from orders\nselect *, MD5((user_id::TEXT ?? '') || '||' || (order_id::TEXT ?? '')) AS order_key"
   ]
  },
  "docs:coming-from/dbt.md#3": {
@@ -7382,7 +7384,7 @@
    "SELECT *, MD5(CONCAT(COALESCE(CAST(user_id AS CHAR), ''), '||', COALESCE(CAST(order_id AS CHAR), ''))) AS order_key FROM orders"
   ],
   "asql<-duckdb": [
-   "from orders\nselect *, MD5(user_id::TEXT ?? '' || '||' || (order_id::TEXT ?? '')) AS order_key"
+   "from orders\nselect *, MD5((user_id::TEXT ?? '') || '||' || (order_id::TEXT ?? '')) AS order_key"
   ]
  },
  "docs:coming-from/dbt.md#9": {

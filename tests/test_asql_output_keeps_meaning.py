@@ -456,14 +456,16 @@ def test_a_running_sum_is_written_as_text_that_reads_back():
         assert _trees(again) == _trees(expected), printed
 
 
-def test_arg_min_outside_a_group_is_written_as_the_call():
-    # The aggregate it is, in a `select` as in a block; once a window
-    # (`FIRST_VALUE(...) OVER (ORDER BY d)`), a row for every row read.
-    query = "from orders select arg_min(id, d) as first, arg_max(id, d) as last"
+def test_arg_min_before_over_is_written_as_the_call():
+    # Once its expansion, `FIRST_VALUE(...) OVER (... ORDER BY d)`, whose
+    # nulls sort where ASQL's own `order by` puts them, not where the call's do.
+    query = (
+        "from orders select arg_min(id, d) over (partition by c) as first, "
+        "arg_max(id, d) over (partition by c) as last"
+    )
     expected = asql.transpile(query, write="duckdb")
-    assert "OVER" not in expected[0]
     for printed in _both_ways(query):
-        assert all("arg_min(id, d)" in text.lower() for text in printed), printed
+        assert all("arg_min(id, d)" in text for text in printed), printed
         again = [sql for text in printed for sql in asql.transpile(text)]
         assert _trees(again) == _trees(expected), printed
 

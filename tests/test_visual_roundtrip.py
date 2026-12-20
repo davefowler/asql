@@ -572,10 +572,12 @@ CASES += [
     ("sql_exclude_and_read", "SELECT * EXCLUDE (a, b), f(a) AS b FROM t"),
     ("sql_rename_and_read", "SELECT * EXCLUDE (a, c), a AS z, a + 1 AS c FROM t"),
     ("sql_replace_and_read", "SELECT * EXCLUDE (a, c), a + 1 AS c, c AS z FROM t"),
-    # Outside a group the call is the aggregate over the rows read.
+    # Before `over` the call is a window; it is written back as the call.
     (
-        "arg_min_outside_group",
-        "from orders select arg_min(id, d) as first, arg_max(id, d) as last",
+        "arg_min_before_over",
+        "from orders select customer_id, "
+        "arg_min(id, d) over (partition by customer_id) as first, "
+        "arg_max(id, d) over (partition by customer_id) as last",
     ),
     (
         "sql_replace_twice_reading",
@@ -1082,6 +1084,8 @@ _SPELLED = [
     ("def_around_over_shorthand", "same(running_sum(x) over cohort)", "COALESCE"),
     ("over_shorthand_on_a_call", "running_sum(x) over cohort", "COALESCE"),
     ("def_body_nested_calls", "f(d) as m, days_since(d) as s", "REGEXP_REPLACE"),
+    ("arg_min_before_over", "arg_min(id, d) over", "FIRST_VALUE"),
+    ("arg_min_before_over", "arg_max(id, d) over", "FIRST_VALUE"),
 ]
 
 

@@ -8,7 +8,6 @@ import pytest
 import sqlglot
 from sqlglot import exp
 
-from asql.errors import ASQLError
 from tests.conftest import compile_one, db_rows as rows, same_sql
 
 SHORTHAND_SCHEMA: dict[str, t.Any] = {
@@ -105,6 +104,8 @@ class TestUnderscoreShorthandScope:
             "from orders & users on orders.user_id = users.id select total_items",
             # The previous stage's output, whatever it is called.
             "from orders group by status (sum(amount) as sum_amount) select sum_amount",
+            # No source has the base column.
+            "from orders & users on orders.user_id = users.id select sum_nothing",
             # A source the schema does not describe may have the column.
             "from orders & elsewhere on orders.id = elsewhere.id select sum_amount",
         ],
@@ -113,9 +114,3 @@ class TestUnderscoreShorthandScope:
         tree = sqlglot.parse_one(self.shorthand(query), dialect="duckdb")
         assert isinstance(tree, exp.Select)
         assert all(isinstance(e, exp.Column) for e in tree.expressions), tree.sql()
-
-    def test_a_base_no_source_has_is_an_unknown_column(self) -> None:
-        with pytest.raises(ASQLError, match="ERR-UNKNOWN-COLUMN"):
-            self.shorthand(
-                "from orders & users on orders.user_id = users.id select sum_nothing"
-            )

@@ -972,11 +972,11 @@ class ASQLParser(Parser):
                     table,
                     self.sql,
                     what=f"Reading `{table.name}`, stashed by an earlier statement,",
-                    instead=f"Continue the statement that stashes "
-                    f"`{table.name}`: remove the `;` and the steps between "
-                    f"`stash as {table.name}` and `from {table.name}`, which "
-                    "a new `from` after a stash starts a pipeline that can "
-                    "read it.",
+                    instead=f"Remove the `;` before this statement: a `from "
+                    f"{table.name}` that follows `stash as {table.name}` in "
+                    "the same statement reads the stash. What the first "
+                    f"statement does after `stash as {table.name}` then "
+                    "has to come before the stash, or go.",
                 )
         stashed_before |= {
             cte.alias_or_name.lower()

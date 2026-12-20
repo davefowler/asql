@@ -152,57 +152,6 @@ def _subscript_sql(node: exp.Expr, generator: t.Any) -> str | None:
     return t.cast(str, generator.bracket_sql(positional))
 
 
-def _unwrapped(node: exp.Expr) -> exp.Expr:
-    return _unwrapped(node.this) if isinstance(node, exp.Paren) else node
-
-
-def _is_whole(node: exp.Expr) -> bool:
-    node = _unwrapped(node)
-    return node.is_int or (
-        isinstance(node, exp.Cast) and node.is_type(*exp.DataType.INTEGER_TYPES)
-    )
-
-
-def _is_fraction(node: exp.Expr) -> bool:
-    node = _unwrapped(node)
-    return (
-        (isinstance(node, exp.Literal) and node.is_number and not node.is_int)
-        or (isinstance(node, exp.Cast) and node.is_type(*exp.DataType.REAL_TYPES))
-        # Seconds, with their fraction: never an integer.
-        or (isinstance(node, exp.Extract) and node.name.upper() == "EPOCH")
-    )
-
-
-@plugin.spelling(exp.Div)
-def _division_sql(node: exp.Expr, generator: t.Any) -> str | None:
-    """SQL's `/` from a database where two integers divide to an integer
-    (PostgreSQL, SQLite, SQL Server, Trino: sqlglot's `typed`). ASQL's `/`
-    never truncates, so it is that division only beside an operand that is
-    visibly a fraction; between two that are visibly whole it is `div`; and
-    where the SQL does not say, the query would mean something else."""
-    if not node.args.get("typed"):
-        return None
-    left, right = node.this, node.expression
-    if _is_fraction(left) or _is_fraction(right):
-        return None
-    if _is_whole(left) and _is_whole(right):
-        if node.args.get("safe"):
-            right = exp.Nullif(this=right.copy(), expression=exp.Literal.number(0))
-        return t.cast(
-            str, generator.sql(exp.IntDiv(this=left.copy(), expression=right))
-        )
-    written = node.sql()
-    raise no_spelling(
-        f"`{written}`, a division that is whole when both operands are "
-        "integers and a fraction otherwise: ASQL's `/` is always a fraction",
-        "Say which in the SQL: cast an operand for a fraction "
-        f"(`CAST({left.sql()} AS DOUBLE PRECISION) / {right.sql()}`, or a "
-        "literal with a decimal point), or cast both to an integer type for "
-        "whole division, which ASQL writes `a div b`.",
-        node=node,
-    )
-
-
 @plugin.spelling(own.FirstCharacters)
 def _first_characters_sql(node: exp.Expr, generator: t.Any) -> str:
     return f"{generator.sql(node.this)}[:{generator.sql(node.expression)}]"

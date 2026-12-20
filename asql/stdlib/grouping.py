@@ -64,7 +64,20 @@ def read_keys_and_block(p: ASQLParser, after: str) -> Grouping:
     ordinary expressions read by the ordinary parser: `left(name, 2)`,
     `created_at::date`, `month(d) as cohort`, `bucket(total, [0, 50, 100])`.
     """
-    return Grouping(*_keys_and_block(p, after))
+    keys, block = _keys_and_block(p, after)
+    for key in keys:
+        # `(a, b)` is a row of two values, not two keys: SQL's composite
+        # key, a STRUCT on DuckDB and an error on Snowflake and BigQuery.
+        if isinstance(key, exp.Tuple):
+            raise ASQLSyntaxError.at_node(
+                dx.MISSING_EXPRESSION,
+                key,
+                p.sql,
+                what="a column or expression (keys are written without "
+                "parentheses around the list)",
+                after=after,
+            )
+    return Grouping(keys, block)
 
 
 def _keys_and_block(
@@ -362,6 +375,51 @@ def ordered_pick(
     descending = bool(ordered.args.get("desc")) != last
     picker = exp.ArgMax if descending else exp.ArgMin
     return picker(this=value, expression=ordered.this)
+
+
+# On the window a pick is read as outside an aggregate block: its name.
+PICK_META = "asql_pick"
+
+
+def pick_window(name: str, value: exp.Expr, keys: t.Sequence[exp.Expr]) -> exp.Window:
+    """`FIRST_VALUE(value) OVER (ORDER BY keys)`, for `first(x order by k)`,
+    `last(...)`, `arg_min(x, k)` and `arg_max(x, k)` written outside an
+    aggregate block."""
+    window = exp.Window(
+        this=exp.FirstValue(this=value), order=exp.Order(expressions=list(keys))
+    )
+    window.meta[PICK_META] = name
+    return window
+
+
+def settle_picks(statement: exp.Expr) -> exp.Expr:
+    """What a pick written outside an aggregate block is, now that the
+    query around it is read. Before `over` it is the window, with that
+    `over` (the pass that follows merges the two). In a SELECT with a GROUP
+    BY (SQL's `select g, arg_max(x, k) from t group by g`) it is the
+    aggregate, as in a block. With neither, `first` and `last` are the
+    window over every row, as the reference says; `arg_max` and `arg_min`,
+    aggregates by name, are refused: a value on every row is one reading
+    and one row for the table the other."""
+    for window in list(statement.find_all(exp.Window)):
+        name = window.meta.get(PICK_META)
+        if name is None or isinstance(window.parent, exp.Window):
+            continue
+        select = window.find_ancestor(exp.Select)
+        keys = window.args["order"].expressions
+        if select is not None and select.args.get("group"):
+            if len(keys) != 1:
+                raise ASQLCompilationError.from_code(
+                    dx.ORDERED_PICK_KEYS, node=keys[1], function=name, count=len(keys)
+                )
+            picker = exp.ArgMax if keys[0].args.get("desc") else exp.ArgMin
+            window.replace(picker(this=window.this.this, expression=keys[0].this))
+        elif name in ("arg_max", "arg_min"):
+            call = f"{name}({window.this.this.sql('asql')}, {keys[0].this.sql('asql')})"
+            raise ASQLCompilationError.from_code(
+                dx.PICK_OUTSIDE_GROUP, node=window, call=call
+            )
+    return statement
 
 
 def pipe_group_by(p: ASQLParser, query: exp.Query) -> exp.Query:

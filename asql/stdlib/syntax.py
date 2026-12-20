@@ -277,7 +277,7 @@ def _first_ordered(p: ASQLParser) -> exp.Expr:
     if picked is not None:
         return picked
     order = exp.Order(expressions=order_expressions)
-    return exp.Window(this=exp.FirstValue(this=value), order=order)
+    return grouping.pick_window("first", value, order.expressions)
 
 
 def count_shorthand(p: ASQLParser, token: Token | None = None) -> exp.Expr:

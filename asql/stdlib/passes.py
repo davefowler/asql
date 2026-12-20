@@ -19,12 +19,12 @@ from asql.core import Context, Plugin, macros
 from asql.core.passes import NO_TARGET
 from asql.core.targets import expand_for_target
 from asql.errors import ASQLCompilationError
+from asql.stdlib import grouping
 from asql.stdlib.diagnostics.syntax import NOT_A_QUERY
 from asql.stdlib.rewrites import (
     carried_order,
     comprehension,
     group_aliases,
-    unknown_names,
     window_order,
 )
 from asql.stdlib.rewrites.alias_reuse import apply_alias_reuse
@@ -96,6 +96,9 @@ def _write(name: str, fn: Pass, **order: t.Any) -> None:
 # `from big_orders(100)`: a definition used as a source takes its name as alias.
 _parse("definition_sources", lambda ast, ctx: macros.name_sources(ast))
 _parse("pivot_group_by", lambda ast, ctx: apply_pivot_group_by(ast))
+# Before `over_shorthand`, which makes a pick and the `over` after it one
+# window: here the two are still apart, and a pick with no `over` is known.
+_parse("picks", lambda ast, ctx: grouping.settle_picks(ast), before=["over_shorthand"])
 _parse("over_shorthand", lambda ast, ctx: apply_over_shorthand(ast))
 _parse("relative_date_operands", lambda ast, ctx: parenthesize_relative_dates(ast))
 _parse("reject_numeric_comparisons", lambda ast, ctx: reject_numeric_comparisons(ast))
@@ -170,15 +173,6 @@ _compile(
 _compile(
     "semantic_references",
     lambda ast, ctx: resolve_semantic_references(ast, ctx.compile),
-)
-# A name the schema does not have, on the query as the user wrote it: after
-# the metrics and attributes of a semantic graph are columns, before any
-# pass gives the query columns and CTEs of the compiler's own.
-_compile(
-    "unknown_names",
-    lambda ast, ctx: unknown_names.check_names(ast, ctx.schema),
-    after=["semantic_references"],
-    before=["carried_order", "fanout", "spine", "alias_reuse"],
 )
 # What ASQL spells itself, in the target's SQL: `contains`, `starts with`
 # and `ends with`, `max(a, b)`, `matches`, slices. After the metrics are in

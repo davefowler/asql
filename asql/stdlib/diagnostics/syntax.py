@@ -255,6 +255,28 @@ STASH_NAME_TAKEN = plugin.diagnostic(
     ),
 )
 
+PICK_OUTSIDE_GROUP = plugin.diagnostic(
+    "ERR-PICK-OUTSIDE-GROUP",
+    title="arg_max / arg_min with no group and no `over`",
+    message=(
+        "`{call}` is outside an aggregate block and has no `over`: it is "
+        "one value for a group of rows, and the query does not say which rows"
+    ),
+    fix=(
+        "For one value a group, write it in an aggregate block: `group by "
+        "<key> ({call} as <name>)`. For that value on every row, say over "
+        "which rows: `{call} over (partition by <key>)`."
+    ),
+    doc=(
+        "`arg_max(x, k)` is `x` on the row where `k` is largest, among a "
+        "group of rows. In an aggregate block the group is the block's; "
+        "before `over (...)` it is the window's. A bare call in a `select` "
+        "was compiled as a window over every row, which returns the same "
+        "value on each: neither the one row an aggregate gives nor a value "
+        "per group."
+    ),
+)
+
 ORDERED_PICK_KEYS = plugin.diagnostic(
     "ERR-ORDERED-PICK-KEYS",
     title="first/last in an aggregate block with several ordering keys",

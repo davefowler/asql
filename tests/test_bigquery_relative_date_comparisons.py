@@ -20,8 +20,7 @@ from tests.conftest import compile_one, same_sql
 
 SCHEMA: dict[str, Any] = {
     "tables": {
-        # `u`: a column whose type the schema does not give.
-        "t": {"columns": {"c": "TIMESTAMP", "d": "DATE", "x": "DATETIME", "u": None}},
+        "t": {"columns": {"c": "TIMESTAMP", "d": "DATE", "x": "DATETIME"}},
     }
 }
 

@@ -1,6 +1,10 @@
 """Tests for window function utilities in ASQL."""
 
 import pytest
+import sqlglot
+from sqlglot import exp
+
+from asql.errors import ASQLError
 
 from .fixtures import transpile
 
@@ -413,26 +417,23 @@ class TestFirstLastFunctions:
 class TestArgMaxMinFunctions:
     """Tests for arg_max() and arg_min() ClickHouse-style functions."""
 
-    def test_arg_max(self) -> None:
-        """arg_max() is an aggregate wherever it is written: one row for the table."""
-        asql = """
-        from orders
-            select arg_max(order_id, order_date) as latest_order_id
-        """
-        sql = transpile(asql)
-        assert (
-            sql == "SELECT ARG_MAX(order_id, order_date) AS latest_order_id FROM orders"
+    @pytest.mark.parametrize("name", ["arg_max", "arg_min"])
+    def test_before_over_it_is_the_first_value_of_that_window(self, name: str) -> None:
+        sql = transpile(
+            f"from orders select customer_id, {name}(order_id, order_date) "
+            "over (partition by customer_id) as picked"
         )
+        (window,) = sqlglot.parse_one(sql).find_all(exp.Window)
+        assert isinstance(window.this, exp.FirstValue)
+        assert [key.sql() for key in window.args["partition_by"]] == ["customer_id"]
+        (ordered,) = window.args["order"].expressions
+        assert ordered.this.sql() == "order_date"
+        assert bool(ordered.args.get("desc")) == (name == "arg_max")
 
-    def test_arg_min(self) -> None:
-        """arg_min() over a partition is the window aggregate."""
-        asql = """
-        from orders
-            select customer_id,
-                arg_min(order_id, order_date) over (partition by customer_id) as earliest
-        """
-        sql = transpile(asql)
-        assert "ARG_MIN(order_id, order_date) OVER (PARTITION BY customer_id)" in sql
+    @pytest.mark.parametrize("name", ["arg_max", "arg_min"])
+    def test_with_no_group_and_no_over_it_is_refused(self, name: str) -> None:
+        with pytest.raises(ASQLError, match="ERR-PICK-OUTSIDE-GROUP"):
+            transpile(f"from orders select customer_id, {name}(order_id, order_date)")
 
 
 class TestFirstLastInGroupBy:
