@@ -2362,6 +2362,8 @@ def _read_back_quickly(steps: Steps) -> bool:
     return _quick(steps) or (stashes and any(s.known_as in ORDERING for s in steps))
 
 
+# A minute of `just test` on its own: it runs with the matrix (`just slow`).
+@pytest.mark.slow
 def test_the_quick_cases_read_back_as_the_same_sql(
     con: duckdb.DuckDBPyConnection,
 ) -> None:
@@ -2558,6 +2560,8 @@ def wrapped(query: str) -> tuple[str, str]:
     )
 
 
+# A minute of `just test` on its own: it runs with the matrix (`just slow`).
+@pytest.mark.slow
 def test_the_quick_cases_read_back_inside_another_query(
     con: duckdb.DuckDBPyConnection,
 ) -> None:

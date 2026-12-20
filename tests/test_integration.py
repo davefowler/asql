@@ -1,6 +1,5 @@
 """Integration tests - test ASQL with SQLGlot round-trip validation."""
 
-import pytest
 import sqlglot
 import sqlglot.expressions
 
@@ -16,37 +15,27 @@ class TestSQLGlotIntegration:
         sql = transpile(asql)
 
         # Try to parse the generated SQL
-        try:
-            parsed = sqlglot.parse_one(sql)
-            assert parsed is not None
-            assert isinstance(parsed, sqlglot.expressions.Select)
-        except Exception as e:  # noqa: BLE001
-            # Some edge cases might not parse back perfectly, but basic queries should
-            pytest.skip(f"SQLGlot couldn't parse generated SQL: {e}")
+        parsed = sqlglot.parse_one(sql)
+        assert parsed is not None
+        assert isinstance(parsed, sqlglot.expressions.Select)
 
     def test_group_by_sql_parses(self) -> None:
         """Test GROUP BY SQL parses correctly."""
         asql = "from users group by country ( # as total_users )"
         sql = transpile(asql)
 
-        try:
-            parsed = sqlglot.parse_one(sql)
-            assert parsed is not None
-            assert parsed.find(sqlglot.expressions.Group) is not None
-        except Exception:  # noqa: BLE001
-            pytest.skip("SQLGlot parsing issue")
+        parsed = sqlglot.parse_one(sql)
+        assert parsed is not None
+        assert parsed.find(sqlglot.expressions.Group) is not None
 
     def test_order_by_sql_parses(self) -> None:
         """Test ORDER BY SQL parses correctly."""
         asql = "from users order by -total_users"
         sql = transpile(asql)
 
-        try:
-            parsed = sqlglot.parse_one(sql)
-            assert parsed is not None
-            assert parsed.find(sqlglot.expressions.Order) is not None
-        except Exception:  # noqa: BLE001
-            pytest.skip("SQLGlot parsing issue")
+        parsed = sqlglot.parse_one(sql)
+        assert parsed is not None
+        assert parsed.find(sqlglot.expressions.Order) is not None
 
     def test_dialect_specific_sql(self) -> None:
         """Test that dialect-specific SQL is generated correctly."""

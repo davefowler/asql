@@ -8,12 +8,11 @@ error loudly instead of emitting wrong-but-plausible SQL.
 
 from __future__ import annotations
 
-import duckdb
 import pytest
 import sqlglot
 
-import asql
 from asql.errors import ASQLSyntaxError
+from tests.conftest import compile_, rows, same_sql
 
 from .fixtures import transpile
 
@@ -166,22 +165,6 @@ class TestHiveOnlyModifiersRejected:
     def test_distribute_by_raises(self) -> None:
         with pytest.raises(ASQLSyntaxError, match="order by"):
             transpile("select * from users distribute by created_at")
-
-
-def compile_(query: str, write: str = "duckdb", **settings: object) -> str:
-    return asql.transpile(query, write=write, **settings)[0]
-
-
-def rows(query: str, setup: str, **settings: object) -> list[tuple]:
-    con = duckdb.connect()
-    con.execute(setup)
-    return con.execute(compile_(query, **settings)).fetchall()
-
-
-def same_sql(left: str, right: str) -> bool:
-    return sqlglot.parse_one(left, read="duckdb") == sqlglot.parse_one(
-        right, read="duckdb"
-    )
 
 
 T = """

@@ -7,9 +7,9 @@ import pytest
 import sqlglot
 
 import asql
-from asql.errors import ASQLCompilationError
 from asql.schema import Schema
 
+from .conftest import run
 from .fixtures import assert_valid_sql, transpile
 
 
@@ -135,30 +135,16 @@ def test_alias_reuse_no_dependencies() -> None:
     assert_valid_sql(sql, dialect="postgres")
 
 
-@pytest.mark.xfail(
-    reason="Forward references (alias_b undefined when referenced) not detected as circular yet"
-)
-def test_alias_reuse_circular_dependency() -> None:
-    """Test that circular dependencies are detected and raise error.
-
-    Note: This test uses a forward reference pattern where alias_b is referenced
-    before it's defined. The current implementation only detects backward references.
-    A true circular dependency would need both aliases defined before the cycle.
-    """
-    asql = """
-    from users
-      select
-        name as alias_a,
-        alias_b as alias_a,
-        alias_a as alias_b
-    """
-
-    with pytest.raises(ASQLCompilationError) as exc_info:
-        transpile(asql, dialect="postgres")
-
-    assert "circular" in str(exc_info.value).lower() or "Circular" in str(
-        exc_info.value
+@pytest.mark.parametrize("target", ["duckdb", "postgres"])
+def test_a_name_used_before_its_alias_is_the_table_s_column(target: str) -> None:
+    """`alias_b` is read before the select defines it, so it is the column of
+    `users`; there is no cycle to report. The PostgreSQL form (a CTE per
+    alias) is plain SQL and runs on DuckDB too."""
+    sql = transpile(
+        "from users select alias_b + 1 as alias_a, alias_a + 1 as alias_b",
+        dialect=target,
     )
+    assert run(sql, "create table users as select 10 as alias_b") == [(11, 12)]
 
 
 def test_alias_reuse_multiple_dependencies() -> None:

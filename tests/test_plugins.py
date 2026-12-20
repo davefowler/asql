@@ -11,6 +11,7 @@ import asql
 from asql.core import Plugin
 from asql.dialect import ASQL
 from asql.errors import ASQLCompilationError
+from tests.conftest import same_sql as _same
 
 
 def _plugin() -> asql.Plugin:
@@ -724,12 +725,6 @@ def _aggregates() -> asql.Plugin:
 
 AGGREGATES = _aggregates()
 _PAID = "SUM(CASE WHEN status = 'paid' THEN amount END)"
-
-
-def _same(left: str, right: str) -> bool:
-    return sqlglot.parse_one(left, read="duckdb") == sqlglot.parse_one(
-        right, read="duckdb"
-    )
 
 
 class TestAggregates:
