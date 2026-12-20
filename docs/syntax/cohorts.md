@@ -1,3 +1,7 @@
+---
+description: "How to write cohort and retention queries in ASQL: assigning each entity a cohort, counting periods since it started, and computing retention."
+---
+
 # Cohort Analysis
 
 Cohort analysis groups users by a shared characteristic (usually when they "started") and tracks their behavior over time. ASQL's features make cohort queries simple and readable.

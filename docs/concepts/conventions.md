@@ -1,3 +1,7 @@
+---
+description: "The naming conventions ASQL relies on to infer joins, default time columns and keys, and how to state them explicitly when a schema differs."
+---
+
 # Convention Over Configuration
 
 ASQL follows a "convention over configuration" philosophy. If you follow standard naming conventions, ASQL works automatically. If you don't, you can always be explicit.

@@ -1,3 +1,7 @@
+---
+description: "The column names ASQL gives to function calls that have no alias, such as sum_amount for sum(amount), and how to configure or override them."
+---
+
 # Auto-Aliasing Reference
 
 ASQL automatically generates meaningful column names when functions are used without explicit `AS` aliases. This solves SQL's problem of unusable default names like `count`, `f0_`, or `COUNT(DISTINCT user_id)`.

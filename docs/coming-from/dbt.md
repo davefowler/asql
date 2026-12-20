@@ -1,3 +1,7 @@
+---
+description: "ASQL for dbt users: how an ASQL query fits inside a dbt model, and which dbt and dbt_utils patterns the language has built in."
+---
+
 # ASQL for dbt Users
 
 ASQL integrates naturally with dbt. The simplest way to think about it:

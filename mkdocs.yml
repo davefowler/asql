@@ -1,5 +1,7 @@
 site_name: Analytic SQL
-site_description: A modern, pipeline-based query language designed for analytics
+# The one sentence that says what ASQL is; README.md, pyproject.toml,
+# docs/llms.txt and docs/index.md say the same (tests/test_docs_site.py).
+site_description: ASQL is a language for analysts, readable top to bottom, for analytics and transformation queries, that compiles to plain SQL.
 site_author: Analytic SQL Contributors
 site_url: https://analyticsql.com
 
@@ -36,6 +38,9 @@ copyright: Copyright &copy; 2025 Analytic SQL Contributors
 # Theme
 theme:
   name: material
+  # overrides/main.html adds to each page's <head>: its Markdown twin, Open
+  # Graph and Twitter tags, and JSON-LD.
+  custom_dir: overrides
   palette:
     scheme: default
     primary: custom

@@ -1,3 +1,7 @@
+---
+description: "The ASQL sample step for random samples: a fixed number of rows, a percentage of the table, or a sample of each group."
+---
+
 # Sampling
 
 ASQL provides intuitive syntax for random sampling, essential for exploratory data analysis and working with large datasets.

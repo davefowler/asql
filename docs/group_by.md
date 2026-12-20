@@ -1,3 +1,7 @@
+---
+description: "A guide to group by and spine by in ASQL: the aggregate block, grouping by expressions and dates, filtering groups, and gap-filled results."
+---
+
 # Grouping & Aggregation
 
 ASQL's `group by` works like SQL's. Use `spine by` when you want guaranteed complete results with gap-filling.

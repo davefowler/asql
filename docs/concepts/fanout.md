@@ -1,3 +1,7 @@
+---
+description: "What join fan-out is, how it silently inflates sums and counts after a one-to-many join, four ways to fix it in SQL, and what ASQL does about it."
+---
+
 # The Fanout Problem: 4 Ways to Fix It in SQL
 
 When you join tables with one-to-many relationships and aggregate columns from the "one" side, those values get silently duplicated. This is called **fanout**, and it is one of the most common sources of wrong numbers in analytics.

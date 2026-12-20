@@ -8,16 +8,18 @@ packages = ["asql"]
 [project]
 name = "asql"
 version = "0.3.0"
-description = "ASQL (Analytic SQL): a pipeline-based query language for analytics that compiles to the SQL of each warehouse"
+description = "ASQL (Analytic SQL): a language for analysts, readable top to bottom, for analytics and transformation queries, that compiles to plain SQL"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Dave Fowler" }]
-keywords = ["sql", "analytics", "query-language", "transpiler", "sqlglot"]
+keywords = ["sql", "analytics", "pipeline", "dbt", "transpiler", "query-language", "sqlglot"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
@@ -26,6 +28,8 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Programming Language :: SQL",
     "Topic :: Database",
+    "Topic :: Database :: Front-Ends",
+    "Topic :: Scientific/Engineering :: Information Analysis",
     "Topic :: Software Development :: Compilers",
     "Typing :: Typed",
 ]
@@ -46,7 +50,7 @@ dependencies = [
 [project.urls]
 Homepage = "https://analyticsql.com"
 Documentation = "https://analyticsql.com"
-Repository = "https://github.com/davefowler/asql"
+Source = "https://github.com/davefowler/asql"
 Issues = "https://github.com/davefowler/asql/issues"
 Changelog = "https://github.com/davefowler/asql/blob/main/CHANGELOG.md"
 

@@ -2,7 +2,7 @@
 
 > To write ASQL, in a shell: `uv tool install git+https://github.com/davefowler/asql && asql skill`. `asql skill` prints the language on one page for the installed version; the same page on the web is the [cheat sheet](https://analyticsql.com/reference/cheatsheet.md).
 
-ASQL is SQL written as a FROM-first pipeline: `from orders where status = 'paid' group by region (sum(amount) as revenue) order by -revenue`. The open-source `asql` package (Python, built on sqlglot) compiles it to DuckDB, Postgres, BigQuery, Snowflake and other dialects. `asql check query.asql --to DIALECT` says whether a query compiles; an error names what is wrong and what to write instead.
+ASQL is a language for analysts, readable top to bottom, for analytics and transformation queries, that compiles to plain SQL. A query is a FROM-first pipeline: `from orders where status = 'paid' group by region (sum(amount) as revenue) order by -revenue`. The open-source `asql` package (Python, built on sqlglot) compiles it to DuckDB, Postgres, BigQuery, Snowflake and other dialects. `asql check query.asql --to DIALECT` says whether a query compiles; an error names what is wrong and what to write instead.
 
 Every page of this site is also served as Markdown: replace `.html` with `.md` in its address.
 

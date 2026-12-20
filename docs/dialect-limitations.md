@@ -1,3 +1,7 @@
+---
+description: "The ASQL features that behave differently or are not supported on some SQL dialects, with the affected dialects and the known edge cases."
+---
+
 # ASQL Dialect Limitations
 
 This document tracks features that have inconsistent behavior or limited support across SQL dialects.
