@@ -1,0 +1,50 @@
+id: undelivered-last-scan
+category: latest-per-group
+holdout: true
+canary: asql-eval-canary-9a42a3e34056
+tags: [per-first, left-join, null-key, tie-break]
+dataset: freight
+task: >
+  For each shipment that has not been delivered (no delivery date): the status of
+  its most recent scan and the city of the warehouse where that scan was made, or
+  null when that scan was made on the road. When two scans of a shipment have the
+  same timestamp, the one with the higher scan id is the later one. Columns: shipment
+  id, status, city.
+reference:
+  sql: |
+    SELECT l.shipment_id, l.status, w.city
+    FROM (
+      SELECT sc.shipment_id, sc.status, sc.warehouse_id
+      FROM scans AS sc
+      JOIN shipments AS s ON s.id = sc.shipment_id
+      WHERE s.delivered_on IS NULL
+      QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY sc.shipment_id ORDER BY sc.scanned_at DESC, sc.id DESC
+      ) = 1
+    ) AS l
+    LEFT JOIN warehouses AS w ON w.id = l.warehouse_id
+solution: |
+  from shipments
+    where delivered_on is null
+    & scans
+    select
+      shipments.id as shipment_id,
+      scans.status,
+      scans.scanned_at,
+      scans.id as scan_id,
+      scans.warehouse_id
+    per shipment_id first by -scanned_at, -scan_id
+    &? warehouses on warehouses.id = warehouse_id
+    select shipment_id, status, warehouses.city
+wrong:
+  mistake: joins the warehouses with an inner join before picking the last scan,
+    so a scan made on the road is never the last one
+  sql: |
+    SELECT sc.shipment_id, sc.status, w.city
+    FROM scans AS sc
+    JOIN shipments AS s ON s.id = sc.shipment_id
+    JOIN warehouses AS w ON w.id = sc.warehouse_id
+    WHERE s.delivered_on IS NULL
+    QUALIFY ROW_NUMBER() OVER (
+      PARTITION BY sc.shipment_id ORDER BY sc.scanned_at DESC, sc.id DESC
+    ) = 1

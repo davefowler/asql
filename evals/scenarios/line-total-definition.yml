@@ -1,4 +1,6 @@
 id: line-total-definition
+category: basics
+canary: asql-eval-canary-ccef37f06f1c
 tags: [def, group-by, filter-after-group]
 task: >
   The orders whose lines add up to more than 60, where a line's total is
@@ -18,3 +20,10 @@ solution: |
   from order_items
     group by order_id (sum(line_total(quantity, unit_price)) as total)
     where total > 60
+wrong:
+  mistake: filters the lines above 60 before summing, not the order totals
+  sql: |
+    SELECT order_id, SUM(quantity * unit_price) AS total
+    FROM order_items
+    WHERE quantity * unit_price > 60
+    GROUP BY order_id

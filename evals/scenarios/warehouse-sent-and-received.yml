@@ -1,0 +1,30 @@
+id: warehouse-sent-and-received
+category: multi-hop
+holdout: true
+canary: asql-eval-canary-d84c29689ea0
+tags: [multi-hop, role-playing-join, chasm-trap, left-join, guaranteed-groups]
+dataset: freight
+task: >
+  For every warehouse: the number of shipments sent from it and the number of shipments
+  addressed to it (delivered or not), 0 where there are none. Columns: city, sent,
+  received.
+reference:
+  sql: |
+    SELECT w.city,
+           (SELECT COUNT(*) FROM shipments AS s WHERE s.origin_id = w.id) AS sent,
+           (SELECT COUNT(*) FROM shipments AS s WHERE s.destination_id = w.id) AS received
+    FROM warehouses AS w
+solution: |
+  from warehouses
+    &? shipments as sent on sent.origin_id = warehouses.id
+    &? shipments as received on received.destination_id = warehouses.id
+    group by warehouses.city (## sent.id as sent, ## received.id as received)
+wrong:
+  mistake: joins the shipments twice and counts rows, so sent and received multiply
+    each other
+  sql: |
+    SELECT w.city, COUNT(o.id) AS sent, COUNT(d.id) AS received
+    FROM warehouses AS w
+    LEFT JOIN shipments AS o ON o.origin_id = w.id
+    LEFT JOIN shipments AS d ON d.destination_id = w.id
+    GROUP BY w.city

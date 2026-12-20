@@ -1,0 +1,37 @@
+id: country-visitors-views-purchases
+category: fanout
+canary: asql-eval-canary-b17edb0138eb
+tags: [fanout, chasm-trap, left-join, group-by]
+dataset: web
+task: >
+  For each country: the number of visitors, the number of pages they viewed, and
+  the total value of their purchases (0 when there are none). A visitor has many
+  page views and can have several events. Columns: country, visitors, page views,
+  purchase value.
+reference:
+  sql: |
+    SELECT v.country, COUNT(*) AS visitors,
+           SUM((SELECT COUNT(*) FROM page_views AS p WHERE p.visitor_id = v.id)) AS page_views,
+           COALESCE(SUM((SELECT SUM(e.value) FROM events AS e WHERE e.visitor_id = v.id)), 0)
+             AS purchase_value
+    FROM visitors AS v
+    GROUP BY v.country
+solution: |
+  from visitors
+    &? page_views
+    &? events
+    group by visitors.country (
+      ## visitors.id as visitors,
+      # page_views.id as page_views,
+      sum(events.value) ?? 0 as purchase_value
+    )
+wrong:
+  mistake: joins page views and events to the visitor together, so each multiplies
+    the other
+  sql: |
+    SELECT v.country, COUNT(DISTINCT v.id) AS visitors, COUNT(p.id) AS page_views,
+           COALESCE(SUM(e.value), 0) AS purchase_value
+    FROM visitors AS v
+    LEFT JOIN page_views AS p ON p.visitor_id = v.id
+    LEFT JOIN events AS e ON e.visitor_id = v.id
+    GROUP BY v.country

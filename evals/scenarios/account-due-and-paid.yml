@@ -1,0 +1,43 @@
+id: account-due-and-paid
+category: fanout
+holdout: true
+canary: asql-eval-canary-2fda1bb9610e
+tags: [fanout, multi-join, left-join, group-by]
+dataset: billing
+task: >
+  For each account that has been invoiced: the total amount due over its invoices
+  that are not void, and the total of the payments received against those invoices
+  (0 when none). An invoice can be paid in several payments, or not at all. Columns:
+  account name, amount due, paid.
+reference:
+  sql: |
+    SELECT a.name, SUM(i.amount_due) AS amount_due, SUM(COALESCE(p.paid, 0)) AS paid
+    FROM accounts AS a
+    JOIN subscriptions AS s ON s.account_id = a.id
+    JOIN invoices AS i ON i.subscription_id = s.id
+    LEFT JOIN (
+      SELECT invoice_id, SUM(amount) AS paid FROM payments GROUP BY invoice_id
+    ) AS p ON p.invoice_id = i.id
+    WHERE i.status <> 'void'
+    GROUP BY a.name
+solution: |
+  from accounts
+    & subscriptions
+    & invoices
+    &? payments
+    where invoices.status != 'void'
+    group by accounts.name (
+      sum(invoices.amount_due) as amount_due,
+      sum(payments.amount) ?? 0 as paid
+    )
+wrong:
+  mistake: joins the payments before summing, so an invoice paid in two payments
+    has its amount due counted twice
+  sql: |
+    SELECT a.name, SUM(i.amount_due) AS amount_due, COALESCE(SUM(p.amount), 0) AS paid
+    FROM accounts AS a
+    JOIN subscriptions AS s ON s.account_id = a.id
+    JOIN invoices AS i ON i.subscription_id = s.id
+    LEFT JOIN payments AS p ON p.invoice_id = i.id
+    WHERE i.status <> 'void'
+    GROUP BY a.name

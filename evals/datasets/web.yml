@@ -1,0 +1,89 @@
+# A website's analytics: visitors, the pages they viewed and the things they
+# did. All values are fixed. 3 March 2025 is a Monday.
+#
+# The shape is deliberate:
+#   - page views are timed so that sessions (a new one after more than 30
+#     minutes without a view) cross midnight, sit exactly on the 30-minute
+#     boundary and repeat a page;
+#   - two page views have no visitor (NULL visitor_id);
+#   - visitor 2 bought before signing up, visitor 6 has the signup event
+#     twice, visitor 1 bought twice, visitor 5 signed up without seeing the
+#     pricing page, visitors 4 and 8 did nothing;
+#   - visitors has two child tables (page_views, events): the chasm trap;
+#   - no page was viewed on 7, 8, 9 or 11 March, and one view is late in the
+#     evening of 31 March.
+name: web
+tables:
+  visitors:
+    note: One row per identified visitor.
+    columns:
+      - {name: id, type: INTEGER, note: primary key}
+      - {name: first_seen_on, type: DATE}
+      - {name: country, type: VARCHAR, note: "US, DE or FR"}
+      - {name: channel, type: VARCHAR, note: "how they first arrived, one of search, social, email or direct"}
+    rows:
+      - [1, "2025-03-03", US, search]
+      - [2, "2025-03-03", US, social]
+      - [3, "2025-03-05", DE, search]
+      - [4, "2025-03-10", DE, email]
+      - [5, "2025-03-12", FR, social]
+      - [6, "2025-03-17", US, direct]
+      - [7, "2025-03-18", FR, search]
+      - [8, "2025-03-24", US, email]
+  page_views:
+    note: One row per page viewed. visitor_id is null when the visitor is not identified.
+    columns:
+      - {name: id, type: INTEGER, note: primary key}
+      - {name: visitor_id, type: INTEGER, note: "visitors.id, or null"}
+      - {name: viewed_at, type: TIMESTAMP}
+      - {name: path, type: VARCHAR, note: "the page, such as /pricing"}
+    rows:
+      - [1, 1, "2025-03-03 09:00:00", /]
+      - [2, 1, "2025-03-03 09:10:00", /pricing]
+      - [3, 1, "2025-03-03 09:35:00", /signup]
+      - [4, 1, "2025-03-03 10:30:00", /docs]
+      - [5, 2, "2025-03-03 23:50:00", /]
+      - [6, 2, "2025-03-04 00:10:00", /pricing]
+      - [7, 2, "2025-03-04 00:45:00", /blog]
+      - [8, 3, "2025-03-05 11:00:00", /blog]
+      - [9, 3, "2025-03-05 11:05:00", /pricing]
+      - [10, null, "2025-03-06 13:00:00", /blog]
+      - [11, null, "2025-03-06 13:05:00", /blog]
+      - [12, 1, "2025-03-10 14:00:00", /]
+      - [13, 1, "2025-03-10 14:30:00", /pricing]
+      - [14, 4, "2025-03-10 08:00:00", /]
+      - [15, 5, "2025-03-12 12:00:00", /blog]
+      - [16, 6, "2025-03-17 10:00:00", /pricing]
+      - [17, 6, "2025-03-17 10:02:00", /pricing]
+      - [18, 6, "2025-03-17 10:20:00", /signup]
+      - [19, 7, "2025-03-18 09:00:00", /]
+      - [20, 7, "2025-03-18 09:45:00", /pricing]
+      - [21, 3, "2025-03-19 16:00:00", /pricing]
+      - [22, 3, "2025-03-19 16:20:00", /signup]
+      - [23, 4, "2025-03-24 08:00:00", /pricing]
+      - [24, 8, "2025-03-24 18:00:00", /]
+      - [25, 6, "2025-03-31 23:30:00", /docs]
+      - [26, 7, "2025-04-02 10:00:00", /docs]
+  events:
+    note: One row per thing a visitor did. value is the amount of a purchase, null otherwise.
+    columns:
+      - {name: id, type: INTEGER, note: primary key}
+      - {name: visitor_id, type: INTEGER, note: visitors.id}
+      - {name: name, type: VARCHAR, note: "signup or purchase"}
+      - {name: occurred_at, type: TIMESTAMP}
+      - {name: value, type: DOUBLE}
+    rows:
+      - [1, 1, signup, "2025-03-03 09:40:00", null]
+      - [2, 2, purchase, "2025-03-04 00:20:00", 20.0]
+      - [3, 2, signup, "2025-03-04 00:50:00", null]
+      - [4, 1, purchase, "2025-03-10 14:40:00", 50.0]
+      - [5, 1, purchase, "2025-03-10 14:50:00", 30.0]
+      - [6, 5, signup, "2025-03-12 12:01:00", null]
+      - [7, 6, signup, "2025-03-17 10:25:00", null]
+      - [8, 6, signup, "2025-03-17 10:26:00", null]
+      - [9, 6, purchase, "2025-03-17 10:40:00", 100.0]
+      - [10, 7, signup, "2025-03-18 09:50:00", null]
+      - [11, 3, signup, "2025-03-19 16:25:00", null]
+relationships:
+  - {from: page_views.visitor_id, to: visitors.id}
+  - {from: events.visitor_id, to: visitors.id}

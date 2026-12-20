@@ -1,0 +1,41 @@
+id: invoice-lines-and-payments
+category: fanout
+holdout: true
+canary: asql-eval-canary-0a127b5b9950
+tags: [fanout, chasm-trap, left-join, group-by]
+dataset: billing
+task: >
+  For every invoice issued on or after 1 April 2025 that is not void: its amount
+  due, the total of its lines, and the amount paid against it so far (0 when nothing
+  has been paid). An invoice can have several lines and several payments. Columns:
+  invoice id, amount due, lines total, paid.
+reference:
+  sql: |
+    SELECT i.id, i.amount_due, l.lines_total, COALESCE(p.paid, 0) AS paid
+    FROM invoices AS i
+    JOIN (
+      SELECT invoice_id, SUM(amount) AS lines_total FROM invoice_lines GROUP BY invoice_id
+    ) AS l ON l.invoice_id = i.id
+    LEFT JOIN (
+      SELECT invoice_id, SUM(amount) AS paid FROM payments GROUP BY invoice_id
+    ) AS p ON p.invoice_id = i.id
+    WHERE i.issued_on >= DATE '2025-04-01' AND i.status <> 'void'
+solution: |
+  from invoices
+    where issued_on >= @2025-04-01 and status != 'void'
+    &? invoice_lines
+    &? payments
+    group by invoices.id, invoices.amount_due (
+      sum(invoice_lines.amount) as lines_total,
+      sum(payments.amount) ?? 0 as paid
+    )
+wrong:
+  mistake: joins lines and payments to the invoice together, so each is summed once
+    per row of the other
+  sql: |
+    SELECT i.id, i.amount_due, SUM(l.amount) AS lines_total, COALESCE(SUM(p.amount), 0) AS paid
+    FROM invoices AS i
+    LEFT JOIN invoice_lines AS l ON l.invoice_id = i.id
+    LEFT JOIN payments AS p ON p.invoice_id = i.id
+    WHERE i.issued_on >= DATE '2025-04-01' AND i.status <> 'void'
+    GROUP BY i.id, i.amount_due

@@ -1,4 +1,6 @@
 id: fanout-billed-vs-paid
+category: fanout
+canary: asql-eval-canary-9877d6298b48
 tags: [fanout, chasm-trap, join, left-join, group-by]
 task: >
   For every order: the amount billed (the sum over its lines of quantity
@@ -24,3 +26,11 @@ solution: |
       sum(order_items.quantity * order_items.unit_price) as billed,
       sum(payments.amount) ?? 0 as received
     )
+wrong:
+  mistake: joins lines and payments to the order before summing, so each is counted once per row of the other
+  sql: |
+    SELECT o.id, SUM(i.quantity * i.unit_price) AS billed, COALESCE(SUM(p.amount), 0) AS received
+    FROM orders AS o
+    LEFT JOIN order_items AS i ON i.order_id = o.id
+    LEFT JOIN payments AS p ON p.order_id = o.id
+    GROUP BY o.id

@@ -1,0 +1,41 @@
+id: weekly-cohort-return
+category: cohort
+canary: asql-eval-canary-da869b81b225
+tags: [cohort, retention, left-join, week, count-distinct]
+dataset: web
+task: >
+  A visitor's cohort is the week they were first seen in (weeks start on Monday).
+  For each cohort: the number of visitors, and how many of them came back, that
+  is, viewed a page in a later week than their cohort week. Give the cohort as the
+  Monday of its week. Columns: cohort, visitors, came back.
+reference:
+  sql: |
+    SELECT CAST(DATE_TRUNC('week', v.first_seen_on) AS DATE) AS cohort,
+           COUNT(*) AS visitors,
+           COUNT(*) FILTER (WHERE EXISTS (
+             SELECT 1 FROM page_views AS p
+             WHERE p.visitor_id = v.id
+               AND DATE_TRUNC('week', p.viewed_at) > DATE_TRUNC('week', v.first_seen_on)
+           )) AS came_back
+    FROM visitors AS v
+    GROUP BY 1
+solution: |
+  from visitors
+    &? page_views
+      on page_views.visitor_id = visitors.id
+      and week_monday(page_views.viewed_at) > week_monday(visitors.first_seen_on)
+    group by week_monday(visitors.first_seen_on) as cohort (
+      ## visitors.id as visitors,
+      ## page_views.visitor_id as came_back
+    )
+wrong:
+  mistake: counts a view on a later day of the same week as coming back
+  sql: |
+    SELECT CAST(DATE_TRUNC('week', v.first_seen_on) AS DATE) AS cohort,
+           COUNT(*) AS visitors,
+           COUNT(*) FILTER (WHERE EXISTS (
+             SELECT 1 FROM page_views AS p
+             WHERE p.visitor_id = v.id AND CAST(p.viewed_at AS DATE) > v.first_seen_on
+           )) AS came_back
+    FROM visitors AS v
+    GROUP BY 1

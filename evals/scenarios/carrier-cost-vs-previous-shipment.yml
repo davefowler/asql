@@ -1,0 +1,40 @@
+id: carrier-cost-vs-previous-shipment
+category: period-over-period
+canary: asql-eval-canary-1c205feaa439
+tags: [window, prior, partition, join]
+dataset: freight
+task: >
+  Every shipment with its freight cost and the difference from the freight cost
+  of the same carrier's previous shipment (null for a carrier's first shipment).
+  Shipments are in order of shipping date, and of shipment id within a date. Columns:
+  carrier name, shipment id, freight cost, change. Sort by shipping date, then shipment
+  id; the row order matters.
+compare:
+  ordered: true
+reference:
+  sql: |
+    SELECT c.name, s.id, s.freight_cost,
+           s.freight_cost - LAG(s.freight_cost) OVER (
+             PARTITION BY s.carrier_id ORDER BY s.shipped_on, s.id
+           ) AS change
+    FROM shipments AS s
+    JOIN carriers AS c ON c.id = s.carrier_id
+    ORDER BY s.shipped_on, s.id
+solution: |
+  from shipments
+    & carriers
+    order by shipments.shipped_on, shipments.id
+    select
+      carriers.name,
+      shipments.id,
+      shipments.freight_cost,
+      shipments.freight_cost
+        - prior(shipments.freight_cost) over (partition by shipments.carrier_id) as change
+wrong:
+  mistake: compares with the previous shipment of any carrier
+  sql: |
+    SELECT c.name, s.id, s.freight_cost,
+           s.freight_cost - LAG(s.freight_cost) OVER (ORDER BY s.shipped_on, s.id) AS change
+    FROM shipments AS s
+    JOIN carriers AS c ON c.id = s.carrier_id
+    ORDER BY s.shipped_on, s.id

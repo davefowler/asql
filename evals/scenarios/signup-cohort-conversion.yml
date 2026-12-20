@@ -1,0 +1,38 @@
+id: signup-cohort-conversion
+category: cohort
+canary: asql-eval-canary-d35f9b03d868
+tags: [cohort, left-join, dates, date-truncation, count-distinct]
+dataset: billing
+task: >
+  Group the accounts by the month they signed up in (created_on). For each signup
+  month: the number of accounts, and how many of them started a subscription no
+  more than 30 days after signing up. An account with several subscriptions counts
+  once. Give the month as its first day. Columns: signup month, accounts, converted.
+reference:
+  sql: |
+    SELECT CAST(DATE_TRUNC('month', a.created_on) AS DATE) AS signup_month,
+           COUNT(*) AS accounts,
+           COUNT(*) FILTER (WHERE EXISTS (
+             SELECT 1 FROM subscriptions AS s
+             WHERE s.account_id = a.id AND s.started_on <= a.created_on + 30
+           )) AS converted
+    FROM accounts AS a
+    GROUP BY 1
+solution: |
+  from accounts
+    &? subscriptions
+      on subscriptions.account_id = accounts.id
+      and subscriptions.started_on <= accounts.created_on + 30
+    group by month(accounts.created_on) as signup_month (
+      ## accounts.id as accounts,
+      ## subscriptions.account_id as converted
+    )
+wrong:
+  mistake: counts joined rows, so an account with two subscriptions is two accounts
+  sql: |
+    SELECT CAST(DATE_TRUNC('month', a.created_on) AS DATE) AS signup_month,
+           COUNT(a.id) AS accounts, COUNT(s.id) AS converted
+    FROM accounts AS a
+    LEFT JOIN subscriptions AS s
+      ON s.account_id = a.id AND s.started_on <= a.created_on + 30
+    GROUP BY 1

@@ -1,0 +1,42 @@
+id: session-landing-pages
+category: sessionization
+holdout: true
+canary: asql-eval-canary-a5a5b4ae89a5
+tags: [sessionization, window, prior, group-by]
+dataset: web
+task: >
+  A session is a run of one visitor's page views in which each view comes no more
+  than 30 minutes after the one before it; a view more than 30 minutes after the
+  visitor's previous view starts a new session. Leave out the views that have no
+  visitor. For each page: the number of sessions that began on it, that is, whose
+  first view was of that page. Columns: path, sessions.
+reference:
+  sql: |
+    SELECT path, COUNT(*) AS sessions
+    FROM (
+      SELECT path, viewed_at,
+             LAG(viewed_at) OVER (PARTITION BY visitor_id ORDER BY viewed_at) AS previous_at
+      FROM page_views
+      WHERE visitor_id IS NOT NULL
+    )
+    WHERE previous_at IS NULL OR viewed_at > previous_at + INTERVAL 30 MINUTE
+    GROUP BY path
+solution: |
+  from page_views
+    where visitor_id is not null
+    order by viewed_at
+    extend prior(viewed_at) over (partition by visitor_id) as previous_at
+    where previous_at is null or viewed_at > previous_at + interval 30 minute
+    group by path (# as sessions)
+wrong:
+  mistake: takes each visitor's first page ever, so only a visitor's first session
+    is counted
+  sql: |
+    SELECT path, COUNT(*) AS sessions
+    FROM (
+      SELECT path
+      FROM page_views
+      WHERE visitor_id IS NOT NULL
+      QUALIFY ROW_NUMBER() OVER (PARTITION BY visitor_id ORDER BY viewed_at) = 1
+    )
+    GROUP BY path

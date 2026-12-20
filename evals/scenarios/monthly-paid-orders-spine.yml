@@ -1,4 +1,6 @@
 id: monthly-paid-orders-spine
+category: spine
+canary: asql-eval-canary-4a9035d3b43c
 tags: [spine, guaranteed-groups, dates, date-truncation, group-by]
 task: >
   The number of paid orders in every month from January 2024 to June 2024.
@@ -17,3 +19,10 @@ solution: |
     where status = 'paid'
       and order_date >= @2024-01-01 and order_date < @2024-07-01
     spine by month(order_date) as month (# ?? 0 as paid_orders)
+wrong:
+  mistake: a plain GROUP BY has no row for the month without orders
+  sql: |
+    SELECT CAST(DATE_TRUNC('month', order_date) AS DATE) AS month, COUNT(*) AS paid_orders
+    FROM orders
+    WHERE status = 'paid'
+    GROUP BY 1

@@ -1,4 +1,6 @@
 id: revenue-by-region
+category: basics
+canary: asql-eval-canary-737e93847925
 tags: [join, join-inference, multi-join, group-by, order-by]
 task: >
   Revenue of paid orders per customer region, the largest first. A line's
@@ -24,3 +26,12 @@ solution: |
       sum(order_items.quantity * order_items.unit_price) as revenue
     )
     order by -revenue
+wrong:
+  mistake: leaves out the status filter
+  sql: |
+    SELECT c.region, SUM(i.quantity * i.unit_price) AS revenue
+    FROM order_items AS i
+    JOIN orders AS o ON o.id = i.order_id
+    JOIN customers AS c ON c.id = o.customer_id
+    GROUP BY c.region
+    ORDER BY revenue DESC

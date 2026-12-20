@@ -1,0 +1,41 @@
+id: fix-previous-page
+category: fix-query
+holdout: true
+canary: asql-eval-canary-09f11edab91f
+tags: [diagnostic, fix-query, window, prior, partition]
+dataset: web
+task: >
+  The query in {given} is rejected with an error. Fix it so that it returns every
+  page view that has a visitor, with the page the same visitor viewed just before
+  it (null for a visitor's first view). Columns: visitor id, viewed at, path, previous
+  path.
+given: |
+  from page_views
+    where visitor_id is not null
+    select visitor_id, viewed_at, path, prior(path) as previous_path
+given_sql: |
+  SELECT visitor_id, viewed_at, path, LAG(path) AS previous_path
+  FROM page_views
+  WHERE visitor_id IS NOT NULL
+expect_diagnostics: [ERR-WINDOW-NEEDS-ORDER]
+reference:
+  sql: |
+    SELECT visitor_id, viewed_at, path,
+           LAG(path) OVER (PARTITION BY visitor_id ORDER BY viewed_at) AS previous_path
+    FROM page_views
+    WHERE visitor_id IS NOT NULL
+solution: |
+  from page_views
+    where visitor_id is not null
+    order by viewed_at
+    select
+      visitor_id, viewed_at, path,
+      prior(path) over (partition by visitor_id) as previous_path
+wrong:
+  mistake: adds the ordering the error asks for but no partition, so the previous
+    page is any visitor's
+  sql: |
+    SELECT visitor_id, viewed_at, path,
+           LAG(path) OVER (ORDER BY viewed_at) AS previous_path
+    FROM page_views
+    WHERE visitor_id IS NOT NULL

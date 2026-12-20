@@ -1,0 +1,49 @@
+id: channel-week-over-week
+category: period-over-period
+holdout: true
+canary: asql-eval-canary-a8d6a36c814e
+tags: [period-over-period, left-join, conditional-count, guaranteed-groups]
+dataset: web
+task: >
+  For every channel: the number of page views by its visitors in the week of 3 to
+  9 March 2025, the number in the week of 10 to 16 March 2025, and the change from
+  the first week to the second. A channel whose visitors viewed nothing in those
+  weeks still has a row, with zeros. Columns: channel, first week, second week,
+  change.
+reference:
+  sql: |
+    SELECT channel, first_week, second_week, second_week - first_week AS change
+    FROM (
+      SELECT v.channel,
+             COUNT(p.id) FILTER (WHERE p.viewed_at < TIMESTAMP '2025-03-10') AS first_week,
+             COUNT(p.id) FILTER (WHERE p.viewed_at >= TIMESTAMP '2025-03-10') AS second_week
+      FROM visitors AS v
+      LEFT JOIN page_views AS p
+        ON p.visitor_id = v.id
+        AND p.viewed_at >= TIMESTAMP '2025-03-03' AND p.viewed_at < TIMESTAMP '2025-03-17'
+      GROUP BY v.channel
+    )
+solution: |
+  from visitors
+    &? page_views
+      on page_views.visitor_id = visitors.id
+      and page_views.viewed_at >= @2025-03-03 and page_views.viewed_at < @2025-03-17
+    group by visitors.channel (
+      sum(page_views.viewed_at < @2025-03-10 ? 1 : 0) as first_week,
+      sum(page_views.viewed_at >= @2025-03-10 ? 1 : 0) as second_week
+    )
+    select channel, first_week, second_week, second_week - first_week as change
+wrong:
+  mistake: starts from the page views of the two weeks, so a channel without any
+    has no row
+  sql: |
+    SELECT channel, first_week, second_week, second_week - first_week AS change
+    FROM (
+      SELECT v.channel,
+             COUNT(*) FILTER (WHERE p.viewed_at < TIMESTAMP '2025-03-10') AS first_week,
+             COUNT(*) FILTER (WHERE p.viewed_at >= TIMESTAMP '2025-03-10') AS second_week
+      FROM page_views AS p
+      JOIN visitors AS v ON v.id = p.visitor_id
+      WHERE p.viewed_at >= TIMESTAMP '2025-03-03' AND p.viewed_at < TIMESTAMP '2025-03-17'
+      GROUP BY v.channel
+    )

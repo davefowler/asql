@@ -1,4 +1,6 @@
 id: text-match
+category: basics
+canary: asql-eval-canary-5d3d1dc76918
 tags: [filter, string-operators]
 task: >
   Customers whose email address ends in ".test" or whose name contains
@@ -10,3 +12,7 @@ solution: |
   from customers
     where email ends with '.test' or name contains 'Corp'
     select name, email
+wrong:
+  mistake: requires both conditions
+  sql: |
+    SELECT name, email FROM customers WHERE email LIKE '%.test' AND name LIKE '%Corp%'

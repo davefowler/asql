@@ -1,0 +1,49 @@
+id: latest-paid-invoice-per-account
+category: latest-per-group
+holdout: true
+canary: asql-eval-canary-b8114e74f6f2
+tags: [per-first, multi-join, filter, tie-break]
+dataset: billing
+task: >
+  For each account: its most recently issued invoice among those with status paid.
+  When two of them were issued on the same day, take the one with the larger amount
+  due. An account whose invoices are all open or void has no row. Columns: account
+  name, invoice id, issued on, amount due.
+reference:
+  sql: |
+    SELECT a.name, i.id, i.issued_on, i.amount_due
+    FROM invoices AS i
+    JOIN subscriptions AS s ON s.id = i.subscription_id
+    JOIN accounts AS a ON a.id = s.account_id
+    WHERE i.status = 'paid'
+    QUALIFY ROW_NUMBER() OVER (
+      PARTITION BY a.id ORDER BY i.issued_on DESC, i.amount_due DESC
+    ) = 1
+solution: |
+  from invoices
+    where status = 'paid'
+    & subscriptions
+    & accounts
+    select
+      accounts.name as account,
+      accounts.id as account_id,
+      invoices.id as invoice_id,
+      invoices.issued_on,
+      invoices.amount_due
+    per account_id first by -issued_on, -amount_due
+    select account, invoice_id, issued_on, amount_due
+wrong:
+  mistake: takes each account's latest invoice and then keeps it if it is paid,
+    so an account whose latest invoice is open loses its row
+  sql: |
+    SELECT name, id, issued_on, amount_due
+    FROM (
+      SELECT a.name, i.id, i.issued_on, i.amount_due, i.status,
+             ROW_NUMBER() OVER (
+               PARTITION BY a.id ORDER BY i.issued_on DESC, i.amount_due DESC
+             ) AS nth
+      FROM invoices AS i
+      JOIN subscriptions AS s ON s.id = i.subscription_id
+      JOIN accounts AS a ON a.id = s.account_id
+    )
+    WHERE nth = 1 AND status = 'paid'

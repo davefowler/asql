@@ -36,6 +36,21 @@ def connection():
     db.close()
 
 
+@pytest.fixture(scope="module")
+def connections():
+    """One seeded database per dataset, opened when a scenario first needs it."""
+
+    class Databases(dict):
+        def __missing__(self, name):
+            self[name] = load_dataset(name).connect()
+            return self[name]
+
+    databases = Databases()
+    yield databases
+    for db in databases.values():
+        db.close()
+
+
 # --- dataset ---------------------------------------------------------------
 
 
@@ -94,10 +109,12 @@ def test_there_are_scenarios_for_the_whole_language():
     } <= tags
 
 
-@pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda s: s.id)
-def test_scenario_solution_matches_its_reference(scenario, connection):
+@pytest.mark.parametrize(
+    "scenario", [s for s in SCENARIOS if s.answerable], ids=lambda s: s.id
+)
+def test_scenario_solution_matches_its_reference(scenario, connections):
     """The reference compiles and runs, and the task can be done in ASQL."""
-    result = grade(scenario, scenario.solution, connection)
+    result = grade(scenario, scenario.solution, connections[scenario.dataset.name])
     assert result.outcome == "correct", result.detail
 
 
@@ -116,8 +133,9 @@ def test_given_query_raises_the_expected_diagnostic(scenario):
 @pytest.mark.parametrize(
     "scenario", [s for s in SCENARIOS if s.requires], ids=lambda s: s.id
 )
-def test_scenario_solution_uses_what_the_scenario_requires(scenario, connection):
-    assert grade(scenario, scenario.solution, connection).used_feature is True
+def test_scenario_solution_uses_what_the_scenario_requires(scenario, connections):
+    database = connections[scenario.dataset.name]
+    assert grade(scenario, scenario.solution, database).used_feature is True
 
 
 def test_requires_is_reported_beside_the_outcome_not_in_it(connection):
@@ -157,10 +175,13 @@ def test_scenario_files_hold_no_local_paths_or_addresses():
 
 VALID = {
     "id": "a-scenario",
+    "category": "basics",
+    "canary": "asql-eval-canary-0123456789ab",
     "tags": ["filter"],
     "task": "List things.",
     "reference": {"sql": "SELECT 1"},
     "solution": "from orders",
+    "wrong": {"sql": "SELECT 2", "mistake": "the wrong number"},
 }
 
 
@@ -170,6 +191,10 @@ def test_parse_scenario_defaults():
     assert scenario.dataset.name == "shop"
     assert scenario.reference_sql == "SELECT 1"
     assert scenario.reference_asql is None
+    assert scenario.holdout is False and scenario.split == "tuning"
+    assert scenario.answerable
+    assert (scenario.wrong_sql, scenario.wrong_asql) == ("SELECT 2", None)
+    assert scenario.mistake == "the wrong number"
 
 
 @pytest.mark.parametrize(
@@ -191,6 +216,20 @@ def test_parse_scenario_defaults():
         ({"answer": "from t"}, "unknown key answer"),
         ({"requires": "pivot"}, "`requires` must be a list"),
         ({"requires": ["("]}, "not a regular expression"),
+        ({"category": "misc"}, "`category` must be one of basics"),
+        ({"holdout": "yes"}, "`holdout` must be true or false"),
+        ({"canary": "canary-1"}, "twelve hexadecimal digits"),
+        ({"wrong": {"sql": "SELECT 2"}}, "`wrong` must hold exactly one .* `mistake`"),
+        ({"wrong": {"mistake": "none given"}}, "`wrong` must hold exactly one"),
+        ({"given": "from", "task": "Fix {given}."}, "`given` and `given_sql`"),
+        (
+            {"given": "from", "given_sql": "SELECT"},
+            "names the file of its `given` query as {given}",
+        ),
+        ({"task": "Fix {given}."}, "only a scenario with `given` does"),
+        ({"expect": "cannot-answer"}, "go together"),
+        ({"category": "cannot-answer"}, "go together"),
+        ({"missing": "a column"}, "`missing` belongs"),
     ],
 )
 def test_parse_scenario_rejects(change, message):
@@ -215,7 +254,7 @@ def test_select_by_id_and_tag():
     assert select(SCENARIOS) == SCENARIOS
     with pytest.raises(ScenarioError, match="no scenario named nope"):
         select(SCENARIOS, ids=["nope"])
-    with pytest.raises(ScenarioError, match="no scenario has the tag"):
+    with pytest.raises(ScenarioError, match="has the tag or category nope"):
         select(SCENARIOS, tags=["nope"])
 
 
@@ -672,7 +711,9 @@ def test_shim_without_a_log_file_just_runs(monkeypatch, capsys, tmp_path):
 def test_prompt_has_the_task_the_tables_and_nothing_personal():
     scenario = BY_ID["fix-running-total"]
     prompt = build_prompt(scenario)
-    assert scenario.task in prompt
+    assert "{given}" in scenario.task
+    assert scenario.task_text("given.asql") in prompt
+    assert "{given}" not in prompt
     assert "orders.customer_id -> customers.id" in prompt
     assert "given.asql" in prompt
     assert ".claude/skills/asql/SKILL.md" in prompt
@@ -772,15 +813,15 @@ def test_run_records_asql_calls_and_diagnostics(canned_run):
     by_id = {r["id"]: r for r in report["results"]}
     fixed = by_id["fix-running-total"]
     # The fake agent checks the given query, then its answer.
-    assert fixed["asql_invocations"] == 2
-    assert fixed["asql_commands"][0] == "asql check given.asql --schema schema.yml"
+    assert fixed["tool_calls"] == 2
+    assert fixed["tool_commands"][0] == "asql check given.asql --schema schema.yml"
     assert fixed["diagnostics_hit"] == ["ERR-WINDOW-NEEDS-ORDER"]
     assert fixed["expected_diagnostics_met"] == ["ERR-WINDOW-NEEDS-ORDER"]
     assert fixed["wall_seconds"] >= 0
     broken = by_id["all-emails"]
     assert broken["code"] == "ERR-TRAILING-COMMA"
     assert broken["diagnostics_hit"] == ["ERR-TRAILING-COMMA"]
-    assert by_id["recent-logins"]["asql_invocations"] == 0
+    assert by_id["recent-logins"]["tool_calls"] == 0
     assert by_id["recent-logins"]["final_query"] is None
 
 
@@ -902,7 +943,7 @@ def test_changelog_lists_every_outcome():
     from evals.grader import OUTCOMES
 
     text = (REPO_ROOT / "CHANGELOG.md").read_text()
-    entry = next(line for line in text.splitlines() if "Agent evals (`evals/`" in line)
+    entry = "\n".join(line for line in text.splitlines() if "Agent evals" in line)
     for outcome in OUTCOMES:
         assert f"`{outcome}`" in entry, outcome
 
@@ -910,7 +951,7 @@ def test_changelog_lists_every_outcome():
 def test_run_survives_a_grader_failure_and_a_harness_failure(tmp_path, monkeypatch):
     import evals.run
 
-    def broken_grade(scenario, candidate):
+    def broken_grade(scenario, candidate, **options):
         raise RuntimeError(f"{scenario.id}: the reference query failed")
 
     monkeypatch.setattr(evals.run, "grade", broken_grade)
@@ -919,10 +960,10 @@ def test_run_survives_a_grader_failure_and_a_harness_failure(tmp_path, monkeypat
     (result,) = report["results"]
     assert result["outcome"] == "grader_error"
     assert "RuntimeError: all-emails: the reference query failed" in result["detail"]
-    assert result["asql_invocations"] == 1
+    assert result["tool_calls"] == 1
     assert "| grader_error | 1 |" in (out / "summary.md").read_text()
 
-    def broken_prepare(scenario, workdir):
+    def broken_prepare(scenario, workdir, arm):
         raise OSError("disk full")
 
     monkeypatch.setattr(evals.run, "prepare_workdir", broken_prepare)
@@ -949,7 +990,7 @@ def test_summary_does_not_call_a_run_without_asql_calls_clean(canned_run):
     """recent-logins wrote nothing and never ran asql: that is not a clean run."""
     _, report = canned_run
     by_id = {r["id"]: r for r in report["results"]}
-    assert by_id["recent-logins"]["asql_compiles"] == 0
+    assert by_id["recent-logins"]["tool_checks"] == 0
     summary = summarize(report)
     # Of the three that compiled, fix-running-total and all-emails met an error.
     assert "compiled a query and met no error or warning: 1/3" in summary
@@ -1087,7 +1128,7 @@ def test_main_dry_run_with_a_relative_out_directory(tmp_path, capsys, monkeypatc
     assert "correct" in printed and "1/1 correct" in printed
     assert "(1 asql calls" in printed
     assert "summary: out/summary.md" in printed
-    assert (tmp_path / "out" / "all-emails" / "asql-log.jsonl").exists()
+    assert (tmp_path / "out" / "all-emails" / "tool-log.jsonl").exists()
 
 
 def test_evals_are_not_in_the_wheel():

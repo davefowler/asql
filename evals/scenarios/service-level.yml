@@ -1,4 +1,6 @@
 id: service-level
+category: basics
+canary: asql-eval-canary-4ae42af145ea
 tags: [conditional, select]
 task: >
   Every customer with a service level: "priority" for the gold tier and
@@ -11,3 +13,8 @@ reference:
 solution: |
   from customers
     select name, tier = 'gold' ? 'priority' : 'standard' as service
+wrong:
+  mistake: has no ELSE, so everyone else gets null
+  sql: |
+    SELECT name, CASE WHEN tier = 'gold' THEN 'priority' END AS service
+    FROM customers

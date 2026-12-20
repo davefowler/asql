@@ -1,4 +1,6 @@
 id: managers-report-count
+category: basics
+canary: asql-eval-canary-b81d19481635
 tags: [join, self-join, table-alias, group-by]
 task: >
   Each employee who manages someone, with the number of people who report
@@ -13,3 +15,10 @@ solution: |
   from employees e
     & employees m on e.manager_id = m.id
     group by m.name (# as reports)
+wrong:
+  mistake: joins the self-join the wrong way round
+  sql: |
+    SELECT m.name, COUNT(*) AS reports
+    FROM employees AS e
+    JOIN employees AS m ON e.id = m.manager_id
+    GROUP BY m.name

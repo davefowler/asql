@@ -12,6 +12,15 @@ status) and appends one JSON line per call to the file named by the
 `uncoded_error` is the first line of an error that has no code. A call that
 dies with an internal error is logged too, with `crash` holding the exception.
 Nothing is added to the shipped CLI for this.
+
+Two calls are refused before they reach the real command (exit 2, logged with
+`refused`), because an evaluation must not be able to read its own answers:
+
+- an argument that names a file or directory outside the working directory:
+  the agent's file tools are confined to its directory, and its one command
+  is too;
+- `asql skill` and `asql init` when `ASQL_EVAL_NO_SKILL` is set, which the
+  runner does for the arms that are given no skill.
 """
 
 from __future__ import annotations
@@ -27,6 +36,8 @@ import typing as t
 from pathlib import Path
 
 LOG_VARIABLE = "ASQL_EVAL_LOG"
+NO_SKILL_VARIABLE = "ASQL_EVAL_NO_SKILL"
+_SKILL_COMMANDS = ("skill", "init")
 _SHOWN = re.compile(r"^(?:error|warning)\[((?:ERR|WARN)-[A-Z0-9-]+)\]", re.MULTILINE)
 _COMPILING = ("compile", "check")
 
@@ -50,6 +61,11 @@ def main(argv: t.Sequence[str] | None = None) -> int:
     from asql.cli import main as asql_main
 
     arguments = list(sys.argv[1:] if argv is None else argv)
+    refusal = refused(arguments)
+    if refusal:
+        print(refusal, file=sys.stderr)
+        append_log({**describe(arguments, 2, "", ""), "refused": refusal})
+        return 2
     out, err = _Tee(sys.stdout), _Tee(sys.stderr)
     real_out, real_err = sys.stdout, sys.stderr
     sys.stdout, sys.stderr = out, err
@@ -67,20 +83,44 @@ def main(argv: t.Sequence[str] | None = None) -> int:
         crash = f"{type(error).__name__}: {error}"[:300]
     finally:
         sys.stdout, sys.stderr = real_out, real_err
-    log = os.environ.get(LOG_VARIABLE)
-    if log:
-        entry = describe(arguments, status, out.copy.getvalue(), err.copy.getvalue())
-        if crash:
-            entry["crash"] = crash
-            entry["uncoded_error"] = f"internal error: {crash}"
-        # Logging must never change what the agent sees: a log that cannot be
-        # written is a hole in the record, not an error of the command.
-        try:
-            with Path(log).open("a") as file:
-                file.write(json.dumps(entry) + "\n")
-        except OSError:
-            pass
+    entry = describe(arguments, status, out.copy.getvalue(), err.copy.getvalue())
+    if crash:
+        entry["crash"] = crash
+        entry["uncoded_error"] = f"internal error: {crash}"
+    append_log(entry)
     return status
+
+
+def refused(arguments: t.Sequence[str]) -> str | None:
+    """Why this call is not passed on to `asql`; None when it is."""
+    command = next((a for a in arguments if not a.startswith("-")), "")
+    if os.environ.get(NO_SKILL_VARIABLE) and command in _SKILL_COMMANDS:
+        return f"asql {command} is not available here"
+    here = Path.cwd().resolve()
+    for argument in arguments:
+        # `--schema=path` names a file as much as `--schema path` does.
+        name = argument.partition("=")[2] if argument.startswith("-") else argument
+        if not name or name == "-" or not Path(name).exists():
+            continue
+        if not Path(name).resolve().is_relative_to(here):
+            return "asql reads files in this directory only"
+    return None
+
+
+def append_log(entry: dict[str, t.Any]) -> None:
+    """Add one call to the log named by `ASQL_EVAL_LOG`, if there is one.
+
+    Logging must never change what the agent sees: a log that cannot be
+    written is a hole in the record, not an error of the command.
+    """
+    log = os.environ.get(LOG_VARIABLE)
+    if not log:
+        return
+    try:
+        with Path(log).open("a") as file:
+            file.write(json.dumps(entry) + "\n")
+    except OSError:
+        pass
 
 
 def describe(
@@ -96,7 +136,7 @@ def describe(
         else:
             codes = _SHOWN.findall(stderr)
             if status == 1 and not any(code.startswith("ERR-") for code in codes):
-                uncoded = _first_line(stderr)
+                uncoded = first_line(stderr)
     return {
         "argv": list(arguments),
         "command": command,
@@ -119,11 +159,11 @@ def _from_json(stdout: str) -> tuple[list[str], str | None]:
         codes.append(error["code"])
         return codes, None
     if report.get("ok") is False:
-        return codes, _first_line(str(report.get("error", "")))
+        return codes, first_line(str(report.get("error", "")))
     return codes, None
 
 
-def _first_line(text: str) -> str | None:
+def first_line(text: str) -> str | None:
     for line in text.splitlines():
         if line.strip():
             return line.strip()[:300]

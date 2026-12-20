@@ -1,4 +1,6 @@
 id: revenue-by-category
+category: basics
+canary: asql-eval-canary-46bea92e42a1
 tags: [join, join-inference, group-by]
 task: >
   Revenue per product category over all order lines, where a line's revenue
@@ -15,3 +17,10 @@ solution: |
     group by products.category (
       sum(order_items.quantity * order_items.unit_price) as revenue
     )
+wrong:
+  mistake: sums the unit price without the quantity
+  sql: |
+    SELECT p.category, SUM(i.unit_price) AS revenue
+    FROM order_items AS i
+    JOIN products AS p ON p.id = i.product_id
+    GROUP BY p.category
