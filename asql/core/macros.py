@@ -23,6 +23,7 @@ from asql.core.diagnostics import (
     DEFINITION_TOO_DEEP,
     NESTED_TOO_DEEPLY,
 )
+from asql.core.pipeline import PIPELINE_META
 from asql.core.provenance import ORIGIN_META
 from asql.errors import ASQLCompilationError
 
@@ -134,6 +135,9 @@ def _expand(name: str, body: exp.Expr, bound: t.Mapping[str, t.Any]) -> exp.Expr
         # the result. Done before substituting, so that the arguments, which
         # the query did write, keep theirs.
         node.meta.pop(ORIGIN_META, None)
+        # Nor is a pipeline of the body one the query wrote: its steps hold
+        # the parameters, not the arguments.
+        node.meta.pop(PIPELINE_META, None)
     expanded = as_operand(tree.transform(substitute, copy=False))
     if isinstance(expanded, exp.Subquery):
         expanded.meta[SOURCE_META] = name
@@ -246,6 +250,12 @@ def nested_too_deeply() -> ASQLCompilationError:
     """For a RecursionError from parsing or printing: the tree is deeper
     than the Python stack sqlglot walks it with."""
     return ASQLCompilationError.from_code(NESTED_TOO_DEEPLY)
+
+
+def ran_out_of_stack(error: BaseException) -> bool:
+    """Whether `error` is sqlglot's parser running out of Python stack: it
+    reports its own `RecursionError` as a `ParseError` caused by one."""
+    return isinstance(error.__cause__, RecursionError)
 
 
 def as_operand(node: exp.Expr) -> exp.Expr:

@@ -395,9 +395,8 @@ class TestLimit:
                 read="postgres",
             )
 
-    def test_limit_percent_raises(self) -> None:
-        with pytest.raises(ASQLCompilationError, match="PERCENT"):
-            to_asql("SELECT b FROM t LIMIT 10 PERCENT")
+    def test_limit_percent_is_the_step(self) -> None:
+        assert "limit 10 percent" in to_asql("SELECT b FROM t LIMIT 10 PERCENT")
 
 
 class TestOrderByAll:

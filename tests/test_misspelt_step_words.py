@@ -110,9 +110,9 @@ def test_the_offered_step_is_a_step_word_and_fixes_the_query(
 def test_the_candidates_are_the_registrys_steps() -> None:
     plugin = asql.Plugin("acme")
 
-    @plugin.step("winsorize", writes=("where",))
-    def winsorize(p, query):  # type: ignore[no-untyped-def]
-        return query.where(p.parse_step_expression(), copy=False)
+    @plugin.step("winsorize", writes=("where",), shape="<condition:condition>")
+    def winsorize(lowering, query, operands):  # type: ignore[no-untyped-def]
+        return query.where(operands.condition, copy=False)
 
     with pytest.raises(ASQLSyntaxError) as raised:
         asql.compile("from users winsorise age > 3", plugins=[plugin])

@@ -421,15 +421,16 @@ class TestVisualModeWithSchema:
         """Test visual parsing with schema for type info."""
         import json
 
+        from asql.playground.app import with_columns
         from asql.visual_dialect import VisualASQLGenerator
 
         asql = 'from users where status = "active" select id, name, email'
         ast = sqlglot.parse(asql, dialect="asql")[0]
         assert ast is not None
 
-        generator = VisualASQLGenerator(schema=schema)
-        json_str = generator.generate(ast)
-        result = json.loads(json_str)
+        result = with_columns(
+            json.loads(VisualASQLGenerator().generate(ast)), schema.mapping
+        )
 
         # Should return array format
         assert isinstance(result, list)
@@ -452,6 +453,7 @@ class TestVisualModeWithSchema:
         """Test visual parsing of join query with schema."""
         import json
 
+        from asql.playground.app import with_columns
         from asql.visual_dialect import VisualASQLGenerator
 
         # Use explicit select to avoid SELECT * qualification issues
@@ -461,9 +463,9 @@ class TestVisualModeWithSchema:
         ast = sqlglot.parse(asql, dialect="asql")[0]
         assert ast is not None
 
-        generator = VisualASQLGenerator(schema=schema)
-        json_str = generator.generate(ast)
-        result = json.loads(json_str)
+        result = with_columns(
+            json.loads(VisualASQLGenerator().generate(ast)), schema.mapping
+        )
 
         pipeline = result[0]
         assert pipeline["from"]["table"] == "orders"

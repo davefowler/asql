@@ -16,11 +16,14 @@ def _good() -> asql.Plugin:
     plugin.macro("safe_divide(a, b)", "a / nullif(b, 0)")
     plugin.define("def paid() = where status = 'paid'")
 
-    @plugin.step("top", reads_output=False)
-    def top(p, query):
+    def read_top(p):
         n = p._parse_number()
         p._match_text_seq("BY")
-        key = exp.Ordered(this=p._parse_column(), desc=True)
+        return n, exp.Ordered(this=p._parse_column(), desc=True)
+
+    @plugin.step("top", parse=read_top, writes=("order", "limit"))
+    def top(lowering, query, operands):
+        n, key = operands
         return query.order_by(key, copy=False).limit(n, copy=False)
 
     @plugin.operator("within range")

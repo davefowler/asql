@@ -11,8 +11,8 @@ from asql import Plugin
 def _careless() -> Plugin:
     plugin = Plugin("careless")
 
-    @plugin.step("keep_some")
-    def keep_some(p: t.Any, query: t.Any) -> t.Any:
+    @plugin.step("keep_some", writes=("limit",))
+    def keep_some(lowering: t.Any, query: t.Any) -> t.Any:
         query.limit(10, copy=False)  # and no `return`
 
     @plugin.function

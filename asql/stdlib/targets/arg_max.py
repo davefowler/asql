@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from sqlglot import exp
+from sqlglot.dialects.dialect import Dialect
 
 from asql.core.targets import has
 from asql.errors import ASQLDialectError
@@ -22,6 +23,7 @@ def transform_arg_max_min(stmt: exp.Expr, dialect: str) -> exp.Expr:
         raise ASQLDialectError.from_code(
             TARGET_NO_ARG_MAX, node=nodes[0], target=dialect, function=written
         )
+    base = Dialect.get_or_raise(name).INDEX_OFFSET
     for node in nodes:
         ordered = exp.Ordered(
             this=node.expression.copy(),
@@ -29,8 +31,14 @@ def transform_arg_max_min(stmt: exp.Expr, dialect: str) -> exp.Expr:
             nulls_first=False,
         )
         agg = exp.ArrayAgg(this=exp.Order(this=node.this.copy(), expressions=[ordered]))
-        # sqlglot indexes brackets from 0 and adds the dialect's base on output
+        # The first element is at the target's own array base, and `offset`
+        # says the index already counts from it: nothing is left for sqlglot
+        # to shift, whether or not it can tell that the operand is an array.
         node.replace(
-            exp.Bracket(this=exp.Paren(this=agg), expressions=[exp.Literal.number(0)])
+            exp.Bracket(
+                this=exp.Paren(this=agg),
+                expressions=[exp.Literal.number(base)],
+                offset=base,
+            )
         )
     return stmt

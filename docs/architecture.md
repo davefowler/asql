@@ -10,15 +10,60 @@ ASQL itself. To add to the language from outside, see
 ```
 ASQL text
   → tokenizer            asql/dialect/tokenizer.py
-  → pipeline parser      asql/dialect/parser.py       builds a sqlglot AST
+  → pipeline parser      asql/dialect/parser.py       reads a pipeline: a source and steps
+  → lowering             asql/dialect/lowering.py     makes the pipeline a sqlglot AST
   → parse-stage passes   asql/stdlib/passes.py        no target dialect yet
   → compile-stage passes asql/stdlib/passes.py        target dialect known
   → sqlglot generator                                 SQL for the target
 ```
 
-`asql.transpile()` (`asql/transpile.py`) runs the whole path. The first three
+`asql.transpile()` (`asql/transpile.py`) runs the whole path. The first four
 stages are also what `sqlglot.parse(..., read="asql")` runs, so SQL → ASQL and
 the visual editor see the parse-stage passes too.
+
+## Parse, pipeline, lowering
+
+What the parser makes of `from orders where amount > 10 limit 5` is not a
+`SELECT`. It is a pipeline (`asql/core/pipeline.py`): the source, and the
+steps in the order they were written, each with the operands it read.
+SQL is what a pipeline is lowered to.
+
+A step is declared once (`StepDef`, `plugin.step`):
+
+- What its operands are. `shape="<n:number> by <key:ordering>"` says it for
+  a step whose grammar is words and operands in a fixed order; the step is
+  parsed, printed as ASQL and written into and read out of the visual JSON
+  from that one line. A step with a grammar of its own gives `parse(parser)`,
+  which returns its operands (a small record of sqlglot expressions:
+  `Projection`, `Joined`, `Grouping`, one expression for a `where`) and builds
+  no query, and `print(operands, w)`, which writes them back.
+- `apply(lowering, query, operands)` writes the operands onto the `SELECT`
+  being built.
+
+The parser reads every step of a pipeline first. Then `Lowering.lower`
+(`asql/dialect/lowering.py`) starts from a copy of the source and applies
+the steps in order, with the whole pipeline in view. Lowering decides where
+a `SELECT` ends and a stage begins: a step says which parts of a `SELECT`
+it writes (`writes`), `STAGE_BEFORE` says what must not be there already,
+and where it is, the query so far is closed into a CTE and the step reads
+`select * from` that. Lowering names the stage (`__tmpN`), and keeps what it
+knows about the `SELECT` being built in its own state (`Built`: a bare
+`group by` that awaits its `select`, a `limit` that is no longer half of a
+pair, a stage a `stash as` named), not in marks on the tree. Each step is
+handed a copy of its operands, so the pipeline stays what was read while
+the passes rewrite the tree.
+
+`sqlglot.parse` still returns the `SELECT`: lowering runs inside the
+dialect's parse, and the pipeline rides on the query it was lowered to
+(`PIPELINE_META`). The statement also carries the hash of its tree as the
+passes left it (`Written`); a writer uses the pipeline only while the hash
+still matches, so a tree that was edited is never written from steps that
+no longer describe it.
+
+The order of a stage's rows is the one part of staging that is not local
+to lowering yet. Lowering marks the `SELECT` that reads a sorted stage
+(`ORDER_OF_STAGE`), and the compile pass `carried_order` writes the
+`ORDER BY`, with a helper column where the rows do not have the key.
 
 ## Core and standard library
 
@@ -70,9 +115,10 @@ registry's declarations. `asql/config.py` is the config file only.
 | `passes.py` | Ordering passes by their `after` / `before` constraints, and running them |
 | `checked.py` | `Hook`: how a registration is named in an error, and the one way a hook's function is called: what it returns is checked, and an exception that is not ASQL's or sqlglot's is reported as the plugin's (`ERR-PLUGIN-HOOK-RESULT`, `ERR-PLUGIN-HOOK-RAISED`); from a hook of ASQL's own (`asql.*`) it is raised as it is, a fault in ASQL |
 | `macros.py` | Template functions: `def` and `plugin.macro` |
-| `provenance.py` | `Origin`: what the user wrote, recorded on the node it expanded to; `StepOrigin`: the step that filled a part of a `SELECT` |
-| `steps.py` | `Stage`: one `SELECT` as the slots its steps filled, in the order of SQL's clauses, for the writers. Records a `StepOrigin` after each step runs, and finds the step that writes a slot |
-| `shapes.py` | `Shape`: a step described once (`"<n:number> by <key:ordering>"`), read, printed and kept in the JSON from that |
+| `pipeline.py` | `Pipeline`, `Step`: what the parser reads: a source and steps, each its registration and its operands |
+| `provenance.py` | `Origin`: what the user wrote, recorded on the node it expanded to. `Written`: a statement's text and the hash of its tree |
+| `steps.py` | `Stage`: one `SELECT` as the slots its clauses fill, in the order of SQL's clauses, for the writers; finds the step that writes a slot |
+| `shapes.py` | `Shape`: a step's operands described once (`"<n:number> by <key:ordering>"`): its `parse` half, its printing and its JSON from that |
 
 **`asql/stdlib/`** is the language, registered through those hooks.
 
@@ -87,7 +133,8 @@ registry's declarations. `asql/config.py` is the config file only.
 | `syntax.py` | Token-shaped expression syntax (`a ? b : c`, `7 days ago`, `when`, slices), as layers on parser methods |
 | `spellings.py` | How node types print back as ASQL |
 | `passes.py` | Which AST passes run, in which stage and order, for which targets |
-| `writing/` | How each step prints as ASQL and goes into and out of the visual JSON: the `print`, `to_json`, `from_json` and `recognise` hooks its registration carries |
+| `operands.py` | How the operands of the steps with a grammar of their own are printed (`print`) |
+| `writing/` | How a step is found in a `SELECT` that was not read as ASQL: the `recognise` hooks |
 | `rewrites/` | The pass implementations, one module per feature |
 | `targets/` | Passes that exist for one target dialect |
 
@@ -112,17 +159,17 @@ registry lists every code.
 `ASQLParser` subclasses sqlglot's parser. What it keeps for itself is the
 pipeline skeleton:
 
-- starting a query at `from`, and telling where one step ends and the next
-  begins;
-- staging: closing the query so far into a CTE when the next step has to read
-  its output (`_apply_pipeline_transform`, `_build_pipe_cte`);
-- the payload readers a step uses to take its part of the token stream
-  (`parse_step_expression`, `parse_within`);
+- starting a query at `from`, telling where one step ends and the next
+  begins, and reading each step into the pipeline (`_parse_steps`), which
+  is then lowered;
+- the payload readers a step's `parse` half uses to take its part of the
+  token stream (`parse_step_expression`, `parse_within`);
 - `def` and `SET` statements;
 - the dispatchers that consult the registry at each precedence level.
 
-`asql/dialect/staging.py` holds what the parser and the steps share: the
-stage markers on a query, the CTE helpers and the list and condition readers.
+`asql/dialect/staging.py` holds the rules lowering and the steps share:
+`STAGE_BEFORE`, what the rows of a stage can be sorted by, and the list and
+condition readers.
 It also has `PipelineStage`, the `Stage` the writers walk: the slots in the
 order a pipeline reads them where that is not SQL's (an `order by` written
 before the projection).
@@ -133,8 +180,8 @@ The clauses themselves (`where`, `select`, `group by`, the joins, `stash`)
 are steps in `asql/stdlib/`, like the sugar steps.
 
 Everything looked up by name comes from the registry: functions, steps, word
-operators. A step is a function of `(parser, query)`; the sugar steps live in
-`asql/stdlib/steps.py` as such functions. Expression syntax shaped by tokens
+operators. A step is its two halves; the sugar steps live in
+`asql/stdlib/steps.py` as such pairs. Expression syntax shaped by tokens
 (`#`, `@2024-01-15`, `a ? b : c`, `== null`, `7 days ago`, `x + 7 days`,
 slices, `when`) is layered onto the parser's methods from
 `asql/stdlib/syntax.py`. `bind`, at the bottom of `parser.py`, is the one
@@ -186,73 +233,38 @@ built.
   `asql/json_schema.py` turns that JSON back into ASQL text. The pair must be
   lossless; `tests/test_visual_roundtrip.py` is the contract.
 
-None of the three knows a step. Each is a dispatcher over the registry: a
-`SELECT` is read as a `Stage` (`asql/core/steps.py`), and every filled slot
-of it is written by the step registered for it, through that step's `print`
-or `to_json` hook; a transform is read back by the step whose `json` type it
-has. The hooks of ASQL's own steps are in `asql/stdlib/writing/`, attached
-where the steps are registered (`pipeline.py`, `steps.py`).
+Both writers do one thing: walk a pipeline's steps and write each from its
+operands, through its registration (`definition.lines(operands, writer)`: the
+shape, or the step's `print`). The ASQL writer gives the writer that prints
+an operand as ASQL text; the JSON writer gives one that records each operand
+under its name, so a transform is the step's `json` type and its operands as
+ASQL text (`{"type": "where", "condition": "a > 1"}`), with an object for the
+forms an editor shows in parts (`{expression, name}`,
+`{expression, direction, nulls}`). `asql/json_schema.py` reads a transform
+back with the same declaration, the fields standing where the operands
+were. Expressions are printed by the ASQL generator and by nothing else. A
+`stash as` ends one pipeline of the JSON and names it.
 
-The parser merges steps into one `SELECT`, so which step wrote a slot is
-recorded when the step runs: `_apply_pipeline_transform` compares the slots
-before and after and leaves a `StepOrigin` on what the step filled. A writer
-asks the origin's step first, then the steps whose `recognise` hook claims
-the node (how `explode` is found in SQL that never was ASQL), then the slot's
-owner (`where`, `select`, ...). A clause two steps wrote is neither's: the
-origin says which slots held something before its step (`shared`), and the
-owner writes those whole. A step with no hook is written as its recorded
-text while that text is all it did, and is `ERR-STEP-NOT-WRITTEN`
-otherwise; one that closed the stage before it is written where that stage
-ends (`stage_continued`), the two SELECTs as one pipeline.
+**A query read as ASQL is written from the pipeline the parser read**, while
+the tree is still the one that was parsed (the hash in `Written` is compared
+first). Nothing is parsed again, nothing is echoed, and a name the compiler
+made up (`__tmp1`) is never printed.
 
-A step is written as itself only where its text builds the same SELECT
-again: `extend` not beside an ORDER BY or LIMIT (it closes its stage),
-`per ... first by` not beside a projection, `except` / `rename` / `replace`
-only for a projection that is one of them. Everything else is the clause it
-is.
+**Any other tree is first read as steps.** SQL that never was ASQL, or a tree
+that was edited: each `SELECT` is read as a `Stage` (`asql/core/steps.py`),
+and each filled slot becomes a step with operands: first by the steps whose
+`recognise` hook claims the node (how `explode` or `except a` is found in
+SQL; ASQL's own are in `asql/stdlib/writing/`), then by the slot's owner
+(`where`, `select`, ...). Those steps are written by the same walk. What no
+step can hold is written verbatim (a `raw` pipeline in the JSON), never
+dropped.
 
-Those checks are what a hook can see; the guarantee is that a writer reads
-what it wrote (`asql/dialect/reads_back.py`):
-
-- **What is read again.** A statement where a step is written by anything
-  but the clause that owns its part of the SELECT (a sugar step, a join by
-  its word or operator), or that a plugin's step ran for (the parser notes
-  those on the statement), is parsed again. A statement of plain clauses is
-  not.
-- **What is right.** A text that reads as the tree being written: equal as
-  parsed, or printing the same, or compiling to the same SQL (a `*` over a
-  join counts as the `t.*, u.*` ASQL compiles it to, an unnamed column as
-  the name ASQL gives it).
-- **What a spelling owes otherwise.** The plain clauses of the same tree:
-  the text with the spelling has to compile to the same SQL as the text with
-  every step written as the clause that owns its part. A spelling never
-  changes what the plain form would have meant; it does not promise the
-  plain form is the query. What the plain clauses themselves get wrong
-  (`= NULL`, a `??` under an operator) is the plain writer's, the same with
-  and without the spelling, and neither refuses the query nor changes the
-  text.
-- **A spelling of the language that fails** (it compiles to something else,
-  or does not parse) is written as its clauses, with no error; where those
-  do not compile either they are written all the same and fail when read, as
-  they would with no spellings.
-- **A plugin's step that fails** (it compiles to something else) is refused:
-  `ERR-STEP-NOT-WRITTEN` without a `print` hook, `ERR-STEP-PRINT-HOOK` with
-  one. A step that ran and is nowhere in the text is refused whenever the
-  text is not the tree. Where the step's text cannot be held to anything
-  (its plain clauses do not compile, or read as another query too), the
-  error is `ERR-STEP-NOT-VERIFIED`, which does not call the hook wrong.
-- **Other errors.** Where a writer has no text at all for something, its
-  own error leaves as it is. Only a text that does not parse or compile
-  counts as a mismatch; any other exception raised while reading back is a
-  defect and leaves as itself.
-
-The module docstring has these rules as a table, and
-`tests/test_reads_back_decisions.py` a test per row.
-`tests/test_asql_output_keeps_meaning.py` holds every writer to the same on
-every query the repo has, and `tests/test_plugin_steps_written_back.py` on
-steps that make each small change there is to a SELECT. `recurse` is the one
-step with no hook: it builds a recursive CTE, which is printed as the query
-it is.
+A plugin step's `print` is checked where it is called: what it returns must
+be lines of text (`ERR-STEP-PRINT-HOOK`). That written text means the query
+is held by the tests: `tests/test_asql_output_keeps_meaning.py` on every
+query the repo has, `tests/execution/test_step_folding.py` on every pair of
+steps, and `tests/test_plugin_steps_written_back.py` on steps that make each
+small change there is to a SELECT.
 
 Sugar inside an expression is parsed straight to its expansion, so the
 written form is recorded on the expansion as an `Origin`

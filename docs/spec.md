@@ -1,6 +1,6 @@
 # ASQL: Analytic SQL — Language Specification
 
-**Version:** 0.2.0
+**Version:** 0.3.0
 
 This page describes what the compiler of that version does. Every `asql`
 example on it is compiled by `tests/test_spec_examples.py`, and all but the
@@ -594,6 +594,8 @@ from users
 - `string[-n:]` - last n characters
 
 `email[-5:]` is `RIGHT(email, 5)` and `email[:5]` is `LEFT(email, 5)`; SQLite, Oracle and Trino (Presto, Athena), which have neither, get `SUBSTR`, from a start that is never before the text, so a text shorter than the count is the whole text there too. `left(s, n)` and `right(s, n)` written as functions are SQL's and the database's own.
+
+An array subscript with an integer literal counts from zero on every target: `a[0]` is the first element (`a[1]` on DuckDB and PostgreSQL, `a[OFFSET(0)]` on BigQuery), at every level of `a[0][1]`. A negative subscript (`a[-1]`) and a computed one (`a[i]`) are passed to the database as written and mean what its own subscript means; a text key (`m['k']`) is a key. Slices, above, count from one.
 
 The traditional `substring()` function is also supported:
 <!-- spec: expressions from users -->

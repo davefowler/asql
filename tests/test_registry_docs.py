@@ -145,10 +145,15 @@ def test_plugin_registrations_take_an_example():
         """Within one of each other."""
         return left.eq(right)
 
-    @mine.step("top", example="from t top 5")
-    def top(p, query):
+    @mine.step(
+        "top",
+        parse=lambda p: p._parse_number(),
+        writes=("limit",),
+        example="from t top 5",
+    )
+    def top(lowering, query, n):
         """The first rows."""
-        return query.limit(p._parse_number(), copy=False)
+        return query.limit(n, copy=False)
 
     described = REGISTRY.extended([mine]).describe()
     functions = {f["name"]: f for f in described["functions"]}

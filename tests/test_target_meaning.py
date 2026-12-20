@@ -85,6 +85,10 @@ def test_snowflake_matches_finds_the_pattern_anywhere() -> None:
         ("mysql", "GREATEST(COALESCE(a, b), COALESCE(b, a))"),
         ("bigquery", "GREATEST(COALESCE(a, b), COALESCE(b, a))"),
         ("oracle", "GREATEST(COALESCE(a, b), COALESCE(b, a))"),
+        # sqlglot 30.41 has a NULL-ignoring spelling for Trino and wrapped
+        # the fallback in it.
+        ("trino", "GREATEST(COALESCE(a, b), COALESCE(b, a))"),
+        ("athena", "GREATEST(COALESCE(a, b), COALESCE(b, a))"),
         ("postgres", "GREATEST(a, b)"),
     ],
 )

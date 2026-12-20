@@ -26,6 +26,7 @@ import pytest
 import sqlglot
 
 import asql
+from asql import ASQL
 from asql.errors import ASQLError
 
 from .test_visual_roundtrip import (
@@ -83,7 +84,10 @@ def _same(old: list[str] | str, new: list[str] | str, target: str) -> bool:
     if len(old) != len(new):
         return False
     if target == REVERSE:
-        # ASQL text: compare what it compiles to.
+        # ASQL text: compare what it compiles to, and its comments, in
+        # order (the compiled SQL is compared as trees, which have none).
+        if [_comments(s) for s in old] != [_comments(s) for s in new]:
+            return False
         try:
             old = ["\n".join(asql.transpile(s, write="duckdb")) for s in old]
             new = ["\n".join(asql.transpile(s, write="duckdb")) for s in new]
@@ -91,6 +95,14 @@ def _same(old: list[str] | str, new: list[str] | str, target: str) -> bool:
             return old == new
         target = "duckdb"
     return all(_equivalent(a, b, target) for a, b in zip(old, new, strict=True))
+
+
+def _comments(text: str) -> list[str]:
+    return [
+        comment.strip()
+        for token in ASQL().tokenize(text + "\n;")
+        for comment in token.comments or ()
+    ]
 
 
 def _equivalent(a: str, b: str, target: str) -> bool:

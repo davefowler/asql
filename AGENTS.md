@@ -11,7 +11,7 @@ points here; keep this file the single source of truth.
 | `just test [args]` | pytest, excluding `slow` and `e2e` (`just test tests/test_x.py -k name`) |
 | `just slow [args]` | the tests marked `slow`: the whole step-folding matrix, of which `just test` runs one case in eight (CI's `matrix` job) |
 | `just coverage [args]` | `just test` with a line-coverage report for `asql/` (what CI's `test` job runs) |
-| `just e2e [args]` | Playwright tests of the playground in Chromium (`uv run --all-extras --locked playwright install chromium` once; `ASQL_E2E_CHROMIUM=/path/to/chrome` to use a browser you already have) |
+| `just e2e [args]` | Playwright tests of the playground in Chromium (`uv run --all-extras --locked playwright install chromium` once; `ASQL_E2E_CHROMIUM=/path/to/chrome` to use a browser you already have; without a browser the run fails, `ASQL_E2E_SKIP_WITHOUT_BROWSER=1` skips) |
 | `just lint` | ruff check, ruff format check, mypy (strict), ESLint |
 | `just fix` | ruff autofix + format |
 | `just check` | `lint` then `test`: everything CI's `test` and `lint` jobs run, minus `smoke` |
@@ -66,13 +66,18 @@ recipes pin the locked environment (`uv run --all-extras --locked`).
   `grouping.py` and `joins.py` for the two larger ones),
   `steps.py` (sugar steps), `operators.py` (word operators) and `passes.py`
   (which AST passes run, in what order, for which targets). A new function, step, operator, pass
-  or setting is a registration here, not a new parser table.
-- `asql/stdlib/writing/` holds how each step prints as ASQL and goes into
-  and out of the Visual ASQL JSON (`print`, `to_json`, `from_json`,
-  `recognise`), attached where the step is registered. The writers
+  or setting is a registration here, not a new parser table. A step is two
+  halves (`StepDef`): `parse(parser)` returns its operands and builds no
+  query, `apply(lowering, query, operands)` writes them onto the SELECT
+  when the pipeline is lowered.
+- A step's operands are declared once, on its registration: `shape=` for
+  words and operands in a fixed order, or `parse` with a `print(operands, w)`
+  (`asql/stdlib/operands.py`). Printing as ASQL and the Visual ASQL JSON,
+  both ways, follow from that. `asql/stdlib/writing/` holds the `recognise`
+  hooks, which find a step in a `SELECT` read from SQL. The writers
   (`asql/dialect/generator.py`, `asql/visual_dialect/generator.py`,
-  `asql/json_schema.py`) only dispatch on the registry: a new step is
-  written back by its registration, not by a branch in them.
+  `asql/json_schema.py`) walk the steps and only dispatch on the registry: a
+  new step is written back by its registration, not by a branch in them.
 - `asql/stdlib/rewrites/` holds the AST pass implementations, one module per
   feature (auto aliases, join inference, spine, alias reuse, fanout, ...);
   `asql/stdlib/targets/` holds the ones that exist for a single target
@@ -81,7 +86,10 @@ recipes pin the locked environment (`uv run --all-extras --locked`).
   and `asql/stdlib/spellings.py` how nodes print back as ASQL.
 - `asql/dialect/` is the sqlglot dialect: `tokenizer.py`, `parser.py` (the
   FROM-first pipeline skeleton and the dispatchers that consult the
-  registry), `staging.py` (what the parser and the steps share),
+  registry; it reads a pipeline, `asql/core/pipeline.py`: a source and
+  steps with their operands), `lowering.py` (the pipeline made into a
+  SELECT: where a stage starts, what it is called, what is known of the
+  SELECT being built), `staging.py` (the rules lowering and the steps share),
   `generator.py` (SQL → ASQL), `diagnostics.py` (the codes those raise) and
   `language.py` (the language installed in it: `asql/stdlib/__init__.py`
   builds the registry and calls `asql.dialect.dialect.install`; the skeleton

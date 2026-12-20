@@ -11,7 +11,7 @@ The registry makes a `Hook` for each registration (`Registry.hook`); whoever
 calls the hook's function calls it through that:
 
     hook = registry.hook(step)
-    result = hook.query(hook.call(step.parse, parser, query))
+    result = hook.query(hook.call(step.apply, lowering, query, operands))
 
 What a hook raises on purpose passes through as it is: an ASQL error
 (`asql.errors.ASQLError`, how a hook refuses a query), a sqlglot error (a

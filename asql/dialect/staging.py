@@ -380,9 +380,6 @@ ORDER_OF_STAGE = "asql_order_of_stage"
 # the user named them (`stash as s` of rows sorted by a key they do not
 # have): no order, and none of the columns the stage is given to be sorted by.
 HIDES_HELPERS_OF = "asql_hides_helpers_of"
-# Select.meta key: the SELECT is the `select * from` a stage that the
-# pipeline closed itself, not a pipeline started `from` a stage by name.
-READS_ITS_STAGE = "asql_reads_its_stage"
 # Select.meta key, beside ORDER_OF_STAGE: the word of the last step that
 # wrote on the SELECT, for a refusal made after the query is parsed.
 LAST_STEP = "asql_last_step"
@@ -444,12 +441,6 @@ def end_stage_order(query: exp.Expr) -> None:
     sorted them, grouped them or drew a sample."""
     if isinstance(query, exp.Select):
         query.meta.pop(ORDER_OF_STAGE, None)
-        query.meta[ORDER_ENDED] = True
-
-
-# Select.meta key: a step said the rows of this SELECT are in no order of a
-# stage (`end_stage_order`), so the parser does not look for one to keep.
-ORDER_ENDED = "asql_order_ended"
 
 
 def ends_carried_order(query: exp.Expr) -> bool:
@@ -565,24 +556,6 @@ def ordering_of(select: exp.Select, schema: t.Any = None) -> exp.Order | None:
     virtual = exp.Order(expressions=terms)
     virtual.meta[ORDER_BEFORE_PROJECTION] = True
     return virtual
-
-
-def written_order(select: exp.Select) -> exp.Order | None:
-    """The ordering `select` reads its stage in (`ordering_of`), as an
-    `order by` before its projection that ASQL text can say where the
-    pipeline does not go on from the stage (a `with recursive`); None when
-    it has none, or a key the stage has no column for."""
-    if select.args.get("order") is not None or stage_order(select) is None:
-        return None
-    try:
-        order = ordering_of(select)
-    except OrderNotKept:
-        return None
-    if order is None or any(
-        ordered.this.meta.get(_HELPER_TO_BE) for ordered in order.expressions
-    ):
-        return None
-    return order
 
 
 def stage_keys(stage: exp.Select, schema: t.Any = None) -> list[StageKey] | None:
@@ -1044,43 +1017,6 @@ def stage_before(query: exp.Query, writes: t.Iterable[str]) -> frozenset[str]:
     return frozenset(blocking)
 
 
-# What every part but "source" may be merged past.
-_FOLDED_INTO = frozenset({"joins", "where"})
-assert all(
-    not blocking & _FOLDED_INTO
-    for part, blocking in STAGE_BEFORE.items()
-    if part != "source"
-)
-
-
-def undeclared_stage_before(
-    query: exp.Query, reads_output: bool, after_limit: bool
-) -> frozenset[str]:
-    """`stage_before` for a step that declares no `writes`.
-
-    What it writes is not known, so it is given a stage of its own after
-    anything that some part of `STAGE_BEFORE` is staged after. That leaves
-    a join and a WHERE to fold into: every part but "source" merges past
-    them (they come first in SQL's order too), the rows are still rows of
-    the tables, and `table.column` still names them, which it could not do
-    over a stage. A step that rewrites the FROM in place has to say so
-    (`writes=("source",)`).
-
-    `reads_output=False` is the step's word that it completes the SELECT it
-    follows, and `after_limit=True` that it may follow a limit; an ORDER BY
-    or a DISTINCT is still closed first, since a step that sorts would add
-    its keys to the ones there.
-    """
-    present = clauses(query)
-    if reads_output:
-        present -= _FOLDED_INTO
-        return present - _PAGED if after_limit else present
-    blocking = {"order", "distinct"}
-    if not after_limit:
-        blocking |= _PAGED
-    return present & blocking
-
-
 def reads_a_pivot(query: exp.Query) -> bool:
     """Whether the FROM of `query` itself is pivoted (not unpivoted, and not
     a pivot inside a stage or a subquery it reads): then a `group by` with no
@@ -1090,20 +1026,6 @@ def reads_a_pivot(query: exp.Query) -> bool:
     return bool(pivots) and not any(pivot.args.get("unpivot") for pivot in pivots)
 
 
-def complete_bare_group(query: exp.Query) -> None:
-    """`group by a` with nothing reading it: the distinct keys. (After a
-    pivot the keys are the pivot's own, set by its pass.)"""
-    if query.meta.get(GROUP_STAGE) != "bare" or reads_a_pivot(query):
-        return
-    group = query.args["group"]
-    query.select(
-        *(unwrap_spine(key).copy() for key in group.expressions),
-        append=False,
-        copy=False,
-    )
-    query.meta[GROUP_STAGE] = "selected"
-
-
 def select_all(table: exp.Expr) -> exp.Select:
     """Create SELECT * FROM table expression.
 
@@ -1111,22 +1033,6 @@ def select_all(table: exp.Expr) -> exp.Select:
     """
     return exp.select("*").from_(table, copy=False)
 
-
-# query.meta key: "block" once an aggregate block fixed the grouped projection, "bare"
-# for a `group by k` still awaiting its select, "selected" after that select.
-GROUP_STAGE = "asql_group_stage"
-
-# query.meta key: a step other than `limit` and `offset` ran since the LIMIT
-# or OFFSET was written (or wrote it), so it is no half of a pair any more.
-PAGED_BY_STEP = "asql_paged_by_step"
-
-# query.meta key set on the pass-through `SELECT * FROM name` that `stash as name`
-# leaves behind, so a following top-level `from` can start a new pipeline over it.
-STASHED = "asql_stashed"
-# Select.meta key, beside STASHED: the SQL of the query as `stash as` left
-# it, when that is not `SELECT * FROM name` (the stage's rows are sorted by
-# a helper column). While it still reads so, no step has followed.
-STASHED_AS_IS = "asql_stashed_as_is"
 
 # Order.meta key: the `order by` was written before a step that set the
 # projection of the same SELECT (`order by created_at select amount as
