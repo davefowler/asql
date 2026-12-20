@@ -443,7 +443,7 @@ from sales
 
 **Key insight**: The underscore form is **declarative** - you're declaring what the output column will be named, and then you can reference it consistently. However, this benefit only applies when you're NOT using `as` to rename the column. When aliasing, use space or parens form instead.
 
-**Note**: All three forms are equivalent and produce the same result. The underscore form (`sum_amount`) is preferred for its declarative continuity when not aliasing, but space (`sum amount`) and parens (`sum(amount)`) are preferred when using `as` aliases.
+**Note**: In a `group by` all three forms are equivalent and produce the same result; in a `select` with no `group by`, `sum_amount` is the column of that name. The underscore form (`sum_amount`) is preferred for its declarative continuity when not aliasing, but space (`sum amount`) and parens (`sum(amount)`) are preferred when using `as` aliases.
 
 **Clarification for documentation**: While parens form is acceptable for clarity in documentation, prefer underscore form (`sum_amount`) when not using `as` aliases to demonstrate the declarative benefit. Use parens form when aliasing or when showing complex expressions.
 
@@ -612,7 +612,7 @@ where created_at >= "2025-01-10"
 -- Preferred (ASQL functions)
 select prior(revenue) as prev_revenue
 select running_sum(amount) as cumulative
-select arg_max(order_id, order_date) as latest_order_id
+select arg_max(order_id, order_date) over (partition by customer_id) as latest_order_id
 
 -- Also works (SQL window functions)
 select lag(revenue, 1) over (order by date) as prev_revenue
@@ -710,7 +710,7 @@ where delivery_date = DATEADD(day, 3, order_date)
 | **Max/Min** | `max()`, `min()` | `greatest()`, `least()` | Ignore NULL on every database |
 | **Column ops** | `except`, `rename` | Explicit SELECT | More concise |
 | **Date arithmetic** | `+ 7 days` | `DATEADD()`, `INTERVAL` | More readable |
-| **Function shorthand** | `sum_amount` (no alias) / `sum amount` or `sum(amount)` (with alias) | All equivalent | Underscore preferred when not aliasing |
+| **Function shorthand** | `sum_amount` (no alias) / `sum amount` or `sum(amount)` (with alias) | All equivalent in a `group by` | Underscore preferred when not aliasing |
 | **Count shorthand** | `# amount` or `# of amount` | `#(amount)`, `#_amount` | Space form preferred; underscore NOT preferred |
 
 ---

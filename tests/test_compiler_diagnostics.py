@@ -319,7 +319,11 @@ def _fields(template: str) -> set[str]:
 # a query, and what the step registered for the word where it is not, e.g.
 # the block of a `group by` for `summarize count(*)`. One sentence or the
 # other, so the whole fix is a field.)
+# A spelling that is not implemented has its own replacement; a comparison
+# chain is two conditions or a value in parentheses, by what was chained.
 _FIX_HAS_ITS_OWN_FIELDS = {
+    "ERR-NOT-IMPLEMENTED",
+    "ERR-COMPARISON-CHAIN",
     "ERR-JOIN-NO-RELATIONSHIP",
     "ERR-TARGET-NO-TRY-CAST",
     "ERR-ORDER-NOT-KEPT",

@@ -216,7 +216,7 @@ order by -revenue    -- ORDER BY revenue DESC
 
 ### Natural Aggregates
 
-These are equivalent:
+In a `group by` these are equivalent:
 
 ```asql
 sum(amount)
@@ -224,7 +224,7 @@ sum amount
 sum_amount
 ```
 
-All produce a column named `sum_amount`.
+All produce a column named `sum_amount`. In a `select` with no `group by`, `sum_amount` is the column of that name; see [Function shorthand](concepts/shorthand.md).
 
 ---
 

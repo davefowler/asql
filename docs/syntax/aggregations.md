@@ -136,7 +136,7 @@ from sales
 ASQL supports natural language syntax for aggregations:
 
 ```asql
--- All of these are equivalent:
+-- All of these are equivalent in a group by:
 sum(amount)
 sum amount
 sum_amount

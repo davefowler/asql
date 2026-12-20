@@ -18,6 +18,9 @@ from sqlglot import exp
 from asql.core import Context, Plugin, macros
 from asql.core.passes import NO_TARGET
 from asql.core.targets import expand_for_target, targets_with
+from asql.errors import ASQLCompilationError
+from asql.stdlib import grouping
+from asql.stdlib.diagnostics.syntax import NOT_A_QUERY
 from asql.stdlib.rewrites import (
     carried_order,
     comprehension,
@@ -99,6 +102,9 @@ _parse(
 # `from big_orders(100)`: a definition used as a source takes its name as alias.
 _parse("definition_sources", lambda ast, ctx: macros.name_sources(ast))
 _parse("pivot_group_by", lambda ast, ctx: apply_pivot_group_by(ast))
+# Before `over_shorthand`, which makes a pick and the `over` after it one
+# window: here the two are still apart, and a pick with no `over` is known.
+_parse("picks", lambda ast, ctx: grouping.settle_picks(ast), before=["over_shorthand"])
 _parse("over_shorthand", lambda ast, ctx: apply_over_shorthand(ast))
 _parse("relative_date_operands", lambda ast, ctx: parenthesize_relative_dates(ast))
 _parse("reject_numeric_comparisons", lambda ast, ctx: reject_numeric_comparisons(ast))
@@ -349,6 +355,21 @@ _compile(
     targets=["postgres"],
     after=["carried_order_helpers", "column_operators", "qualify_paging"],
 )
+
+
+def _reject_expression(ast: exp.Expr, ctx: Context) -> exp.Expr | None:
+    """A whole statement that is an expression (`month(d)`, `stash as x`
+    with no query before it): sqlglot reads one, and no database runs one.
+    Checked where a query is compiled; `sqlglot.parse_one(text, read="asql")`
+    still reads an expression."""
+    if isinstance(ast, (exp.Condition, exp.Alias, exp.Star)):
+        raise ASQLCompilationError.from_code(
+            NOT_A_QUERY, node=ast, written=ast.sql(dialect="asql")
+        )
+    return None
+
+
+_compile("statement", _reject_expression)
 
 
 def _strip_comments(ast: exp.Expr, ctx: Context) -> exp.Expr | None:

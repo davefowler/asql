@@ -13,9 +13,9 @@ class TestImplicitFunctionAlias(ASQLValidator):
     """Test implicit function alias expansion."""
 
     def test_select_sum_amount(self) -> None:
-        """sum_amount becomes SUM(amount) AS sum_amount."""
+        """In a group, sum_amount becomes SUM(amount) AS sum_amount."""
         result = self.validate_contains(
-            "from sales select sum_amount", "SUM", "amount", "sum_amount"
+            "from sales group by region (sum_amount)", "SUM", "amount", "sum_amount"
         )
         assert "SUM(amount) AS sum_amount".upper() in result.upper()
 
@@ -27,9 +27,12 @@ class TestImplicitFunctionAlias(ASQLValidator):
         assert "DATE_TRUNC('YEAR', created_at) AS year_created_at" in result
 
     def test_select_total_amount_alias_maps_to_sum(self) -> None:
-        """total_amount becomes SUM(amount) AS total_amount."""
+        """In a group, total_amount becomes SUM(amount) AS total_amount."""
         result = self.validate_contains(
-            "from sales select total_amount", "SUM", "amount", "total_amount"
+            "from sales group by region (total_amount)",
+            "SUM",
+            "amount",
+            "total_amount",
         )
         assert "SUM(amount) AS total_amount".upper() in result.upper()
 

@@ -143,7 +143,7 @@ from users
 - `=` - equals (also accepts `==`)
 - `!=` - not equals
 - `<`, `>`, `<=`, `>=` - comparison
-- `is`, `is not` - null checks
+- `is`, `is not` - null checks (`x is null`, `x is not true`). Before any other value `is` is `=` and `is not` is `!=`: `status is not "deleted"` is SQL's `<>`, which is not true for a row whose `status` is null, on every database
 - `in`, `not in` - membership
 
 **Note**: Both `=` and `==` work for equality. `=` is preferred as it's standard SQL, but `==` is accepted for those coming from programming languages.
@@ -435,7 +435,7 @@ from orders
 
 **Operators supported:**
 - `is` / `=` - equality
-- `is not` / `!=` - inequality
+- `is not` / `!=` - inequality (SQL's `<>`: a null value is not "not equal", so its row takes a later branch)
 - `<`, `>`, `<=`, `>=` - comparisons
 - `in (values)` - multiple value match
 
@@ -715,12 +715,23 @@ days_until(estimated_delivery)   -- whole days from now to the date
 
 #### Underscore shorthand
 
-A function's name and its one column can be joined by an underscore:
+A function's name and its one column can be joined by an underscore. For an
+aggregate this holds in a grouped stage only; in a `select` or `extend` with
+no `group by`, `sum_amount` is the column of that name, as `total_amount` and
+`min_price` are in many tables, and so is a name that is a key of the group
+(`group by status, total_amount`). A date part is read anywhere:
 
-<!-- spec: expressions from orders -->
 ```asql
-sum_amount        -- → sum(amount)
-month_created_at  -- → month(created_at)
+from orders group by status (sum_amount)   -- → sum(amount)
+from orders select month_created_at        -- → month(created_at)
+```
+
+With a schema that shows the table has `amount` and no `sum_amount`, the
+name outside a group is refused, and the fix is the call:
+
+<!-- spec: error ERR-SHORTHAND-OUTSIDE-GROUP -->
+```asql
+from orders select sum_amount
 ```
 
 ### Planned / not implemented (section 4)
@@ -973,6 +984,16 @@ from orders
   )
 ```
 
+In an aggregate block (or a SQL `SELECT` with a `GROUP BY`) they are
+aggregates. Before `over (...)` they are a window: the value on every row of
+the partition. With neither, the call is refused (`ERR-PICK-OUTSIDE-GROUP`).
+
+<!-- spec: error ERR-PICK-OUTSIDE-GROUP -->
+```asql
+from orders
+  select arg_max(order_id, order_date) as latest_order_id
+```
+
 #### prior() / next() (Simplified LAG/LEAD)
 
 ```asql
@@ -1173,10 +1194,9 @@ Today it is `ERR-SYNTAX`: a query starts with `from`.
 Sum of revenue by region
 ```
 
-**Planned: `rollup(...)` and `cube(...)` as grouping keys.** Today the word
-is read as a column and the SQL that comes out is not valid on any database
-(no error from the compiler). Write one `group by` per level and combine
-them.
+**Planned: `rollup(...)` and `cube(...)` as grouping keys.** Refused today
+(`ERR-NOT-IMPLEMENTED`). Write the query SELECT-first, where
+`GROUP BY ROLLUP (...)` is SQL's own, or one `group by` per level.
 
 <!-- spec: planned rollup-and-cube -->
 ```asql
@@ -1185,9 +1205,8 @@ from sales
 ```
 
 **Planned: explicit values with `guarantee()`**, to say exactly which values
-a spine has. Today the call is passed to the database as a function it does
-not have (no error from the compiler). Use the column itself with `spine
-by`: it takes the distinct values the data has.
+a spine has. Refused today (`ERR-NOT-IMPLEMENTED`). Use the column itself
+with `spine by`: it takes the distinct values the data has.
 
 <!-- spec: planned guarantee -->
 ```asql
@@ -1858,9 +1877,10 @@ Not implemented; see below.
 
 ### Planned / not implemented (section 9)
 
-**Planned: `&` between conditions as `and`.** Today `&` inside a condition
-is SQL's bitwise operator, written to the SQL as it stands (no error from
-the compiler): DuckDB refuses it, SQLite computes it. Write `and` (or `&&`).
+**Planned: `&` between conditions as `and`.** `&` inside an expression is
+SQL's bitwise operator, which binds tighter than a comparison, so
+`a = 1 & b >= 2` is `a = (1 & b) >= 2`: a comparison of a comparison,
+refused today (`ERR-COMPARISON-CHAIN`). Write `and` (or `&&`).
 
 <!-- spec: planned ampersand-as-and -->
 ```asql
@@ -2034,8 +2054,9 @@ named `__tmpN`, `__o` or `_oN`.
 ### Planned / not implemented (section 11)
 
 **Planned: `SET dialect`.** The target is meant to be settable from the
-query. Today `SET dialect = '...'` is accepted and does nothing: the SQL is
-written for the `write=` target, as if the line were not there.
+query. Today `SET dialect = '...'` is refused (`ERR-NOT-IMPLEMENTED`): the
+target is the `write=` argument (`--to` on the command line). To read
+another database's functions in the query, write `SET extend_dialect`.
 
 <!-- spec: planned set-dialect -->
 ```asql
@@ -2045,10 +2066,9 @@ from orders
 ```
 
 **Planned: a stash read by a later statement.** A CTE stashed in one
-statement is meant to be readable in the ones after its `;`. Today the later
-statement is compiled on its own, with no CTE, and the database does not
-find the table (no error from the compiler). Leave the `;` out, so the
-`from` continues the statement.
+statement is meant to be readable in the ones after its `;`. Today a later
+statement that reads it is refused (`ERR-NOT-IMPLEMENTED`). Leave the `;`
+out, so the `from` continues the statement.
 
 <!-- spec: planned stash-across-statements -->
 ```asql
@@ -2281,9 +2301,8 @@ from orders
 ### Planned / not implemented (section 13)
 
 **Planned: a dynamic pivot**, whose columns are the values the data has.
-Today `pivot` needs its `values (...)` list; without one the SQL has a
-`PIVOT` with no list, which the database refuses (no error from the
-compiler).
+Today `pivot` needs its `values (...)` list; without one it is refused
+(`ERR-NOT-IMPLEMENTED`).
 
 <!-- spec: planned dynamic-pivot -->
 ```asql
@@ -2856,16 +2875,16 @@ arrives.
 | `first by` / `last by` without `per` <!-- first-without-per --> | 5.7 | Refused: `ERR-SYNTAX` |
 | `rollup by`, `bucket by`, `aggregate by` for `group by` <!-- group-by-synonyms --> | 6.1 | Refused: `ERR-SYNTAX` |
 | Natural language grouping, `Sum of revenue by region` <!-- natural-language-grouping --> | 6.3 | Refused: `ERR-SYNTAX` |
-| `rollup(...)` and `cube(...)` as grouping keys <!-- rollup-and-cube --> | 6 | Passed through as SQL no database accepts |
-| `guarantee(column, [values])` in a spine <!-- guarantee --> | 6.4 | Passed through as a function the database does not have |
+| `rollup(...)` and `cube(...)` as grouping keys <!-- rollup-and-cube --> | 6 | Refused: `ERR-NOT-IMPLEMENTED` |
+| `guarantee(column, [values])` in a spine <!-- guarantee --> | 6.4 | Refused: `ERR-NOT-IMPLEMENTED` |
 | Dot notation for foreign-key traversal, `orders.user.name` <!-- dot-traversal --> | 7.5–7.9 | Passed through; no join is added and the database refuses the name |
 | A default time field (`created_at`, or `default_time:`) | 8.12 | Nothing reads it |
-| `&` between conditions as `and` <!-- ampersand-as-and --> | 9.2 | Passed through as SQL's bitwise `&` |
+| `&` between conditions as `and` <!-- ampersand-as-and --> | 9.2 | Refused: `ERR-COMPARISON-CHAIN` |
 | `if` for `where` <!-- if-as-where --> | 9.3 | Refused: `ERR-UNKNOWN-STEP` |
-| `SET dialect = '...'` <!-- set-dialect --> | 11.1 | Accepted and ignored: the target is `write=` |
-| A stash read by a statement after its `;` <!-- stash-across-statements --> | 11.2 | The later statement has no CTE; the database does not find the table |
+| `SET dialect = '...'` <!-- set-dialect --> | 11.1 | Refused: `ERR-NOT-IMPLEMENTED` |
+| A stash read by a statement after its `;` <!-- stash-across-statements --> | 11.2 | Refused: `ERR-NOT-IMPLEMENTED` |
 | `set name = <query>` | 11.1 | Not parsed |
-| A dynamic pivot (no `values` list) <!-- dynamic-pivot --> | 13.3 | Passed through as a `PIVOT` with no list |
+| A dynamic pivot (no `values` list) <!-- dynamic-pivot --> | 13.3 | Refused: `ERR-NOT-IMPLEMENTED` |
 | `unpivot` on a target without `UNPIVOT` | 13.3 | Refused: `ERR-TARGET-UNSUPPORTED` |
 | `date_spine(...)` and `series(...)` as table sources | 13.4 | Not parsed |
 | `union(...)` with schema alignment | 13.5 | Not parsed |

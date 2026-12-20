@@ -97,6 +97,13 @@ A name from before a stage boundary. A step that reads the result of the steps b
 - Message: `{written}` cannot be read here: the steps before it were closed into a stage, {why}
 - Fix: {advice}
 
+### ERR-COMPARISON-CHAIN
+
+A comparison whose operand is a comparison. `1 < x < 10` is `(1 < x) < 10` in SQL: a boolean compared with 10, which some databases refuse and others answer. `a > 1 & b > 1` is the same shape, because `&` inside an expression is the bitwise operator and binds tighter than `>`: `a > (1 & b) > 1`. Conditions are joined with `and`; a comparison that is meant as a value is written in parentheses, `(a > 1) = flag`.
+
+- Message: `{written}` compares the result of a comparison{reading}
+- Fix: {remedy}
+
 ### ERR-COUNT-ENTITY-AMBIGUOUS
 
 `# table` could count more than one key. `# users` counts distinct users by the column of the query that identifies one. When `users` is in the query under two aliases, or two columns reference it (a buyer and a seller), each gives a different count.
@@ -229,6 +236,13 @@ Another language's word for a pipeline step. The word is how PRQL, dplyr, pandas
 
 - Message: `{word}` is another language's word for this step; ASQL's is `{step}`
 - Fix: {fix}
+
+### ERR-GROUP-KEY-OR-CALL
+
+A name before a parenthesis that reads two ways. A parenthesis that ends `group by` is the aggregate block unless the word before it is a function. A function of the database's own is not known to ASQL, so `group by region (median_of(amount))` can be the key `region` with the database's aggregate `median_of`, or the database's function `region` called on `median_of(amount)`. An alias decides: inside the parentheses it makes them a block, after them a key.
+
+- Message: `{name} ({inside})` after `{after}` reads two ways: the key `{name}` and an aggregate block, or a call to a function `{name}`; neither `{name}` nor `{inner}` is a function ASQL knows
+- Fix: For a key and a block, name the aggregate: `{after} {name} ({inside} as total)`. For a call, name the key: `{after} {name}({inside}) as key`.
 
 ### ERR-HAVING-WITHOUT-GROUP
 
@@ -421,6 +435,20 @@ SQL that ASQL cannot spell. Converting SQL to ASQL met a clause ASQL has no synt
 - Message: Cannot write this SQL as ASQL: there is no ASQL spelling for {clause}
 - Fix: {advice}
 
+### ERR-NOT-A-QUERY
+
+A statement that is an expression, not a query. A statement is a pipeline (`from orders ...`), a SQL statement, a `SET` or a `def`. Text that reads as a column, a call or an operator on its own (`month(created_at)`, `stash as x` with no query before it, `a + b`) would be handed to the database as it is, where it is not a statement.
+
+- Message: `{written}` is an expression, not a query: it reads no table
+- Fix: Start the statement with `from <table>`; an expression belongs in one of the steps after it.
+
+### ERR-NOT-IMPLEMENTED
+
+A spelling the compiler does not implement. The language reference describes some features as planned: `rollup(...)` and `cube(...)` as grouping keys, `guarantee(...)` in a spine, a `pivot` that finds its own values, `SET dialect`, a `stash` read by a later statement. Each was once read as something else (a column and its aliases, an unknown function, a clause the database refuses) and emitted. They are refused until they exist, and the fix names what gives the same rows today.
+
+- Message: {what} is not implemented
+- Fix: {instead}
+
 ### ERR-NOW-ARGUMENTS
 
 `now()` called with arguments. `now()` is the current timestamp. Some databases accept a precision or a time zone as an argument; ASQL has one spelling that compiles the same way for every target.
@@ -483,6 +511,13 @@ first/last in an aggregate block with several ordering keys. Inside an aggregate
 
 - Message: Expected `first`, `last`, `number`, `rank` or `dense rank` after the columns of `per`, found {found}
 - Fix: Say what to do within each group: `per user_id first by -created_at` keeps one row, `per user_id number by created_at` numbers them.
+
+### ERR-PICK-OUTSIDE-GROUP
+
+arg_max / arg_min with no group and no `over`. `arg_max(x, k)` is `x` on the row where `k` is largest, among a group of rows. In an aggregate block the group is the block's; before `over (...)` it is the window's. A bare call in a `select` was compiled as a window over every row, which returns the same value on each: neither the one row an aggregate gives nor a value per group.
+
+- Message: `{call}` is outside an aggregate block and has no `over`: it is one value for a group of rows, and the query does not say which rows
+- Fix: For one value a group, write it in an aggregate block: `group by <key> ({call} as <name>)`. For that value on every row, say over which rows: `{call} over (partition by <key>)`.
 
 ### ERR-PIVOT-GROUP-KEY-NOT-COLUMN
 
@@ -582,6 +617,13 @@ SET gives a setting a value it does not take. A setting takes a number, `true` o
 - Message: {problem}
 - Fix: Give the setting a value it takes; the message says which.
 
+### ERR-SHORTHAND-OUTSIDE-GROUP
+
+An aggregate's underscore shorthand in a `select` with no `group by`. `sum_amount` is `sum(amount)` in a grouped stage (`group by region (sum_amount)`), where a column that is not a key could not stand. In a `select` or `extend` with no `group by` a name is a column, whatever it starts with: `total_amount` and `min_price` are ordinary column names. So without a schema the name is passed to the database as written. With a schema that lists every table the step reads, ASQL can see that there is no such column and that its base (`amount`) is one, and says what to write for the aggregate over all rows: the call, `sum(amount)`, or the spaced form, `sum amount`. The fix keeps the column's name (`total(amount) as total_amount`), since the call alone is named `sum_amount`. A key of the group is a column too: `group by status, total_amount (# as n)` groups by the column `total_amount`.
+
+- Message: `{name}` is not a column of what this step reads, and it is an aggregate only in a `group by`: write `{call}`
+- Fix: Write `{call}` in place of `{name}`.
+
 ### ERR-SPINE-NO-SOURCE
 
 `spine` in a query that reads no table. The values a spine fills in come from the query's own source: the first and last date in it, or the distinct values of a column. A query without a FROM has nothing to read them from.
@@ -673,6 +715,13 @@ A TRY_ or SAFE function. `TRY_TO_NUMBER(x)` and BigQuery's `SAFE.` prefix return
 - Message: `{column}` in except/rename/replace {problem}: the joined tables are {tables}
 - Fix: With a join, say which of {tables} the column belongs to: the steps `except <table>.{column}`, `rename <table>.{column} as <name>` and `replace <table>.{column} with <expression>`, or `* rename (<table>.{column} as <name>)` in a select. A REPLACE on a star goes on the star of its table: `<table>.* replace (<expression> as {column})`.
 
+### ERR-STASH-NAME-TAKEN
+
+A stash named as a CTE the query has. `stash as name` names the rows so far as a CTE. Two CTEs of one query cannot share a name: the database refuses the WITH clause, or reads one of them where the other was meant.
+
+- Message: `stash as {name}`: the query already has a CTE named `{name}`
+- Fix: Give this stash another name, for example `stash as {name}2`.
+
 ### ERR-STEP-AFTER-BARE-GROUP
 
 A step that reads the output of a bare `group by`. `group by region` without an aggregate block does not yet say which columns the grouped query has. A step that works on those columns has to come after something that names them.
@@ -747,7 +796,7 @@ Date differences inside one another, on a target that spells them out. Where the
 
 The target dialect has no arg_max / arg_min. `first(x order by k)` and `last(...)` in an aggregate block are `ARG_MIN` / `ARG_MAX`: the value of one column on the row where another is smallest or largest. Dialects without the function and without an ordered `ARRAY_AGG` to take the first element of have no aggregate that does this.
 
-- Message: {target} has no {function}(): `first(x order by k)` inside an aggregate block cannot be compiled for it
+- Message: {target} has no {function}(): `{written}`, one value for each group, cannot be compiled for it
 - Fix: Use a window (`first(x order by k) over g`) or a correlated subquery instead.
 
 ### ERR-TARGET-NO-COMPREHENSION

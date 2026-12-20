@@ -466,8 +466,8 @@ def test_an_entity_count_does_not_pick_one_of_two_tables_of_a_name() -> None:
 
 @pytest.mark.parametrize("table", ["orders", "Orders", "`Orders`"])
 def test_a_shorthand_reads_tables_before_there_is_a_target(table: str) -> None:
-    has_not = {"tables": {"orders": {"columns": ["amount"]}}}
-    query = f"from {table} select sum_amount"
+    has_not = {"tables": {"orders": {"columns": ["status", "amount"]}}}
+    query = f"from {table} group by status (sum_amount)"
     assert tree(compiled(query, has_not, write="duckdb")).find(exp.Sum) is not None
 
 
@@ -489,9 +489,9 @@ def test_a_quoted_table_of_a_star_modifier_is_another_name() -> None:
 
 
 def test_a_shorthand_is_a_column_where_the_schema_has_one() -> None:
-    has = {"tables": {"orders": {"columns": ["amount", "sum_amount"]}}}
-    has_not = {"tables": {"orders": {"columns": ["amount"]}}}
-    query = "from orders select sum_amount"
+    has = {"tables": {"orders": {"columns": ["status", "amount", "sum_amount"]}}}
+    has_not = {"tables": {"orders": {"columns": ["status", "amount"]}}}
+    query = "from orders group by status (sum_amount)"
     assert tree(compiled(query, has)).find(exp.Sum) is None
     assert tree(compiled(query, has_not)).find(exp.Sum) is not None
 

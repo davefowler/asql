@@ -80,15 +80,18 @@ def limit(lowering: Lowering, query: exp.Query, written: Limited) -> exp.Query:
         if written.percent or written.ties
         else None
     )
-    limit_ = exp.Limit(
-        expression=written.count, offset=written.skip, limit_options=options
-    )
+    limit_ = exp.Limit(expression=written.count, limit_options=options)
+    skips = written.skip is not None
     if (
         query.args.get("limit")
         or lowering.built.paged_by_step
-        or (query.args.get("offset") and written.percent)
+        or (query.args.get("offset") and (written.percent or skips))
     ):
         query = lowering.close_stage(query)
+    if written.skip is not None:
+        # `limit 5, 10` is `limit 10 offset 5`. `LIMIT 5, 10` is MySQL's
+        # spelling, and no other database reads it.
+        query.offset(written.skip, copy=False)
     return query.limit(limit_, copy=False)
 
 
@@ -246,6 +249,15 @@ def stash(lowering: Lowering, query: exp.Query, written: Operands) -> exp.Query:
         and lowering.built.own_stage
         and not lowering.built.stashed
     )
+    # The stage being named is not a second CTE of the name.
+    taken = {
+        cte.alias.lower()
+        for cte in (query.args["with_"].expressions if query.args.get("with_") else ())
+    } - ({passthrough.lower()} if own_stage and passthrough else set())
+    if alias.name.lower() in taken:
+        raise ASQLCompilationError.from_code(
+            dx.STASH_NAME_TAKEN, node=alias, name=alias.name
+        )
     # `order by x select -x as x stash as s`: the rows are sorted by a key
     # they do not have. The stage that carries it is the compiler's
     # (`__tmp1`), `s` is those rows without the key's column, and the
